@@ -297,70 +297,70 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
     logger?.info?.('pact-dsh: tools or subagents service unavailable; pact_agent is not registered');
     return 0;
   }
-  let defineTool = deps.defineTool;
-  if (!defineTool) {
-    try {
-      ({ defineTool } = await importHostPackage('@deepseek-ai/dsh-tools'));
-    } catch (error) {
-      logger?.warn?.(`pact-dsh: tool DSL unavailable; pact_agent is not registered: ${error?.message ?? error}`);
-      return 0;
-    }
-  }
   const provider = settings.subagentProvider ?? 'spawn';
-  const definition = defineTool({
+  // Build the ToolDefinition directly instead of importing the tool DSL: that
+  // package is not a guaranteed dependency of a global DSH install, and a linked
+  // adapter cannot see the host node_modules. Relying on it made pact_agent
+  // vanish on CI while it worked from the app bundle.
+  const definition = {
     name: 'pact_agent',
     description:
       'Delegate to a PACT specialist. Use this when PACT instructions say ' +
       'Agent(subagent_type=<persona>, name=<short>, prompt=<task>). The child ' +
       'receives that persona automatically.',
     parameters: {
-      subagent_type: {
-        type: 'string',
-        required: true,
-        description: 'PACT persona name, for example pact-architect.',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        subagent_type: {
+          type: 'string',
+          description: 'PACT persona name, for example pact-architect.',
+        },
+        prompt: {
+          type: 'string',
+          description: 'The complete task for the specialist.',
+        },
+        name: {
+          type: 'string',
+          description: 'Short child name; defaults to the persona without its pact- prefix.',
+        },
+        description: {
+          type: 'string',
+          description: 'Short description for display.',
+        },
       },
-      prompt: {
-        type: 'string',
-        required: true,
-        description: 'The complete task for the specialist.',
-      },
-      name: {
-        type: 'string',
-        description: 'Short child name; defaults to the persona without its pact- prefix.',
-      },
-      description: {
-        type: 'string',
-        description: 'Short description for display.',
-      },
+      required: ['subagent_type', 'prompt'],
     },
     output: {
       schema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           name: { type: 'string' },
           child_id: { type: 'string' },
         },
-        additionalProperties: false,
+        required: ['name', 'child_id'],
       },
-      render: (args, value) => [{ type: 'text', text: `started ${value.name}` }],
+      render: (args, value) => [
+        { type: 'text', text: 'started ' + String(value && value.name ? value.name : '') },
+      ],
     },
     isConcurrencySafe: () => false,
-    async execute(args, exec) {
-      const persona = String(args.subagent_type ?? '').trim();
+    timeoutMs: settings.timeoutMs,
+    execute: async (args, exec) => {
+      const persona = String(args && args.subagent_type ? args.subagent_type : '').trim();
       if (!persona) throw new Error('pact_agent: subagent_type is required');
-      if (!exec?.agent) throw new Error('pact_agent: no calling agent to parent the child');
-      const label = String(args.name || persona.replace(/^pact-/, '') || 'specialist').slice(0, 32);
+      if (!exec || !exec.agent) throw new Error('pact_agent: no calling agent to parent the child');
+      const label = String((args && args.name) || persona.replace(/^pact-/, '') || 'specialist').slice(0, 32);
       const activation = await subagents.startActivation({
         provider,
         label,
         name: label,
-        prompt: [{ type: 'text', text: String(args.prompt ?? '') }],
+        prompt: [{ type: 'text', text: String((args && args.prompt) || '') }],
         parent: exec.agent,
         signal: exec.signal,
         delivery: 'parent',
       });
-      // The bootstrap marker writer and dispatch gates look for the child in
-      // the mirrored roster; record it as soon as the host has started it.
       try {
         const parentSession = events.sessionIdOf(exec.agent);
         team.recordMember(settings.stateRoot, {
@@ -375,14 +375,17 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
           'pact-dsh: could not mirror the spawned specialist: ' + (error?.message ?? error),
         );
       }
-      return { name: String(activation?.name ?? label), child_id: String(activation?.childId ?? '') };
+      return {
+        name: String(activation && activation.name ? activation.name : label),
+        child_id: String(activation && activation.childId ? activation.childId : ''),
+      };
     },
-  });
+  };
   const dispose = tools.register(definition);
   if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
     ctx.effect(() => dispose);
   }
-  logger?.info?.(`pact-dsh: registered pact_agent (provider ${provider})`);
+  logger?.info?.('pact-dsh: registered pact_agent (provider ' + provider + ')');
   return 1;
 }
 

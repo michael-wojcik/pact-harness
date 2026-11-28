@@ -449,12 +449,15 @@ test('pact_agent is skipped when a service is absent', async () => {
   assert.equal(await registerPactAgent(ctx, {}, ctx.logger, {}), 0);
 });
 
-test('pact_agent degrades when the tool DSL cannot load', async () => {
+test('pact_agent registers without the tool DSL package', async () => {
   const services = agentServices();
   const ctx = fakeCtx({ tools: services.tools, subagents: services.subagents });
-  // No injected defineTool and no @deepseek-ai/dsh-tools in this test process.
-  assert.equal(await registerPactAgent(ctx, {}, ctx.logger, {}), 0);
-  assert.match(ctx.warnings.join('\n'), /tool DSL unavailable/);
+  // No injected defineTool: the definition is built directly, because a global
+  // DSH install does not guarantee the DSL package is resolvable.
+  assert.equal(await registerPactAgent(ctx, {}, ctx.logger, {}), 1);
+  assert.equal(services.registered.length, 1);
+  assert.equal(services.registered[0].name, 'pact_agent');
+  assert.equal(services.registered[0].parameters.required.includes('subagent_type'), true);
 });
 
 test('the configured subagent provider defaults to spawn', () => {
