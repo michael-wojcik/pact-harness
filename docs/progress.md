@@ -36,7 +36,7 @@ reads this and [plan.md](plan.md) before touching code.
 - **M2 — complete except one assertion.** Warm transport, event engine,
   directive folding, the Python DSH adapter, the cordis bridge,
   install/uninstall, and a real DSH profile that composes and boots are done.
-  The only unproven assertion is a model-backed turn, which needs a key.
+  A model-backed turn is now proven: the model-bootstrap-ritual CI job drives a real model through bootstrap, the shared task board, the secretary spawn and the marker.
 - **M3 — complete.** The playbook compiler extracts 13 personas, 13 commands
   (Telegram excluded), 21 skills, 22 protocols and 3 references, resolves every
   plugin-relative reference to an absolute path, and replaces Claude's

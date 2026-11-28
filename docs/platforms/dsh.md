@@ -157,29 +157,30 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   every session to the same team. The bridge strips the prefix before
   synthesising the Claude frame, which restores uniqueness.
 
-What is still unproven is the live end-to-end ritual: a model-backed turn that
-actually completes bootstrap and spawns the secretary. The bridge-level and
-hook-level pieces are covered by tests; the model lane that asserts the ritual
-is the next acceptance step.
+The live end-to-end ritual is proven. A real model, given PACT's persona in a
+fresh DSH profile, invokes the bootstrap skill, creates and updates the shared
+task, spawns the secretary through pact_agent, and the unmodified marker writer
+stamps bootstrap-complete; the run ends with the secretary briefing delivered.
+CI asserts this on every dispatch in the model-bootstrap-ritual job.
 
-## Orchestration acceptance (keyless)
+## Orchestration acceptance
 
-The model lane proves DSH can boot with the bridge; this lane proves PACT's own
-session-start ritual completes on DSH. tools/orchestration-lane.sh installs a
-throwaway profile, starts a scripted Anthropic-Messages provider, runs one real
-dsh turn, and asserts:
+tools/orchestration-lane.sh installs a throwaway profile and runs one real dsh
+turn, in one of two modes:
 
-- dsh exits 0 and the run ends with PACT-OK,
-- the run called the pact-bootstrap skill and pact_agent,
-- the mirrored roster contains the secretary,
-- the unmodified bootstrap marker writer wrote bootstrap-complete.
+- **Keyless (default).** A scripted Anthropic-Messages provider answers the
+  transport, so the sequence is deterministic and needs no key. It asserts: dsh
+  exits 0 with PACT-OK; the run called the pact-bootstrap skill; it used the
+  shared task board; it called pact_agent; the mirrored roster contains the
+  secretary; the marker writer wrote bootstrap-complete. CI runs it as
+  orchestration-bootstrap.
+- **Real model (PACT_ORCH_REAL=1).** The same lane with the scripted provider
+  disabled, against DEEPSEEK_API_KEY. CI runs it as model-bootstrap-ritual and it
+  passes: the model invoked the bootstrap skill, created and updated the task,
+  spawned the secretary, and the marker was written.
 
-No model key is involved: the scripted provider makes the sequence deterministic.
-CI runs it on every model-nightly dispatch as the orchestration-bootstrap job.
-The scripted lane cannot prove how a real model chooses tools; the nightly
-model-backed lane and live sessions remain the check for that.
-
-Two installer facts this lane depends on: the profile patch pins the interpreter
-that can import pact_harness, and the bridge waits for DSH's services with
-ctx.inject instead of reading them at load time (they mount after plugin load).
-
+Two DSH facts this lane exposed, both now handled by the bridge: DSH mounts its
+services after plugin load, so registrations wait with ctx.inject; and the
+team_task_* tools are per-session opt-in, so the bridge selects Agent Teams for a
+PACT lead (config teamTasks). The profile patch also pins the interpreter that
+can import pact_harness.

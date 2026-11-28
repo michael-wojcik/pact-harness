@@ -24,6 +24,15 @@
   refused frames whose tool name matched no matcher group, and the parity report
   counted failure lines rather than diverged cells. Both are fixed, and the
   contract lane now replays the committed corpus on every push and pull request.
+- DSH's team_task_* tools are opt-in per session: the agent-team service hides
+  them until the lead selects Team mode, and headless has no toggle. The bridge
+  now selects Agent Teams for a PACT lead (config teamTasks, default on), so the
+  shared task board reaches the whole subagent tree and PACT's task-based
+  vocabulary has a surface. The keyless acceptance lane exercises TaskCreate.
+- The bootstrap ritual is proven with a real model too. The model-bootstrap-ritual
+  CI job runs the same lane with the scripted provider disabled; the model
+  invoked the bootstrap skill, created and updated the task, spawned the
+  secretary, and the unmodified marker writer stamped bootstrap-complete.
 - The DSH bridge beats PACT's session-start ritual end to end in a keyless
   acceptance lane: a scripted model provider drives the pact-bootstrap skill and
   a pact_agent secretary spawn, the mirrored roster unlocks the unmodified marker

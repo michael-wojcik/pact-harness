@@ -169,9 +169,9 @@ The upstream loop is automated as far as judgement allows:
   gets a prepared pull request: pin, surface manifest, corpus baseline, harness
   version and changelog. The PR is never merged and no tag is created; a person
   merges it and tags the release.
-- The model-nightly workflow also runs a keyless orchestration lane: a scripted
-provider drives PACT's bootstrap ritual on the real DSH runtime and asserts the
-skill, the secretary spawn, the team roster and the marker.
+- The model-nightly workflow also runs the orchestration lane twice: a keyless
+run with a scripted provider, and a real-model run, both asserting the bootstrap
+skill, the shared task board, the secretary spawn, the team roster and the marker.
 
 The qualify workflow is on demand: give it an upstream tag and it runs
   PACT's own suite at that tag plus the harness compatibility probes, for when
