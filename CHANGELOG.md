@@ -22,7 +22,8 @@
 - The first recorded corpus (131 frames at PACT v4.8.38) is committed under
   harness/corpus/upstream/. Replaying it exposed two harness gaps: the hook shim
   refused frames whose tool name matched no matcher group, and the parity report
-  counted failure lines rather than diverged cells. Both are fixed.
+  counted failure lines rather than diverged cells. Both are fixed, and the
+  contract lane now replays the committed corpus on every push and pull request.
 
 ## v0.1.6: upstream PACT v4.8.38
 

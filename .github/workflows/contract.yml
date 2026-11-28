@@ -51,6 +51,19 @@ jobs:
       - name: Vendor pin invariant
         run: tools/check-vendor-pin.sh
 
+      - name: Replay the committed upstream corpus
+        run: |
+          set -euo pipefail
+          export PYTHONPATH=python/src
+          PIN=$(python3 -c 'import json; print(json.load(open("harness/pact-pin.json"))["pactVersion"])')
+          CORPUS="harness/corpus/upstream/pact-$PIN.json"
+          if [ -f "$CORPUS" ]; then
+            echo "replaying $CORPUS"
+            python -m pact_harness conformance --upstream-corpus "$CORPUS" --parity
+          else
+            echo "no committed upstream corpus for PACT $PIN; replay skipped"
+          fi
+
       # The pin is only meaningful if the pinned tree satisfies its own tests.
       # This runs the suite against a copy, so the checkout stays clean.
       - name: Upstream suite, unmodified

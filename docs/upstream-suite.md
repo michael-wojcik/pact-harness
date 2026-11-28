@@ -98,3 +98,7 @@ real gaps the synthetic corpus could not: the shim refused frames whose tool
 name matched no matcher group (upstream tests send such frames on purpose), and
 the CLI counted failure lines as mismatched cells. Both are fixed and pinned by
 tests; the corpus stays committed so neither can return silently.
+
+The contract lane replays the committed corpus for the pinned version on every
+push and pull request, so a regression in the bridge fails there rather than
+waiting for someone to run the command.
