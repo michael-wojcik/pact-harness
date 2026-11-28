@@ -66,8 +66,16 @@ def main(argv: list[str]) -> int:
         write_output(args.github_output, False, "vendored submodule is not checked out")
         return 0
 
-    if run(["git", "-C", str(sub), "fetch", "--quiet", "--tags", "origin"]).returncode != 0:
-        write_output(args.github_output, False, "could not fetch upstream tags")
+    fetch = run(["git", "-C", str(sub), "fetch", "--quiet", "--tags", "origin"])
+    if fetch.returncode != 0 and os.environ.get("PACT_AB_DEBUG"):
+        print("AUTO_BUMP_DEBUG", root, sub, os.getcwd(), fetch.returncode, repr(fetch.stdout), repr(fetch.stderr))
+    if fetch.returncode != 0:
+        detail = (fetch.stderr or fetch.stdout).strip().splitlines()
+        write_output(
+            args.github_output,
+            False,
+            "could not fetch upstream tags: " + (detail[-1] if detail else "unknown"),
+        )
         return 0
     resolved = run(["git", "-C", str(sub), "rev-parse", args.tag + "^{commit}"])
     if resolved.returncode != 0:
@@ -179,9 +187,25 @@ def main(argv: list[str]) -> int:
     run(["git", "checkout", "-B", branch])
     run(["git", "add", "-A"])
     title = "Absorb upstream PACT " + (args.tag if args.tag.startswith("v") else "v" + new_pact) + " (v" + new_version + ")"
-    commit_result = run(["git", "commit", "-q", "-m", title])
+    # CI checkouts carry no git identity. Set it on the commit invocation (not
+    # globally) so the bot commit works in a clean runner without touching the
+    # user's configuration.
+    commit_result = run(
+        [
+            "git",
+            "-c",
+            "user.name=pact-harness-bot",
+            "-c",
+            "user.email=pact-harness-bot@users.noreply.github.com",
+            "commit",
+            "-q",
+            "-m",
+            title,
+        ]
+    )
     if commit_result.returncode != 0:
-        return restore("nothing was committed")
+        detail = (commit_result.stderr or commit_result.stdout).strip().splitlines()
+        return restore("git commit failed: " + (detail[-1] if detail else "unknown"))
     if args.body_file:
         body = (
             "Automated L0/L1 absorb of upstream PACT " + new_pact + " (" + commit + ").\n\n"
