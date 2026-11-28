@@ -124,13 +124,28 @@ async function importHostPackage(specifier) {
   try {
     return await import(specifier);
   } catch (firstError) {
-    const installDir = process.env.DSH_INSTALL_DIR;
-    if (!installDir) throw firstError;
     const { createRequire } = await import('node:module');
-    const requireFromHost = createRequire(path.join(installDir, 'package.json'));
-    const resolved = requireFromHost.resolve(specifier);
     const { pathToFileURL } = await import('node:url');
-    return import(pathToFileURL(resolved).href);
+    // A linked adapter lives outside the DSH install, so Node's resolver does
+    // not search the host's node_modules. Try the roots the host exposes, in
+    // order: its declared install dir, the CLI entrypoint that launched us, and
+    // the profile directory the adapter is linked into.
+    const anchors = [];
+    if (process.env.DSH_INSTALL_DIR) {
+      anchors.push(path.join(process.env.DSH_INSTALL_DIR, 'package.json'));
+    }
+    if (process.argv[1]) anchors.push(process.argv[1]);
+    anchors.push(path.join(process.cwd(), 'package.json'));
+    for (const anchor of anchors) {
+      try {
+        const requireFromHost = createRequire(anchor);
+        const resolved = requireFromHost.resolve(specifier);
+        return import(pathToFileURL(resolved).href);
+      } catch {
+        // next anchor
+      }
+    }
+    throw firstError;
   }
 }
 

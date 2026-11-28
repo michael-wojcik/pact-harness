@@ -224,9 +224,20 @@ def main(argv: list[str]) -> int:
         write_output(args.github_output, True, "prepared " + branch + " (not published)")
         return 0
 
-    push = run(["git", "push", "--force-with-lease", "origin", "HEAD:refs/heads/" + branch])
+    # A previous run may already have pushed this branch (for example its PR
+    # step failed), and --force-with-lease then refuses because no local
+    # remote-tracking ref exists to lease against. Fetch the branch first, then
+    # lease against what we actually saw.
+    remote_ref = "refs/remotes/origin/" + branch
+    run(["git", "fetch", "origin", "+refs/heads/" + branch + ":" + remote_ref])
+    push = run(["git", "push", "origin", "HEAD:refs/heads/" + branch])
     if push.returncode != 0:
-        write_output(args.github_output, False, "could not push " + branch)
+        detail = (push.stderr or push.stdout).strip().splitlines()
+        write_output(
+            args.github_output,
+            False,
+            "could not push " + branch + ": " + (detail[-1] if detail else "unknown"),
+        )
         return 1
     existing = run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"])
     number = existing.stdout.strip()
