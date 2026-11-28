@@ -39,6 +39,12 @@
   one unique team name per session instead of the same degenerate one. A hook-level
   regression test proves the real marker writer stamps from that mirror.
 
+## v0.1.7: upstream PACT v4.8.39
+
+- Absorbs upstream PACT 4.8.39 (2b3c6688). The surface diff is L0, so this
+  is the mechanical part only: pin, surface manifest, corpus baseline and version bump.
+- Pre-qualification: verify clean, conformance/parity clean, corpus verdicts unchanged.
+
 ## v0.1.6: upstream PACT v4.8.38
 
 - Absorbs upstream PACT v4.8.38 (1befafb3), a feature release. The surface diff
