@@ -50,6 +50,12 @@ def test_managed_block_is_a_yaml_sequence_entry() -> None:
     assert "      - merge_guard_pre" in text
 
 
+def test_managed_block_pins_the_interpreter() -> None:
+    text = managed_block("shadow", ("a",), interpreter="/opt/pact/bin/python")
+    assert "    python: /opt/pact/bin/python" in text
+    assert "python:" not in managed_block("shadow", ("a",))
+
+
 def test_block_replaces_an_empty_sequence() -> None:
     result = apply_managed_block("[]\n", managed_block("shadow", ("a",)))
     assert result.startswith(MANAGED_BEGIN)

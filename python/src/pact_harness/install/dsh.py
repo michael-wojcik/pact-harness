@@ -19,6 +19,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -162,9 +163,19 @@ def resolve_adapter_dir(harness_root: Path | None = None) -> Path:
 
 
 def managed_block(
-    mode: str, enforce_gates: Sequence[str], playbook_path: Path | None = None
+    mode: str,
+    enforce_gates: Sequence[str],
+    playbook_path: Path | None = None,
+    interpreter: str | None = None,
 ) -> str:
-    """Render the profile patch entry the installer owns."""
+    """Render the profile patch entry the installer owns.
+
+    The interpreter is pinned into the block because the bridge spawns the
+    harness worker with it. Leaving it to the ambient PATH means a profile
+    installed from a virtualenv stops activating the moment DSH starts outside
+    that virtualenv, with a "No module named pact_harness" that names the wrong
+    problem.
+    """
     lines = [
         MANAGED_BEGIN,
         "- id: pact-dsh",
@@ -176,6 +187,8 @@ def managed_block(
         lines.append(f"      - {gate}")
     if playbook_path is not None:
         lines.append(f"    playbook: {playbook_path}")
+    if interpreter:
+        lines.append(f"    python: {interpreter}")
     lines.append(MANAGED_END)
     return "\n".join(lines) + "\n"
 
@@ -268,6 +281,7 @@ def install_dsh(
     cli: str | None = None,
     register: bool = True,
     base_profile: str | None = "headless",
+    interpreter: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     env: Mapping[str, str] | None = None,
 ) -> InstallResult:
@@ -335,10 +349,17 @@ def install_dsh(
 
     playbook_path = _write_playbook(profile_dir, adapter, notes)
 
+    environment = dict(env or {})
+    pinned = (
+        interpreter
+        or environment.get("PACT_DSH_PYTHON")
+        or environment.get("PACT_PYTHON")
+        or sys.executable
+    )
     patch_path = profile_dir / "cordis.patch.yml"
     existing = patch_path.read_text(encoding="utf-8") if patch_path.is_file() else "[]\n"
     patch_path.write_text(
-        apply_managed_block(existing, managed_block(mode, gates, playbook_path)),
+        apply_managed_block(existing, managed_block(mode, gates, playbook_path, pinned)),
         encoding="utf-8",
     )
 

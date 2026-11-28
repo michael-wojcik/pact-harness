@@ -192,8 +192,9 @@ test('session start injects into the agent', async () => {
     inject: (message) => injected.push(message),
   };
   await ctx.emit('agent/created', { agent, source: 'startup' });
-  assert.equal(injected.length, 1);
+  assert.equal(injected.length, 2);
   assert.equal(injected[0].content[0].text, 'welcome to PACT');
+  assert.match(injected[1].content[0].text, /DSH naming notes/);
 });
 
 test('turn end refusal steers in enforce mode', async () => {
@@ -677,7 +678,7 @@ test('a teammate agent receives its specialist persona on creation', async () =>
   assert.ok(texts.some((text) => text.includes('You design systems.')));
 });
 
-test('the lead agent does not receive a specialist persona', async () => {
+test('the lead agent receives the naming map but no specialist persona', async () => {
   const ctx = fakeCtx({});
   const injected = [];
   const deps = depsFor(async () => envelope([]), ctx);
@@ -691,5 +692,7 @@ test('the lead agent does not receive a specialist persona', async () => {
     },
     source: 'startup',
   });
-  assert.equal(injected.length, 0);
+  assert.equal(injected.length, 1);
+  assert.match(injected[0].content[0].text, /DSH naming notes/);
+  assert.ok(!injected[0].content[0].text.includes('PACT ROLE (pact-architect)'));
 });

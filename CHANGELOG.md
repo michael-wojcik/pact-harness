@@ -24,6 +24,13 @@
   refused frames whose tool name matched no matcher group, and the parity report
   counted failure lines rather than diverged cells. Both are fixed, and the
   contract lane now replays the committed corpus on every push and pull request.
+- The DSH bridge beats PACT's session-start ritual end to end in a keyless
+  acceptance lane: a scripted model provider drives the pact-bootstrap skill and
+  a pact_agent secretary spawn, the mirrored roster unlocks the unmodified marker
+  writer, and dsh exits 0 with PACT-OK. CI runs it as orchestration-bootstrap.
+  Along the way the bridge now registers through ctx.inject (services mount
+  after plugin load), and the installer pins the interpreter that can import
+  pact_harness into the profile patch.
 - The DSH bridge now maps PACT's Claude Code vocabulary instead of assuming it:
   command bodies are registered as model-invocable skills, the persona carries a
   tool-name map (TaskCreate, SendMessage, Agent, and the Skill namespace), and

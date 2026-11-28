@@ -86,7 +86,7 @@ export function normalizeConfig(config = {}, env = process.env) {
 /** Build the context-message factory, preferring the host's own helper. */
 export async function loadMessageFactory(logger) {
   try {
-    const llm = await import('@deepseek-ai/dsh-llm');
+    const llm = await importHostPackage('@deepseek-ai/dsh-llm');
     if (typeof llm.createUserMessage === 'function') {
       return (text) =>
         llm.createUserMessage({
@@ -120,6 +120,20 @@ export function loadPlaybook(playbookPath) {
 }
 
 /** Read an optional service without tripping cordis's inject requirement. */
+async function importHostPackage(specifier) {
+  try {
+    return await import(specifier);
+  } catch (firstError) {
+    const installDir = process.env.DSH_INSTALL_DIR;
+    if (!installDir) throw firstError;
+    const { createRequire } = await import('node:module');
+    const requireFromHost = createRequire(path.join(installDir, 'package.json'));
+    const resolved = requireFromHost.resolve(specifier);
+    const { pathToFileURL } = await import('node:url');
+    return import(pathToFileURL(resolved).href);
+  }
+}
+
 export function safeService(ctx, name) {
   try {
     if (typeof ctx?.get === 'function') return ctx.get(name);
@@ -200,11 +214,12 @@ export function registerCommands(ctx, settings, deps, logger) {
   let registered = 0;
   for (const command of commands) {
     if (!command || typeof command.name !== 'string' || typeof command.body !== 'string') continue;
+    const hint = typeof command.argument_hint === 'string' ? command.argument_hint.trim() : '';
     const definition = {
       definitionId: 'pact-harness',
       name: command.name,
       description: command.description || command.name,
-      input: { hint: command.argument_hint || '' },
+      ...(hint ? { input: { hint } } : {}),
       handler: async (invocation) => {
         const supplied = String(invocation?.rawInput ?? '').trim();
         const body = command.body.split('{arguments}').join(supplied);
@@ -250,7 +265,7 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
   let defineTool = deps.defineTool;
   if (!defineTool) {
     try {
-      ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
+      ({ defineTool } = await importHostPackage('@deepseek-ai/dsh-tools'));
     } catch (error) {
       logger?.warn?.(`pact-dsh: tool DSL unavailable; pact_agent is not registered: ${error?.message ?? error}`);
       return 0;
@@ -634,6 +649,12 @@ export function wire(ctx, settings, deps) {
         messages.unshift(deps.makeMessage(`PACT ROLE (${persona.name}):\n\n${persona.body}`));
       }
     }
+    if (agent && events.roleOf(ctx, agent) === 'lead') {
+      // Headless DSH delivers persona material as role messages rather than a
+      // system-prompt section, so the naming map rides the same channel or the
+      // model never sees it.
+      messages.push(deps.makeMessage(DSH_NAMING_NOTES));
+    }
     for (const message of messages) {
       agent?.inject?.(message);
     }
@@ -690,6 +711,7 @@ export function wire(ctx, settings, deps) {
 }
 
 /** Cordis entry point. */
+
 export function apply(ctx, config = {}) {
   const settings = normalizeConfig(config);
   if (settings.mode === 'off') {
@@ -712,28 +734,104 @@ export function apply(ctx, config = {}) {
     deps.playbook = loadPlaybook(settings.playbook);
   } catch (error) {
     deps.playbook = null;
-    ctx.logger?.warn?.(`pact-dsh: cannot read the playbook: ${error?.message ?? error}`);
+    ctx.logger?.warn?.('pact-dsh: cannot read the playbook: ' + (error?.message ?? error));
   }
   loadMessageFactory(ctx.logger)
     .then((makeMessage) => {
       deps.makeMessage = makeMessage;
     })
     .catch(() => undefined);
+
+  // Capture warnings so a degraded registration is diagnosable from the
+  // activation record instead of vanishing into the host's log sink.
+  const diagnostics = [];
+  const logger = {
+    info: (message) => ctx.logger?.info?.(message),
+    warn: (message) => {
+      diagnostics.push(String(message));
+      ctx.logger?.warn?.(message);
+    },
+    error: (message) => ctx.logger?.error?.(message),
+  };
+  const registration = {
+    persona: false,
+    commands: 0,
+    skills: 0,
+    pactAgent: 0,
+    diagnostics,
+  };
+  const activationExtra = () => ({
+    pluginRoot: settings.pluginRoot ?? null,
+    python: settings.python,
+    playbook: settings.playbook ?? null,
+    registrations: registration,
+  });
   try {
-    recordActivation(settings, {
-      pluginRoot: settings.pluginRoot ?? null,
-      python: settings.python,
-      playbook: settings.playbook ?? null,
-    });
-    ctx.logger?.info?.(`pact-dsh: ${settings.mode} mode, enforcing ${settings.enforceGates.join(', ') || 'nothing'}`);
+    recordActivation(settings, activationExtra());
   } catch (error) {
-    ctx.logger?.warn?.(`pact-dsh: could not write the activation record: ${error?.message ?? error}`);
+    logger.warn('pact-dsh: could not write the activation record: ' + (error?.message ?? error));
   }
+  ctx.logger?.info?.(
+    'pact-dsh: ' + settings.mode + ' mode, enforcing ' + (settings.enforceGates.join(', ') || 'nothing'),
+  );
   wire(ctx, settings, deps);
-  registerPersona(ctx, settings, ctx.logger);
-  registerCommands(ctx, settings, deps, ctx.logger);
-  registerSkills(ctx, settings, ctx.logger);
-  registerPactAgent(ctx, settings, ctx.logger).catch((error) => {
-    ctx.logger?.warn?.(`pact-dsh: pact_agent registration failed: ${error?.message ?? error}`);
+
+  // Services mount after plugin load, so registering eagerly here sees undefined
+  // and silently degrades (the first live run reported three unavailable
+  // services). ctx.inject waits for each group and runs the registration when
+  // it can. Each group records its outcome in the activation diagnostics.
+  const record = () => {
+    try {
+      recordActivation(settings, activationExtra());
+    } catch (error) {
+      logger.warn('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
+    }
+  };
+  const runWhenReady = (services, label, callback) => {
+    try {
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(services, () => {
+          try {
+            callback();
+          } catch (error) {
+            logger.warn('pact-dsh: ' + label + ' registration failed: ' + (error?.message ?? error));
+          }
+        });
+        return;
+      }
+    } catch (error) {
+      logger.warn('pact-dsh: could not wait for ' + label + ' services: ' + (error?.message ?? error));
+    }
+    try {
+      callback();
+    } catch (error) {
+      logger.warn('pact-dsh: ' + label + ' registration failed: ' + (error?.message ?? error));
+    }
+  };
+  runWhenReady(['systemPrompt'], 'persona', () => {
+    if (registration.persona) return;
+    registration.persona = Boolean(registerPersona(ctx, settings, logger));
+    record();
+  });
+  runWhenReady(['commands'], 'commands', () => {
+    if (registration.commands) return;
+    registration.commands = registerCommands(ctx, settings, deps, logger);
+    record();
+  });
+  runWhenReady(['skills'], 'skills', () => {
+    if (registration.skills) return;
+    registration.skills = registerSkills(ctx, settings, logger);
+    record();
+  });
+  runWhenReady(['tools', 'subagents'], 'pact_agent', () => {
+    if (registration.pactAgent) return;
+    registerPactAgent(ctx, settings, logger, deps)
+      .then((count) => {
+        registration.pactAgent = count;
+        record();
+      })
+      .catch((error) => {
+        logger.warn('pact-dsh: pact_agent registration failed: ' + (error?.message ?? error));
+      });
   });
 }

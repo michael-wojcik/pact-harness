@@ -195,8 +195,15 @@ The DSH adapter now translates the orchestration vocabulary as well as the hook
 ABI: command bodies are skills, the persona carries the tool-name map, and the
 bridge mirrors the Claude-shaped team roster (lead, specialists, secretary inbox
 witness) that PACT's unmodified marker writer reads. Session-id prefix stripping
-fixed the degenerate shared team name. The remaining piece is the live ritual
-assertion: a model-backed turn that completes bootstrap and spawns the secretary.
+fixed the degenerate shared team name. The ritual is now proven end to end in a keyless acceptance lane: a scripted
+model provider drives the real DSH runtime, the real bridge and the real hooks
+through the pact-bootstrap skill and a pact_agent secretary spawn, and the
+unmodified marker writer stamps bootstrap-complete (tools/orchestration-lane.sh,
+CI job orchestration-bootstrap). What remains is (a) how a real model chooses
+its tools on this surface, and (b) the task-board half: DSH's headless profile
+does not expose the team_task_* tools PACT's prose maps to, so the full
+orchestrator workflow needs either those tools in the profile or a bridge
+adapter for them.
 
 The upstream loop is now end-to-end except for the decisions. The daily radar
 pre-qualifies a waiting release, reports its L-level, and tracks it in an

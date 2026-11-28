@@ -162,3 +162,24 @@ actually completes bootstrap and spawns the secretary. The bridge-level and
 hook-level pieces are covered by tests; the model lane that asserts the ritual
 is the next acceptance step.
 
+## Orchestration acceptance (keyless)
+
+The model lane proves DSH can boot with the bridge; this lane proves PACT's own
+session-start ritual completes on DSH. tools/orchestration-lane.sh installs a
+throwaway profile, starts a scripted Anthropic-Messages provider, runs one real
+dsh turn, and asserts:
+
+- dsh exits 0 and the run ends with PACT-OK,
+- the run called the pact-bootstrap skill and pact_agent,
+- the mirrored roster contains the secretary,
+- the unmodified bootstrap marker writer wrote bootstrap-complete.
+
+No model key is involved: the scripted provider makes the sequence deterministic.
+CI runs it on every model-nightly dispatch as the orchestration-bootstrap job.
+The scripted lane cannot prove how a real model chooses tools; the nightly
+model-backed lane and live sessions remain the check for that.
+
+Two installer facts this lane depends on: the profile patch pins the interpreter
+that can import pact_harness, and the bridge waits for DSH's services with
+ctx.inject instead of reading them at load time (they mount after plugin load).
+
