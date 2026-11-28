@@ -1,0 +1,119 @@
+/**
+ * The Claude-shaped team state PACT's unmodified hooks expect.
+ *
+ * PACT's bootstrap marker writer and dispatch gates read a team roster at
+ * {CLAUDE_CONFIG_DIR}/teams/{team_name}/config.json and accept an
+ * inboxes/<name>.json witness when a config has no roster. On Claude Code the
+ * host writes those files; DSH keeps its own team state elsewhere, so the
+ * bridge mirrors the facts the hooks need: one session team, its lead, and a
+ * member entry (plus an inbox witness) whenever a PACT specialist is spawned.
+ *
+ * This file is a mirror, not a second source of truth: DSH remains the owner of
+ * the team. Nothing here invents membership; entries are written only for
+ * agents the host actually created and for the session lead it actually booted.
+ */
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+
+/** File-system location of one mirrored team. */
+export function teamDirectory(stateRoot, teamName) {
+  return path.join(String(stateRoot ?? ''), 'teams', String(teamName ?? ''));
+}
+
+function readConfig(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeJson(file, value) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
+  const temporary = file + '.tmp-' + process.pid;
+  writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: FILE_MODE });
+  renameSync(temporary, file);
+}
+
+function configPath(stateRoot, teamName) {
+  return path.join(teamDirectory(stateRoot, teamName), 'config.json');
+}
+
+function leadMember(teamName, sessionId, cwd) {
+  return {
+    agentId: 'team-lead@' + teamName,
+    name: 'team-lead',
+    agentType: 'team-lead',
+    joinedAt: Date.now(),
+    tmuxPaneId: 'leader',
+    cwd: String(cwd ?? process.cwd()),
+    subscriptions: [],
+    backendType: 'in-process',
+    leadSessionId: String(sessionId ?? ''),
+  };
+}
+
+/**
+ * Create the session team mirror if it does not exist yet.
+ *
+ * Idempotent: a second call returns the existing roster untouched, so an
+ * already-written secretary entry is never dropped by a later lead event.
+ */
+export function ensureTeam(stateRoot, { teamName, sessionId, cwd }) {
+  if (!teamName) return undefined;
+  const file = configPath(stateRoot, teamName);
+  const existing = readConfig(file);
+  if (existing && Array.isArray(existing.members)) return existing;
+  const config = {
+    name: teamName,
+    createdAt: Date.now(),
+    leadAgentId: 'team-lead@' + teamName,
+    leadSessionId: String(sessionId ?? ''),
+    leadProcess: { pid: process.pid, claimedAt: Date.now() },
+    members: [leadMember(teamName, sessionId, cwd)],
+  };
+  writeJson(file, config);
+  mkdirSync(path.join(teamDirectory(stateRoot, teamName), 'inboxes'), { recursive: true, mode: DIR_MODE });
+  return config;
+}
+
+/**
+ * Mirror one spawned specialist into the session team.
+ *
+ * Writes a members[] entry with the literal child name (the marker writer and
+ * the task-board sites key on "secretary"), and an inbox witness file, which
+ * upstream accepts when the roster form is unavailable. Both are cheap and
+ * both are idempotent.
+ */
+export function recordMember(stateRoot, { teamName, sessionId, cwd, name, agentType }) {
+  const memberName = String(name ?? '').trim();
+  if (!teamName || !memberName) return undefined;
+  const config = ensureTeam(stateRoot, { teamName, sessionId, cwd });
+  if (!config) return undefined;
+  const known = config.members.some((member) => member && member.name === memberName);
+  if (!known) {
+    config.members.push({
+      agentId: memberName + '@' + teamName,
+      name: memberName,
+      agentType: String(agentType ?? memberName),
+      joinedAt: Date.now(),
+      cwd: String(cwd ?? process.cwd()),
+      subscriptions: [],
+      backendType: 'in-process',
+    });
+    writeJson(configPath(stateRoot, teamName), config);
+  }
+  const inbox = path.join(teamDirectory(stateRoot, teamName), 'inboxes', memberName + '.json');
+  if (!existsSync(inbox)) writeJson(inbox, { name: memberName, team: teamName, messages: [] });
+  return config;
+}
+
+/** Read the mirror, for tests and diagnostics. */
+export function readTeam(stateRoot, teamName) {
+  return readConfig(configPath(stateRoot, teamName));
+}

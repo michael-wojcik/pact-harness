@@ -31,7 +31,24 @@ export function sessionIdOf(agent, fallback = 'session') {
   // this bridge read agent.sessionId, which does not exist on a DSH Agent, and
   // the resulting undefined silently disabled every session-scoped behaviour.
   const id = agent?.session?.id ?? agent?.sessionId;
-  return sanitizeId(id, fallback);
+  return sanitizeId(stripSessionPrefix(id), fallback);
+}
+
+/**
+ * DSH session ids are "session-<uuid>"; Claude's (and PACT's team minting) are
+ * bare UUIDs. Handing the prefix through makes generate_team_name keep only the
+ * characters of "session-" that are hex-capable ("e-"), so every DSH session
+ * would mint the same team name "session-e-". Stripping the prefix keeps the
+ * derived team unique per session and matches the UUID shape upstream expects.
+ */
+export function stripSessionPrefix(value) {
+  return String(value ?? '').replace(/^session-/, '');
+}
+
+/** The PACT team name generate_team_name would mint for a session id. */
+export function teamNameForSession(sessionId) {
+  const suffix = stripSessionPrefix(sessionId).replace(/[^a-f0-9-]/g, '').slice(0, 8);
+  return 'session-' + (suffix || '00000000');
 }
 
 /** The working directory a DSH agent carries. */
@@ -186,7 +203,7 @@ export function sessionEndEvent(session, ctx) {
     at: new Date().toISOString(),
     adapter: 'dsh',
     session: {
-      id: sanitizeId(session?.id),
+      id: sanitizeId(stripSessionPrefix(session?.id)),
       cwd: session?.header?.cwd ?? process.cwd(),
     },
     actor: { role: 'unknown' },

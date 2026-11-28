@@ -129,3 +129,36 @@ profile directory itself is left in place because it may contain more than PACT.
 - **`PACT harness unavailable`** — the warm worker could not start. Shadow mode
   allows the call and logs; enforce mode denies. Confirm `pact serve` can start
   with the same interpreter.
+
+## PACT's Claude Code vocabulary on DSH
+
+PACT's artifacts are pristine: they say Skill(PACT:bootstrap), TaskCreate,
+SendMessage, Agent(subagent_type=...), and they read a Claude-shaped team roster.
+The bridge maps that vocabulary instead of rewriting the artifacts:
+
+- **Skills and commands.** The 13 command bodies are registered with the skills
+  service as model-invocable skills under their un-namespaced names
+  (pact-bootstrap, pact-compact, ...), and the 21 skills are registered as before.
+  A generated note in the orchestrator persona tells the model that
+  Skill(PACT:<name>) means the un-namespaced skill name, and that user-facing
+  commands are /pact-<name>.
+- **Tool names.** The same note maps TaskCreate to team_task_create,
+  TaskUpdate to team_task_update, TaskList and TaskGet to their DSH names,
+  SendMessage to send_message, and Agent(...) to pact_agent. Hook decoding
+  already translates those names back to the canonical vocabulary.
+- **Team state.** PACT's unmodified hooks read
+  {CLAUDE_CONFIG_DIR}/teams/{team}/config.json and accept an inboxes/<name>.json
+  witness. The bridge mirrors the session team there: the lead on session start,
+  every specialist spawned through pact_agent, and the secretary inbox witness.
+  A regression test proves the real bootstrap marker writer stamps
+  bootstrap-complete from that mirror.
+- **Session ids.** DSH ids are session-<uuid>; PACT mints team names by keeping
+  only [a-f0-9-] from the first eight characters, so the prefix used to collapse
+  every session to the same team. The bridge strips the prefix before
+  synthesising the Claude frame, which restores uniqueness.
+
+What is still unproven is the live end-to-end ritual: a model-backed turn that
+actually completes bootstrap and spawns the secretary. The bridge-level and
+hook-level pieces are covered by tests; the model lane that asserts the ritual
+is the next acceptance step.
+

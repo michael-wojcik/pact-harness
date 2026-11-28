@@ -17,6 +17,7 @@ import {
   wire,
 } from '../index.js';
 import * as events from '../lib/events.js';
+import * as team from '../lib/team.js';
 
 export function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -321,6 +322,17 @@ test('no playbook means no section and no failure', () => {
   assert.equal(sections.length, 0);
 });
 
+test('the persona carries the DSH naming map for PACT prose', () => {
+  const sections = [];
+  const ctx = fakeCtx({ systemPrompt: { section: (value) => sections.push(value) } });
+  const playbook = writePlaybook(personaDocument());
+  assert.ok(registerPersona(ctx, { playbook }, ctx.logger));
+  const text = sections[0].text;
+  assert.match(text, /team_task_create/);
+  assert.match(text, /pact_agent/);
+  assert.match(text, /pact-<name>/);
+});
+
 test('a missing system prompt service is reported, not thrown', () => {
   const ctx = fakeCtx({});
   const playbook = writePlaybook(personaDocument());
@@ -498,6 +510,79 @@ test('a missing command service is a warning, not a failure', () => {
   const playbook = writePlaybook(commandDocument());
   assert.equal(registerCommands(ctx, { playbook }, { makeMessage: () => ({}) }, ctx.logger), 0);
   assert.match(ctx.warnings.join('\n'), /command service unavailable/);
+});
+
+test('DSH session ids are stripped so PACT mints a unique team name', () => {
+  assert.equal(
+    events.sessionIdOf({ session: { id: 'session-a5b488cd-645c-488f-a040-769eb75243cf' } }),
+    'a5b488cd-645c-488f-a040-769eb75243cf',
+  );
+  assert.equal(events.teamNameForSession('a5b488cd-645c'), 'session-a5b488cd');
+  assert.equal(events.teamNameForSession('session-a5b488cd-645c'), 'session-a5b488cd');
+  assert.notEqual(
+    events.teamNameForSession('a5b488cd-645c'),
+    events.teamNameForSession('99999999-645c'),
+  );
+});
+
+test('the team mirror writes the roster and the secretary inbox witness', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-team-'));
+  const teamName = 'session-a5b488cd';
+  team.ensureTeam(stateRoot, { teamName, sessionId: 'a5b488cd-645c', cwd: '/tmp/project' });
+  team.recordMember(stateRoot, {
+    teamName,
+    sessionId: 'a5b488cd-645c',
+    cwd: '/tmp/project',
+    name: 'secretary',
+    agentType: 'pact-secretary',
+  });
+  const directory = path.join(stateRoot, 'teams', teamName);
+  const config = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+  assert.equal(config.name, teamName);
+  assert.equal(config.leadSessionId, 'a5b488cd-645c');
+  assert.deepEqual(
+    config.members.map((member) => member.name),
+    ['team-lead', 'secretary'],
+  );
+  assert.equal(
+    config.members.find((member) => member.name === 'secretary').agentType,
+    'pact-secretary',
+  );
+  assert.ok(fs.existsSync(path.join(directory, 'inboxes', 'secretary.json')));
+
+  // Idempotent: a second observation must not duplicate the member.
+  team.recordMember(stateRoot, { teamName, name: 'secretary', sessionId: 'a5b488cd-645c' });
+  const again = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+  assert.equal(again.members.length, 2);
+});
+
+test('command bodies are exposed as model-invocable skills', async () => {
+  const providers = [];
+  const ctx = fakeCtx({ skills: { registerProvider: (factory) => providers.push(factory()) } });
+  const playbook = writePlaybook({
+    v: 1,
+    platform: 'dsh',
+    personas: [],
+    skills: [],
+    commands: [
+      {
+        name: 'pact-bootstrap',
+        description: 'Session-start ritual',
+        argument_hint: '',
+        body: '---\ndescription: ritual\n---\n\n# Session-Start Ritual\nDo the ritual.\n',
+        source: 'commands/bootstrap.md',
+      },
+    ],
+  });
+  const count = registerSkills(ctx, { playbook }, ctx.logger);
+  assert.equal(count, 1);
+  const candidates = await providers[0].list({});
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].name, 'pact-bootstrap');
+  assert.equal(candidates[0].locator.kind, 'pact-command');
+  const definition = await providers[0].get(candidates[0]);
+  assert.match(definition.content, /# Session-Start Ritual/);
+  assert.ok(!definition.content.includes('name: ritual'));
 });
 
 test('frontmatter is stripped from a skill body', () => {

@@ -19,6 +19,7 @@ import path from 'node:path';
 
 import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
+import * as team from './lib/team.js';
 import { HarnessWorker } from './lib/worker.js';
 
 export const name = 'pact-dsh';
@@ -28,6 +29,25 @@ export const MODES = Object.freeze(['off', 'shadow', 'enforce']);
 
 /** The gates enforced when a fresh install runs in shadow mode. */
 export const DEFAULT_ENFORCE_GATES = Object.freeze(['merge_guard_pre', 'git_commit_check']);
+
+/**
+ * How PACT's pristine prose maps onto DSH's names.
+ *
+ * Appended to the orchestrator persona section: the playbook notes carry the
+ * platform-generic facts, these are the DSH-specific ones. Without it the model
+ * reads Claude Code tool names, cannot find them, and improvises -- which is
+ * exactly what a live smoke test showed before this note existed.
+ */
+const DSH_NAMING_NOTES = [
+  'DSH naming notes (from the pact-dsh bridge).',
+  '- PACT prose uses Claude Code tool names. On DSH use: TaskCreate -> team_task_create,',
+  '  TaskUpdate -> team_task_update, TaskList -> team_task_list, TaskGet -> team_task_get,',
+  '  SendMessage -> send_message, and Agent(subagent_type=<persona>, name=<short>,',
+  '  prompt=<task>) -> pact_agent with the same arguments.',
+  '- Skill("PACT:<name>") means the skill tool with the un-namespaced name: <name> when that',
+  '  skill exists, otherwise pact-<name> (PACT command bodies are registered as skills here).',
+  '  User-facing commands are registered as /pact-<name>.',
+].join(String.fromCharCode(10));
 
 const DEFAULTS = Object.freeze({
   mode: 'shadow',
@@ -141,7 +161,7 @@ export function registerPersona(ctx, settings, logger) {
     return null;
   }
   const notes = typeof playbook.platform_notes === 'string' ? playbook.platform_notes : '';
-  const text = `${orchestrator.body}\n\n${notes}`.trim();
+  const text = [orchestrator.body, notes, DSH_NAMING_NOTES].filter(Boolean).join('\n\n').trim();
   const dispose = systemPrompt.section({ name: 'pact:orchestrator', order: 0, text });
   if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
     ctx.effect(() => dispose);
@@ -289,6 +309,22 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
         signal: exec.signal,
         delivery: 'parent',
       });
+      // The bootstrap marker writer and dispatch gates look for the child in
+      // the mirrored roster; record it as soon as the host has started it.
+      try {
+        const parentSession = events.sessionIdOf(exec.agent);
+        team.recordMember(settings.stateRoot, {
+          teamName: events.teamNameForSession(parentSession),
+          sessionId: parentSession,
+          cwd: events.cwdOf(exec.agent),
+          name: label,
+          agentType: persona,
+        });
+      } catch (error) {
+        logger?.warn?.(
+          'pact-dsh: could not mirror the spawned specialist: ' + (error?.message ?? error),
+        );
+      }
       return { name: String(activation?.name ?? label), child_id: String(activation?.childId ?? '') };
     },
   });
@@ -357,26 +393,62 @@ export function registerSkills(ctx, settings, logger) {
   const skills = (Array.isArray(playbook.skills) ? playbook.skills : []).filter(
     (skill) => skill && typeof skill.name === 'string' && typeof skill.path === 'string',
   );
-  if (!skills.length) {
-    logger?.info?.('pact-dsh: the playbook has no skills');
+  const commands = (Array.isArray(playbook.commands) ? playbook.commands : []).filter(
+    (command) => command && typeof command.name === 'string' && typeof command.body === 'string',
+  );
+  if (!skills.length && !commands.length) {
+    logger?.info?.('pact-dsh: the playbook has no skills or commands');
     return 0;
   }
+  const commandRoot = settings.playbook ? path.dirname(settings.playbook) : process.cwd();
+  const commandBodies = new Map(commands.map((command) => [command.name, command.body]));
   const provider = {
     name: 'pact',
     async list() {
-      return skills.map((skill) => ({
-        name: skill.name,
-        description: skill.description ?? skill.name,
-        path: skill.path,
-        invocation: { modelInvocable: true, userInvocable: true },
-        source: 'custom',
-        provider: 'pact',
-        rank: 300,
-        locator: { path: skill.path },
-        resourceBase: { kind: 'directory', path: skill.path },
-      }));
+      // Command bodies are registered as skills too. PACT's persona opens with
+      // Skill(PACT:bootstrap), whose namespaced spelling DSH cannot represent;
+      // the un-namespaced command name is the resolvable form, and the playbook
+      // platform notes teach the mapping.
+      return [
+        ...skills.map((skill) => ({
+          name: skill.name,
+          description: skill.description ?? skill.name,
+          path: skill.path,
+          invocation: { modelInvocable: true, userInvocable: true },
+          source: 'custom',
+          provider: 'pact',
+          rank: 300,
+          locator: { path: skill.path },
+          resourceBase: { kind: 'directory', path: skill.path },
+        })),
+        ...commands.map((command) => ({
+          name: command.name,
+          description: command.description ?? command.name,
+          path: commandRoot,
+          invocation: { modelInvocable: true, userInvocable: true },
+          source: 'custom',
+          provider: 'pact',
+          rank: 300,
+          locator: { kind: 'pact-command', name: command.name },
+          resourceBase: { kind: 'directory', path: commandRoot },
+        })),
+      ];
     },
     async get(candidate) {
+      if (candidate?.locator?.kind === 'pact-command') {
+        const body = commandBodies.get(String(candidate.name));
+        if (typeof body !== 'string') return undefined;
+        return {
+          name: candidate.name,
+          description: candidate.description,
+          path: commandRoot,
+          invocation: candidate.invocation,
+          source: candidate.source,
+          provider: 'pact',
+          resourceBase: candidate.resourceBase,
+          content: stripFrontmatter(body),
+        };
+      }
       const directory = candidate?.locator?.path ?? candidate?.path;
       if (typeof directory !== 'string') return undefined;
       const raw = readFileSync(path.join(directory, 'SKILL.md'), 'utf8');
@@ -396,8 +468,10 @@ export function registerSkills(ctx, settings, logger) {
   if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
     ctx.effect(() => dispose);
   }
-  logger?.info?.(`pact-dsh: registered ${skills.length} skills`);
-  return skills.length;
+  logger?.info?.(
+    'pact-dsh: registered ' + skills.length + ' skills and ' + commands.length + ' command bodies',
+  );
+  return skills.length + commands.length;
 }
 
 /** Write a startup record so a boot can be proven without a model. */
@@ -510,6 +584,36 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('agent/created', async (payload) => {
+    // Mirror the session team where PACT's unmodified hooks read it. Without
+    // this file the bootstrap marker writer can never stamp (it verifies a
+    // roster or inbox witness) and every dispatch gate treats the team as an
+    // unknown one, refusing fail-closed.
+    try {
+      const mirrorSession = events.sessionIdOf(payload?.agent);
+      const mirrorTeam = events.teamNameForSession(mirrorSession);
+      const mirrorCwd = events.cwdOf(payload?.agent);
+      if (events.roleOf(ctx, payload?.agent) === 'lead') {
+        team.ensureTeam(settings.stateRoot, {
+          teamName: mirrorTeam,
+          sessionId: mirrorSession,
+          cwd: mirrorCwd,
+        });
+      } else if (payload?.agent?.name) {
+        const persona = findPersona(deps.playbook, payload.agent.name);
+        team.recordMember(settings.stateRoot, {
+          teamName: mirrorTeam,
+          sessionId: mirrorSession,
+          cwd: mirrorCwd,
+          name: String(payload.agent.name),
+          agentType: persona?.name ?? String(payload.agent.name),
+        });
+      }
+    } catch (error) {
+      deps.logger?.warn?.(
+        'pact-dsh: could not mirror the session team: ' + (error?.message ?? error),
+      );
+    }
+
     const event = events.lifecycleEvent('session.start', payload?.agent, ctx, {
       source: payload?.source,
     });

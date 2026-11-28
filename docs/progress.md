@@ -191,6 +191,13 @@ DSH has.
 Pin-dependent tests and the corpus baseline filename now follow the pin of
 record, so the next upstream bump needs no test edits.
 
+The DSH adapter now translates the orchestration vocabulary as well as the hook
+ABI: command bodies are skills, the persona carries the tool-name map, and the
+bridge mirrors the Claude-shaped team roster (lead, specialists, secretary inbox
+witness) that PACT's unmodified marker writer reads. Session-id prefix stripping
+fixed the degenerate shared team name. The remaining piece is the live ritual
+assertion: a model-backed turn that completes bootstrap and spawns the secretary.
+
 The upstream loop is now end-to-end except for the decisions. The daily radar
 pre-qualifies a waiting release, reports its L-level, and tracks it in an
 upstream-bump issue (opened, updated and closed automatically). With the

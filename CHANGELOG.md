@@ -24,6 +24,13 @@
   refused frames whose tool name matched no matcher group, and the parity report
   counted failure lines rather than diverged cells. Both are fixed, and the
   contract lane now replays the committed corpus on every push and pull request.
+- The DSH bridge now maps PACT's Claude Code vocabulary instead of assuming it:
+  command bodies are registered as model-invocable skills, the persona carries a
+  tool-name map (TaskCreate, SendMessage, Agent, and the Skill namespace), and
+  the bridge mirrors the Claude-shaped team roster PACT's unmodified bootstrap
+  marker writer reads. Session ids are stripped of their DSH prefix so PACT mints
+  one unique team name per session instead of the same degenerate one. A hook-level
+  regression test proves the real marker writer stamps from that mirror.
 
 ## v0.1.6: upstream PACT v4.8.38
 
