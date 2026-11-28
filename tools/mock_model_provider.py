@@ -88,7 +88,7 @@ def choose(body):
     messages = body.get('messages') or []
     tools = {tool.get('name') for tool in (body.get('tools') or [])}
     used = sorted(used_tool_names(messages))
-    state = {'messages': summarise(messages), 'used': used, 'spawned': STATE['spawned']}
+    state = {'messages': summarise(messages), 'used': used, 'spawned': STATE['spawned'], 'tools': sorted(tools), 'pact_agent': 'pact_agent' in tools}
     if STATE['spawned']:
         return 'text', {'text': 'PACT-OK'}, 'final', state
     if 'skill' not in used:

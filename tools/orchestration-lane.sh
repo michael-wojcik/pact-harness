@@ -31,8 +31,13 @@ cleanup() {
   if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
   if [ -n "${PACT_ORCH_OUT:-}" ]; then
     mkdir -p "$PACT_ORCH_OUT"
-    cp "$WORK"/run.jsonl "$WORK"/run.err "$WORK"/model.log "$WORK"/install.log "$PACT_ORCH_OUT"/ 2>/dev/null || true
-    cp -R "$PACT_HOME"/teams "$PACT_HOME"/pact-sessions "$PACT_ORCH_OUT"/ 2>/dev/null || true
+    for artifact in run.jsonl run.err model.log install.log; do
+      if [ -f "$WORK/$artifact" ]; then cp -f "$WORK/$artifact" "$PACT_ORCH_OUT/$artifact" || true; fi
+    done
+    cp -R "$PACT_HOME"/teams "$PACT_ORCH_OUT"/teams 2>/dev/null || true
+    cp -R "$PACT_HOME"/pact-sessions "$PACT_ORCH_OUT"/pact-sessions 2>/dev/null || true
+    cp -f "$PACT_HOME"/pact-harness/dsh-activation.json "$PACT_ORCH_OUT"/dsh-activation.json 2>/dev/null || true
+    ls -la "$PACT_ORCH_OUT" >&2 || true
   fi
   rm -rf "$WORK"
 }
@@ -135,6 +140,17 @@ print("orchestration-lane: dsh rc=" + str(lane_rc) + " events=" + str(len(events
 if failed:
     stderr = (work / "run.err").read_text(errors="replace") if (work / "run.err").is_file() else ""
     print("orchestration-lane: FAILED: " + ", ".join(failed))
+    activation = Path(os.environ.get("PACT_HOME", "")) / "pact-harness" / "dsh-activation.json"
+    if activation.is_file():
+        try:
+            print("orchestration-lane: activation " + json.dumps(json.loads(activation.read_text()))[:1200])
+        except ValueError:
+            pass
+    model_log = work / "model.log"
+    if model_log.is_file():
+        print("orchestration-lane: requests:")
+        for line in model_log.read_text(errors="replace").splitlines()[-5:]:
+            print("  " + line[:400])
     if stderr.strip():
         print(stderr[-1500:])
     raise SystemExit(1)

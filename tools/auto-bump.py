@@ -235,7 +235,12 @@ def main(argv: list[str]) -> int:
     else:
         pr = run(["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body-file", args.body_file or "/dev/null"])
     if pr.returncode != 0:
-        write_output(args.github_output, False, "could not open the pull request")
+        detail = (pr.stderr or pr.stdout).strip().splitlines()
+        write_output(
+            args.github_output,
+            False,
+            "could not open the pull request: " + (detail[-1] if detail else "unknown"),
+        )
         return 1
     run(["gh", "workflow", "run", "contract.yml", "--ref", branch])
     write_output(args.github_output, True, "opened pull request for " + branch)
