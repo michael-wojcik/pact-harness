@@ -197,6 +197,57 @@ test('session start injects into the agent', async () => {
   assert.match(injected[1].content[0].text, /DSH naming notes/);
 });
 
+test('the lead selects the shared task board when the host offers it', async () => {
+  const calls = [];
+  const agentTeams = {
+    isEnabled: () => false,
+    setEnabled: async (agent, enabled) => calls.push([agent, enabled]),
+  };
+  const ctx = fakeCtx({ agentTeams });
+  wire(ctx, settings(), depsFor(async () => envelope([]), ctx));
+  const agent = {
+    session: { id: 's', header: { cwd: '/tmp' } },
+    inject: () => {},
+  };
+  await ctx.emit('agent/created', { agent, source: 'startup' });
+  assert.deepEqual(calls, [[agent, true]]);
+});
+
+test('team mode is left alone when team task bridging is off', async () => {
+  const calls = [];
+  const agentTeams = {
+    isEnabled: () => false,
+    setEnabled: async (...args) => calls.push(args),
+  };
+  const ctx = fakeCtx({ agentTeams });
+  wire(ctx, settings({ teamTasks: false }), depsFor(async () => envelope([]), ctx));
+  await ctx.emit('agent/created', {
+    agent: { session: { id: 's', header: { cwd: '/tmp' } }, inject: () => {} },
+    source: 'startup',
+  });
+  assert.deepEqual(calls, []);
+});
+
+test('a teammate does not re-select the task board', async () => {
+  const calls = [];
+  const agentTeams = {
+    isEnabled: () => false,
+    setEnabled: async (...args) => calls.push(args),
+  };
+  const ctx = fakeCtx({ agentTeams });
+  wire(ctx, settings(), depsFor(async () => envelope([]), ctx));
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: 's', header: { cwd: '/tmp' } },
+      name: 'architect',
+      parentSessionId: 'parent-1',
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+  assert.deepEqual(calls, []);
+});
+
 test('turn end refusal steers in enforce mode', async () => {
   const ctx = fakeCtx();
   const steered = [];

@@ -53,6 +53,11 @@ const DEFAULTS = Object.freeze({
   mode: 'shadow',
   enforceGates: DEFAULT_ENFORCE_GATES,
   timeoutMs: 60000,
+  // PACT's orchestration vocabulary is task-based (TaskCreate/TaskUpdate/...).
+  // On DSH those are the Agent Teams tools, which are per-session opt-in and
+  // hidden from the model until the session selects Team mode. Headless has no
+  // toggle, so the bridge selects it for a PACT lead unless configured off.
+  teamTasks: true,
 });
 
 /** Validate and fill in a plugin config. */
@@ -68,6 +73,9 @@ export function normalizeConfig(config = {}, env = process.env) {
   }
   if (merged.timeoutMs !== undefined && (!Number.isFinite(merged.timeoutMs) || merged.timeoutMs <= 0)) {
     throw new TypeError('pact-dsh: timeoutMs must be a positive number');
+  }
+  if (typeof merged.teamTasks !== 'boolean') {
+    throw new TypeError('pact-dsh: teamTasks must be a boolean');
   }
   return {
     ...merged,
@@ -665,6 +673,27 @@ export function wire(ctx, settings, deps) {
       deps.logger?.warn?.(
         'pact-dsh: could not mirror the session team: ' + (error?.message ?? error),
       );
+    }
+
+    // PACT's task vocabulary only reaches the model when Agent Teams is active.
+    // Enable it for the lead of a PACT session; isEnabled/setEnabled are
+    // idempotent and the mode is shared by the whole subagent tree.
+    const teams = safeService(ctx, 'agentTeams');
+    if (
+      settings.teamTasks &&
+      payload?.agent &&
+      events.roleOf(ctx, payload.agent) === 'lead' &&
+      teams &&
+      typeof teams.isEnabled === 'function' &&
+      typeof teams.setEnabled === 'function'
+    ) {
+      try {
+        if (!teams.isEnabled(payload.agent)) await teams.setEnabled(payload.agent, true);
+      } catch (error) {
+        deps.logger?.warn?.(
+          'pact-dsh: could not enable the shared task board: ' + (error?.message ?? error),
+        );
+      }
     }
 
     const event = events.lifecycleEvent('session.start', payload?.agent, ctx, {

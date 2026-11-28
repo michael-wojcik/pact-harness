@@ -124,3 +124,54 @@ jobs:
           path: .orchestration-lane/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The live half of the premise: the same lane, without the scripted provider.
+  # A real model gets PACT's persona and must complete the ritual on its own:
+  # bootstrap skill, TaskCreate, the secretary spawn, and the marker. This is
+  # the assertion the keyless lane cannot make.
+  model-bootstrap:
+    name: model-bootstrap-ritual
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install DSH
+        run: npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Drive the bootstrap ritual with a real model
+        run: |
+          PACT_ORCH_REAL=1 PACT_ORCH_OUT="$GITHUB_WORKSPACE/.model-bootstrap" tools/orchestration-lane.sh
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-bootstrap-${{ github.run_id }}
+          path: .model-bootstrap/
+          if-no-files-found: ignore
+          retention-days: 14

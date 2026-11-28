@@ -93,6 +93,21 @@ def choose(body):
         return 'text', {'text': 'PACT-OK'}, 'final', state
     if 'skill' not in used:
         return 'tool', {'name': 'skill', 'args': {'name': 'pact-bootstrap'}}, 'bootstrap', state
+    # PACT's first bootstrap step is TaskCreate. Exercise the DSH equivalent so
+    # the lane fails if the session never selected the shared task board.
+    if 'team_task_create' in tools and 'team_task_create' not in used:
+        return (
+            'tool',
+            {
+                'name': 'team_task_create',
+                'args': {
+                    'subject': 'Bootstrap the PACT session',
+                    'description': 'Get the session ready for PACT orchestration.',
+                },
+            },
+            'task-create',
+            state,
+        )
     if 'pact_agent' in tools:
         STATE['spawned'] = True
         return 'tool', {'name': 'pact_agent', 'args': {'subagent_type': 'pact-secretary', 'name': 'secretary', 'prompt': 'Deliver the PACT session briefing for this session.'}}, 'spawn', state

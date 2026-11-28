@@ -18,6 +18,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PACT_PYTHON:-python3}"
 PROFILE="${PACT_ORCH_PROFILE:-pact-orchestration}"
+# PACT_ORCH_REAL=1 skips the scripted provider and drives a real model turn.
+# It requires DEEPSEEK_API_KEY; keyless mode is the CI-safe default.
+REAL="${PACT_ORCH_REAL:-}"
 DSH="$(command -v dsh || true)"
 [ -n "$DSH" ] || { echo "orchestration-lane: dsh is not on PATH" >&2; exit 2; }
 command -v pnpm >/dev/null 2>&1 || {
@@ -56,6 +59,7 @@ if ! "$PYTHON" -m pact_harness install dsh --profile "$PROFILE" \
   exit 1
 fi
 
+if [ -z "$REAL" ]; then
 PORT="$("$PYTHON" - <<'PY'
 import socket
 sock = socket.socket()
@@ -82,12 +86,22 @@ PY
   sleep 0.2
 done
 
-set +e
-DEEPSEEK_API_KEY="mock-key" DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
-  timeout 240 "$DSH" --profile "$PROFILE" --json \
-  "Invoke your session-start bootstrap ritual now" >"$WORK/run.jsonl" 2>"$WORK/run.err"
-LANE_RC=$?
-set -e
+fi
+
+if [ -z "$REAL" ]; then
+  set +e
+  DEEPSEEK_API_KEY="mock-key" DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
+    timeout 240 "$DSH" --profile "$PROFILE" --json \
+    "Invoke your session-start bootstrap ritual now" >"$WORK/run.jsonl" 2>"$WORK/run.err"
+  LANE_RC=$?
+  set -e
+else
+  set +e
+  timeout 420 "$DSH" --profile "$PROFILE" --json \
+    "Invoke your session-start bootstrap ritual now" >"$WORK/run.jsonl" 2>"$WORK/run.err"
+  LANE_RC=$?
+  set -e
+fi
 
 "$PYTHON" - "$WORK" "$LANE_RC" <<'PY'
 import glob
@@ -112,6 +126,7 @@ if run.is_file():
 
 tool_calls = [event.get("tool") for event in events if event.get("type") == "tool_call"]
 final = next((event for event in reversed(events) if event.get("type") == "final"), {})
+real = os.environ.get("PACT_ORCH_REAL", "") != ""
 state = os.environ.get("PACT_HOME", "")
 markers = glob.glob(os.path.join(state, "pact-sessions", "*", "*", "bootstrap-complete"))
 rosters = glob.glob(os.path.join(state, "teams", "session-*", "config.json"))
@@ -125,10 +140,17 @@ for roster in rosters:
     if "secretary" in names:
         secretary.append(roster)
 
+final_text = str(final.get("text", "")).strip()
+if real:
+    print("orchestration-lane: real-model final: " + final_text[:300])
 checks = [
     ("dsh exited 0", lane_rc == 0),
-    ("run ended with PACT-OK", str(final.get("text", "")).strip() == "PACT-OK"),
+    (
+        "run completed with a final answer" if real else "run ended with PACT-OK",
+        bool(final_text) if real else final_text == "PACT-OK",
+    ),
     ("pact-bootstrap skill called", "skill" in tool_calls),
+    ("team task board used", "team_task_create" in tool_calls),
     ("pact_agent called", "pact_agent" in tool_calls),
     ("team roster contains secretary", bool(secretary)),
     ("bootstrap marker written", bool(markers)),
