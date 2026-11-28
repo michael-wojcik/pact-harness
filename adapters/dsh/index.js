@@ -145,16 +145,26 @@ async function importHostPackage(specifier) {
         anchors.push(path.join(anchor, 'package.json'));
       }
     }
+    // The global bin directory is often a symlink, and the launcher path is not
+    // guaranteed to resolve into the install tree. The Node prefix itself is: a
+    // global install puts packages in <prefix>/lib/node_modules.
+    const nodeBin = path.dirname(process.execPath);
+    anchors.push(path.join(nodeBin, '..', 'lib', 'node_modules', 'package.json'));
+    anchors.push(path.join(nodeBin, '..', 'node_modules', 'package.json'));
+    const prefix = process.env.npm_config_prefix || process.env.NPM_CONFIG_PREFIX;
+    if (prefix) anchors.push(path.join(prefix, 'lib', 'node_modules', 'package.json'));
     anchors.push(path.join(process.cwd(), 'package.json'));
+    const attempts = [];
     for (const anchor of anchors) {
       try {
         const requireFromHost = createRequire(anchor);
         const resolved = requireFromHost.resolve(specifier);
         return import(pathToFileURL(resolved).href);
-      } catch {
-        // next anchor
+      } catch (error) {
+        attempts.push(path.basename(path.dirname(anchor)) + ': ' + (error?.code ?? error?.message ?? 'error'));
       }
     }
+    firstError.message = firstError.message + ' (tried ' + attempts.join('; ') + ')';
     throw firstError;
   }
 }
