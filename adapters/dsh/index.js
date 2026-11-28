@@ -134,7 +134,17 @@ async function importHostPackage(specifier) {
     if (process.env.DSH_INSTALL_DIR) {
       anchors.push(path.join(process.env.DSH_INSTALL_DIR, 'package.json'));
     }
-    if (process.argv[1]) anchors.push(process.argv[1]);
+    // A global npm install puts the host package under
+    // <prefix>/lib/node_modules/@deepseek-ai/dsh; its dependencies resolve from
+    // there, not from the profile. Walk up from the launcher path so the anchor
+    // is a package.json in the host's own tree.
+    if (process.argv[1]) {
+      let anchor = path.resolve(process.argv[1]);
+      for (let depth = 0; depth < 8; depth += 1) {
+        anchor = path.dirname(anchor);
+        anchors.push(path.join(anchor, 'package.json'));
+      }
+    }
     anchors.push(path.join(process.cwd(), 'package.json'));
     for (const anchor of anchors) {
       try {

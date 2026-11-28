@@ -230,7 +230,9 @@ def main(argv: list[str]) -> int:
     # lease against what we actually saw.
     remote_ref = "refs/remotes/origin/" + branch
     run(["git", "fetch", "origin", "+refs/heads/" + branch + ":" + remote_ref])
-    push = run(["git", "push", "origin", "HEAD:refs/heads/" + branch])
+    # The branch is bot-owned and may carry an older attempt's commit; replace it
+    # rather than fast-forwarding it.
+    push = run(["git", "push", "--force", "origin", "HEAD:refs/heads/" + branch])
     if push.returncode != 0:
         detail = (push.stderr or push.stdout).strip().splitlines()
         write_output(
