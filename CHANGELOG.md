@@ -8,6 +8,8 @@
 
 ## Unreleased
 
+## v0.1.9 — 2026-11-29
+
 - DSH terminal commands now pass through PACT's Bash gates: terminal_send is
   canonicalised as a Bash call (submitted text becomes the command, a foreground
   result's viewport becomes the stdout shape), so the vendored merge guard, git
