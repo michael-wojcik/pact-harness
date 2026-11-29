@@ -305,6 +305,40 @@ test('role is derived structurally', () => {
   assert.equal(events.roleOf({ subagents }, 'child'), 'teammate');
 });
 
+test('a DSH subagent session is a teammate even when it is its own tree root', () => {
+  const child = {
+    name: 'secretary',
+    session: { id: 's-child', header: { cwd: '/tmp/project', origin: 'subagent' } },
+  };
+  // The child session's own runtime can report the child as root of its own
+  // subagent tree; header.origin must win over that structural answer.
+  const subagents = { rootOf: (agent) => agent };
+  assert.equal(events.roleOf({ subagents }, child), 'teammate');
+  assert.equal(events.roleOf({}, child), 'teammate');
+  // Only the literal 'subagent' origin marks a teammate: a root session with
+  // any other origin keeps the structural answer.
+  const root = { session: { id: 's-root', header: { cwd: '/tmp/project', origin: 'user' } } };
+  assert.equal(events.roleOf({ subagents }, root), 'lead');
+  assert.equal(events.roleOf({}, root), 'lead');
+});
+
+test('a subagent header produces teammate actor semantics, never the orchestrator type', () => {
+  const child = { name: 'secretary', session: { header: { origin: 'subagent' } } };
+  assert.deepEqual(events.actorOf({ subagents: { rootOf: (agent) => agent } }, child), {
+    role: 'teammate',
+    name: 'secretary',
+    type: 'secretary',
+  });
+  const unnamed = { session: { header: { origin: 'subagent' } } };
+  assert.deepEqual(events.actorOf({}, unnamed), { role: 'teammate', type: 'pact-teammate' });
+  const lead = { name: 'lead', session: { header: { origin: 'user' } } };
+  assert.deepEqual(events.actorOf({}, lead), {
+    role: 'lead',
+    name: 'lead',
+    type: 'pact-orchestrator',
+  });
+});
+
 test('the optional team service is read through ctx.get, never the property', () => {
   const subagents = { rootOf: (agent) => (agent === 'root' ? 'root' : 'other') };
   const services = { subagents };
@@ -749,4 +783,76 @@ test('the lead agent receives the naming map but no specialist persona', async (
   assert.equal(injected.length, 1);
   assert.match(injected[0].content[0].text, /DSH naming notes/);
   assert.ok(!injected[0].content[0].text.includes('PACT ROLE (pact-architect)'));
+});
+
+test('a DSH subagent session is not mirrored into a child-derived team', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-mirror-child-'));
+  const ctx = fakeCtx({});
+  const deps = depsFor(async () => envelope([]), ctx);
+  wire(ctx, settings({ stateRoot }), deps);
+
+  const leadSession = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const leadTeam = events.teamNameForSession(leadSession);
+  team.ensureTeam(stateRoot, { teamName: leadTeam, sessionId: leadSession, cwd: '/tmp/project' });
+  const leadBefore = team.readTeam(stateRoot, leadTeam);
+
+  const childSession = 'aaaaaaaa-1111-2222-3333-444444444444';
+  await ctx.emit('agent/created', {
+    agent: {
+      session: {
+        id: 'session-' + childSession,
+        header: { cwd: '/tmp/project', origin: 'subagent' },
+      },
+      name: 'secretary',
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+
+  const childTeam = events.teamNameForSession(childSession);
+  assert.equal(team.readTeam(stateRoot, childTeam), undefined);
+  assert.equal(fs.existsSync(path.join(stateRoot, 'teams', childTeam)), false);
+  // Real membership is recorded by pact_agent.execute under the lead team;
+  // the child event must leave that mirror untouched.
+  assert.deepEqual(team.readTeam(stateRoot, leadTeam), leadBefore);
+
+  // Non-subagent teammates keep the existing behavior: they still mirror into
+  // their own session-derived team.
+  const otherSession = 'dddddddd-1111-2222-3333-444444444444';
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: 'session-' + otherSession, header: { cwd: '/tmp/project' } },
+      name: 'architect',
+      parentSessionId: leadSession,
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+  const otherConfig = team.readTeam(stateRoot, events.teamNameForSession(otherSession));
+  assert.ok(otherConfig);
+  assert.deepEqual(otherConfig.members.map((member) => member.name), ['team-lead', 'architect']);
+  fs.rmSync(stateRoot, { recursive: true, force: true });
+});
+
+test('a lead agent with no subagent origin still mirrors its session team', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-mirror-lead-'));
+  const ctx = fakeCtx({});
+  const deps = depsFor(async () => envelope([]), ctx);
+  wire(ctx, settings({ stateRoot }), deps);
+
+  const sessionId = 'cccccccc-1111-2222-3333-444444444444';
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: 'session-' + sessionId, header: { cwd: '/tmp/project' } },
+      name: 'lead',
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+
+  const config = team.readTeam(stateRoot, events.teamNameForSession(sessionId));
+  assert.ok(config);
+  assert.equal(config.leadSessionId, sessionId);
+  assert.deepEqual(config.members.map((member) => member.name), ['team-lead']);
+  fs.rmSync(stateRoot, { recursive: true, force: true });
 });
