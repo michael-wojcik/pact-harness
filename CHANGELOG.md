@@ -8,6 +8,14 @@
 
 ## Unreleased
 
+- DSH terminal commands now pass through PACT's Bash gates: terminal_send is
+  canonicalised as a Bash call (submitted text becomes the command, a foreground
+  result's viewport becomes the stdout shape), so the vendored merge guard, git
+  commit check and related hooks evaluate agent-issued terminal commands instead
+  of never seeing them. Staged text is not gated, background/promoted sends keep
+  the opaque result shape, and user-typed terminal input remains outside the tool
+  event path.
+
 ## v0.1.8 — 2026-11-29
 
 - DSH child sessions are now classified as teammates by the bridge. A subagent
