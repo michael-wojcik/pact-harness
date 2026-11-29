@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { canonicalize, normalizeArguments } from './tools.js';
+import { canonicalize, normalizeArguments, normalizeToolResult } from './tools.js';
 
 const ID_ALLOWED = /[^A-Za-z0-9_-]/g;
 
@@ -159,7 +159,9 @@ export function toolEvent(kind, exec, ctx, result) {
     };
     if (result) {
       if (result.isError) tool.error = { message: String(result.error?.message ?? result.error ?? '') };
-      else if (result.value !== undefined) tool.result = { value: result.value };
+      else if (result.value !== undefined) {
+        tool.result = normalizeToolResult(canonical, args, result.value);
+      }
     }
     for (const key of Object.keys(tool)) if (tool[key] === undefined) delete tool[key];
     event.tool = tool;

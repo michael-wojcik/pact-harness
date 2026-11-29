@@ -206,6 +206,11 @@ explicit adaptation on this platform:
   with its own team id. The bridge also no longer mirrors a subagent-origin
   child into a child-named team: pact_agent records the real specialist under
   the lead team, and the child agent/created event is a no-op for team mirrors.
+- **Merge approvals.** PACT's vendored merge guard mints an authorization
+  token only when the AskUserQuestion response carries answers as a dict keyed
+  by question text. DSH's ask_user_question returns an array of {id, selected}
+  answers, so the bridge flattens the ids back to question text before the hook
+  frame is built; without that, every merge approval was refused as unrecorded.
 - **Teachback and HANDOFF transport.** The native team_task tools expose no
   metadata field, so PACT teachback and HANDOFF payloads cannot ride task
   metadata on DSH. Shadow mode keeps the observation non-blocking; specialists

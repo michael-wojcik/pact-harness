@@ -297,6 +297,56 @@ test('tool events use the canonical vocabulary and normalise file paths', () => 
   assert.equal(spawn.payload.name, 'arch');
 });
 
+test('AskUserQuestion results carry the canonical answers dict for the hooks', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const exec = {
+    callId: 'c4',
+    name: 'ask_user_question',
+    arguments: {
+      questions: [
+        {
+          id: 'q1',
+          question: 'Approve merge?',
+          options: [{ label: 'Merge PR #3 when green', description: 'Run gh pr merge 3' }],
+        },
+      ],
+    },
+    agent,
+  };
+  const post = events.toolEvent('tool.post', exec, {}, {
+    value: { answers: [{ id: 'q1', selected: ['Merge PR #3 when green'] }] },
+  });
+  assert.equal(post.tool.canonical, 'AskUserQuestion');
+  // dsh.py passes dict(event.tool.result) through as the hook frame's
+  // tool_response, so merge_guard_post.py needs answers at the top level.
+  assert.deepEqual(post.tool.result, {
+    answers: { 'Approve merge?': 'Merge PR #3 when green' },
+  });
+
+  // Multiple labels selected for one question are joined with ', '.
+  const multi = events.toolEvent('tool.post', exec, {}, {
+    value: { answers: [{ id: 'q1', selected: ['Merge PR #3 when green', 'Also tag it'] }] },
+  });
+  assert.deepEqual(multi.tool.result, {
+    answers: { 'Approve merge?': 'Merge PR #3 when green, Also tag it' },
+  });
+
+  // The failure path keeps the error shape, and other tools keep { value }.
+  const failed = events.toolEvent('tool.fail', exec, {}, {
+    isError: true,
+    error: { message: 'cancelled' },
+  });
+  assert.equal(failed.tool.result, undefined);
+  assert.deepEqual(failed.tool.error, { message: 'cancelled' });
+  const bash = events.toolEvent('tool.post', {
+    callId: 'c5',
+    name: 'bash',
+    arguments: { command: 'ls' },
+    agent,
+  }, {}, { value: { stdout: 'ok' } });
+  assert.deepEqual(bash.tool.result, { value: { stdout: 'ok' } });
+});
+
 test('role is derived structurally', () => {
   assert.equal(events.roleOf({}, { session: { id: 's' } }), 'lead');
   assert.equal(events.roleOf({}, { session: { id: 's' }, parentSession: 'p' }), 'teammate');
