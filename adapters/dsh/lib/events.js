@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { canonicalize, normalizeArguments } from './tools.js';
+import { canonicalize, normalizeArguments, normalizeToolResult } from './tools.js';
 
 const ID_ALLOWED = /[^A-Za-z0-9_-]/g;
 
@@ -59,6 +59,14 @@ export function cwdOf(agent, fallback = process.cwd()) {
 /** Whether this agent is the tree root, and therefore the team lead. */
 export function roleOf(ctx, agent) {
   if (!agent) return 'unknown';
+  // A DSH subagent session carries this marker in its session header. Check it
+  // before the structural paths below: the child session's own runtime can
+  // report the child as root of its own subagent tree, and the child has no
+  // parentSession, so the structural answers classify every subagent as the
+  // team lead -- making it mirror a team and write the managed CLAUDE.md block.
+  // Only the literal 'subagent' value marks a child; every other origin value
+  // falls through to the existing paths.
+  if (agent?.session?.header?.origin === 'subagent') return 'teammate';
   // Read the service through ctx.get rather than the property: a cordis
   // context throws on a property read for a service the plugin did not
   // declare, and the team service is optional. The property path exists only
@@ -151,7 +159,9 @@ export function toolEvent(kind, exec, ctx, result) {
     };
     if (result) {
       if (result.isError) tool.error = { message: String(result.error?.message ?? result.error ?? '') };
-      else if (result.value !== undefined) tool.result = { value: result.value };
+      else if (result.value !== undefined) {
+        tool.result = normalizeToolResult(canonical, args, result.value);
+      }
     }
     for (const key of Object.keys(tool)) if (tool[key] === undefined) delete tool[key];
     event.tool = tool;

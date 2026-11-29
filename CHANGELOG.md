@@ -8,6 +8,24 @@
 
 ## Unreleased
 
+- DSH child sessions are now classified as teammates by the bridge. A subagent
+  session's header carries origin=subagent, but its own runtime can report the
+  child as its own subagent-tree root and the child has no parentSession, so the
+  structural answers classified every subagent as team lead: it mirrored a spurious
+  team and the vendored session_init hook rewrote the managed .claude/CLAUDE.md
+  Current Session block with the child's team id. roleOf now checks the header
+  marker before the structural paths; unit tests cover the own-root adversarial
+  case and assert actor semantics stay teammate, never pact-orchestrator.
+- The bridge no longer mirrors DSH subagent sessions into child-named team
+  directories: pact_agent.execute already records the real specialist under the
+  lead's team, so the child agent/created event is a no-op for team mirrors.
+- DSH merge approvals now mint PACT's merge-guard token: the bridge flattens
+  ask_user_question answers into the canonical dict keyed by question text
+  before building the hook frame, so a selected approving option authorizes the
+  exact merge command instead of being refused as an unrecorded approval.
+- docs: DSH task-board adaptations are documented (ownership order and the
+  shadow-mode no_task_assigned observation, metadata-free teachback/HANDOFF
+  transport over send_message, and the managed project-memory seam).
 - Upstream automation completes the loop around the pin. The daily release radar
   now records a waiting release as an upstream-bump issue, and for L0/L1 bumps
   it prepares a pull request (pin, surface manifest, corpus baseline, version,

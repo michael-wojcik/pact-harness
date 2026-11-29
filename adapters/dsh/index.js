@@ -653,13 +653,19 @@ export function wire(ctx, settings, deps) {
       const mirrorSession = events.sessionIdOf(payload?.agent);
       const mirrorTeam = events.teamNameForSession(mirrorSession);
       const mirrorCwd = events.cwdOf(payload?.agent);
+      // A DSH subagent runs in its own session, so its own agent/created would
+      // otherwise mirror it under a team derived from the CHILD session id.
+      // pact_agent.execute() already records the real specialist under the
+      // lead session's team in the parent process (see registerPactAgent), so a
+      // subagent-origin teammate must not create a child-named mirror.
+      const isSubagentSession = payload?.agent?.session?.header?.origin === 'subagent';
       if (events.roleOf(ctx, payload?.agent) === 'lead') {
         team.ensureTeam(settings.stateRoot, {
           teamName: mirrorTeam,
           sessionId: mirrorSession,
           cwd: mirrorCwd,
         });
-      } else if (payload?.agent?.name) {
+      } else if (!isSubagentSession && payload?.agent?.name) {
         const persona = findPersona(deps.playbook, payload.agent.name);
         team.recordMember(settings.stateRoot, {
           teamName: mirrorTeam,

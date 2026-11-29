@@ -63,3 +63,45 @@ export function normalizeArguments(canonical, rawArgs) {
 export function filePathOf(args) {
   return args && typeof args.file_path === 'string' ? args.file_path : undefined;
 }
+
+/**
+ * Normalise a tool result into the shape the vendored hooks read.
+ *
+ * DSH's ask_user_question returns { answers: [{ id, selected: [...] }] }, while
+ * PACT's merge_guard_post.py reads tool_response.answers as a dict keyed by
+ * question text. Flatten the answer ids back to question text here, before the
+ * event reaches the Python adapter -- which passes dict(event.tool.result)
+ * through as the hook frame's tool_response. Only the pact.event.v1 payload for
+ * the hooks changes; the model-facing DSH result is untouched.
+ */
+export function normalizeToolResult(canonical, input, value) {
+  if (canonical === 'AskUserQuestion') {
+    const answers = answersByQuestion(input, value);
+    if (answers) return { answers };
+  }
+  return { value };
+}
+
+function answersByQuestion(input, value) {
+  const questions = Array.isArray(input?.questions) ? input.questions : [];
+  const answers = Array.isArray(value?.answers) ? value.answers : [];
+  if (!questions.length || !answers.length) return undefined;
+  const textById = new Map();
+  for (const question of questions) {
+    if (question && typeof question.id === 'string' && typeof question.question === 'string') {
+      textById.set(question.id, question.question);
+    }
+  }
+  const byText = {};
+  for (const answer of answers) {
+    if (!answer || typeof answer !== 'object') continue;
+    const text = textById.get(typeof answer.id === 'string' ? answer.id : '');
+    if (!text) continue;
+    const selected = Array.isArray(answer.selected)
+      ? answer.selected.filter((label) => typeof label === 'string' && label)
+      : [];
+    if (!selected.length) continue;
+    byText[text] = selected.join(', ');
+  }
+  return Object.keys(byText).length ? byText : undefined;
+}

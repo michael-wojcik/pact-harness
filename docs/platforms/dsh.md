@@ -184,3 +184,35 @@ services after plugin load, so registrations wait with ctx.inject; and the
 team_task_* tools are per-session opt-in, so the bridge selects Agent Teams for a
 PACT lead (config teamTasks). The profile patch also pins the interpreter that
 can import pact_harness.
+
+## DSH task-board adaptations
+
+DSH Agent Teams task board is close to PACT task model, but three seams need an
+explicit adaptation on this platform:
+
+- **Ownership order.** The board only reassigns a task to an owner that is
+  already a continuable descendant of the lead. PACT canonical order (create a
+  task, assign it to the named specialist, then spawn that specialist) cannot be
+  executed literally for a not-yet-spawned agent: the lead creates the task and
+  spawns the specialist first, then assigns the task or lets the specialist
+  claim it. In shadow mode the dispatch gate records the ordering as
+  no_task_assigned and does not block, and bootstrap still completes with the
+  marker on disk.
+- **Managed project memory.** DSH runs each subagent as its own session, and all
+  sessions share the checkout, so the vendored session_init hook rewrites the
+  Current Session block of .claude/CLAUDE.md. The bridge classifies an agent
+  whose session header origin is subagent as a teammate, so the hook lead-only
+  writes stay with the lead and a child session no longer replaces the block
+  with its own team id. The bridge also no longer mirrors a subagent-origin
+  child into a child-named team: pact_agent records the real specialist under
+  the lead team, and the child agent/created event is a no-op for team mirrors.
+- **Merge approvals.** PACT's vendored merge guard mints an authorization
+  token only when the AskUserQuestion response carries answers as a dict keyed
+  by question text. DSH's ask_user_question returns an array of {id, selected}
+  answers, so the bridge flattens the ids back to question text before the hook
+  frame is built; without that, every merge approval was refused as unrecorded.
+- **Teachback and HANDOFF transport.** The native team_task tools expose no
+  metadata field, so PACT teachback and HANDOFF payloads cannot ride task
+  metadata on DSH. Shadow mode keeps the observation non-blocking; specialists
+  deliver the same payloads over send_message and the lead accepts on the
+  message.

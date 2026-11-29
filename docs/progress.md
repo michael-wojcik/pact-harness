@@ -96,7 +96,7 @@ reads this and [plan.md](plan.md) before touching code.
   commits, so a human reviews what moved. A guard test compiles the script's
   embedded Python, because a mangled heredoc escape is a real defect this
   session hit.
-- **M6 — complete except publication.** `pact install --venv` creates the memory
+- **M6 — complete.** `pact install --venv` creates the memory
   CLI's environment under the state home (PEP 668 is why it exists), and
   `tools/harness-compat.yml` is a template upstream can drop into its own CI to
   run `pact upstream verify` on pull requests. Release docs landed: a rewritten README with an install
@@ -104,8 +104,9 @@ reads this and [plan.md](plan.md) before touching code.
   quickstarts, a changelog, a version-identity test that holds pyproject,
   package and schemas to one number, and a tag-triggered release lane that
   refuses a tag which disagrees with any manifest.
-  Publishing the first release needs a tagged remote, which this environment
-  does not have; the lane that would run on that tag is committed and checked.
+  The first tagged release published through that lane: v0.1.6 first, then
+  v0.1.7 with the v4.8.39 pin, both from a tagged remote under trusted
+  publishing.
 ### DSH end-to-end evidence
 
 - `pact install dsh --profile pact-e2e` ran `dsh plugin add`, which created the
