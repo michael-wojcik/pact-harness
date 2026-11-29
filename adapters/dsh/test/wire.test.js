@@ -347,6 +347,106 @@ test('AskUserQuestion results carry the canonical answers dict for the hooks', (
   assert.deepEqual(bash.tool.result, { value: { stdout: 'ok' } });
 });
 
+test('a terminal command becomes a canonical Bash call with a synthesised command', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const pre = events.toolEvent('tool.pre', {
+    callId: 'c6',
+    name: 'terminal_send',
+    arguments: { sessionId: 't1', text: 'gh pr merge 3 --squash', submit: true },
+    agent,
+  }, {});
+  assert.equal(pre.tool.canonical, 'Bash');
+  assert.equal(pre.tool.native, 'terminal_send');
+  assert.equal(pre.tool.input.command, 'gh pr merge 3 --squash');
+  // The terminal-specific fields are kept, not rewritten: a gate may read them,
+  // and the model-facing shape is the host's business.
+  assert.equal(pre.tool.input.text, 'gh pr merge 3 --squash');
+  assert.equal(pre.tool.input.sessionId, 't1');
+
+  // Origin keys on the native tool name, never on a `text` field: a Bash call
+  // carrying one is still Bash, and its command is not overwritten.
+  const bash = events.toolEvent('tool.pre', {
+    callId: 'c7',
+    name: 'bash',
+    arguments: { command: 'ls', text: 'decoy' },
+    agent,
+  }, {});
+  assert.equal(bash.tool.canonical, 'Bash');
+  assert.equal(bash.tool.native, 'bash');
+  assert.equal(bash.tool.input.command, 'ls');
+});
+
+test('a staged terminal command is not gateable as a command', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const staged = events.toolEvent('tool.pre', {
+    callId: 'c8',
+    name: 'terminal_send',
+    arguments: { sessionId: 't1', text: 'git reset --hard', submit: false },
+    agent,
+  }, {});
+  assert.equal(staged.tool.canonical, 'Bash');
+  // Staged text is not executed, so there is no command to gate; synthesising
+  // one would deny a command that never ran.
+  assert.equal('command' in staged.tool.input, false);
+  assert.equal(staged.tool.input.text, 'git reset --hard');
+});
+
+test('a foreground terminal result carries the canonical Bash response shape', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const exec = {
+    callId: 'c9',
+    name: 'terminal_send',
+    arguments: { sessionId: 't1', text: 'gh pr merge 3 --squash', submit: true },
+    agent,
+  };
+  const post = events.toolEvent('tool.post', exec, {}, {
+    value: {
+      kind: 'foreground',
+      viewport: 'Merged pull request #3',
+      waitReason: 'inferred_idle',
+      sessionStatus: { kind: 'running' },
+      truncated: false,
+    },
+  });
+  assert.deepEqual(post.tool.result, {
+    stdout: 'Merged pull request #3',
+    stderr: '',
+    interrupted: false,
+  });
+
+  // A plain Bash result keeps the {value} wrapper.
+  const bash = events.toolEvent('tool.post', {
+    callId: 'c10',
+    name: 'bash',
+    arguments: { command: 'ls' },
+    agent,
+  }, {}, { value: { stdout: 'ok' } });
+  assert.deepEqual(bash.tool.result, { value: { stdout: 'ok' } });
+
+  // Background/promoted terminal results are dispatches, not completed runs;
+  // keeping {value} means merge_guard_post sees no success shape and keeps the
+  // consumed token (fail-closed on uncertainty).
+  for (const value of [
+    { kind: 'background', jobId: 'job-1' },
+    { kind: 'promoted', cwd: '/tmp', jobId: 'job-2', timeoutMs: 3000, output: 'ok' },
+  ]) {
+    const dispatched = events.toolEvent('tool.post', exec, {}, { value });
+    assert.deepEqual(dispatched.tool.result, { value });
+  }
+});
+
+test('a failed terminal command keeps the error shape', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const failed = events.toolEvent('tool.fail', {
+    callId: 'c11',
+    name: 'terminal_send',
+    arguments: { sessionId: 't1', text: 'gh pr merge 3', submit: true },
+    agent,
+  }, {}, { isError: true, error: { message: 'terminal session exited' } });
+  assert.equal(failed.tool.result, undefined);
+  assert.deepEqual(failed.tool.error, { message: 'terminal session exited' });
+});
+
 test('role is derived structurally', () => {
   assert.equal(events.roleOf({}, { session: { id: 's' } }), 'lead');
   assert.equal(events.roleOf({}, { session: { id: 's' }, parentSession: 'p' }), 'teammate');

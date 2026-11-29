@@ -125,7 +125,7 @@ export function textOfContent(content) {
 export function toolEvent(kind, exec, ctx, result) {
   const native = typeof exec?.name === 'string' ? exec.name : 'Unknown';
   const canonical = canonicalize(native);
-  const args = normalizeArguments(canonical, exec?.arguments);
+  const args = normalizeArguments(canonical, exec?.arguments, native);
   const agent = exec?.agent;
   const spawn = canonical === 'Agent';
   const event = {
@@ -160,7 +160,7 @@ export function toolEvent(kind, exec, ctx, result) {
     if (result) {
       if (result.isError) tool.error = { message: String(result.error?.message ?? result.error ?? '') };
       else if (result.value !== undefined) {
-        tool.result = normalizeToolResult(canonical, args, result.value);
+        tool.result = normalizeToolResult(canonical, args, result.value, native);
       }
     }
     for (const key of Object.keys(tool)) if (tool[key] === undefined) delete tool[key];

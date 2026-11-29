@@ -216,3 +216,20 @@ explicit adaptation on this platform:
   metadata on DSH. Shadow mode keeps the observation non-blocking; specialists
   deliver the same payloads over send_message and the lead accepts on the
   message.
+
+## Terminal commands
+
+DSH's terminal tool drives a PTY, so an agent-issued terminal command is a shell
+command that PACT's Bash gates must see. The bridge canonicalises terminal_send
+as a Bash call: when the send submits (text is not staged), the text becomes the
+canonical tool_input.command, and a foreground result's viewport becomes the
+canonical Bash stdout shape, so hooks such as merge_guard_post can retire a
+consumed token. Background and promoted sends keep the opaque value wrapper on
+purpose: a dispatched command is not a completed run and must not be read as a
+successful one.
+
+Three limits are inherent to this path and are not defects: text the user types
+directly into a terminal is outside the tool event path; a PTY can change
+directory after the frame's cwd is recorded, so a hook that consults cwd sees the
+session cwd; and interactive programs continue running between sends, which no
+per-send frame can represent.

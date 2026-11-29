@@ -11,6 +11,10 @@
 export const CANONICAL_TOOLS = Object.freeze({
   bash: 'Bash',
   pwsh: 'Bash',
+  // A DSH terminal command is a shell command: terminal_send types text into a
+  // live PTY whose process is a shell. Canonicalising it as Bash is what lets
+  // the vendored Bash gates (merge_guard_pre, git_commit_check) see it at all.
+  terminal_send: 'Bash',
   read: 'Read',
   read_image: 'Read',
   write: 'Write',
@@ -45,16 +49,32 @@ export function canonicalize(name) {
 const FILE_TOOLS = new Set(['Edit', 'Read', 'Write']);
 
 /**
- * Normalise call arguments so a gate always finds tool_input.file_path.
+ * Normalise call arguments so a gate always finds what it reads.
  *
  * DSH's file tools do not agree on the key: edit/write/read use file_path and
  * str_replace_editor uses path. A gate that reads only one spelling declines to
  * fire on the other, which is indistinguishable from the gate passing.
+ *
+ * A terminal command is the same class of problem: DSH's terminal_send types
+ * its command line as `text` into a PTY that submits it, while every vendored
+ * Bash gate reads tool_input.command. Synthesise the command from the NATIVE
+ * tool name -- never from the presence of a `text` field -- so a Bash call can
+ * never be mistaken for a terminal command.
  */
-export function normalizeArguments(canonical, rawArgs) {
+export function normalizeArguments(canonical, rawArgs, native) {
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   if (FILE_TOOLS.has(canonical) && typeof args.file_path !== 'string') {
     if (typeof args.path === 'string') args.file_path = args.path;
+  }
+  // submit === false stages the text without running it, so there is no command
+  // to gate; synthesising one would gate a command that never ran.
+  if (
+    native === 'terminal_send' &&
+    canonical === 'Bash' &&
+    typeof args.text === 'string' &&
+    args.submit !== false
+  ) {
+    args.command = args.text;
   }
   return args;
 }
@@ -73,11 +93,29 @@ export function filePathOf(args) {
  * event reaches the Python adapter -- which passes dict(event.tool.result)
  * through as the hook frame's tool_response. Only the pact.event.v1 payload for
  * the hooks changes; the model-facing DSH result is untouched.
+ *
+ * The same rule applies to a terminal command's result: synthesise the Bash
+ * success shape only for a foreground run that returned a viewport.
  */
-export function normalizeToolResult(canonical, input, value) {
+export function normalizeToolResult(canonical, input, value, native) {
   if (canonical === 'AskUserQuestion') {
     const answers = answersByQuestion(input, value);
     if (answers) return { answers };
+  }
+  // A terminal_send result describes a wait outcome, not a Bash response. Only a
+  // foreground result that returned a viewport is a run whose success shape the
+  // Bash post hooks can read: merge_guard_post.py retires a consumed merge token
+  // on a response carrying stdout and interrupted: false. Background and
+  // promoted results mean the command was dispatched, not finished -- keeping
+  // the {value} wrapper makes that hook see no success shape and keep its token
+  // (fail-closed on uncertainty) rather than treat the dispatch as the run.
+  if (
+    canonical === 'Bash' &&
+    native === 'terminal_send' &&
+    value?.kind === 'foreground' &&
+    typeof value.viewport === 'string'
+  ) {
+    return { stdout: value.viewport, stderr: '', interrupted: false };
   }
   return { value };
 }
