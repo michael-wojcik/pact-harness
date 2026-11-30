@@ -147,6 +147,8 @@ Work may overlap, but no milestone is complete until its gaps are DONE with evid
 
 ---
 
+**Blocked state (2026-11-30):** PR #5 (P1) is merge-ready at head `05fe3c5` — both required checks green — but the merge is a guarded action and the approval question timed out twice in this unattended session. Nothing technical is blocking: resume with merge approval (`gh pr merge 5 --repo michael-wojcik/pact-harness --merge --delete-branch`), then tag `v0.2.0`, verify GitHub/PyPI/npm, and push the five held docs-only commits to main through the approval path. Five docs commits are local on the branch (runner evidence, G-23 reconciliation, P2 research, P2 decisions, review record).
+
 ## 7. Target state contract (to finalize in P3)
 
 Canonical root: PACT_HOME (default ~/.pact or PACT_HOME env).
@@ -192,6 +194,7 @@ Use this as the first message of any new session:
 | 2026-11-29 | v0.1.8 | subagent role classification, child-mirror suppression, merge-approval normalization; GUI proof | PR #3, contract success, 61/61 | G-27/G-28 done |
 | 2026-11-29 | v0.1.9 | terminal-command gating; live GUI denial check; contract green | PR #4, 65/65, PyPI/npm 0.1.9 | terminal gating done |
 | 2026-11-29 | - | wrap-up, memory diagnosis (harvest dead), state critique, roadmap created | 4 saved memories, this document | gap register seeded |
+| 2026-11-30 | v0.2.0 (tag pending) | P1 event and memory truth: `session/event` emitters (TaskCompleted, PostCompact), PreCompact declared unsupported, event-coverage test + doctor table, tier T3→T2, task-file mirror + `pact_task_metadata`, harvest-root export, memory-lane acceptance | 397 Python / 100 Node; `g06-memory-lane` 21/21 on the runner (run 46355035823); `contract-and-pin` pass (run 46355035812); review record docs/review/p1-event-memory.md | G-01..G-06, G-30, G-23 DONE; G-33..G-37 registered OPEN |
 
 ---
 
