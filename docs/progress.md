@@ -145,7 +145,7 @@ write-through task-file mirror, **G-06** memory chain end to end, **G-30** harve
 root. The DSH tier claim moved from the overstated T3 to **T2**. Residuals found
 while closing it are recorded in the roadmap as G-33..G-37 rather than claimed away.
 
-Evidence: 397 Python tests (1 skipped), 100 Node tests from the repo root and the
+Evidence: 401 Python tests (1 skipped), 107 Node tests from the repo root and the
 adapter directory, `g06-memory-lane` 21/21 on the GitHub runner (run 46355035823)
 with the Linux bash leg certifying `CLAUDE_CONFIG_DIR` and the real session-dir
 resolution, `pact doctor` reporting T2 / 33/34 reachable / 0 errors, and the

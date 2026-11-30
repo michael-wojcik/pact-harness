@@ -101,7 +101,7 @@ SessionStart/End, compaction modules. `merge_guard_post` is token lifecycle, not
 Fields: `gate`, `event`, `matcher`, `refusal`, `trigger`, `reads` (tool_input keys), `normalisation`, `emitter` (kind + hook point), `control`
 (deny/ask/block/steer/none), `mode`, `parity` (`proven|absent|blocked:<id>`), `witness`. **4.3 Promotion policy (all must hold).** P1 emitter witness
 (event emitted; DSH hook key matches the emitter — G-37 caveat binds non-session kinds). P2 input parity (every key the gate reads is produced by
-`lib/tools.js:78-94`; G-36 for task args; `file_path` for `str_replace_editor`). P3 verdict parity (same operation through a direct Claude frame and a
+`lib/tools.js:166` (`normalizeArguments`, with G-36's task alias block above it); G-36 for task args; `file_path` for `str_replace_editor`). P3 verdict parity (same operation through a direct Claude frame and a
 bridge-synthesised frame yields the same exit/directive set — extend `conformance/suite.py:98-127` and `parity.py:1-16` with a DSH-frame cell per
 gate). P4 control rendering (branch exists, else observe-only). P5 fail direction (unreachable harness denies in enforce, `index.js:767-779`; gate
 failure path tested). P6 doctor visibility (§5). Promotion order: `worktree_guard` (after UNVERIFIED 1), `pin_caps_gate`, `handoff_ordering_gate`

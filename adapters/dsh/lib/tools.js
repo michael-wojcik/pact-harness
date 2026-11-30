@@ -71,10 +71,15 @@ const TASK_WRITE_TOOLS = new Set(['TaskCreate', 'TaskUpdate']);
  * DSH names the transition as an action; the vendored task gates read Claude's
  * status: task_lifecycle_gate.py:1824 (TaskUpdate-with-completed transition),
  * :2196 (completion rules), :2543 (write-time rules), :3134 (claim extends the
- * owner's background-work records), and handoff_ordering_gate.py:164. Only the
- * actions that imply a status transition are mapped. edit / set_dependencies /
- * reassign / release leave the status alone, and inventing one for them would
- * assert a transition that did not happen.
+ * owner's background-work records), and handoff_ordering_gate.py:164.
+ *
+ * NOT MAPPED, DELIBERATELY, PENDING G-41: DSH's store also moves the status on
+ * release (to pending) and on reassign (to in_progress when an owner is
+ * supplied, pending when it is omitted). The map omits those transitions
+ * because G-41 has not settled their reader consequences, so a frame for one of
+ * those actions carries no status and a gate keyed on the transition stays
+ * silent for it. That is an acknowledged gap, not a claim that the host leaves
+ * the status alone -- it does not.
  */
 const ACTION_STATUS = Object.freeze({
   claim: 'in_progress',
@@ -82,6 +87,12 @@ const ACTION_STATUS = Object.freeze({
   reopen: 'pending',
   delete: 'deleted',
 });
+
+/** The update actions whose blocked_by list the DSH store applies (G-42). */
+const BLOCKER_LIST_ACTIONS = new Set(['set_dependencies']);
+
+/** The create-shaped native write whose blocked_by list the store applies. */
+const BLOCKER_LIST_NATIVE = new Set(['team_task_create']);
 
 /**
  * Add the camelCase keys the vendored task gates read, and keep the native ones.
@@ -98,22 +109,45 @@ const ACTION_STATUS = Object.freeze({
  * executes the call from them, and the hook frame is built from the same
  * object, so adding a key here changes the frame -- never the model-facing call.
  *
- * blocked_by is a COMPLETE blocker list on DSH, while Claude's addBlockedBy is
- * a delta. The bridge reports the DSH list as the added set because it is the
- * only blocker signal DSH carries; the consumers that read the key ask "which
- * blockers does this write supply?", which is the list, not the difference.
+ * PRECEDENCE (S1): the DSH-native field is authoritative, because the host
+ * executes from it. An alias is written FROM the native field even when a
+ * camelCase key is already present, and an alias is REMOVED when the native
+ * write cannot produce what it would assert -- a stray status carrying a
+ * transition no action performs, or an addBlockedBy that no qualifying write
+ * carries. The frame never describes a call the host did not make.
+ *
+ * blocked_by is aliased ONLY where DSH applies it: team_task_create, and
+ * team_task_update with action=set_dependencies. The store discards the list on
+ * every other update, and aliasing it there presented the owner+addBlockedBy
+ * composite that shared/dispatch_helpers.py:324-327 reads as terminal dispatch
+ * wiring -- which made handoff_ordering_gate.py's dispatch-variety DENY
+ * reachable for a write that never wired a dependency (B1/G-42). For a
+ * set_dependencies list, DSH's value is COMPLETE while Claude's addBlockedBy is
+ * a delta; the bridge reports it as the supplied set because it is the only
+ * blocker signal DSH carries.
+ *
+ * Returns a NEW object; the caller's arguments are never mutated.
  */
-function normalizeTaskArguments(args) {
-  if (typeof args.taskId !== 'string' && typeof args.task_id === 'string') {
-    args.taskId = args.task_id;
+function normalizeTaskArguments(args, native) {
+  const out = { ...args };
+  if (typeof args.task_id === 'string') {
+    out.taskId = args.task_id;
+  } else {
+    delete out.taskId;
   }
-  if (typeof args.status !== 'string' && typeof args.action === 'string') {
+  delete out.status;
+  if (typeof args.action === 'string') {
     const status = ACTION_STATUS[args.action];
-    if (status) args.status = status;
+    if (status) out.status = status;
   }
-  if (!Array.isArray(args.addBlockedBy) && Array.isArray(args.blocked_by)) {
-    args.addBlockedBy = args.blocked_by;
+  const appliesBlockers =
+    BLOCKER_LIST_NATIVE.has(native) || BLOCKER_LIST_ACTIONS.has(args.action);
+  if (appliesBlockers && Array.isArray(args.blocked_by)) {
+    out.addBlockedBy = args.blocked_by;
+  } else {
+    delete out.addBlockedBy;
   }
+  return out;
 }
 
 /**
@@ -144,7 +178,7 @@ export function normalizeArguments(canonical, rawArgs, native) {
   ) {
     args.command = args.text;
   }
-  if (TASK_WRITE_TOOLS.has(canonical)) normalizeTaskArguments(args);
+  if (TASK_WRITE_TOOLS.has(canonical)) return normalizeTaskArguments(args, native);
   return args;
 }
 
