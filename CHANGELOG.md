@@ -26,7 +26,8 @@
 - New `pact_task_metadata` tool and a write-through task mirror: every shared-board
   revision is mirrored to `{CLAUDE_CONFIG_DIR}/tasks/{team}/{id}.json` (atomic write,
   metadata preserved verbatim), giving PACT's teachback/handoff/variety/intentional-wait
-  metadata a real substrate. The mirror is the transition ledger: each observed
+  metadata a real substrate for the vendored readers (the write-time task-gate
+  vocabulary translation is a known gap: G-36). The mirror is the transition ledger: each observed
   completion transition dispatches `TaskCompleted` once, and a handoff stored or revised
   after completion dispatches again (the vendored emitter's content-keyed marker keeps
   identical content from duplicating). A crash or a failed hook dispatch between the mirror

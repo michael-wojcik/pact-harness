@@ -85,6 +85,7 @@ export PACT_TEST_MEMORY_DIR="$WORK/memory"
 mkdir -p "$ART" "$SCRATCH" "$DSH_HOME" "$PACT_HOME" "$PACT_TEST_MEMORY_DIR" "$AGENT_MEMORY"
 INSTALLED=0
 PROVIDER_PID=""
+COPIER_PID=""
 : > "$ART/checks.txt"
 
 say() { printf '%s\n' "$*" | tee -a "$ART/checks.txt"; }
@@ -96,6 +97,7 @@ cleanup() {
   local rc=$?
   set +e
   if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null; fi
+  if [ -n "$COPIER_PID" ] && kill -0 "$COPIER_PID" 2>/dev/null; then kill "$COPIER_PID" 2>/dev/null; fi
   if [ "$INSTALLED" = "1" ]; then
     ( cd "$ROOT" && PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness uninstall dsh \
         --profile "$PROFILE" --dsh-home "$DSH_HOME" --dsh-cli "$DSH" ) >>"$ART/uninstall.log" 2>&1
@@ -257,6 +259,32 @@ if [ "$READY" != "1" ]; then
 fi
 ok "provider-start: scripted provider on 127.0.0.1:$PORT (model.log)"
 
+# The bash child's sandbox shows it the workspace but not the lane's state root,
+# so the child cannot read the live session context (task-40). The lane copies
+# the REAL context file into the workspace while the run is in flight; the
+# scripted child waits for that relative file and runs the vendored resolver
+# against it with its own CLAUDE_CONFIG_DIR. Bounded both ways, reaped after.
+LANE_BASH_DIR="$SCRATCH/.lane-bash"
+COPIER_LOG="$ART/lane-bash-copier.log"
+mkdir -p "$LANE_BASH_DIR"
+(
+  echo "copier pid $BASHPID started" >>"$COPIER_LOG"
+  deadline=$(( $(date +%s) + 60 ))
+  while [ "$(date +%s)" -le "$deadline" ]; do
+    candidate="$(ls -1 "$PACT_HOME"/pact-sessions/*/*/pact-session-context.json 2>/dev/null | head -n 1)" || candidate=""
+    if [ -n "$candidate" ] && "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("session_id") else 1)' "$candidate" 2>/dev/null; then
+      if cp "$candidate" "$LANE_BASH_DIR/context.json.tmp" 2>/dev/null && mv "$LANE_BASH_DIR/context.json.tmp" "$LANE_BASH_DIR/context.json"; then
+        echo "copied $candidate to $LANE_BASH_DIR/context.json" >>"$COPIER_LOG"
+        exit 0
+      fi
+    fi
+    sleep 0.1
+  done
+  echo "timed out after 60s waiting for $PACT_HOME/pact-sessions/*/*/pact-session-context.json" >>"$COPIER_LOG"
+  exit 1
+) &
+COPIER_PID=$!
+
 echo "memory-lane: driving the real DSH runtime with the scripted provider"
 set +e
 ( cd "$SCRATCH" && CLAUDE_CONFIG_DIR= CLAUDE_PROJECT_DIR= \
@@ -271,6 +299,13 @@ if [ "$LANE_RC" -eq 0 ]; then
 else
   bad "dsh-run: dsh exited $LANE_RC (see run.err)"
 fi
+# Reap the context copier: it exits on its own once it has copied, so this is
+# normally just a wait; a live copier is killed so no process outlives the lane.
+if kill -0 "$COPIER_PID" 2>/dev/null; then
+  kill "$COPIER_PID" 2>/dev/null
+fi
+wait "$COPIER_PID" 2>/dev/null || true
+COPIER_PID=""
 
 # --- Assertions 1-3: read-only evidence the run produced ---------------------
 "$PYTHON" - "$ART" "$PACT_HOME" "$SCRATCH" <<'PYCHECKS1'
@@ -414,6 +449,16 @@ def recorded_bash_result(art_dir):
     return None
 
 
+def copier_log_note(art_dir):
+    path = os.path.join(art_dir, 'lane-bash-copier.log')
+    try:
+        with open(path) as handle:
+            lines = [line.strip() for line in handle if line.strip()]
+    except OSError:
+        return 'copier log absent'
+    return ' | '.join(lines[-2:])[:300]
+
+
 def result_markers(text):
     labels = ('LANE-BASH-CLAUDE-CONFIG-DIR', 'LANE-BASH-PWD', 'LANE-BASH-RESOLVED', 'LANE-BASH-RESOLVED-ERROR')
     found = {}
@@ -464,11 +509,11 @@ else:
         if target is not None and os.path.isdir(target):
             ok('harvest-step0-resolve-session-dir', 'resolve-session-dir printed an existing dir: %s' % target)
         elif resolve_error is not None:
-            bad('harvest-step0-resolve-session-dir', 'the resolver failed inside the bash child: %s; raw result: %s' % (
-                resolve_error, raw_result or '<empty>'))
+            bad('harvest-step0-resolve-session-dir', 'the resolver failed inside the bash child: %s; raw result: %s; context copier: %s' % (
+                resolve_error, raw_result or '<empty>', copier_log_note(art)))
         else:
-            bad('harvest-step0-resolve-session-dir', 'printed %r, which is not an existing directory; raw result: %s' % (
-                target, raw_result or '<empty>'))
+            bad('harvest-step0-resolve-session-dir', 'printed %r, which is not an existing directory; raw result: %s; context copier: %s' % (
+                target, raw_result or '<empty>', copier_log_note(art)))
 PYCHECKS1
 
 # --- Assertion 4: harvest (Steps 0,1,3,4-8) -> pact-memory row + ledger ------
