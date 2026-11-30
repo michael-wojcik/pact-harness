@@ -62,6 +62,60 @@ export function canonicalize(name) {
 /** Tools whose target is a single file. */
 const FILE_TOOLS = new Set(['Edit', 'Read', 'Write']);
 
+/** Tools whose canonical frame is a PACT task write. */
+const TASK_WRITE_TOOLS = new Set(['TaskCreate', 'TaskUpdate']);
+
+/**
+ * DSH's team_task_update action -> Claude's TaskUpdate status.
+ *
+ * DSH names the transition as an action; the vendored task gates read Claude's
+ * status: task_lifecycle_gate.py:1824 (TaskUpdate-with-completed transition),
+ * :2196 (completion rules), :2543 (write-time rules), :3134 (claim extends the
+ * owner's background-work records), and handoff_ordering_gate.py:164. Only the
+ * actions that imply a status transition are mapped. edit / set_dependencies /
+ * reassign / release leave the status alone, and inventing one for them would
+ * assert a transition that did not happen.
+ */
+const ACTION_STATUS = Object.freeze({
+  claim: 'in_progress',
+  complete: 'completed',
+  reopen: 'pending',
+  delete: 'deleted',
+});
+
+/**
+ * Add the camelCase keys the vendored task gates read, and keep the native ones.
+ *
+ * G-36: team_task_create / team_task_update / pact_task_metadata are
+ * canonicalised to TaskCreate / TaskUpdate, but their arguments keep DSH's
+ * snake_case spelling. Every write-time task gate reads tool_input["taskId"]
+ * (task_lifecycle_gate.py:1187, 1665, 1808, 1934, 2197, 2565, 2609, 3136;
+ * handoff_ordering_gate.py:180, 446), tool_input["status"] (task_lifecycle_gate
+ * .py:1824, 2196, 2543, 3134; handoff_ordering_gate.py:164) and
+ * tool_input["addBlockedBy"] (task_lifecycle_gate.py:1796-1819, 2015;
+ * shared/dispatch_helpers.py:244-327), so without the aliases the gates never
+ * see a DSH task write at all. The native keys are deliberately kept: DSH
+ * executes the call from them, and the hook frame is built from the same
+ * object, so adding a key here changes the frame -- never the model-facing call.
+ *
+ * blocked_by is a COMPLETE blocker list on DSH, while Claude's addBlockedBy is
+ * a delta. The bridge reports the DSH list as the added set because it is the
+ * only blocker signal DSH carries; the consumers that read the key ask "which
+ * blockers does this write supply?", which is the list, not the difference.
+ */
+function normalizeTaskArguments(args) {
+  if (typeof args.taskId !== 'string' && typeof args.task_id === 'string') {
+    args.taskId = args.task_id;
+  }
+  if (typeof args.status !== 'string' && typeof args.action === 'string') {
+    const status = ACTION_STATUS[args.action];
+    if (status) args.status = status;
+  }
+  if (!Array.isArray(args.addBlockedBy) && Array.isArray(args.blocked_by)) {
+    args.addBlockedBy = args.blocked_by;
+  }
+}
+
 /**
  * Normalise call arguments so a gate always finds what it reads.
  *
@@ -90,6 +144,7 @@ export function normalizeArguments(canonical, rawArgs, native) {
   ) {
     args.command = args.text;
   }
+  if (TASK_WRITE_TOOLS.has(canonical)) normalizeTaskArguments(args);
   return args;
 }
 

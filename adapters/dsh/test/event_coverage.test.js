@@ -151,71 +151,84 @@ function rig({ stateRoot, services = {}, evaluate } = {}) {
   return { ctx, deps, calls, registered, stateRoot: root, services: allServices };
 }
 
+/** The DSH hook a declaration names, without the session event type. */
+function declaredHook(entry) {
+  return entry.dshHook.split(':')[0];
+}
+
+/**
+ * Emit one fixture's payload through the hook a declaration names.
+ *
+ * The fixtures deliberately carry no hook literal of their own: the hook comes
+ * from EMITTED_EVENTS, so a declaration and the code it describes cannot agree
+ * by construction while disagreeing in fact. The hook is overridable for the
+ * mutation test, which drives a real payload through a wrong-but-existing hook.
+ */
+function driveThrough(r, entry, hook = declaredHook(entry)) {
+  return (...args) => r.ctx.emit(hook, ...args);
+}
+
 const FIXTURES = {
-  'session.start': async (r) => {
-    await r.ctx.emit('agent/created', { agent: leadAgent(), source: 'startup' });
+  'session.start': async (r, drive) => {
+    await drive({ agent: leadAgent(), source: 'startup' });
   },
-  'session.end': async (r) => {
-    await r.ctx.emit('session/disposed', session());
+  'session.end': async (r, drive) => {
+    await drive(session());
   },
-  'prompt.submit': async (r) => {
-    await r.ctx.emit(
-      'agent/pre-step',
+  'prompt.submit': async (r, drive) => {
+    await drive(
       { agent: leadAgent(), messages: [{ content: [{ type: 'text', text: 'go' }] }], turn: 1, step: 1 },
       nextAllow,
     );
   },
-  'tool.pre': async (r) => {
-    await r.ctx.emit('tools/pre-execute', execFor('bash', { command: 'ls' }), nextAllow);
+  'tool.pre': async (r, drive) => {
+    await drive(execFor('bash', { command: 'ls' }), nextAllow);
   },
-  'agent.spawn.pre': async (r) => {
-    await r.ctx.emit(
-      'tools/pre-execute',
+  'agent.spawn.pre': async (r, drive) => {
+    await drive(
       execFor('pact_agent', { subagent_type: 'pact-architect', prompt: 'design it' }),
       nextAllow,
     );
   },
-  'tool.post': async (r) => {
-    await r.ctx.emit(
-      'tools/post-execute',
+  'tool.post': async (r, drive) => {
+    await drive(
       execFor('bash', { command: 'ls' }),
       { isError: false, value: { stdout: 'ok' } },
       nextAllow,
     );
   },
-  'tool.fail': async (r) => {
-    await r.ctx.emit(
-      'tools/post-execute',
+  'tool.fail': async (r, drive) => {
+    await drive(
       execFor('bash', { command: 'ls' }),
       { isError: true, error: { message: 'boom' } },
       nextAllow,
     );
   },
-  'agent.start': async (r) => {
-    await r.ctx.emit('subagent/start', { id: 'child-1', provider: 'spawn', runId: 'run-1', parentSessionId: LEAD_SESSION });
+  'agent.start': async (r, drive) => {
+    await drive({ id: 'child-1', provider: 'spawn', runId: 'run-1', parentSessionId: LEAD_SESSION });
   },
-  'agent.stop': async (r) => {
-    await r.ctx.emit('subagent/end', { id: 'child-1', provider: 'spawn', stopReason: 'done', parentSessionId: LEAD_SESSION });
+  'agent.stop': async (r, drive) => {
+    await drive({ id: 'child-1', provider: 'spawn', stopReason: 'done', parentSessionId: LEAD_SESSION });
   },
-  'agent.idle': async (r) => {
-    await r.ctx.emit('agent/status', { status: 'idle', agent: leadAgent() });
+  'agent.idle': async (r, drive) => {
+    await drive({ status: 'idle', agent: leadAgent() });
   },
-  'turn.stop': async (r) => {
-    await r.ctx.emit('agent/turn-stopping', { agent: leadAgent(), turn: 1 });
+  'turn.stop': async (r, drive) => {
+    await drive({ agent: leadAgent(), turn: 1 });
   },
-  'task.completed': async (r) => {
-    await r.ctx.emit('session/event', session(), {
+  'task.completed': async (r, drive) => {
+    await drive(session(), {
       type: 'team/task',
       data: { version: 2, teamId: 'session-' + LEAD_SESSION, task: taskSnapshot() },
     });
   },
-  'compact.post': async (r) => {
+  'compact.post': async (r, drive) => {
     const current = session();
-    await r.ctx.emit('session/event', current, {
+    await drive(current, {
       type: 'compaction/summary',
       data: { compactionId: 'compact-1', summary: [{ type: 'text', text: 'the summary' }] },
     });
-    await r.ctx.emit('session/event', current, {
+    await drive(current, {
       type: 'compaction/end',
       data: { compactionId: 'compact-1' },
     });
@@ -236,7 +249,7 @@ test('every emitted kind is bound to code that produces it', async () => {
   for (const entry of events.EMITTED_EVENTS) {
     const r = rig();
     try {
-      await FIXTURES[entry.kind](r);
+      await FIXTURES[entry.kind](r, driveThrough(r, entry));
       const matching = r.calls.filter((event) => event.kind === entry.kind);
       assert.equal(matching.length, 1, entry.kind + ' should emit exactly one event');
       for (const event of r.calls) observed.add(event.kind);
@@ -268,16 +281,67 @@ test('the declaration matches the hook points the bridge really registers', asyn
       );
       if (type === undefined) {
         assert.equal(expectedSessionTypes.has(entry.kind), false, entry.kind + ' should not name a session type');
-        continue;
+      } else {
+        assert.equal(hook, 'session/event');
+        assert.equal(type, expectedSessionTypes.get(entry.kind), entry.kind + ' declares the wrong session event type');
       }
-      assert.equal(hook, 'session/event');
-      assert.equal(type, expectedSessionTypes.get(entry.kind), entry.kind + ' declares the wrong session event type');
-      // Prove the type travels through the driven path, not just the string.
-      await FIXTURES[entry.kind](r);
-      const driven = r.ctx.emitted
-        .filter((item) => item.event === 'session/event')
-        .map((item) => item.args[1]?.type);
-      assert.ok(driven.includes(type), entry.kind + ' did not drive a ' + type + ' session event');
+      // Drive the fixture through the DECLARED hook, never a hook literal held
+      // inside the fixture, and assert the declared kind is what comes out. That
+      // binding is the point: a declaration naming a wrong-but-existing hook
+      // produces that hook's kind instead (see the mutation test below).
+      await FIXTURES[entry.kind](r, driveThrough(r, entry));
+      assert.equal(
+        r.calls.filter((event) => event.kind === entry.kind).length,
+        1,
+        entry.kind + ' is not produced when its declared hook ' + hook + ' is driven',
+      );
+      if (type !== undefined) {
+        // Prove the type travels through the driven path, not just the string.
+        const driven = r.ctx.emitted
+          .filter((item) => item.event === 'session/event')
+          .map((item) => item.args[1]?.type);
+        assert.ok(driven.includes(type), entry.kind + ' did not drive a ' + type + ' session event');
+      }
+    } finally {
+      fs.rmSync(r.stateRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a wrong-but-existing declared hook fails the binding, not an exception', async () => {
+  // The cited probe: with agent.start declared as subagent/end the old suite
+  // stayed green because only listener existence was asserted. Each mutation
+  // below names a hook the bridge really registers and takes the same info
+  // object, so the drive cannot throw -- the mismatch is the KIND, and that is
+  // what the binding must catch.
+  const probes = [
+    { kind: 'agent.start', dshHook: 'subagent/end', otherKind: 'agent.stop' },
+    { kind: 'agent.stop', dshHook: 'subagent/start', otherKind: 'agent.start' },
+  ];
+  for (const probe of probes) {
+    const entry = events.EMITTED_EVENTS.find((candidate) => candidate.kind === probe.kind);
+    assert.ok(entry, probe.kind + ' must be declared');
+    assert.notEqual(entry.dshHook, probe.dshHook, 'the mutation must name a different hook');
+    const r = rig();
+    try {
+      // The mutated hook exists and runs; it produced the OTHER kind, so a
+      // fixture throw is not what makes the mutation fail.
+      assert.ok(
+        r.ctx.listenersFor(probe.dshHook).length > 0,
+        'the mutation hook ' + probe.dshHook + ' must be a hook the bridge registers',
+      );
+      await FIXTURES[entry.kind](r, driveThrough(r, entry, probe.dshHook));
+      assert.equal(
+        r.calls.filter((event) => event.kind === probe.otherKind).length,
+        1,
+        probe.dshHook + ' should have produced its own kind ' + probe.otherKind,
+      );
+      // The declared kind is absent: the declaration is what failed.
+      assert.equal(
+        r.calls.filter((event) => event.kind === probe.kind).length,
+        0,
+        probe.kind + ' must not be produced through the wrong-but-existing hook ' + probe.dshHook,
+      );
     } finally {
       fs.rmSync(r.stateRoot, { recursive: true, force: true });
     }
@@ -815,9 +879,101 @@ test('pact_task_metadata canonicalises as TaskUpdate and carries metadata to the
     const pre = r.calls.find((event) => event.kind === 'tool.pre');
     assert.equal(pre.tool.canonical, 'TaskUpdate');
     assert.deepEqual(pre.tool.input.metadata, args.metadata);
+    // G-36 regression: the gate reads tool_input["taskId"]
+    // (task_lifecycle_gate.py:2609), so removing the translation fails here.
+    assert.equal(pre.tool.input.taskId, 'task-1');
     const post = r.calls.find((event) => event.kind === 'tool.post');
     assert.equal(post.tool.canonical, 'TaskUpdate');
     assert.deepEqual(post.tool.input.metadata, args.metadata);
+    assert.equal(post.tool.input.taskId, 'task-1');
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('team_task_update carries the camelCase keys the vendored task gates read', async () => {
+  // task_lifecycle_gate.py:2196 keys the completion rules on
+  // tool_input["status"] and :3134 keys claim bookkeeping on "in_progress";
+  // before G-36 both reads saw only DSH's action= argument and stayed silent.
+  const cases = [
+    ['claim', 'in_progress'],
+    ['complete', 'completed'],
+    ['reopen', 'pending'],
+    ['delete', 'deleted'],
+  ];
+  const r = rig();
+  try {
+    for (const [action, status] of cases) {
+      const args = { task_id: 'task-7', expected_revision: 3, action };
+      await r.ctx.emit('tools/pre-execute', execFor('team_task_update', args), nextAllow);
+      const event = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+      assert.equal(event.tool.canonical, 'TaskUpdate');
+      assert.equal(event.tool.input.taskId, 'task-7', action + ' must carry taskId');
+      assert.equal(event.tool.input.status, status, action + ' must carry its status transition');
+      // The native keys stay: DSH executes the call from these, and dropping
+      // one would make the hook frame describe a different call.
+      assert.equal(event.tool.input.task_id, 'task-7');
+      assert.equal(event.tool.input.action, action);
+      assert.equal(event.tool.input.expected_revision, 3);
+    }
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an action with no status transition invents none', async () => {
+  // edit / set_dependencies / reassign / release leave the task's status
+  // alone, so reporting a status would assert a transition that never happened.
+  const r = rig();
+  try {
+    for (const action of ['edit', 'set_dependencies', 'reassign', 'release']) {
+      await r.ctx.emit(
+        'tools/pre-execute',
+        execFor('team_task_update', { task_id: 'task-3', expected_revision: 1, action }),
+        nextAllow,
+      );
+      const event = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+      assert.equal('status' in event.tool.input, false, action + ' must not invent a status');
+    }
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('team_task_update blockers and team_task_create subject reach the gates', async () => {
+  const r = rig();
+  try {
+    // DSH models the blocker list on the task write; Claude's TaskUpdate spells
+    // it addBlockedBy, which handoff_ordering_gate.py:441 (via
+    // shared/dispatch_helpers.py:326) reads as the dispatch-wiring shape.
+    await r.ctx.emit(
+      'tools/pre-execute',
+      execFor('team_task_update', {
+        task_id: 'task-2',
+        expected_revision: 4,
+        action: 'set_dependencies',
+        blocked_by: ['task-1', 'task-0'],
+      }),
+      nextAllow,
+    );
+    const update = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+    assert.deepEqual(update.tool.input.addBlockedBy, ['task-1', 'task-0']);
+    assert.equal('status' in update.tool.input, false);
+
+    await r.ctx.emit(
+      'tools/pre-execute',
+      execFor('team_task_create', {
+        subject: 'CODE: G-36',
+        description: 'the work',
+        blocked_by: ['task-1'],
+      }),
+      nextAllow,
+    );
+    const create = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+    assert.equal(create.tool.canonical, 'TaskCreate');
+    assert.equal(create.tool.input.subject, 'CODE: G-36');
+    assert.equal(create.tool.input.description, 'the work');
+    assert.deepEqual(create.tool.input.addBlockedBy, ['task-1']);
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
   }
