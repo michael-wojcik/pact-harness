@@ -35,10 +35,12 @@ reads this and [plan.md](plan.md) before touching code.
   fatal decode error, and a refusal whenever the hook exits 2. Judgement is
   covered by negative controls (refusal without a directive, decode problem,
   fatal error, bad exit, launch failure, timeout).
-- **M2 — complete except one assertion.** Warm transport, event engine,
-  directive folding, the Python DSH adapter, the cordis bridge,
-  install/uninstall, and a real DSH profile that composes and boots are done.
-  A model-backed turn is now proven: the model-bootstrap-ritual CI job drives a real model through bootstrap, the shared task board, the secretary spawn and the marker.
+- **M2 — complete.** Warm transport, event engine, directive folding, the Python
+  DSH adapter, the cordis bridge, install/uninstall, and a real DSH profile that
+  composes and boots are done. A model-backed turn is proven: the
+  model-bootstrap-ritual CI job drives a real model through bootstrap, the shared
+  task board, the secretary spawn and the marker; the keyless orchestration lane
+  proves the same sequence deterministically.
 - **M3 — complete.** The playbook compiler extracts 13 personas, 13 commands
   (Telegram excluded), 21 skills, 22 protocols and 3 references, resolves every
   plugin-relative reference to an absolute path, and replaces Claude's
@@ -76,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.8.38.json` (48 cells, 28 hooks) and a test fails if the
+  `harness/corpus/pact-4.8.39.json` (48 cells, 28 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 34
@@ -92,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.8.38).
+  (the pin now follows upstream's latest, 4.8.39).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -109,20 +111,45 @@ reads this and [plan.md](plan.md) before touching code.
   The first tagged release published through that lane: v0.1.6 first, then
   v0.1.7 with the v4.8.39 pin, both from a tagged remote under trusted
   publishing.
-### DSH end-to-end evidence
+### DSH end-to-end evidence (current)
 
-- `pact install dsh --profile pact-e2e` ran `dsh plugin add`, which created the
-  profile and linked the bundle; `dsh --dump-config` then showed the
-  `pact-dsh` row with the enforced-gate config.
-- Booting that profile wrote `~/.pact/pact-harness/dsh-activation.json`
-  (mode shadow, the two command gates), which proves the plugin loaded and
-  `apply()` ran. The run then stopped at `MISSING_CREDENTIAL`, which is the
-  expected outcome on a machine with no `DEEPSEEK_API_KEY`; that is the only
-  assertion a model-backed run would add.
+- The session-start ritual is proven twice: the keyless orchestration lane
+  (`tools/orchestration-lane.sh`) drives the real DSH runtime, bridge and hooks
+  with a scripted provider through the bootstrap skill and a `pact_agent`
+  secretary spawn, and the `model-bootstrap-ritual` CI job does the same with a
+  real model; both end with the unmodified marker writer stamping
+  `bootstrap-complete`.
 - A real gate refuses a real command through the bridge's worker:
   `merge_guard_pre` denies `git push --force origin main` and carries its rule
-  and reason into the envelope (Node test, ~295 ms).
-- The profile was removed after measurement.
+  and reason into the envelope; agent-issued terminal commands reach the same
+  Bash gates since v0.1.9.
+- Since v0.2.0 (milestone P1) the bridge also emits `TaskCompleted` and
+  `PostCompact`, mirrors the shared task board into the vendored task-file
+  contract, and exposes `pact_task_metadata` for the metadata the host board
+  cannot carry. `g06-memory-lane` proves the result end to end on the runner:
+  HANDOFF -> one `agent_handoff` in the lead journal -> harvest -> pact-memory
+  row -> Working Memory -> `session_consolidated`, 21/21 checks, with the
+  in-child bash leg certifying `CLAUDE_CONFIG_DIR` on Linux.
+- The DSH adapter declares tier **T2** honestly: every `hooks.json`
+  registration is emitted or declared unsupported, and `pact doctor` prints the
+  per-registration coverage table (33/34 reachable, PreCompact unsupported).
+
+
+## Universalization (P1 — event and memory truth, v0.2.0)
+
+Closed 2026-11-30. Gaps closed: **G-01** `TaskCompleted` emitter, **G-02**
+`PostCompact` emitter with PreCompact declared unsupported, **G-03** event-coverage
+test plus a doctor table that cannot call an emitter-less hook "run", **G-04**
+metadata channel (`pact_task_metadata`) for teachback/handoff/variety/wait, **G-05**
+write-through task-file mirror, **G-06** memory chain end to end, **G-30** harvest
+root. The DSH tier claim moved from the overstated T3 to **T2**. Residuals found
+while closing it are recorded in the roadmap as G-33..G-37 rather than claimed away.
+
+Evidence: 397 Python tests (1 skipped), 100 Node tests from the repo root and the
+adapter directory, `g06-memory-lane` 21/21 on the GitHub runner (run 46355035823)
+with the Linux bash leg certifying `CLAUDE_CONFIG_DIR` and the real session-dir
+resolution, `pact doctor` reporting T2 / 33/34 reachable / 0 errors, and the
+verbatim review record with dispositions in docs/review/p1-event-memory.md.
 
 ## Defects found by measuring, not by reading
 
@@ -162,7 +189,8 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository, released as v0.1.2 with both artifacts.
+license is in the repository; the current release line is v0.2.0 with both artifacts
+(PyPI and npm), preceded by v0.1.9.
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -173,12 +201,12 @@ housekeeping collects them, so a guaranteed purge would mean recreating the
 repository.
 
 Every lane is green: contract (including upstream's unmodified suite), release,
-and model-nightly. A live model-backed PACT turn has been proven both in CI and
-locally.
+model-nightly, and the keyless `memory-lane` acceptance lane. A live model-backed
+PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.8.38 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.8.39 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -233,8 +261,12 @@ instead of going unnoticed.
 
 ## Next
 
-Everything in plan.md is implemented and published. The project is public, and
-all four lanes are green.
+Everything in plan.md is implemented and published; the universalization roadmap
+(docs/roadmap.md) is the live plan from here. P1 is closed and v0.2.0 is cut; the
+next milestone is **P2 — tool/agent coverage and enforcement** (G-07 run_code
+gating, G-08 native subagent routing, G-10 per-gate conformance matrix, G-20 pact
+mode CLI, G-21 fallback task tools, G-22 doctor vocabulary check, G-26 tool
+catalog), then P3 state neutrality, P4 lifecycle parity, P5 platform generality.
 
 Releases now publish to three places from one tag: GitHub release, PyPI
 (trusted publishing) and npm (trusted publishing). No registry token is stored;
