@@ -11,14 +11,22 @@ fails, never skips, when the declaration is absent or node cannot read it.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters import claude_code as claude_module
 from pact_harness.adapters import dsh as dsh_module
+from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
-from pact_harness.capabilities import T3_REQUIREMENTS, Capability, Tier
+from pact_harness.capabilities import (
+    T3_REQUIREMENTS,
+    Capability,
+    CapabilitySet,
+    Tier,
+)
 from pact_harness.conformance import coverage
 from pact_harness.conformance.coverage import (
     DECLARE_UNSUPPORTED,
@@ -154,6 +162,15 @@ def test_every_registration_is_accounted_for() -> None:
     assert len(report.rows) == 34
     assert {row.verdict for row in report.rows} == {EMITTED, DECLARE_UNSUPPORTED}
     assert report.failures == ()
+    # AR-S2: the summary may not contradict the table. Reachable is the EMITTED
+    # count; the declared-unsupported row is accounted for, not reachable.
+    emitted = [row for row in report.rows if row.verdict == EMITTED]
+    declared_unsupported = [
+        row for row in report.rows if row.verdict == DECLARE_UNSUPPORTED
+    ]
+    assert len(emitted) == 33
+    assert len(declared_unsupported) == 1
+    assert summarize(report)["reachable"] == len(emitted)
 
 
 def test_the_p1_emitters_are_witnessed() -> None:
@@ -205,6 +222,8 @@ def test_the_unsupported_warning_reaches_the_doctor(monkeypatch, capsys) -> None
     assert unsupported[0]["warning"].strip()
     assert unsupported[0]["warning"] in payload["warnings"]
     assert not payload["event_coverage"]["failures"]
+    # AR-S2: PreCompact is accounted for but NOT reachable.
+    assert payload["event_coverage"]["reachable"] == 33
     pretool_rows = [
         row
         for row in payload["event_coverage"]["rows"]
@@ -217,7 +236,7 @@ def test_the_unsupported_warning_reaches_the_doctor(monkeypatch, capsys) -> None
 
     cli.main(["doctor", "--adapter", "dsh"])
     text = capsys.readouterr().out
-    assert "event coverage: 34/34 registrations reachable, 1 declared unsupported" in text
+    assert "event coverage: 33/34 registrations reachable, 1 declared unsupported" in text
 
 
 def test_the_frame_map_is_single_sourced() -> None:
@@ -229,6 +248,19 @@ def test_the_frame_map_is_single_sourced() -> None:
         assert frame["hook_event_name"] == manifest, kind
     for manifest, kinds in KIND_BY_MANIFEST.items():
         assert sorted(kind for kind, value in MANIFEST_BY_KIND.items() if value == manifest) == list(kinds)
+    # AR-S4: the Claude Code adapter imports the same map instead of holding a
+    # third copy. Its incoming-frame map is derived (generic kind first), so the
+    # PreToolUse generic kind must stay tool.pre; spawn is an upgrade below it.
+    assert claude_module.MANIFEST_BY_KIND is MANIFEST_BY_KIND
+    assert claude_module._KIND_TO_EVENT is MANIFEST_BY_KIND
+    assert claude_module._EVENT_KIND["PreToolUse"] == "tool.pre"
+    assert set(claude_module._EVENT_KIND) == set(MANIFEST_BY_KIND.values())
+    for manifest, kind in claude_module._EVENT_KIND.items():
+        assert MANIFEST_BY_KIND[kind] == manifest
+    claude = ClaudeCodeAdapter()
+    for kind, manifest in MANIFEST_BY_KIND.items():
+        frame = json.loads(claude.legacy_stdin(event_for(kind)).data)
+        assert frame["hook_event_name"] == manifest, kind
 
 
 def test_a_missing_emitter_is_reported() -> None:
@@ -252,6 +284,77 @@ def test_a_missing_emitter_is_reported() -> None:
         for failure in spawn_report.failures
     )
 
+
+class _CompactPreOnlyAdapter:
+    """A stub adapter whose only event claim is the one under test."""
+
+    capabilities = CapabilitySet(frozenset({Capability.EVENT_COMPACT_PRE}))
+
+
+def conflicting_inventory() -> BridgeInventory:
+    inventory = fixture_inventory()
+    extra = UnsupportedDeclaration(
+        manifest="PostCompact",
+        capability="event.compact.post",
+        reason="synthetic conflict: also emitted",
+        warning="synthetic conflict warning",
+    )
+    return BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported + (extra,),
+        canonical_tools=inventory.canonical_tools,
+    )
+
+
+def test_an_unsupported_manifest_never_reads_as_emitted() -> None:
+    # AR-S5(b): a bridge that adds an emitter and forgets to delete the
+    # unsupported declaration must fail, and the row must not read EMITTED.
+    report = evaluate_coverage(plugin_root(), "dsh", conflicting_inventory())
+    rows = [row for row in report.rows if row.event == "PostCompact"]
+    assert rows
+    assert {row.verdict for row in rows} == {DECLARE_UNSUPPORTED}
+    assert any(
+        "declaration_conflict: PostCompact is both emitted and declared unsupported"
+        in failure
+        for failure in report.failures
+    )
+
+
+def test_an_unsupported_manifest_is_not_a_capability_witness(monkeypatch) -> None:
+    # AR-S5(a): the old witness accepted 'manifest in unsupported_manifests'.
+    # A declaration says the bridge CANNOT emit the event -- the opposite of a
+    # witness -- so the capability must fail even before an emitter exists.
+    monkeypatch.setattr(
+        coverage, "get_adapter", lambda adapter_id: _CompactPreOnlyAdapter()
+    )
+    report = evaluate_coverage(plugin_root(), "dsh", fixture_inventory())
+    assert any(
+        "capability_without_witness: event.compact.pre" in failure
+        for failure in report.failures
+    )
+
+
+def test_a_node_timeout_is_a_coverage_error(monkeypatch) -> None:
+    # RB-N3: a hung node must not traceback the doctor.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="node", timeout=60)
+
+    monkeypatch.setattr(coverage.subprocess, "run", fake_run)
+    with pytest.raises(coverage.CoverageError, match="timed out"):
+        read_bridge_inventory(events_js, tools_js)
+
+
+def test_a_non_executable_node_is_a_coverage_error(tmp_path: Path) -> None:
+    # RB-N3: PermissionError is an OSError from the subprocess call, not a
+    # platform verdict.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    fake = tmp_path / "node"
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake.chmod(0o644)
+    with pytest.raises(coverage.CoverageError, match="could not be executed"):
+        read_bridge_inventory(events_js, tools_js, node=str(fake))
 
 def test_unreadable_evidence_raises_coverage_error(tmp_path: Path) -> None:
     # CoverageError is the "evidence could not be read" signal: the test fails,
@@ -278,4 +381,4 @@ def test_the_real_bridge_declaration_matches_the_frozen_shape() -> None:
     assert report.registrations == 34
     assert report.failures == (), report.failures
     summary = summarize(report)
-    assert summary["reachable"] == 34
+    assert summary["reachable"] == 33

@@ -328,11 +328,20 @@ export function taskEvent(task, session, teamName) {
  * `agent_type` from the actor role (lead -> pact-orchestrator). A non-lead
  * role leaves `agent_type` off the frame, so a teammate compaction runs the
  * hook and writes nothing instead of clobbering the lead's artifacts.
+ *
+ * The id seed uses the same stripped/sanitised session id as every other
+ * builder, and a malformed compaction with no id gets a per-event fallback:
+ * without one, two id-less compactions in one session would share an event id.
  */
+let compactFallbackCounter = 0;
 export function compactEvent(session, compactionId, compactSummary = '', { lead = false } = {}) {
+  const sessionId = sessionEventOf(session).id;
+  compactFallbackCounter += 1;
+  const rawCompaction = String(compactionId ?? '').trim();
+  const compactionKey = rawCompaction ? sanitizeId(rawCompaction) : 'missing-' + compactFallbackCounter;
   return {
     v: 1,
-    id: eventId(`${session?.id ?? ''}:compact.post:${compactionId ?? ''}`),
+    id: eventId(`${sessionId}:compact.post:${compactionKey}`),
     kind: 'compact.post',
     at: new Date().toISOString(),
     adapter: 'dsh',

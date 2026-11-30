@@ -12,11 +12,20 @@
 # the scripted provider cannot drive is printed "NOT RUN" with its evidence and
 # counts as a failure -- it is never asserted green.
 #
-# ISOLATION: every piece of state lives under one mktemp directory (scratch git
-# repo, DSH profile, PACT state root, memory DB, agent-memory ledger). The lane
-# refuses to run with PACT_HOME / DSH_HOME / PACT_TEST_MEMORY_DIR already set,
-# and proves at the end that this session's live state did not move
-# (~/.pact/tasks absent, live journal tree unchanged).
+# ISOLATION: every piece of state the lane CREATES lives under one mktemp
+# directory (scratch git repo, DSH profile, PACT state root, memory DB,
+# agent-memory ledger). Inherited PACT_HOME / DSH_HOME / PACT_TEST_MEMORY_DIR are
+# overridden for the lane's children and the inherited values are printed, never
+# refused. Pre/post it compares a structural snapshot of exactly two live
+# stores: the set of live journal paths under ~/.pact/pact-sessions and the set
+# of task files under ~/.pact/tasks when that directory exists. A path ADDED or
+# REMOVED during the run fails the lane; a content change in those files is
+# reported as an "info" line, never a failure, because another teammate may
+# legitimately append while the lane runs. A pre-existing ~/.pact/tasks (the
+# bridge's lead-activation backfill) and a pre-existing
+# ~/.claude/pact-memory/memory.db are normal; the DB is compared by size+mtime
+# and a change fails. NOT checked: ~/.dsh, the DSH application, or any installed
+# plugin directory.
 #
 # Usage:  tools/memory-lane.sh
 # Env:    PACT_DSH                 dsh executable (default: PATH, then the macOS app bundle)
@@ -109,47 +118,60 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Hash the live state this lane must not touch, with the interpreter the lane
-# already requires. No external tool is trusted here: shasum is a Perl utility a
-# minimal runner image need not have, and a bare `find` over a missing directory
-# fails under `set -o pipefail` -- on ubuntu (fresh HOME, no ~/.pact/pact-sessions)
-# both failure modes killed the script with no diagnostic (task-25, CI run
-# 46351086257). hashlib over a sorted path list plus the task-store and memory-DB
-# presence is the whole contract, and a failure here is reported, never silent.
-live_state_hash() {
-  "$PYTHON" - "$HOME" <<'PYHASH'
+# Snapshot the live structures this lane must not change. Structural identity,
+# not a content digest: the PATH SET is the failure surface, because another
+# teammate legitimately appends to a live journal during the lane's 2-4 minutes
+# (a content hash would false-fail). Content digests are recorded only so the
+# comparison can report an informational delta line. No external tool is
+# trusted: shasum is a Perl utility a minimal runner need not have, and a bare
+# `find` over a missing directory fails under `set -o pipefail` -- both killed
+# this script with no diagnostic on ubuntu (task-25). A snapshot failure is
+# reported, never silent.
+live_state_snapshot() {
+  "$PYTHON" - "$HOME" > "$1" <<'PYSNAP'
 import hashlib
+import json
 import os
 import sys
 
 home = sys.argv[1]
-digest = hashlib.sha256()
-state = os.path.join(home, '.pact')
-sessions = os.path.join(state, 'pact-sessions')
+snapshot = {'journals': {}, 'tasks': {}, 'tasks_present': False, 'memory_db': None}
+
+
+def digest_of(path):
+    hasher = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 16), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 try:
-    if os.path.isdir(os.path.join(state, 'tasks')):
-        digest.update(b'tasks-present\n')
-    journals = []
+    sessions = os.path.join(home, '.pact', 'pact-sessions')
     if os.path.isdir(sessions):
         for dirpath, dirnames, filenames in os.walk(sessions):
             dirnames.sort()
             for name in sorted(filenames):
                 if name == 'session-journal.jsonl':
-                    journals.append(os.path.join(dirpath, name))
-    for path in sorted(journals):
-        digest.update(path.encode('utf-8', 'replace') + b'\x00')
-        with open(path, 'rb') as handle:
-            digest.update(hashlib.sha256(handle.read()).digest())
+                    path = os.path.join(dirpath, name)
+                    snapshot['journals'][path] = {'digest': digest_of(path), 'size': os.path.getsize(path)}
+    tasks = os.path.join(home, '.pact', 'tasks')
+    if os.path.isdir(tasks):
+        snapshot['tasks_present'] = True
+        for dirpath, dirnames, filenames in os.walk(tasks):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                snapshot['tasks'][path] = {'digest': digest_of(path), 'size': os.path.getsize(path)}
     database = os.path.join(home, '.claude', 'pact-memory', 'memory.db')
     if os.path.isfile(database):
         stat = os.stat(database)
-        digest.update(b'memory-db\x00')
-        digest.update(('%d:%d' % (stat.st_size, int(stat.st_mtime))).encode())
+        snapshot['memory_db'] = {'size': stat.st_size, 'mtime': int(stat.st_mtime)}
 except OSError as exc:
-    print('memory-lane: cannot hash the live state: %s' % exc, file=sys.stderr)
+    print('memory-lane: cannot snapshot the live state: %s' % exc, file=sys.stderr)
     raise SystemExit(2)
-print(digest.hexdigest())
-PYHASH
+print(json.dumps(snapshot, sort_keys=True))
+PYSNAP
 }
 
 run_limited() {
@@ -175,14 +197,12 @@ echo "memory-lane:   SCRIPTED the model (tools/memory_lane_provider.py decides e
 echo "memory-lane: throwaway workdir: $WORK"
 # Pre-flight steps fail loudly: under `set -euo pipefail` an unguarded command
 # substitution used to abort the lane here with no diagnostic at all (task-25).
-PRE_HAD_TASKS=0
-if [ -d "$HOME/.pact/tasks" ]; then PRE_HAD_TASKS=1; fi
-if ! PRE_LIVE="$(live_state_hash)"; then
-  echo "memory-lane: cannot compute the pre-run live-state hash (see the stderr line above)" >&2
-  bad "isolation-hash: pre-run live-state hash failed"
+if ! live_state_snapshot "$ART/live-state-pre.json"; then
+  echo "memory-lane: cannot snapshot the pre-run live state (see the stderr line above)" >&2
+  bad "isolation-snapshot: pre-run live-state snapshot failed"
   exit 1
 fi
-echo "memory-lane: live-state pre hash $PRE_LIVE"
+echo "memory-lane: live-state pre snapshot $ART/live-state-pre.json"
 
 if ! ( cd "$SCRATCH" && git init -q && git -c user.email=lane@example.invalid -c user.name=lane commit -q --allow-empty -m init ); then
   echo "memory-lane: cannot initialise the scratch git repo at $SCRATCH" >&2
@@ -359,11 +379,13 @@ else:
 if task_id:
     if not snapshot_rows:
         bad('journal-snapshot-behaviour', 'no task_metadata_snapshot for %s (the emitter emits one as a side effect)' % task_id)
+    elif len(snapshot_rows) != 1:
+        occupants = sorted({str(event.get('occupant') or '') for _, event in snapshot_rows})
+        bad('journal-snapshot-behaviour', 'expected exactly one task_metadata_snapshot for %s, observed %d (occupants=%s); design doc says one per delta' % (
+            task_id, len(snapshot_rows), occupants))
     else:
         occupants = sorted({str(event.get('occupant') or '') for _, event in snapshot_rows})
-        note = '' if len(snapshot_rows) == 1 else ' (design doc says one per delta; observed %d)' % len(snapshot_rows)
-        ok('journal-snapshot-behaviour', '%d task_metadata_snapshot(s) for %s occupant(s)=%s%s' % (
-            len(snapshot_rows), task_id, occupants, note))
+        ok('journal-snapshot-behaviour', 'exactly one task_metadata_snapshot for %s, occupant(s)=%s' % (task_id, occupants))
 
 claude_config = os.path.join(art, 'bash-claude-config-dir.txt')
 pwd_file = os.path.join(art, 'bash-pwd.txt')
@@ -528,7 +550,7 @@ PYTEAM
           printf -- '- Last processed: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           printf -- '- Processed task IDs: %s\n' "$TOKEN"
         } >>"$LEDGER"
-        ok "harvest-step8: ledger token $TOKEN appended to session_processed_tasks.md"
+        ok "harvest-step8: format: ledger token $TOKEN appended by the lane itself (not by a secretary pass)"
       else
         bad "harvest-step8: unit_token returned empty for task $TASK_ID (or the team name was unreadable)"
       fi
@@ -587,7 +609,7 @@ else:
     tokens = [line for line in text.splitlines() if line.strip().startswith('- Processed task IDs:')]
     header = '## team=%s' % team_name if team_name else '## team='
     if text.lstrip().startswith(header) and tokens:
-        ok('harvest-ledger', 'ledger section %r with %d Processed task IDs line(s)' % (header, len(tokens)))
+        ok('harvest-ledger', 'format: ledger section %r with %d Processed task IDs line(s) (written by the lane, not by a secretary pass)' % (header, len(tokens)))
     else:
         bad('harvest-ledger', 'ledger file present but missing section %r or a token line' % header)
 PYROW
@@ -685,7 +707,7 @@ PYWM
   if printf '%s' '{"pass":2,"task_count":1,"memories_saved":1}' | \
       "$PYTHON" "$JOURNAL" write --type session_consolidated --session-dir "$LEAD_DIR" --stdin \
         >"$ART/session-consolidated-write.json" 2>"$ART/session-consolidated-write.err"; then
-    ok "session-consolidated-write: session_journal.py write --type session_consolidated"
+    ok "session-consolidated-write: format: session_journal.py write --type session_consolidated accepted the literal payload the lane piped in"
   else
     bad "session-consolidated-write: session_journal.py write failed (see session-consolidated-write.err)"
   fi
@@ -740,21 +762,89 @@ else
   notrun "session-consolidated: no lead session dir resolved"
 fi
 
-# --- Isolation: this session's live state must not have moved ----------------
-if ! POST_LIVE="$(live_state_hash)"; then
-  bad "isolation-live-state: post-run live-state hash failed (see the stderr line above)"
-  POST_LIVE="<unavailable>"
-fi
-if [ "$PRE_LIVE" = "$POST_LIVE" ] && [ "$POST_LIVE" != "<unavailable>" ] && [ ! -d "$HOME/.pact/tasks" ]; then
-  ok "isolation-live-state: live journal tree unchanged and ~/.pact/tasks absent"
-elif [ -d "$HOME/.pact/tasks" ]; then
-  if [ "$PRE_HAD_TASKS" = "1" ]; then
-    bad "isolation-live-state: ~/.pact/tasks exists before and after the run (expected absent); the lane did not create it"
-  else
-    bad "isolation-live-state: ~/.pact/tasks appeared during the run; the lane wrote outside its throwaway root"
+# --- Isolation: live path SETS must not change; content deltas are info -------
+if ! live_state_snapshot "$ART/live-state-post.json"; then
+  bad "isolation-live-state: post-run live-state snapshot failed (see the stderr line above)"
+else
+  if ! "$PYTHON" - "$ART/live-state-pre.json" "$ART/live-state-post.json" "$ART/checks.txt" <<'PYCOMPARE'
+import json
+import sys
+
+pre_path, post_path, checks_path = sys.argv[1:4]
+
+
+def emit(line):
+    print(line)
+    with open(checks_path, 'a') as handle:
+        handle.write(line + '\n')
+
+
+def ok(name, detail=''):
+    emit('ok   ' + name + ((' -- ' + detail) if detail else ''))
+
+
+def bad(name, detail=''):
+    emit('FAIL ' + name + ((' -- ' + detail) if detail else ''))
+
+
+def info(detail):
+    emit('info ' + detail)
+
+
+try:
+    with open(pre_path) as handle:
+        pre = json.load(handle)
+    with open(post_path) as handle:
+        post = json.load(handle)
+except (OSError, ValueError) as exc:
+    bad('isolation-live-state', 'cannot compare the live-state snapshots: %s' % exc)
+    raise SystemExit(0)
+
+added = []
+removed = []
+content = []
+for key, label in (('journals', 'journal'), ('tasks', 'task file')):
+    before = pre.get(key) or {}
+    after = post.get(key) or {}
+    for path in sorted(set(after) - set(before)):
+        added.append('%s %s' % (label, path))
+    for path in sorted(set(before) - set(after)):
+        removed.append('%s %s' % (label, path))
+    for path in sorted(set(before) & set(after)):
+        if before[path].get('digest') != after[path].get('digest'):
+            content.append('%s %s' % (label, path))
+
+problems = []
+if added:
+    problems.append('live path(s) added during the run: ' + '; '.join(added))
+if removed:
+    problems.append('live path(s) removed during the run: ' + '; '.join(removed))
+if post.get('tasks_present') and not pre.get('tasks_present'):
+    problems.append('~/.pact/tasks appeared during the run')
+if pre.get('tasks_present') and not post.get('tasks_present'):
+    problems.append('~/.pact/tasks disappeared during the run')
+if pre.get('memory_db') != post.get('memory_db'):
+    problems.append('the live memory DB changed during the run (%r -> %r)' % (pre.get('memory_db'), post.get('memory_db')))
+
+if problems:
+    bad('isolation-live-state', '; '.join(problems) + ' (the lane must not add, remove or modify live paths)')
+else:
+    journals = len(pre.get('journals') or {})
+    if pre.get('tasks_present'):
+        task_state = '%d pre-existing task file(s) unchanged' % len(pre.get('tasks') or {})
+    else:
+        task_state = 'no ~/.pact/tasks'
+    db_state = 'live memory DB unchanged' if pre.get('memory_db') else 'no live memory DB'
+    ok('isolation-live-state', 'structural identity unchanged: %d live journal(s), %s, %s'
+       % (journals, task_state, db_state))
+
+for entry in content:
+    label, path = entry.split(' ', 1)
+    info('live %s content changed during the run (informational; another writer may append): %s' % (label, path))
+PYCOMPARE
+  then
+    bad "isolation-live-state: live-state comparison failed (see the stderr line above)"
   fi
-elif [ "$POST_LIVE" != "<unavailable>" ]; then
-  bad "isolation-live-state: live state hash changed ($PRE_LIVE -> $POST_LIVE); see run.err"
 fi
 
 FAILS=$(grep -c '^FAIL ' "$ART/checks.txt" || true)

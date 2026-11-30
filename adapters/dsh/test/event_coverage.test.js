@@ -227,15 +227,23 @@ test('every emitted kind is bound to code that produces it', async () => {
   assert.equal(events.EMITTED_EVENTS.length, 13);
   assert.equal(events.UNSUPPORTED_EVENTS.length, 1);
   assert.equal(events.UNSUPPORTED_EVENTS[0].manifest, 'PreCompact');
+  const declared = new Set(events.EMITTED_EVENTS.map((entry) => entry.kind));
+  const observed = new Set();
   for (const entry of events.EMITTED_EVENTS) {
     const r = rig();
     try {
       await FIXTURES[entry.kind](r);
       const matching = r.calls.filter((event) => event.kind === entry.kind);
       assert.equal(matching.length, 1, entry.kind + ' should emit exactly one event');
+      for (const event of r.calls) observed.add(event.kind);
     } finally {
       fs.rmSync(r.stateRoot, { recursive: true, force: true });
     }
+  }
+  // emitted ⊆ declared: a listener that asks the harness about a kind the
+  // declaration does not list is exactly the silently-dead event G-03 forbids.
+  for (const kind of observed) {
+    assert.ok(declared.has(kind), 'a listener emitted an undeclared kind: ' + kind);
   }
 });
 
@@ -580,4 +588,187 @@ test('a failed lead compaction emits no PostCompact event at all', async () => {
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
   }
+});
+
+test('the tool-result path alone mirrors and dispatches one completion', async () => {
+  // No session/event is emitted here: deleting the tools/post-execute call site
+  // must fail this test, which is what the review's mutation probe asked for.
+  const rootAgent = leadAgent();
+  const child = childAgent();
+  const r = rig({ services: { subagents: { rootOf: () => rootAgent } } });
+  try {
+    tasks.writeTaskFile(
+      r.stateRoot,
+      LEAD_TEAM,
+      tasks.canonicalTask(
+        {
+          id: 'task-1',
+          subject: 'the subject',
+          description: 'the description',
+          status: 'in_progress',
+          owner: 'architect',
+          blockedBy: [],
+          writeScopes: [],
+          revision: 2,
+        },
+        { handoff: { produced: 'the work' } },
+      ),
+    );
+    await r.ctx.emit(
+      'tools/post-execute',
+      execFor('team_task_update', { task_id: 'task-1', action: 'complete' }, { agent: child }),
+      { isError: false, value: { ...taskSnapshot(), owner: 'architect' } },
+      nextAllow,
+    );
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 1);
+    const mirrored = tasks.readTaskFile(r.stateRoot, LEAD_TEAM, 'task-1');
+    assert.equal(mirrored.status, 'completed');
+    assert.equal(mirrored.metadata.handoff.produced, 'the work');
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a deleted revision removes the mirror from both paths', async () => {
+  const rootAgent = leadAgent();
+  const child = childAgent();
+  const r = rig({ services: { subagents: { rootOf: () => rootAgent } } });
+  try {
+    tasks.writeTaskFile(r.stateRoot, LEAD_TEAM, tasks.canonicalTask(taskSnapshot({ status: 'in_progress' }), {}));
+    await r.ctx.emit('session/event', session(), {
+      type: 'team/task',
+      data: {
+        version: 2,
+        teamId: 'session-' + LEAD_SESSION,
+        task: taskSnapshot({ status: 'deleted', revision: 4 }),
+      },
+    });
+    assert.equal(fs.existsSync(tasks.taskFilePath(r.stateRoot, LEAD_TEAM, 'task-1')), false);
+
+    tasks.writeTaskFile(
+      r.stateRoot,
+      LEAD_TEAM,
+      tasks.canonicalTask(taskSnapshot({ id: 'task-2', status: 'in_progress' }), {}),
+    );
+    await r.ctx.emit(
+      'tools/post-execute',
+      execFor('team_task_update', { task_id: 'task-2', action: 'delete' }, { agent: child }),
+      { isError: false, value: { ...taskSnapshot({ id: 'task-2', status: 'deleted' }), owner: 'architect' } },
+      nextAllow,
+    );
+    assert.equal(fs.existsSync(tasks.taskFilePath(r.stateRoot, LEAD_TEAM, 'task-2')), false);
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 0);
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an unsafe task id is logged by the caller and never escapes the team dir', async () => {
+  const rootAgent = leadAgent();
+  const child = childAgent();
+  const r = rig({ services: { subagents: { rootOf: () => rootAgent } } });
+  try {
+    const unsafe = { ...taskSnapshot({ id: '../escape', status: 'in_progress', revision: 1 }) };
+    await r.ctx.emit('session/event', session(), {
+      type: 'team/task',
+      data: { version: 2, teamId: 'session-' + LEAD_SESSION, task: unsafe },
+    });
+    assert.match(r.ctx.warnings.join('\n'), /could not mirror task/);
+
+    await r.ctx.emit(
+      'tools/post-execute',
+      execFor('team_task_update', { task_id: '../escape', action: 'complete' }, { agent: child }),
+      { isError: false, value: { ...unsafe, status: 'completed' } },
+      nextAllow,
+    );
+    assert.match(r.ctx.warnings.join('\n'), /could not mirror a task tool result/);
+    assert.equal(fs.existsSync(path.join(r.stateRoot, 'escape.json')), false);
+    assert.equal(fs.existsSync(path.join(r.stateRoot, 'tasks', 'escape.json')), false);
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 0);
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a revised handoff on a completed task dispatches exactly once more', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-coverage-'));
+  const rootAgent = leadAgent();
+  const board = { getTask: () => taskSnapshot({ status: 'completed', revision: 5 }) };
+  const r = toolRig(stateRoot, { subagents: { rootOf: () => rootAgent }, agentTeams: board });
+  const exec = { agent: childAgent() };
+  try {
+    tasks.writeTaskFile(
+      stateRoot,
+      LEAD_TEAM,
+      tasks.canonicalTask(taskSnapshot({ status: 'completed', revision: 5 }), {
+        handoff: { produced: 'v1' },
+      }),
+    );
+    await r.definition.execute({ task_id: 'task-1', metadata: { handoff: { produced: 'v2' } } }, exec);
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 1);
+    // Identical content is not a revision: the vendor marker would suppress it,
+    // and the bridge must not even ask.
+    await r.definition.execute({ task_id: 'task-1', metadata: { handoff: { produced: 'v2' } } }, exec);
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 1);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a teachback-only write on a completed task does not dispatch', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-coverage-'));
+  const rootAgent = leadAgent();
+  const board = { getTask: () => taskSnapshot({ status: 'completed', revision: 5 }) };
+  const r = toolRig(stateRoot, { subagents: { rootOf: () => rootAgent }, agentTeams: board });
+  const exec = { agent: childAgent() };
+  try {
+    tasks.writeTaskFile(
+      stateRoot,
+      LEAD_TEAM,
+      tasks.canonicalTask(taskSnapshot({ status: 'completed', revision: 5 }), {
+        handoff: { produced: 'v1' },
+      }),
+    );
+    await r.definition.execute(
+      { task_id: 'task-1', metadata: { teachback_submit: { understanding: 'x' } } },
+      exec,
+    );
+    assert.equal(r.calls.filter((event) => event.kind === 'task.completed').length, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('pact_task_metadata rejects metadata over the 1 MiB serialized limit', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-coverage-'));
+  const rootAgent = leadAgent();
+  const board = { getTask: () => taskSnapshot({ status: 'pending', revision: 1 }) };
+  const r = toolRig(stateRoot, { subagents: { rootOf: () => rootAgent }, agentTeams: board });
+  try {
+    assert.equal(r.definition.parameters.properties.task_id.maxLength, 128);
+    assert.equal(r.definition.parameters.properties.metadata.maxProperties, 64);
+    await assert.rejects(
+      r.definition.execute(
+        { task_id: 'task-1', metadata: { blob: 'x'.repeat(1024 * 1024 + 1) } },
+        { agent: childAgent() },
+      ),
+      /1 MiB/,
+    );
+    assert.equal(fs.existsSync(tasks.taskFilePath(stateRoot, LEAD_TEAM, 'task-1')), false);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('compaction event ids are unique when the compaction id is missing', () => {
+  const current = session();
+  const first = events.compactEvent(current, undefined, 'a');
+  const second = events.compactEvent(current, undefined, 'b');
+  assert.notEqual(first.id, second.id);
+  assert.match(first.id, /^evt_[a-f0-9]{16}$/);
+  // The seed must strip the "session-" prefix like every other builder, so the
+  // same session produces the same id whether it is passed prefixed or bare.
+  const prefixed = events.compactEvent({ id: 'session-' + LEAD_SESSION, header: { cwd: PROJECT_DIR } }, 'same', 'x');
+  const bare = events.compactEvent({ id: LEAD_SESSION, header: { cwd: PROJECT_DIR } }, 'same', 'x');
+  assert.equal(prefixed.id, bare.id);
 });

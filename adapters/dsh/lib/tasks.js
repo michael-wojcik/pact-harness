@@ -14,19 +14,43 @@
  * of replacing it.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
+// Both path segments this module builds are host-owned names, but they still
+// reach the filesystem, so they are validated by allowlist rather than by a
+// denylist: a denylist is always one character behind (`\n` slipped through).
+const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+// Keys that must never be assigned through a computed property: a plain
+// `target['__proto__'] = value` swaps the object's prototype instead of adding
+// a key, losing the metadata and changing behaviour for every later read.
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 // One warning per unreadable file, not one per event.
 const warned = new Set();
 let temporaryCounter = 0;
 
-/** File-system location of one mirrored team's task directory. */
+/**
+ * File-system location of one mirrored team's task directory.
+ *
+ * An empty state root would make every path CWD-relative, so it is an error
+ * rather than a silent fallback; an invalid team name would escape the tasks
+ * tree, so it is rejected the same way.
+ */
 export function tasksDirectory(stateRoot, teamName) {
-  return path.join(String(stateRoot ?? ''), 'tasks', String(teamName ?? ''));
+  const root = String(stateRoot ?? '');
+  if (!root.trim()) {
+    throw new TypeError('pact-dsh: a non-empty state root is required for the task mirror');
+  }
+  const team = String(teamName ?? '');
+  if (!NAME_PATTERN.test(team)) {
+    throw new TypeError('pact-dsh: refusing an unsafe team name for the task mirror: ' + JSON.stringify(teamName));
+  }
+  return path.join(root, 'tasks', team);
 }
 
 /**
@@ -39,7 +63,7 @@ export function tasksDirectory(stateRoot, teamName) {
  */
 export function taskFilePath(stateRoot, teamName, taskId) {
   const id = String(taskId ?? '').trim();
-  if (!id || id === '.' || id === '..' || id.includes('/') || id.includes('\\')) {
+  if (!NAME_PATTERN.test(id)) {
     throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
   }
   return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
@@ -75,12 +99,40 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
  */
 export function writeTaskFile(stateRoot, teamName, task) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
-  mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
+  const directory = path.dirname(file);
+  mkdirSync(directory, { recursive: true, mode: DIR_MODE });
+  // mkdir's mode is filtered by umask and does nothing to an existing directory,
+  // so tighten a pre-existing tasks/{team} directory on every write.
+  chmodSync(directory, DIR_MODE);
   temporaryCounter += 1;
   const temporary = file + '.tmp-' + process.pid + '-' + temporaryCounter;
-  writeFileSync(temporary, JSON.stringify(task, null, 2) + '\n', { mode: FILE_MODE });
-  renameSync(temporary, file);
+  let created = false;
+  try {
+    // 'wx' is O_CREAT|O_EXCL: it never follows a path that already exists
+    // (including an attacker-planted symlink), and fails instead of truncating
+    // whatever the path points at.
+    writeFileSync(temporary, JSON.stringify(task, null, 2) + '\n', { mode: FILE_MODE, flag: 'wx' });
+    created = true;
+    refuseSymlinkedTaskFile(file);
+    renameSync(temporary, file);
+    created = false;
+  } finally {
+    // A failed write or rename must not leave the temp payload behind.
+    if (created) rmSync(temporary, { force: true });
+  }
   return file;
+}
+
+/** Refuse to replace a task path that is itself a symlink. */
+function refuseSymlinkedTaskFile(file) {
+  try {
+    if (lstatSync(file).isSymbolicLink()) {
+      throw new Error('pact-dsh: refusing to replace a symlinked task file: ' + file);
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
 }
 
 /** Remove one mirrored task (a deleted board revision has no file). */
@@ -142,8 +194,23 @@ export function mergeMetadata(current, patch, { replace = false } = {}) {
   const merged = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return merged;
   for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete merged[key];
-    else merged[key] = value;
+    if (value === null) {
+      delete merged[key];
+      continue;
+    }
+    if (DANGEROUS_KEYS.has(key)) {
+      // Define an own data property: an assignment would hit the __proto__
+      // setter (losing the key and swapping the prototype), and skipping would
+      // silently drop caller data. JSON.stringify still serialises it.
+      Object.defineProperty(merged, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      continue;
+    }
+    merged[key] = value;
   }
   return merged;
 }

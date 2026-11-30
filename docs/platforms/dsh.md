@@ -95,7 +95,7 @@ enumerates the manifest and reads the bridge's single emitted-kind list, and
 ```text
 hook registry: 34 registrations, 13 events, 28 modules
 applicability: 1 disable, 27 run
-event coverage: 34/34 registrations reachable, 1 declared unsupported
+event coverage: 33/34 registrations reachable, 1 declared unsupported
 ```
 
 | Declaration | Effect |
@@ -119,10 +119,16 @@ bridge now supplies both halves:
   task file (`.tmp` + rename, mode `0700`/`0600`), preserving the bridge-owned
   `metadata` object verbatim across board rewrites. A deleted revision removes the
   file. The file, not a second table, is the transition ledger used to emit
-  `TaskCompleted` exactly once.
+  `TaskCompleted` once per observed transition; a crash between the claim and the emit is
+  reconciled at the next lead activation rather than claimed as exactly-once. The mirror
+  is also a two-writer file: vendored gates rewrite it whole (`task_claim_gate`,
+  `task_lifecycle_gate`), which can drop an interleaved update and recreates the file
+  under the hook process umask. That window is roadmap gap G-33.
 - **Metadata channel.** `pact_task_metadata` merges the metadata the host board
-  cannot carry; a handoff stored after the task already completed still dispatches
-  once, so a race cannot lose a HANDOFF.
+  cannot carry; a handoff stored after the task already completed still dispatches, and a
+  revised handoff dispatches again, so completion cannot race a HANDOFF away. Attribution
+  is PACT-parity: one team is one trust domain, so the bridge does not add per-task write
+  authorization beyond what a Claude Code teammate already has.
 - **Harvest root.** DSH spawned agent shells without `CLAUDE_CONFIG_DIR` while hook
   children received it, so the harvest resolved a session directory that did not
   exist and read zero events. The bridge exports its state root into the host

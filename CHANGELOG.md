@@ -26,9 +26,12 @@
 - New `pact_task_metadata` tool and a write-through task mirror: every shared-board
   revision is mirrored to `{CLAUDE_CONFIG_DIR}/tasks/{team}/{id}.json` (atomic write,
   metadata preserved verbatim), giving PACT's teachback/handoff/variety/intentional-wait
-  metadata a real substrate. The mirror is the transition ledger, so exactly one
-  `TaskCompleted` is dispatched per completion; a handoff stored after completion still
-  dispatches once.
+  metadata a real substrate. The mirror is the transition ledger: each observed
+  completion transition dispatches `TaskCompleted` once, and a handoff stored or revised
+  after completion dispatches again (the vendored emitter's content-keyed marker keeps
+  identical content from duplicating). A crash or a failed hook dispatch between the mirror
+  claim and the emit is reconciled at the next lead activation, so the durability claim is
+  duplicate-safe at-most-once per session, not exactly-once (roadmap G-34).
 - Memory chain end to end: the bridge exports its state root into the host environment
   at activation, so agent shells and hook children agree on `CLAUDE_CONFIG_DIR` and the
   harvest resolves the session journal (it previously composed an empty `~/.claude` path
@@ -40,7 +43,7 @@
   The lane runs in CI as `.github/workflows/memory-lane.yml`.
 - Docs: `docs/platforms/dsh.md` describes event coverage, the T2 tier, the metadata
   channel and the memory chain; `docs/roadmap.md` records P1 closure and the gaps found
-  while closing it (G-29..G-32). Test suites: 391 Python, 82 Node.
+  while closing it (G-29..G-34). Test suites: 395 Python, 96 Node.
 
 
 ## v0.1.9 — 2026-11-29

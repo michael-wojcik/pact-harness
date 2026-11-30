@@ -81,14 +81,20 @@ export function normalizeConfig(config = {}, env = process.env) {
   if (typeof merged.teamTasks !== 'boolean') {
     throw new TypeError('pact-dsh: teamTasks must be a boolean');
   }
+  // The same default the Python side resolves: a DSH install keeps its state
+  // under ~/.pact, separate from Claude Code's ~/.claude. A record written to
+  // the temporary directory instead would be invisible to pact doctor. An
+  // explicitly empty value (PACT_HOME='') is rejected rather than silently
+  // becoming a CWD-relative write.
+  const stateRoot = config.stateRoot ?? env.PACT_HOME ?? path.join(os.homedir(), '.pact');
+  if (typeof stateRoot !== 'string' || !stateRoot.trim()) {
+    throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+  }
   return {
     ...merged,
     python: config.python ?? env.PACT_DSH_PYTHON ?? env.PACT_PYTHON ?? 'python3',
     pluginRoot: config.pluginRoot ?? env.PACT_PLUGIN_ROOT ?? undefined,
-    // The same default the Python side resolves: a DSH install keeps its state
-    // under ~/.pact, separate from Claude Code's ~/.claude. A record written to
-    // the temporary directory instead would be invisible to pact doctor.
-    stateRoot: config.stateRoot ?? env.PACT_HOME ?? path.join(os.homedir(), '.pact'),
+    stateRoot,
     playbook: config.playbook ?? env.PACT_DSH_PLAYBOOK ?? undefined,
     subagentProvider: config.subagentProvider ?? 'spawn',
     socketPath: config.socketPath,
@@ -599,6 +605,38 @@ function hasHandoff(metadata) {
   );
 }
 
+/** Deterministic JSON, so a key-order change is not mistaken for a content change. */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') {
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key]))
+        .join(',') +
+      '}'
+    );
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** True when the task's handoff is present and its content actually changed. */
+function handoffChanged(before, after) {
+  if (!hasHandoff(after)) return false;
+  return canonicalJson(before?.handoff ?? null) !== canonicalJson(after.handoff);
+}
+
+/** Serialised metadata size, saturating to Infinity when it cannot be measured. */
+const MAX_METADATA_BYTES = 1024 * 1024;
+function metadataSize(metadata) {
+  try {
+    return Buffer.byteLength(JSON.stringify(metadata), 'utf8');
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
 /**
  * Ask the harness to run the TaskCompleted hooks; never throws.
  *
@@ -661,15 +699,19 @@ function mirrorToolTaskResult({ ctx, settings, deps, exec, result }) {
 }
 
 /**
- * Seed the task mirror for tasks that predate this bridge version.
+ * Reconcile the task mirror for tasks that predate this bridge version.
  *
- * A board task created before the mirror existed has no file, so its later
- * handoff would have nowhere to go. This backfill writes every live task once
- * at lead activation, preserving any metadata already mirrored; it never
- * dispatches a completion (these tasks were already finished or are in flight,
- * not transitioning now).
+ * Two jobs at lead activation. First, a board task created before the mirror
+ * existed has no file; write it, preserving any metadata already mirrored.
+ * Second, a task whose mirror already says completed with a handoff has a
+ * dispatch that may never have landed: the mirror claim is followed by a
+ * fire-and-forget evaluate, so a worker rejection or a process death before the
+ * emitter appended leaves no other re-dispatch path (the tool path reads
+ * prior=completed and skips). Re-dispatching here is duplicate-safe: the
+ * vendored emitter's content-keyed marker suppresses an identical HANDOFF, and
+ * a revised handoff is supposed to re-emit.
  */
-function backfillTaskMirror({ ctx, settings, agent, teamName, logger }) {
+function backfillTaskMirror({ ctx, settings, deps, agent, teamName, logger }) {
   try {
     const board = safeService(ctx, 'agentTeams');
     if (!board || typeof board.listTasks !== 'function') return;
@@ -680,7 +722,17 @@ function backfillTaskMirror({ ctx, settings, agent, teamName, logger }) {
         tasks.removeTaskFile(settings.stateRoot, teamName, task.id);
         continue;
       }
-      tasks.claimCompletion(settings.stateRoot, teamName, task, logger);
+      const claim = tasks.claimCompletion(settings.stateRoot, teamName, task, logger);
+      if (claim?.task?.status === 'completed' && hasHandoff(claim.task.metadata)) {
+        void dispatchTaskCompleted({
+          deps,
+          settings,
+          task: claim.task,
+          session: agent?.session ?? null,
+          teamName,
+          actorName: claim.task.owner,
+        });
+      }
     }
   } catch (error) {
     logger?.warn?.('pact-dsh: could not backfill the task mirror: ' + (error?.message ?? error));
@@ -748,10 +800,15 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
       type: 'object',
       additionalProperties: false,
       properties: {
-        task_id: { type: 'string', description: 'Shared task id, for example task-3.' },
+        task_id: {
+          type: 'string',
+          maxLength: 128,
+          description: 'Shared task id, for example task-3.',
+        },
         metadata: {
           type: 'object',
           additionalProperties: true,
+          maxProperties: 64,
           description: 'Metadata to merge at the top level; a null value deletes that key.',
         },
         replace: {
@@ -783,6 +840,9 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
       const patch = args?.metadata;
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         throw new Error('pact_task_metadata: metadata must be an object');
+      }
+      if (metadataSize(patch) > MAX_METADATA_BYTES) {
+        throw new Error('pact_task_metadata: metadata exceeds the 1 MiB serialized limit');
       }
       const caller = exec?.agent;
       if (!caller) throw new Error('pact_task_metadata: no calling agent to resolve the task team');
@@ -816,11 +876,22 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
       const priorMetadata =
         current.metadata && typeof current.metadata === 'object' ? current.metadata : {};
       const metadata = tasks.mergeMetadata(priorMetadata, patch, { replace: Boolean(args?.replace) });
+      if (metadataSize(metadata) > MAX_METADATA_BYTES) {
+        throw new Error('pact_task_metadata: merged metadata exceeds the 1 MiB serialized limit');
+      }
       const next = { ...current, id: taskId, metadata };
       tasks.writeTaskFile(settings.stateRoot, teamName, next);
-      if (next.status === 'completed' && !hasHandoff(priorMetadata) && hasHandoff(metadata)) {
+      // A completed task re-dispatches when its handoff CONTENT changes, not
+      // merely when the prior handoff was absent: a revised handoff is supposed
+      // to re-emit, while an identical re-write stays silent (the vendor marker
+      // is the cross-process backstop). Teachback-only writes never change the
+      // handoff and so never dispatch.
+      if (next.status === 'completed' && handoffChanged(priorMetadata, metadata)) {
         if (typeof deps?.evaluate === 'function') {
-          void dispatchTaskCompleted({
+          // Await the repair, bounded by the worker timeout: a one-shot session
+          // must not end before the hook has its chance to run. dispatchTask-
+          // Completed never throws, so this cannot fail the tool call.
+          await dispatchTaskCompleted({
             deps,
             settings,
             task: next,
@@ -1039,6 +1110,7 @@ export function wire(ctx, settings, deps) {
         backfillTaskMirror({
           ctx,
           settings,
+          deps,
           agent: payload?.agent,
           teamName: mirrorTeam,
           logger: deps.logger,

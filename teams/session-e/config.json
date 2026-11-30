@@ -1,0 +1,41 @@
+{
+  "name": "session-e",
+  "createdAt": 1796012481965,
+  "leadAgentId": "team-lead@session-e",
+  "leadSessionId": "session",
+  "leadProcess": {
+    "pid": 32287,
+    "claimedAt": 1796012481965
+  },
+  "members": [
+    {
+      "agentId": "team-lead@session-e",
+      "name": "team-lead",
+      "agentType": "team-lead",
+      "joinedAt": 1796012481965,
+      "tmuxPaneId": "leader",
+      "cwd": "/Users/mj/Sites/pact-harness",
+      "subscriptions": [],
+      "backendType": "in-process",
+      "leadSessionId": "session"
+    },
+    {
+      "agentId": "architect@session-e",
+      "name": "architect",
+      "agentType": "pact-architect",
+      "joinedAt": 1796012481966,
+      "cwd": "/Users/mj/Sites/pact-harness",
+      "subscriptions": [],
+      "backendType": "in-process"
+    },
+    {
+      "agentId": "qa@session-e",
+      "name": "qa",
+      "agentType": "pact-qa-engineer",
+      "joinedAt": 1796012481966,
+      "cwd": "/Users/mj/Sites/pact-harness",
+      "subscriptions": [],
+      "backendType": "in-process"
+    }
+  ]
+}

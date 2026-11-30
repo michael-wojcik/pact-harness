@@ -1,11 +1,12 @@
 """The one map from a contract event kind to the manifest event it runs.
 
-Two files needed this map: the engine (to choose which hooks to run) and the DSH
-adapter (to synthesise the legacy frame). Each held its own copy, so a kind added
-to one and missed in the other would have produced a frame naming one event while
-the registry ran another -- a drift that reads as a working hook. The copies also
-blocked the G-03 coverage test, which would have had to become a THIRD copy to
-know what the bridge claims to emit.
+Every consumer needed this map: the engine (to choose which hooks to run), the
+DSH adapter (to synthesise the legacy frame), and the Claude Code adapter (to
+decode an incoming frame and to re-synthesise one). Each held its own copy, so a
+kind added to one and missed in the others would have produced a frame naming one
+event while the registry ran another -- a drift that reads as a working hook. The
+copies also blocked the G-03 coverage test, which would have had to become yet
+another copy to know what the bridge claims to emit.
 
 Keeping the map here makes the drift unrepresentable instead of merely tested:
 there is one dict, both callers import it, and the coverage declaration in

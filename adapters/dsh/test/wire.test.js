@@ -275,6 +275,10 @@ test('invalid configuration is rejected', () => {
   assert.throws(() => normalizeConfig({ mode: 'sometimes' }), TypeError);
   assert.throws(() => normalizeConfig({ enforceGates: 'merge_guard_pre' }), TypeError);
   assert.throws(() => normalizeConfig({ timeoutMs: 0 }), TypeError);
+  // An empty state root would make every mirror/store path CWD-relative.
+  assert.throws(() => normalizeConfig({ stateRoot: '' }, {}), TypeError);
+  assert.throws(() => normalizeConfig({}, { PACT_HOME: '' }), TypeError);
+  assert.throws(() => normalizeConfig({ stateRoot: '   ' }, {}), TypeError);
 });
 
 test('defaults enforce exactly the two command gates', () => {
@@ -1039,6 +1043,16 @@ test('lead activation backfills a mirror for pre-existing board tasks', async ()
         blockedBy: [],
         writeScopes: [],
       },
+      {
+        id: 'task-3',
+        revision: 1,
+        subject: 'finished without a handoff',
+        description: 'nothing to reconcile',
+        status: 'completed',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
     ],
   };
   // A handoff already on disk must survive the backfill rewrite.
@@ -1071,7 +1085,9 @@ test('lead activation backfills a mirror for pre-existing board tasks', async ()
   const finished = tasks.readTaskFile(stateRoot, teamName, 'task-2');
   assert.equal(finished.status, 'completed');
   assert.equal(finished.metadata.handoff.produced, 'earlier');
-  // Backfill is not a live transition: it must never dispatch a completion.
-  assert.equal(calls.some((event) => event.kind === 'task.completed'), false);
+  // Reconciliation: a completed task that carries a handoff re-dispatches once
+  // (the earlier fire-and-forget dispatch may have been lost), while the
+  // in-progress task and a completion without a handoff do not.
+  assert.equal(calls.filter((event) => event.kind === 'task.completed').length, 1);
   fs.rmSync(stateRoot, { recursive: true, force: true });
 });

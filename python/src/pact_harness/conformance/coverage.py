@@ -163,20 +163,32 @@ def read_bridge_inventory(
             "node not found on PATH: event coverage needs node to read the bridge "
             "declaration (install node 20, or run the contract lane with setup-node)"
         )
-    completed = subprocess.run(
-        [
-            executable,
-            "--input-type=module",
-            "-e",
-            _READ_INVENTORY_JS,
-            Path(events_js).resolve().as_uri(),
-            Path(tools_js).resolve().as_uri(),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            [
+                executable,
+                "--input-type=module",
+                "-e",
+                _READ_INVENTORY_JS,
+                Path(events_js).resolve().as_uri(),
+                Path(tools_js).resolve().as_uri(),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CoverageError(
+            f"node timed out reading the bridge declaration after {exc.timeout}s"
+        ) from exc
+    except OSError as exc:
+        # A non-executable or unreadable interpreter path: the evidence is
+        # unreadable, not the platform broken. The doctor warns; it never
+        # tracebacks on a permission error.
+        raise CoverageError(
+            f"node could not be executed ({executable}): {exc}"
+        ) from exc
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()
         reason = detail[-1] if detail else "no output"
@@ -258,15 +270,17 @@ def evaluate_coverage(
 ) -> CoverageReport:
     """Account for every registration and every capability claim.
 
-    Five checks, in order; each appends to failures:
-    1. reachability -- every registration event has an emitted manifest or an
-       unsupported declaration;
+    The checks, each appending to failures:
+    1. reachability -- every registration event is emitted or declared
+       unsupported. An unsupported declaration WINS its rows: a manifest the
+       bridge says it cannot emit never reads as EMITTED;
     2. matchers -- every matcher token is a real canonical tool name;
-    3. witness -- every declared event.* capability has its kind emitted. The
-       kind is derived from the capability value (exact for all 14 kinds):
-       EVENT_AGENT_SPAWN_PRE has no EVENT_CAPABILITIES entry, so a manifest-level
-       reverse lookup could not witness it. The kind rule is stricter, not
-       looser, and is what the lead approved;
+    3. witness -- every declared event.* capability has its kind EMITTED, and
+       an emitted manifest may not also be declared unsupported (the two claims
+       contradict). The kind is derived from the capability value (exact for all
+       14 kinds): EVENT_AGENT_SPAWN_PRE has no EVENT_CAPABILITIES entry, so a
+       manifest-level reverse lookup could not witness it. A declared-unsupported
+       manifest is NOT a witness -- it is the opposite claim;
     4. unsupported honesty -- each declaration names a real manifest, a real
        capability the adapter does NOT claim, and carries its reason and warning;
     5. declared liveness -- every emitted kind has a manifest that still exists
@@ -288,7 +302,20 @@ def evaluate_coverage(
     rows: list[CoverageRow] = []
     for registration in registry.registrations:
         event = registration.event
-        if event in kinds_by_manifest:
+        # Unsupported is checked FIRST: a manifest must never read as EMITTED
+        # when the bridge itself declares it cannot emit it. The disjointness
+        # check below reports the contradictory declaration separately.
+        if event in unsupported_by_manifest:
+            rows.append(
+                CoverageRow(
+                    event=event,
+                    hook=registration.hook,
+                    matcher=registration.matcher,
+                    verdict=DECLARE_UNSUPPORTED,
+                    detail=unsupported_by_manifest[event].reason,
+                )
+            )
+        elif event in kinds_by_manifest:
             bad_tokens = [
                 token
                 for token in _tokens(registration.matcher)
@@ -316,16 +343,6 @@ def evaluate_coverage(
                         detail=f"emitted by {label} {', '.join(kinds)}",
                     )
                 )
-        elif event in unsupported_by_manifest:
-            rows.append(
-                CoverageRow(
-                    event=event,
-                    hook=registration.hook,
-                    matcher=registration.matcher,
-                    verdict=DECLARE_UNSUPPORTED,
-                    detail=unsupported_by_manifest[event].reason,
-                )
-            )
         else:
             rows.append(
                 CoverageRow(
@@ -345,16 +362,24 @@ def evaluate_coverage(
             failures.append(f"matcher_gap: {row.event} ({row.hook}): {row.detail}")
 
     emitted_kinds = {item.kind for item in inventory.emitted}
+    emitted_manifests = {item.manifest for item in inventory.emitted if item.manifest}
     unsupported_manifests = set(unsupported_by_manifest)
+    # Declared-unsupported and emitted are contradictory claims about one
+    # manifest. A bridge that adds a compact.pre emitter and forgets to delete
+    # the declaration would satisfy both checks on their own; this makes the
+    # contradiction fail the report.
+    for manifest in sorted(emitted_manifests & unsupported_manifests):
+        failures.append(
+            f"declaration_conflict: {manifest} is both emitted and declared unsupported"
+        )
     for capability in sorted(declared.capabilities, key=lambda item: item.value):
         if not capability.value.startswith("event."):
             continue
         kind = capability.value[len("event.") :]
-        manifest = MANIFEST_BY_KIND.get(kind, "")
-        witnessed = kind in emitted_kinds or (
-            bool(manifest) and manifest in unsupported_manifests
-        )
-        if not witnessed:
+        # Emitted only. A declared-unsupported manifest is the OPPOSITE of a
+        # witness: it says the bridge cannot emit that event, so it may never
+        # satisfy a capability claim.
+        if kind not in emitted_kinds:
             failures.append(
                 f"capability_without_witness: {capability.value} "
                 f"(would run as kind {kind or '<unmapped>'})"
@@ -404,8 +429,13 @@ def evaluate_coverage(
 
 
 def summarize(report: CoverageReport) -> dict[str, object]:
-    """The doctor JSON payload for one report."""
-    reachable = sum(1 for row in report.rows if row.verdict != NEVER_EMITTED)
+    """The doctor JSON payload for one report.
+
+    reachable counts EMITTED registrations only. A declared-unsupported
+    registration is accounted for but not reachable; counting it as reachable
+    made the summary contradict the table it summarises.
+    """
+    reachable = sum(1 for row in report.rows if row.verdict == EMITTED)
     return {
         "rows": [row.to_dict() for row in report.rows],
         "emitted": [item.to_dict() for item in report.emitted],

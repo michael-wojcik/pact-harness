@@ -50,8 +50,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      # npm 11 runs no install-time lifecycle script unless it is allowlisted.
+      # DSH's bash tool needs dsh-subprocess-local's postinstall (it builds
+      # scripts/ensure-spawn-helper.mjs); koffi, node-pty and protobufjs build
+      # native code. Without this the subprocess helper is missing, the bash
+      # tool errors, and the lane's bash-child-env check fails honestly.
       - name: Install DSH
-        run: npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+        run: >-
+          npm install --global
+          --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+          @deepseek-ai/dsh@0.2.2-rc.5
 
       # DSH's plugin manager shells out to pnpm; the runner image does not ship
       # it, so the install step would fail without this.
@@ -73,5 +81,8 @@ jobs:
         with:
           name: memory-lane-${{ github.run_id }}
           path: .memory-lane/
+          # .memory-lane is a HIDDEN directory and upload-artifact@v4 skips
+          # hidden files by default, so a red run used to upload nothing.
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14

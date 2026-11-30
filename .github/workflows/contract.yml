@@ -56,6 +56,13 @@ jobs:
       - name: Contract tests
         run: PYTHONPATH=python/src python -m pytest python/tests -q
 
+      # The Python suite cannot see a disconnected emitter: the G-03 coverage
+      # test checks the DECLARATION (events.js), not that index.js actually
+      # dispatches on it. The node suite is the liveness half, so pull requests
+      # must run it too -- not only release.yml on tag pushes.
+      - name: Bridge tests
+        run: node --test adapters/dsh/test/
+
       - name: Vendor pin invariant
         run: tools/check-vendor-pin.sh
 
