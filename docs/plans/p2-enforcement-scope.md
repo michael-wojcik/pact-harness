@@ -24,3 +24,30 @@ Status: planning input for the next milestone (docs/roadmap.md §5). Written whi
 ## Evidence standard
 
 Each gap closes only with a linked test or a live run; a declaration without a witness is a doctor failure. No vendor edits. Any new bypass test must fail before the fix and pass after.
+## Lead decisions on the research's open questions
+
+Source: docs/preparation/p2-enforcement-research.md (2026-11-30). Rulings taken now so P2 can start
+implementation immediately after the P1 release.
+
+1. **G-07 framing accepted.** Nested `run_code` tool calls traverse the shared guarded pipeline and
+   are gated; direct Node/FS I/O inside a program is bounded only by the DSH file sandbox. P2 adds a
+   `run_code_capability` policy (refuse danger-full-access / any session policy wider than
+   workspace-write in enforce mode) and AMENDS G-07's criterion to say exactly that: tool-mediated
+   mutations gated, direct I/O sandbox-bounded and declared. A bypass test must show the nested-deny
+   probe (e.g. wait_filler_gate) and the policy refusal.
+2. **G-21: plan amendment, not a second task board.** The host mounts agent-team before any fallback
+   can trigger, and Team-mode-off makes the board itself raise TEAM_DISABLED. Amend the plan to state
+   the fallback is unreachable on DSH and name the exact check that would reintroduce the need. Do
+   NOT set `agent-team.defaultEnabled: true` in the PACT profile now (unverified override; would
+   change the host default for every PACT session).
+3. **office_\* are in scope for the catalog** and map to `Write` with `file_path`; verify in a
+   profile that actually ships them, otherwise carry them as an explicitly-unverified catalog row.
+4. **workflow and the remaining native mutators are denied in enforce mode** by the same
+   `native_dispatch` rule as native subagents (keyed on `tool.native`, allow the anonymous
+   cold-reviewer lane and `pact_agent`); no blanket exemption row.
+5. **Matrix ownership:** the lead commits `docs/conformance/gate-matrix.json` as the SSOT with the
+   architect's promotion policy rendered from it; doctor and tests read the same file.
+6. **Ordering inside P2:** G-22/G-26 catalog + doctor guard first (it makes every later gate visible),
+   then G-10/G-20 (matrix + mode), then G-07/G-08 policy rules, then G-21 plan amendment last (docs
+   only). G-36 (task vocabulary) blocks handoff_ordering_gate promotion; keep it out of P2's
+   promotion set until fixed.
