@@ -18,7 +18,7 @@ real is everything the calls touch: the DSH runtime, the bridge, the vendored
 hooks, the mirrored task file, the journal, the harvest scripts and the memory DB.
 
 Usage:
-    memory_lane_provider.py --port PORT --log PATH --artifact-dir DIR \
+    memory_lane_provider.py --port PORT --log PATH \
         --plugin-root DIR [--python PATH]
 
 --python is the interpreter the scripted bash leg uses to run the vendored
@@ -73,7 +73,6 @@ def parse_args() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--log', required=True)
-    parser.add_argument('--artifact-dir', required=True)
     parser.add_argument('--plugin-root', required=True)
     parser.add_argument(
         '--python',
@@ -193,14 +192,25 @@ def known(messages) -> dict:
 
 
 def bash_command() -> str:
-    art = ARGS.artifact_dir
+    """The scripted bash leg: print the evidence, never write a file.
+
+    On the Linux runner the bash child does not share the lane's /tmp view, so a
+    file-based capture is invisible to the lane even when it succeeds locally.
+    The tool RESULT is transported by DSH whatever the child's filesystem view,
+    so every value is printed to stdout behind a stable marker and parsed from
+    run.jsonl by the lane.
+    """
     return (
         'set -eu\n'
-        'printf "%s" "${CLAUDE_CONFIG_DIR:-}" > "' + art + '/bash-claude-config-dir.txt"\n'
+        'echo "LANE-BASH-PWD:$(pwd)"\n'
+        'echo "LANE-BASH-CLAUDE-CONFIG-DIR:${CLAUDE_CONFIG_DIR-}"\n'
         'CTX="$(ls -1 "${PACT_HOME:?}"/pact-sessions/*/*/pact-session-context.json | head -n 1)"\n'
-        + shlex.quote(ARGS.python) + ' "' + ARGS.plugin_root + '/hooks/shared/pact_harvest.py" resolve-session-dir '
-        '--context-file "$CTX" > "' + art + '/bash-resolve-session-dir.txt"\n'
-        'printf "%s" "$PWD" > "' + art + '/bash-pwd.txt"\n'
+        'if RESOLVED="$(' + shlex.quote(ARGS.python) + ' "' + ARGS.plugin_root + '/hooks/shared/pact_harvest.py" '
+        'resolve-session-dir --context-file "$CTX" 2>&1)"; then\n'
+        '  echo "LANE-BASH-RESOLVED:${RESOLVED}"\n'
+        'else\n'
+        '  echo "LANE-BASH-RESOLVED-ERROR:${RESOLVED}"\n'
+        'fi\n'
     )
 
 

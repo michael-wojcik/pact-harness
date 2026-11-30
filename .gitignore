@@ -15,6 +15,7 @@ node_modules/
 
 # Local state
 .pact/
+/teams/
 *.log
 .DS_Store
 

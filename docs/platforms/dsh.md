@@ -128,7 +128,10 @@ bridge now supplies both halves:
   cannot carry; a handoff stored after the task already completed still dispatches, and a
   revised handoff dispatches again, so completion cannot race a HANDOFF away. Attribution
   is PACT-parity: one team is one trust domain, so the bridge does not add per-task write
-  authorization beyond what a Claude Code teammate already has.
+  authorization beyond what a Claude Code teammate already has. Concretely, any team member
+  can write or delete any team task's `handoff` through `pact_task_metadata`, the journal's
+  `agent` field follows the TASK OWNER rather than the writer, and the revised-handoff rule
+  lets a teammate produce repeated `agent_handoff` rows for one completed task.
 - **Harvest root.** DSH spawned agent shells without `CLAUDE_CONFIG_DIR` while hook
   children received it, so the harvest resolved a session directory that did not
   exist and read zero events. The bridge exports its state root into the host

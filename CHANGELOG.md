@@ -43,7 +43,7 @@
   The lane runs in CI as `.github/workflows/memory-lane.yml`.
 - Docs: `docs/platforms/dsh.md` describes event coverage, the T2 tier, the metadata
   channel and the memory chain; `docs/roadmap.md` records P1 closure and the gaps found
-  while closing it (G-29..G-34). Test suites: 395 Python, 96 Node.
+  while closing it (G-29..G-35). Test suites: 397 Python (1 skipped), 100 Node.
 
 
 ## v0.1.9 — 2026-11-29

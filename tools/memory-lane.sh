@@ -233,7 +233,7 @@ PYPORT
   exit 1
 fi
 "$PYTHON" "$ROOT/tools/memory_lane_provider.py" --port "$PORT" --log "$ART/model.log" \
-  --artifact-dir "$ART" --plugin-root "$PLUGIN" --python "$PYTHON" &
+  --plugin-root "$PLUGIN" --python "$PYTHON" &
 PROVIDER_PID=$!
 READY=0
 for _ in $(seq 1 50); do
@@ -387,35 +387,88 @@ if task_id:
         occupants = sorted({str(event.get('occupant') or '') for _, event in snapshot_rows})
         ok('journal-snapshot-behaviour', 'exactly one task_metadata_snapshot for %s, occupant(s)=%s' % (task_id, occupants))
 
-claude_config = os.path.join(art, 'bash-claude-config-dir.txt')
-pwd_file = os.path.join(art, 'bash-pwd.txt')
-resolved = os.path.join(art, 'bash-resolve-session-dir.txt')
-if not os.path.isfile(claude_config):
-    notrun('bash-child-env', 'the bash tool did not run in the session (tool error or denial; see run.jsonl)')
+def recorded_bash_result(art_dir):
+    run = os.path.join(art_dir, 'run.jsonl')
+    bash_calls = []
+    results = {}
+    try:
+        with open(run, errors='replace') as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get('type')
+                if kind == 'tool_call' and event.get('tool') == 'bash':
+                    bash_calls.append(str(event.get('callId') or ''))
+                elif kind == 'tool_result' and event.get('callId'):
+                    results[str(event['callId'])] = event
+    except OSError:
+        return None
+    for call_id in reversed(bash_calls):
+        if call_id in results:
+            return results[call_id]
+    return None
+
+
+def result_markers(text):
+    labels = ('LANE-BASH-CLAUDE-CONFIG-DIR', 'LANE-BASH-PWD', 'LANE-BASH-RESOLVED', 'LANE-BASH-RESOLVED-ERROR')
+    found = {}
+    for line in text.splitlines():
+        line = line.strip()
+        for label in labels:
+            prefix = label + ':'
+            if line.startswith(prefix):
+                found[label] = line[len(prefix):].strip()
+    return found
+
+
+# Evidence travels through the tool RESULT, never the bash child's filesystem:
+# on the Linux runner the child does not share the lane's /tmp view, so a file
+# the child writes can be invisible (task-39). The bash leg prints one
+# marker-prefixed line per value and the lane parses run.jsonl.
+bash_result = recorded_bash_result(art)
+raw_result = ''
+if bash_result is not None:
+    raw_value = bash_result.get('result')
+    raw_result = raw_value if isinstance(raw_value, str) else json.dumps(raw_value, default=str)
+    raw_result = ' '.join(raw_result.split())[:400]
+if bash_result is None:
+    notrun('bash-child-env', 'the bash tool did not run in the session (no bash tool call/result in run.jsonl)')
+elif bash_result.get('status') != 'completed':
+    notrun('bash-child-env', 'the bash tool call did not complete (status %r); raw result: %s' % (
+        bash_result.get('status'), raw_result or '<empty>'))
 else:
-    with open(claude_config) as handle:
-        captured = handle.read()
-    if captured == state:
-        ok('bash-child-env', 'CLAUDE_CONFIG_DIR=%s inside a real bash child' % captured)
+    marks = result_markers(str(bash_result.get('result') or ''))
+    captured = marks.get('LANE-BASH-CLAUDE-CONFIG-DIR')
+    child_pwd = marks.get('LANE-BASH-PWD')
+    target = marks.get('LANE-BASH-RESOLVED')
+    resolve_error = marks.get('LANE-BASH-RESOLVED-ERROR')
+    if captured is None or child_pwd is None or (target is None and resolve_error is None):
+        notrun('bash-child-env', 'the bash tool ran but its result did not carry the expected markers; raw result: %s' % (
+            raw_result or '<empty>'))
     else:
-        bad('bash-child-env', 'captured CLAUDE_CONFIG_DIR=%r but the throwaway state root is %r' % (captured, state))
-    if os.path.isfile(pwd_file):
-        with open(pwd_file) as handle:
-            child_pwd = handle.read().strip()
+        if captured == state:
+            ok('bash-child-env', 'CLAUDE_CONFIG_DIR=%s inside a real bash child' % (captured or '<empty>'))
+        else:
+            bad('bash-child-env', 'captured CLAUDE_CONFIG_DIR=%r but the throwaway state root is %r; raw result: %s' % (
+                captured, state, raw_result or '<empty>'))
         if os.path.realpath(child_pwd) == os.path.realpath(scratch):
             ok('bash-child-pwd', 'bash child ran in the scratch repo')
         else:
-            bad('bash-child-pwd', 'bash child cwd=%r, expected %r' % (child_pwd, scratch))
-    if os.path.isfile(resolved):
-        with open(resolved) as handle:
-            lines = [line.strip() for line in handle if line.strip()]
-        target = lines[-1] if lines else ''
-        if target and os.path.isdir(target):
+            bad('bash-child-pwd', 'bash child pwd=%r, expected %r; raw result: %s' % (
+                child_pwd, scratch, raw_result or '<empty>'))
+        if target is not None and os.path.isdir(target):
             ok('harvest-step0-resolve-session-dir', 'resolve-session-dir printed an existing dir: %s' % target)
+        elif resolve_error is not None:
+            bad('harvest-step0-resolve-session-dir', 'the resolver failed inside the bash child: %s; raw result: %s' % (
+                resolve_error, raw_result or '<empty>'))
         else:
-            bad('harvest-step0-resolve-session-dir', 'printed %r, which is not an existing directory' % target)
-    else:
-        bad('harvest-step0-resolve-session-dir', 'the bash child did not write the resolve-session-dir output')
+            bad('harvest-step0-resolve-session-dir', 'printed %r, which is not an existing directory; raw result: %s' % (
+                target, raw_result or '<empty>'))
 PYCHECKS1
 
 # --- Assertion 4: harvest (Steps 0,1,3,4-8) -> pact-memory row + ledger ------

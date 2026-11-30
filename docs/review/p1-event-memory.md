@@ -83,3 +83,19 @@ I would block the merge on **B1**: the new `memory-lane` workflow is red on ever
 **Changed paths whose diff hunk was not read:** `docs/architecture/p1-event-memory.md` (avoided by path), `docs/preparation/p1-memory-research.md` (excerpts only), `docs/preparation/p1-platform-research.md` (research notes). All other changed paths' hunks were read.
 
 **Commands not run, and why:** GitHub Actions themselves (cannot execute a runner; simulated the lane's clean-home behavior locally); a live DSH compaction (needs a model-driven compaction — the roadmap records this residual); `node --test` under Node 20/24 (local Node is 26.13.1); `tools/check-vendor-pin.sh`, `tools/run-upstream-tests.sh`, `pact doctor --require-tier T0` (the diff does not touch the vendor pin).
+## Lead dispositions — cold findings (first round, head 67ff0dee)
+
+Each line is the lead's disposition of one cold finding. Evidence is in the remediation commits 251b605 and 3efbe7d.
+
+- B1 (lane cannot start on a clean runner): **resolved** — `tools/memory-lane.sh` now snapshots live state with a Python hashlib pass and fails loudly by name; the CI workflow installs DSH with `npm --allow-scripts=...` and uploads hidden artifacts. Runner verdict pending on head 3efbe7d.
+- S1 (python tests exercise replicas of production writers): **resolved** — `python/tests/test_task_mirror_emit.py` generates its fixture by invoking node to call the production `tasks.canonicalTask`/`writeTaskFile`; a `MirrorFixtureError` fails loudly without node. The frozen declaration fixtures in `test_event_coverage.py` remain for unit checks behind a real-declaration integration test; judged adequate, recorded as a residual by design.
+- S2 (node suite not a PR gate): **resolved** — `.github/workflows/contract.yml` runs `node --test adapters/dsh/test/`.
+- S3 (mirror writes `blocks: []`): **resolved** — blocks are derived from the mirrored team graph at write time, Task A blocks Task B; maintained on rewrite and delete; tests added.
+- S4 (metadata writes invisible to write-time gates): **resolved** — `pact_task_metadata` canonicalises as `TaskUpdate` and carries its metadata into the hook tool input; tested on pre- and post-execute.
+- N1 (lane isolation header overclaim): **resolved** — the header states exactly what is checked, including what is not.
+- N2 (provider docstring advertises a missing option): **resolved**.
+- N3 (`PACT_PYTHON` not honoured): **resolved** — the interpreter is threaded to the vendored resolver.
+- N4 (`dshHook` column unverified): **resolved** — the exact hook key and the `session/event` type each kind rides are asserted, and the fixture must actually observe the type.
+- N5 (matcher-gap rows counted reachable): **resolved** — reachable counts EMITTED rows only; a MATCHER-GAP test pins it.
+
+Coverage-note judgement: the cold report's unread `docs/architecture/p1-event-memory.md` is excluded by the cold prompt's own AVOID list (design narrative is the author's account), so the lead treats it as not review-relevant rather than as a blocker-report omission. `docs/preparation/**` is likewise research notes.
