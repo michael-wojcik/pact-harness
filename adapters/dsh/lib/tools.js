@@ -39,6 +39,15 @@ export const CANONICAL_TOOLS = Object.freeze({
   run_code: 'RunCode',
 });
 
+/**
+ * The canonical tool names, as a flat list.
+ *
+ * The Python event-coverage check has to verify that every hook matcher names a
+ * tool this bridge can actually canonicalise, and it reads that vocabulary from
+ * here instead of carrying a second copy that would drift.
+ */
+export const CANONICAL_TOOL_NAMES = Object.freeze(Object.values(CANONICAL_TOOLS));
+
 /** Translate one DSH tool name into the canonical vocabulary. */
 export function canonicalize(name) {
   if (typeof name !== 'string' || name === '') return 'Unknown';

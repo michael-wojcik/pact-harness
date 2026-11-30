@@ -17,6 +17,7 @@ import {
   wire,
 } from '../index.js';
 import * as events from '../lib/events.js';
+import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 
 export function fakeCtx(services = {}) {
@@ -267,6 +268,7 @@ test('off mode registers no listeners', () => {
   const ctx = fakeCtx();
   wire(ctx, settings({ mode: 'off' }), depsFor(async () => envelope([]), ctx));
   assert.equal(ctx.listenersFor('tools/pre-execute').length, 0);
+  assert.equal(ctx.listenersFor('session/event').length, 0);
 });
 
 test('invalid configuration is rejected', () => {
@@ -567,6 +569,7 @@ test('the persona carries the DSH naming map for PACT prose', () => {
   assert.match(text, /team_task_create/);
   assert.match(text, /pact_agent/);
   assert.match(text, /pact-<name>/);
+  assert.match(text, /pact_task_metadata/);
 });
 
 test('a missing system prompt service is reported, not thrown', () => {
@@ -1004,5 +1007,71 @@ test('a lead agent with no subagent origin still mirrors its session team', asyn
   assert.ok(config);
   assert.equal(config.leadSessionId, sessionId);
   assert.deepEqual(config.members.map((member) => member.name), ['team-lead']);
+  fs.rmSync(stateRoot, { recursive: true, force: true });
+});
+
+test('lead activation backfills a mirror for pre-existing board tasks', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-task-backfill-'));
+  const sessionId = 'eeeeeeee-1111-2222-3333-444444444444';
+  const teamName = events.teamNameForSession(sessionId);
+  const calls = [];
+  const agentTeams = {
+    isEnabled: () => true,
+    setEnabled: async () => {},
+    listTasks: () => [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: 'old task',
+        description: 'still running',
+        status: 'in_progress',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+      {
+        id: 'task-2',
+        revision: 5,
+        subject: 'finished task',
+        description: 'already done',
+        status: 'completed',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+    ],
+  };
+  // A handoff already on disk must survive the backfill rewrite.
+  tasks.writeTaskFile(
+    stateRoot,
+    teamName,
+    tasks.canonicalTask(
+      { id: 'task-2', subject: 'finished task', status: 'completed', owner: 'architect', revision: 4 },
+      { handoff: { produced: 'earlier' } },
+    ),
+  );
+  const ctx = fakeCtx({ agentTeams });
+  wire(ctx, settings({ stateRoot }), depsFor(async (event) => {
+    calls.push(event);
+    return envelope([]);
+  }, ctx));
+
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: 'session-' + sessionId, header: { cwd: '/tmp/project' } },
+      name: 'lead',
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+
+  const running = tasks.readTaskFile(stateRoot, teamName, 'task-1');
+  assert.equal(running.status, 'in_progress');
+  assert.equal(running.owner, 'architect');
+  const finished = tasks.readTaskFile(stateRoot, teamName, 'task-2');
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.metadata.handoff.produced, 'earlier');
+  // Backfill is not a live transition: it must never dispatch a completion.
+  assert.equal(calls.some((event) => event.kind === 'task.completed'), false);
   fs.rmSync(stateRoot, { recursive: true, force: true });
 });

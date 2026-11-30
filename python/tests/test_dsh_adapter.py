@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.dsh import LEAD_AGENT_TYPE, DshAdapter
-from pact_harness.capabilities import Tier
+from pact_harness.capabilities import T3_REQUIREMENTS, Capability, Tier
 from pact_harness.contract import ActorRef, EventV1, SessionRef, TaskRef, TeamRef, ToolRef
 
 
@@ -33,8 +33,15 @@ def frame_of(dsh: DshAdapter, value: EventV1) -> dict:
     return json.loads(dsh.legacy_stdin(value).data)
 
 
-def test_declares_the_full_tier() -> None:
-    assert adapter().capabilities.tier is Tier.T3
+def test_declares_the_enforced_tier() -> None:
+    """T3 requires PreCompact, which DSH has no rendering seam for.
+
+    G-03 is exactly this correction: the honest tier is T2, and the missing
+    requirement is named rather than hidden behind a passing doctor.
+    """
+    declared = adapter().capabilities
+    assert declared.tier is Tier.T2
+    assert declared.missing(T3_REQUIREMENTS) == {Capability.EVENT_COMPACT_PRE}
 
 
 def test_normalize_accepts_the_contract_document() -> None:

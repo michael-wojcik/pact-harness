@@ -45,6 +45,14 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes \
             -r vendor/pact-plugin/constraints-ci.txt
 
+      # test_event_coverage.py reads the bridge's event declaration
+      # (adapters/dsh/lib/events.js) through one node subprocess. The runner's
+      # preinstalled node is not a contract, so pin the major the bridge targets.
+      - name: Use Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Contract tests
         run: PYTHONPATH=python/src python -m pytest python/tests -q
 

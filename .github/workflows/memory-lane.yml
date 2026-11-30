@@ -1,0 +1,77 @@
+name: memory-lane
+
+# Keyless acceptance lane for G-06 (event and memory truth).
+#
+# Proves, in a throwaway environment, the chain the design contract names:
+#   HANDOFF -> journal agent_handoff -> harvest -> pact-memory -> Working Memory
+#   -> session_consolidated
+#
+# What is real: the DSH runtime, the bridge, PACT's unmodified hooks and the
+# vendored harvest scripts, the memory DB and CLAUDE.md. What is scripted: the
+# model (tools/memory_lane_provider.py decides every tool call). No secret is
+# used, so this can run on every dispatch; the real-model half stays in
+# model-nightly.
+#
+# The lane refuses to report a leg it could not drive: an honest "NOT RUN" is a
+# failing check, never a green one.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  memory-lane:
+    name: g06-memory-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install DSH
+        run: npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+
+      # DSH's plugin manager shells out to pnpm; the runner image does not ship
+      # it, so the install step would fail without this.
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Drive the G-06 memory lane
+        run: |
+          PACT_MEMORY_LANE_OUT="${{ github.workspace }}/.memory-lane" tools/memory-lane.sh
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-lane-${{ github.run_id }}
+          path: .memory-lane/
+          if-no-files-found: ignore
+          retention-days: 14

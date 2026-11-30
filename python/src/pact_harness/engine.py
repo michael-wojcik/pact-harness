@@ -26,6 +26,7 @@ from .errors import PactHarnessError
 from .paths import resolve_plugin_root, resolve_state_root
 from .runtime.abi import HookRun, run_event
 from .runtime.env import build_hook_env
+from .runtime.manifest import MANIFEST_BY_KIND
 from .runtime.registry import HookRegistry
 from .runtime.transport import DEFAULT_TRANSPORT, HookTransport
 from .runtime.vocabulary import inject_target_for
@@ -231,7 +232,7 @@ def evaluate(
 
 def manifest_event_for(kind: str) -> str:
     """Map a contract kind to the manifest event name to execute."""
-    return _KIND_TO_MANIFEST[kind]
+    return MANIFEST_BY_KIND[kind]
 
 
 def tool_name_for(event: EventV1) -> str | None:
@@ -249,19 +250,6 @@ def _skip_from(run: HookRun) -> Any:
     return GateSkip(gate=run.registration.hook, reason=str(run.decoded.problem))
 
 
-_KIND_TO_MANIFEST: dict[str, str] = {
-    "session.start": "SessionStart",
-    "session.end": "SessionEnd",
-    "prompt.submit": "UserPromptSubmit",
-    "tool.pre": "PreToolUse",
-    "tool.post": "PostToolUse",
-    "tool.fail": "PostToolUseFailure",
-    "agent.spawn.pre": "PreToolUse",
-    "agent.start": "SubagentStart",
-    "agent.stop": "SubagentStop",
-    "agent.idle": "TeammateIdle",
-    "task.completed": "TaskCompleted",
-    "compact.pre": "PreCompact",
-    "compact.post": "PostCompact",
-    "turn.stop": "Stop",
-}
+# Legacy private name for the same dict: kept so an external reader that
+# imported it before the move keeps resolving to the single source, not a copy.
+_KIND_TO_MANIFEST = MANIFEST_BY_KIND

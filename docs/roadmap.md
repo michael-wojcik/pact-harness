@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
-Status: canonical planning document. Last updated 2026-11-29.
-Current release: v0.1.9 (baseline main 76372e3). Pinned PACT plugin: v4.8.39 (2b3c668).
+Status: canonical planning document. Last updated 2026-11-30.
+Current release: v0.1.9 released; v0.2.0 is cut for milestone P1 (tag follows the merge). Pinned PACT plugin: v4.8.39 (2b3c668).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -47,13 +47,13 @@ Definition of done (all eight must hold, each with evidence):
 |---|---|
 | Repo/release | main 76372e3, tag v0.1.9, GitHub release + PyPI + npm published; contract-and-pin green |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
-| DSH adapter | bootstrap ritual proven keyless and with a real model; merge-guard approvals fixed; terminal commands gated in v0.1.9; event parity and memory chain still open |
+| DSH adapter | bootstrap ritual proven keyless and with a real model; merge-guard approvals fixed; terminal commands gated in v0.1.9; tier corrected to T2; event coverage verified; task-file mirror and metadata channel added (P1) |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |
-| Memory | 4 hand-curated memories for project pact-harness in legacy store ~/.claude/pact-memory/memory.db; harvest-derived memory count is 0; Working Memory was empty before manual saves |
+| Memory | Chain proven end to end in a keyless throwaway lane (21/21): mirrored task file -> `agent_handoff` -> harvest -> pact-memory row -> Working Memory sync -> `session_consolidated`. The legacy store still holds the hand-curated rows; P3 migrates the store and P4 provisions agent memory |
 | State | split: ~/.pact (sessions/teams via bridge) + ~/.claude (memory DB) + repo .claude/CLAUDE.md; no state contract |
-| Event coverage | TaskCompleted and PreCompact/PostCompact hooks never fire; bridge emits no such events |
+| Event coverage | 13 events emitted, including TaskCompleted and PostCompact; PreCompact declared unsupported (no rendering seam); doctor prints a per-registration coverage table |
 | Enforcement | only merge_guard_pre and git_commit_check enforce; ~30 registrations shadow |
-| CI lanes | contract-and-pin, upstream radar, model-nightly (model-turn, keyless orchestration, real-model bootstrap), release |
+| CI lanes | contract-and-pin, upstream radar, model-nightly (model-turn, keyless orchestration, real-model bootstrap), memory-lane, release |
 
 ---
 
@@ -77,12 +77,12 @@ Status values: OPEN, IN PROGRESS, DONE, BLOCKED, DECISION NEEDED. Priority: P0/P
 
 | ID | Area | Gap | Priority | Evidence / acceptance | Status |
 |---|---|---|---|---|---|
-| G-01 | Events | TaskCompleted is never emitted by the bridge, so the vendored agent_handoff_emitter never writes agent_handoff events | P0 | journal has 0 agent_handoff events; test: complete a team task and assert the event plus a memory row. Root cause confirmed: the emitter is a filesystem reader, so this is gated on G-04's task-file mirror | IN PROGRESS |
-| G-02 | Events | PreCompact/PostCompact are never emitted; PACT compaction hooks cannot run | P0 | no compact events in journal; test: trigger DSH compaction and assert both events. Research: DSH has compaction/start|summary|end session events; PostCompact is full fidelity, PreCompact's custom_instructions channel has no DSH rendering seam (declare unsupported) | IN PROGRESS |
-| G-03 | Events | No event-parity test; a hooks.json event/matcher can silently have no bridge emitter | P0 | add a test that enumerates hooks.json and fails on gaps; mark unsupported with warning. Inventory: 34 registrations / 13 events, 31 EMITTED, 3 NEVER-EMITTED today; capabilities are hand-declared with no emitter witness | IN PROGRESS |
-| G-04 | Tasks | DSH task tools have no metadata: teachback_submit, handoff, variety, intentional_wait, signal tasks, s2_boundaries are unrepresentable | P0 | PACT prose uses TaskUpdate(metadata) 131 times; hooks read task files that do not exist. Platform root cause: TeamTaskSnapshot has no metadata field; design = bridge-owned metadata via a registered tool writing the task-file mirror | IN PROGRESS |
-| G-05 | Tasks | Task files under CLAUDE_CONFIG_DIR/tasks/{team}/ do not exist; hooks that read them degrade | P0 | mirror task state to the vendor task-file contract, or prove hooks do not need it. Contract reconstructed (11 readers, canonical JSON in docs/preparation/p1-memory-research.md §3); design = write-through mirror beside the team mirror | IN PROGRESS |
-| G-06 | Memory | Memory chain is unproven end to end: harvest reads 0 events; wrap-up consolidation is a no-op; Working Memory not auto-populated | P0 | real workstream: memory rows appear and Working Memory syncs; wrap-up emits session_consolidated. New root cause: harvest Step 0 resolves the wrong root in agent shells (G-30); 4 existing rows are wrap-up saves, not harvest output | IN PROGRESS |
+| G-01 | Events | TaskCompleted is never emitted by the bridge, so the vendored agent_handoff_emitter never writes agent_handoff events | P0 | Closed by the `session/event` `team/task` listener + mirrored task file: `tools/memory-lane.sh` check `journal-agent-handoff` asserts exactly one `agent_handoff` in the lead journal (`agent=lane-teammate`, `team=session-<id8>`); python/tests/test_task_mirror_emit.py runs the real emitter twice and gets one event; adapters/dsh/test/event_coverage.test.js proves one dispatch per completion | DONE |
+| G-02 | Events | PreCompact/PostCompact are never emitted; PACT compaction hooks cannot run | P0 | PostCompact emitted from `compaction/summary`+`compaction/end` with a lead-shaped frame (proven through the real adapter: `agent_type=pact-orchestrator`, `compact_summary` joined, failed compaction emits nothing); PreCompact declared unsupported with a doctor warning. Residual: a live DSH compaction was NOT triggered, so the emitter is proven at frame level, not by a live journal row | DONE (live trigger residual) |
+| G-03 | Events | No event-parity test; a hooks.json event/matcher can silently have no bridge emitter | P0 | `python/tests/test_event_coverage.py` enumerates all 34 registrations against the bridge's single emitted-kind declaration (read through one node subprocess), includes a mutation test that fails when a kind is removed, and binds each declared `EVENT_*` capability to an emitter witness. `pact doctor` prints `event coverage: 34/34 registrations reachable, 1 declared unsupported` from the same table | DONE |
+| G-04 | Tasks | DSH task tools have no metadata: teachback_submit, handoff, variety, intentional_wait, signal tasks, s2_boundaries are unrepresentable | P0 | `pact_task_metadata` (a bridge-registered tool) merges the metadata into the mirrored task file; board rewrites preserve it verbatim; a handoff written after completion still dispatches once. Tests: merge/preserve/replace/late-handoff in adapters/dsh/test/event_coverage.test.js; the emitter reads it in python/tests/test_task_mirror_emit.py; the live lane stores and consumes it | DONE |
+| G-05 | Tasks | Task files under CLAUDE_CONFIG_DIR/tasks/{team}/ do not exist; hooks that read them degrade | P0 | `adapters/dsh/lib/tasks.js` writes the vendor contract (`{state_root}/tasks/{team}/{id}.json`, atomic `.tmp`+rename, 0700/0600, unsafe ids rejected) from every board revision and on lead activation backfill; the live lane check `mirror-task-file` asserts the file, owner and handoff; the vendored resolver and emitter read it | DONE |
+| G-06 | Memory | Memory chain is unproven end to end: harvest reads 0 events; wrap-up consolidation is a no-op; Working Memory not auto-populated | P0 | `tools/memory-lane.sh` (keyless, throwaway, real runtime + bridge + hooks + harvest + memory DB) is green 21/21: HANDOFF -> mirrored task file -> one `agent_handoff` in the lead journal -> harvest Step 0/1/4-8 -> pact-memory row for the scratch project -> ledger token -> Working Memory carries the saved Memory ID -> `session_end{source:wrap-up}` + `session_consolidated{pass:2}`; live session state provably untouched. Model turns are scripted and disclosed; a real-model run remains the nightly lane's job | DONE |
 | G-07 | Tools | run_code (PTC) can write files/execute without a PACT gate (canonical RunCode, no matchers) | P0 | inventory side effects; restrict capabilities or emit gateable events; add bypass test | OPEN |
 | G-08 | Agents | Native subagent/subagent_fork can spawn agents outside PACT name/team/persona handling | P0 | route native dispatch through PACT semantics or deny it; persona/roster test | OPEN |
 | G-09 | Lifecycle | No TaskStop tool/mapping; pause/wrap-up cannot stop teammates; wake delivery can stall | P1 | implement platform equivalent or declared limitation + user-visible behavior | OPEN |
@@ -104,7 +104,7 @@ Status values: OPEN, IN PROGRESS, DONE, BLOCKED, DECISION NEEDED. Priority: P0/P
 | G-25 | Docs/UX | Claude-only surfaces (statusline, notifications via Claude channels, Telegram, plan-tool integration) are not explicitly declared unsupported | P2 | unsupported-surfaces table in platform docs | OPEN |
 | G-26 | Tools | Tool vocabulary mapping is incomplete for some host tools (job/schedule/workflow/present and others); unmapped mutators could bypass gates | P1 | declared adapter tool catalog + completeness test | OPEN |
 | G-29 | Agents | `send_message` rejects PACT's literal lead address `team-lead` ("subagent team-lead is unavailable"); the addressable root name on DSH is `lead`, so PACT prose and the harness address model disagree | P1 | address mapping in the bridge or the compiled playbook; test that a teammate can reach the lead by the documented name | OPEN |
-| G-30 | State | Agent process env lacks CLAUDE_CONFIG_DIR while hook children receive the state root, so harvest Step 0 resolves the session dir under ~/.claude instead of ~/.pact and silently finds nothing | P0 | export the state root into the host process env (or equivalent) + a test resolving a real session dir from an agent-shell-equivalent process | OPEN |
+| G-30 | State | Agent process env lacks CLAUDE_CONFIG_DIR while hook children receive the state root, so harvest Step 0 resolves the session dir under ~/.claude instead of ~/.pact and silently finds nothing | P0 | Fixed: the bridge exports its state root at activation before the worker starts; adapters/dsh/test/harvest_root.test.js proves the real vendored resolver finds the seeded session dir from a child process, and the live lane check `bash-child-env` observes `CLAUDE_CONFIG_DIR` inside a real bash child | DONE |
 | G-31 | Journal | `session_journal.py read` returns `[]` with exit 0 for a missing session dir, masking a failed read as "no events"; the harvest's prose guard is the only protection | P1 | declare the vendor behavior; harness test proving a missing journal is reported, not swallowed | OPEN |
 | G-32 | Tasks | Host board does not resolve completed blockers (a task stays `ready:false` with `blockedBy:[completedId]`) and reassignment appears to pre-set `in_progress`; dependency edges are not authoritative on DSH | P1 | verify against the host; document the real semantics; adjust dispatch protocol/tests so dependency wiring is honest | OPEN |
 
@@ -122,6 +122,8 @@ Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization
 | P4 — Lifecycle parity | G-09, G-13, G-14 | compact/resume, pause/refresh, worktrees, teammate shutdown/idle/wake, agent memory proven | P1 |
 | P5 — Platform generality and honest docs | G-15, G-16, G-17, G-18, G-19, G-23, G-24, G-25 | second host or contract suite; tier reconciliation; supported GUI install; docs reconciled; unsupported surfaces table; release | P1-P4 |
 
+P1 was closed on 2026-11-30: G-01..G-06 and G-30 are DONE with linked tests and the `memory-lane` run (§10). One honesty caveat is recorded in G-02: the compaction emitter is proven at frame level; a live DSH compaction was not triggered.
+
 Work may overlap, but no milestone is complete until its gaps are DONE with evidence.
 
 ---
@@ -130,13 +132,13 @@ Work may overlap, but no milestone is complete until its gaps are DONE with evid
 
 | Capability | Claude Code | DSH | Generic/MCP |
 |---|---|---|---|
-| Hook events | native passthrough (all) | partial: missing TaskCompleted, PreCompact/PostCompact | advisory tools only |
+| Hook events | native passthrough (all) | 13 events emitted; PreCompact declared unsupported with a doctor warning | advisory tools only |
 | Tool gating | native hooks | bash + terminal gated; run_code and native subagent open | none (advisory) |
-| Task metadata/HANDOFF | native | unrepresentable; send_message fallback only | pact_task_* advisory tools |
+| Task metadata/HANDOFF | native | bridge-owned metadata (`pact_task_metadata`) written into mirrored task files | pact_task_* advisory tools |
 | Memory/harvest | native | broken memory chain (G-06) | pact_memory_* tools |
 | State neutrality | Claude-shaped by definition | split state (G-11) | harness state root for journal only |
 | Lifecycle | native | partial | none |
-| Declared tier | T3 | T3 claimed (overstated) | T0 implemented / T1 planned |
+| Declared tier | T3 | T2 (honest: `event.compact.pre` is not available) | T0 implemented / T1 planned |
 
 ---
 
@@ -196,6 +198,7 @@ Use this as the first message of any new session:
 4. Gate promotion tolerance: which gates are safe to enforce given false-positive risk; define per-gate criteria.
 5. Whether statusline/notifications/Telegram/plan-tool surfaces are permanently unsupported or need platform equivalents.
 6. Release cadence for parity milestones: every milestone or every two.
+7. DSH tier claim: RESOLVED 2026-11-30 — corrected to T2 rather than keeping a T3 that needs an unsupported `event.compact.pre`. The doctor and the coverage test now fail a capability that has no emitter witness (§4 G-02/G-03).
 
 ---
 

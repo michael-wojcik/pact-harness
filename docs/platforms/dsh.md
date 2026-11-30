@@ -65,16 +65,74 @@ only assertion this recipe does not cover.
 | `agent/created` | Session start, the orchestrator persona, and a specialist persona for each teammate |
 | `agent/turn-stopping` | Turn-end refusal, delivered as steering |
 | `subagent/start`, `subagent/end`, `agent/status`, `session/disposed` | Lifecycle events, observed |
+| `session/event` | Team-task completions (mirrored to PACT task files and dispatched as `TaskCompleted`) and compaction summaries (dispatched as `PostCompact`) |
 | `systemPrompt.section` | The orchestrator persona at order 0 |
 | `commands.register` | The 13 `/pact-*` commands |
 | `skills.registerProvider` | The 21 skills, read from the vendored tree with no copying |
 | `tools.register` | `pact_agent`, whose `subagent_type` argument resolves to the child's name, which is what selects its persona |
+| `tools.register` | `pact_task_metadata`, the metadata channel the host task board lacks (teachback, handoff, variety, intentional waits) |
 
 `pact_agent` exists because DSH's own delegation tool has no type parameter, so
 PACT's `Agent(subagent_type="pact-architect", name="architect", ...)` cannot be
 followed literally. The tool takes that shape and starts an activation whose
 label is the persona without its `pact-` prefix; the child then receives its
 persona from the `agent/created` injection.
+
+## Capability tier and event coverage
+
+The DSH adapter declares **T2**. T3 requires `event.compact.pre`, and that channel
+is not honestly available: `precompact_state_reminder.py` produces only
+`custom_instructions`, DSH's decision renderer has no branch for a compaction
+instruction, and the summarizer's prompt is module-private. Emitting a PreCompact
+that cannot render its instruction would be a dead event that looks alive, so the
+registration is **declared unsupported** and `pact doctor` warns about it.
+
+Event coverage is verified rather than claimed. Every `hooks.json` registration is
+bound to a bridge emitter (or to the unsupported declaration) by a test that
+enumerates the manifest and reads the bridge's single emitted-kind list, and
+`pact doctor` prints the same table the test asserts:
+
+```text
+hook registry: 34 registrations, 13 events, 28 modules
+applicability: 1 disable, 27 run
+event coverage: 34/34 registrations reachable, 1 declared unsupported
+```
+
+| Declaration | Effect |
+|---|---|
+| 13 emitted event kinds | Every registration for those manifests runs through the real vendored hooks |
+| `PreCompact` unsupported | `precompact_state_reminder.py` is reported `disable`; the doctor prints the warning |
+| `ui.compact.instructions` unclaimed | The tier model no longer credits a rendering surface that does not exist |
+
+The doctor payload carries the whole per-registration table under
+`event_coverage`, and any registration that loses its emitter becomes a failing
+doctor check rather than a silently dead hook.
+
+## Memory chain
+
+PACT's memory pipeline is a filesystem contract: hooks read task state from
+`{CLAUDE_CONFIG_DIR}/tasks/{team}/{id}.json` and append journal events to
+`{CLAUDE_CONFIG_DIR}/pact-sessions/{slug}/{session}/session-journal.jsonl`. The
+bridge now supplies both halves:
+
+- **Task mirror.** Every shared-board revision is written through to the mirrored
+  task file (`.tmp` + rename, mode `0700`/`0600`), preserving the bridge-owned
+  `metadata` object verbatim across board rewrites. A deleted revision removes the
+  file. The file, not a second table, is the transition ledger used to emit
+  `TaskCompleted` exactly once.
+- **Metadata channel.** `pact_task_metadata` merges the metadata the host board
+  cannot carry; a handoff stored after the task already completed still dispatches
+  once, so a race cannot lose a HANDOFF.
+- **Harvest root.** DSH spawned agent shells without `CLAUDE_CONFIG_DIR` while hook
+  children received it, so the harvest resolved a session directory that did not
+  exist and read zero events. The bridge exports its state root into the host
+  process environment at activation, and a test proves the real vendored resolver
+  finds the seeded session directory from a child process.
+
+With those three links in place the chain runs end to end: a teammate's HANDOFF
+lands in the mirrored task file, the completion appends one `agent_handoff` event
+to the lead's journal, the secretary's harvest saves it to pact-memory, and
+wrap-up's consolidation emits `session_consolidated` and propagates Working Memory.
 
 ## Enforcement mode
 
@@ -212,10 +270,15 @@ explicit adaptation on this platform:
   answers, so the bridge flattens the ids back to question text before the hook
   frame is built; without that, every merge approval was refused as unrecorded.
 - **Teachback and HANDOFF transport.** The native team_task tools expose no
-  metadata field, so PACT teachback and HANDOFF payloads cannot ride task
-  metadata on DSH. Shadow mode keeps the observation non-blocking; specialists
-  deliver the same payloads over send_message and the lead accepts on the
-  message.
+  metadata field, so the bridge registers `pact_task_metadata`, which merges PACT
+  metadata (teachback_submit, handoff, variety, intentional_wait, signal types) into
+  the mirrored task file. The mirror is write-through from the board and preserves
+  metadata verbatim across later board revisions, so a teachback or HANDOFF written
+  before a completion survives the completion that consumes it. A handoff written
+  after completion still dispatches once. The remaining seam is dispatch ordering:
+  the board only reassigns to an existing descendant, so the lead creates and spawns
+  before assigning; shadow mode records that ordering as `no_task_assigned` without
+  blocking bootstrap.
 
 ## Terminal commands
 
