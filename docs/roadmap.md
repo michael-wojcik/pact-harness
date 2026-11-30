@@ -1,0 +1,207 @@
+# pact-harness — Universalization Roadmap
+
+Status: canonical planning document. Last updated 2026-11-29.
+Current release: v0.1.9 (main 292c1b9). Pinned PACT plugin: v4.8.39 (2b3c668).
+Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
+
+---
+
+## 0. How to use this document
+
+This is the single source of truth for what "fully universalized PACT" means and which work remains.
+
+Every session:
+1. After PACT bootstrap, read this roadmap, then docs/plan.md and docs/progress.md.
+2. Pick the highest-priority OPEN gap whose dependencies are done (see Gap Register and Milestones).
+3. Create PACT tasks for it and work through PACT workflows (comPACT/orchestrate with teachback).
+4. Require evidence for every claim: tests, journal events, memory rows, or a live GUI/headless run.
+5. Before ending: update this file's Status Snapshot, Gap Register statuses, Milestones, and Session Log; update CHANGELOG; save session memory.
+6. Never mark a gap DONE without a linked acceptance test or run.
+
+Rules that outrank convenience: never edit vendor/pact-plugin; never bypass a PACT gate or merge approval; prefer declared unsupported over silent no-op.
+
+---
+
+## 1. Mission and definition of done
+
+Mission: make pact-harness a genuinely universal, behavior-complete host for the unmodified PACT plugin — any agentic coding platform can run PACT's full behavior, with platform-neutral state and honest capability claims.
+
+Definition of done (all eight must hold, each with evidence):
+
+| ID | Criterion | Evidence required |
+|---|---|---|
+| D1 | Event parity: every PACT hooks.json event+matcher has a bridge emitter, or an explicit unsupported declaration with a user-visible warning; a test fails on silently dead events | automated event-parity test + journal samples |
+| D2 | Tool-surface gating: every mutating tool channel (bash, write/edit/apply_patch, terminal, run_code, subagent dispatch, task/message mutators) is gated or explicitly exempted by policy | gated-tool inventory + bypass tests |
+| D3 | Memory chain: teammate HANDOFF -> journal agent_handoff -> secretary harvest -> pact-memory -> Working Memory; wrap-up emits session_consolidated | real workstream proving memory rows + Working Memory |
+| D4 | State neutrality: canonical PACT_HOME owns state; Claude-compat sandbox isolates vendor-hardcoded paths; no writes to the user's ~/.claude except declared compat | state-contract table + HOME-sandboxed CI tests |
+| D5 | Lifecycle parity: compact/resume, pause/refresh, worktrees, teammate shutdown/idle/wake | end-to-end lifecycle tests |
+| D6 | Platform generality: a second independent host adapter or a platform-neutral contract suite proves the ABI is not DSH-specific; tiers are honest | second adapter or contract suite + tier docs |
+| D7 | Enforcement: a per-gate conformance matrix exists; a gate is promoted to enforce only with direct-vs-bridged parity; doctor reports per-gate modes | conformance matrix + doctor output |
+| D8 | Docs and release: plan/progress/platform docs reconciled to reality; unsupported surfaces declared; CI green; tagged release published | docs diff + CI + release |
+
+---
+
+## 2. Current status snapshot
+
+| Area | State |
+|---|---|
+| Repo/release | main 292c1b9, tag v0.1.9, GitHub release + PyPI + npm published; contract-and-pin green |
+| Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
+| DSH adapter | bootstrap ritual proven keyless and with a real model; merge-guard approvals fixed; terminal commands gated in v0.1.9; event parity and memory chain still open |
+| Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |
+| Memory | 4 hand-curated memories for project pact-harness in legacy store ~/.claude/pact-memory/memory.db; harvest-derived memory count is 0; Working Memory was empty before manual saves |
+| State | split: ~/.pact (sessions/teams via bridge) + ~/.claude (memory DB) + repo .claude/CLAUDE.md; no state contract |
+| Event coverage | TaskCompleted and PreCompact/PostCompact hooks never fire; bridge emits no such events |
+| Enforcement | only merge_guard_pre and git_commit_check enforce; ~30 registrations shadow |
+| CI lanes | contract-and-pin, upstream radar, model-nightly (model-turn, keyless orchestration, real-model bootstrap), release |
+
+---
+
+## 3. Principles and constraints
+
+1. Contract-first: the vendored plugin is never edited; platform behavior is produced by adapters + the runtime.
+2. Evidence over claims: green CI proves tests passed, not that a behavior exists.
+3. Declared compatibility boundary: Claude-shaped ABI and paths are allowed only inside a documented compat layer; product identity and state should be PACT's.
+4. Fail closed where possible; shadow mode only with a visible reason and a promotion plan.
+5. Upstream changes: L0/L1 automated; L2/L3/L4 manual and reviewed.
+6. PACT operating discipline: bootstrap, teachback-gated dispatch, HANDOFFs, secretary harvest, wrap-up, memory.
+7. No operational shortcuts that bypass gates or approvals, even when tooling is broken — fix the tooling instead.
+
+---
+
+## 4. Gap register
+
+This register is a public statement of known limitations with their acceptance tests; none of it is secret, and every entry is intended to be closed and evidenced.
+
+Status values: OPEN, IN PROGRESS, DONE, BLOCKED, DECISION NEEDED. Priority: P0/P1/P2.
+
+| ID | Area | Gap | Priority | Evidence / acceptance | Status |
+|---|---|---|---|---|---|
+| G-01 | Events | TaskCompleted is never emitted by the bridge, so the vendored agent_handoff_emitter never writes agent_handoff events | P0 | journal has 0 agent_handoff events; test: complete a team task and assert the event plus a memory row | OPEN |
+| G-02 | Events | PreCompact/PostCompact are never emitted; PACT compaction hooks cannot run | P0 | no compact events in journal; test: trigger DSH compaction and assert both events | OPEN |
+| G-03 | Events | No event-parity test; a hooks.json event/matcher can silently have no bridge emitter | P0 | add a test that enumerates hooks.json and fails on gaps; mark unsupported with warning | OPEN |
+| G-04 | Tasks | DSH task tools have no metadata: teachback_submit, handoff, variety, intentional_wait, signal tasks, s2_boundaries are unrepresentable | P0 | PACT prose uses TaskUpdate(metadata) 131 times; hooks read task files that do not exist | OPEN |
+| G-05 | Tasks | Task files under CLAUDE_CONFIG_DIR/tasks/{team}/ do not exist; hooks that read them degrade | P0 | mirror task state to the vendor task-file contract, or prove hooks do not need it | OPEN |
+| G-06 | Memory | Memory chain is unproven end to end: harvest reads 0 events; wrap-up consolidation is a no-op; Working Memory not auto-populated | P0 | real workstream: memory rows appear and Working Memory syncs; wrap-up emits session_consolidated | OPEN |
+| G-07 | Tools | run_code (PTC) can write files/execute without a PACT gate (canonical RunCode, no matchers) | P0 | inventory side effects; restrict capabilities or emit gateable events; add bypass test | OPEN |
+| G-08 | Agents | Native subagent/subagent_fork can spawn agents outside PACT name/team/persona handling | P0 | route native dispatch through PACT semantics or deny it; persona/roster test | OPEN |
+| G-09 | Lifecycle | No TaskStop tool/mapping; pause/wrap-up cannot stop teammates; wake delivery can stall | P1 | implement platform equivalent or declared limitation + user-visible behavior | OPEN |
+| G-10 | Enforcement | No per-gate conformance matrix; only 2 gates enforce while M2 was marked complete | P0 | matrix per gate with direct-vs-bridged parity; promotion policy; doctor prints modes | OPEN |
+| G-11 | State | No canonical PACT_HOME state contract; memory DB is home-fixed in ~/.claude; project memory is repo .claude/CLAUDE.md; vendor session/team dirs use get_claude_config_dir() | P0 | state-contract table; sandboxed HOME test fails writes outside PACT_HOME | OPEN |
+| G-12 | State | Legacy memory DB migration/compat strategy missing; migration must back up a 100MB DB shared with other projects | P0 | migration + compat symlink/sandbox verified; rollback documented | OPEN |
+| G-13 | Lifecycle | Worktree setup/cleanup, pause/refresh, compact/resume recovery are absent or unbridged | P1 | PACT commands run end to end on DSH with journal evidence | OPEN |
+| G-14 | Memory | Agent-memory indexes are not provisioned on DSH | P1 | agents find and update their memory index; test | OPEN |
+| G-15 | Playbook | Prose still contains Claude-only references (15 ToolSearch mentions in install warnings, tool names without DSH equivalents) | P1 | compiler post-processing declares/removes each; install warning drops to 0 | OPEN |
+| G-16 | Approvals | Permission/approval mapping is partial: only the merge guard is bridged; other PACT approval-shaped gates observe only | P1 | map approval directives to DSH surfaces or share deny channel; test per gate | OPEN |
+| G-17 | Platforms | Generic/MCP is T0 in code but T1 in plan and M4 exit criteria | P1 | implement T1 (or above) or amend plan/tier docs explicitly | OPEN |
+| G-18 | Generality | Universal claim unproven: only Claude Code and DSH adapters; no platform-neutral contract suite or second independent host | P1 | second adapter OR contract suite that fails DSH-specific assumptions | OPEN |
+| G-19 | Platforms | No supported GUI/desktop-profile install path; plan says the desktop profile is never touched but this session installed into it | P1 | supported installer path + docs + uninstall | OPEN |
+| G-20 | Plan | pact mode CLI (per-gate shadow/enforce/off table editing) promised, absent; doctor does not print per-gate modes | P1 | implement or amend plan; doctor shows table | OPEN |
+| G-21 | Plan | pact_task_{create,update,list,get} fallback tools promised when agentTeams is absent; none registered | P1 | implement fallback tools over harness task store or amend plan | OPEN |
+| G-22 | Plan | Doctor does not enforce tool-vocabulary completeness; MUTATING_TOOLS exists unused and DSH declares no tool catalog | P1 | doctor fails on unmapped mutating tool; test with a fake catalog | OPEN |
+| G-23 | Docs | progress.md is stale: M2 header says complete except one assertion; DSH evidence says MISSING_CREDENTIAL/profile removed; M5 pin says 4.8.38; M6 lists only v0.1.6/v0.1.7; dsh.md implies T3 event coverage | P0 | reconcile against this roadmap; add parity/state milestones | OPEN |
+| G-24 | Docs | latency.md does not state that the optional POSIX pre-warm daemon is uncommitted; L4 upstream handling stays manual by policy | P2 | declare both explicitly | OPEN |
+| G-25 | Docs/UX | Claude-only surfaces (statusline, notifications via Claude channels, Telegram, plan-tool integration) are not explicitly declared unsupported | P2 | unsupported-surfaces table in platform docs | OPEN |
+| G-26 | Tools | Tool vocabulary mapping is incomplete for some host tools (job/schedule/workflow/present and others); unmapped mutators could bypass gates | P1 | declared adapter tool catalog + completeness test | OPEN |
+
+Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization for the merge guard (v0.1.8); subagent role classification and child-mirror suppression (v0.1.8); request-service registration via ctx.inject; direct ToolDefinition for pact_agent; interpreter pinning; bootstrap ritual proven keyless and with a real model; v0.1.6-v0.1.9 releases; GUI proof in the desktop profile; lifecycle diagnosis of the memory chain.
+
+---
+
+## 5. Milestones (exit criteria map to D1-D8)
+
+| Milestone | Scope | Exit criteria | Depends |
+|---|---|---|---|
+| P1 — Event and memory truth | G-01, G-02, G-03, G-04, G-05, G-06 | every hooks.json event/matcher emitted or declared; a real PACT workstream produces harvest-derived memory rows and populated Working Memory; wrap-up emits session_consolidated | none |
+| P2 — Tool/agent coverage and enforcement | G-07, G-08, G-10, G-20, G-21, G-22, G-26 | mutating-tool inventory fully gated/exempt; per-gate conformance matrix; promotion policy; fallback task tools or plan amendment; doctor vocabulary check | P1 |
+| P3 — State neutrality | G-11, G-12 | PACT_HOME state contract; compat sandbox; memory DB migration/compat; CI fails writes outside PACT_HOME | P1 |
+| P4 — Lifecycle parity | G-09, G-13, G-14 | compact/resume, pause/refresh, worktrees, teammate shutdown/idle/wake, agent memory proven | P1 |
+| P5 — Platform generality and honest docs | G-15, G-16, G-17, G-18, G-19, G-23, G-24, G-25 | second host or contract suite; tier reconciliation; supported GUI install; docs reconciled; unsupported surfaces table; release | P1-P4 |
+
+Work may overlap, but no milestone is complete until its gaps are DONE with evidence.
+
+---
+
+## 6. Platform capability matrix (claimed vs proven)
+
+| Capability | Claude Code | DSH | Generic/MCP |
+|---|---|---|---|
+| Hook events | native passthrough (all) | partial: missing TaskCompleted, PreCompact/PostCompact | advisory tools only |
+| Tool gating | native hooks | bash + terminal gated; run_code and native subagent open | none (advisory) |
+| Task metadata/HANDOFF | native | unrepresentable; send_message fallback only | pact_task_* advisory tools |
+| Memory/harvest | native | broken memory chain (G-06) | pact_memory_* tools |
+| State neutrality | Claude-shaped by definition | split state (G-11) | harness state root for journal only |
+| Lifecycle | native | partial | none |
+| Declared tier | T3 | T3 claimed (overstated) | T0 implemented / T1 planned |
+
+---
+
+## 7. Target state contract (to finalize in P3)
+
+Canonical root: PACT_HOME (default ~/.pact or PACT_HOME env).
+
+| Data | Canonical location | Vendor compat mapping |
+|---|---|---|
+| sessions | PACT_HOME/pact-sessions | vendor reads CLAUDE_CONFIG_DIR/pact-sessions (already redirected) |
+| teams | PACT_HOME/teams | Claude-shaped roster mirror under CLAUDE_CONFIG_DIR/teams (already mirrored) |
+| tasks | PACT_HOME/tasks | mirror task files under CLAUDE_CONFIG_DIR/tasks for vendor hooks |
+| memory | PACT_HOME/memory/memory.db | migrate legacy ~/.claude/pact-memory; compat symlink or HOME sandbox |
+| project memory | PACT_HOME/projects/<slug>/memory.md | vendor writes .claude/CLAUDE.md; mirror or sandbox |
+| logs/caches | PACT_HOME/logs, PACT_HOME/cache | none |
+| compat root | PACT_HOME/claude-compat | hook processes run with HOME/CLAUDE_CONFIG_DIR pointing here when sandboxing |
+
+Rules: one owner per path; vendor-hardcoded paths are listed with their override mechanism; CI runs with sandboxed HOME and fails on writes outside PACT_HOME except declared compat; migration takes a backup and documents rollback.
+
+---
+
+## 8. Session operating protocol
+
+Start: bootstrap -> read this roadmap -> claim the next ready milestone/gap -> create tasks (teachback gates where required) -> dispatch specialists.
+During: evidence-first; no shadow-mode promotion without matrix; no vendor edits; document adaptations only after the consumer is verified.
+End: update roadmap statuses and session log; update CHANGELOG; save memory; commit/push via the normal gate/approval path; tag a release when a milestone definition is met; run wrap-up.
+Release cadence: semantic versions; a tag must match every manifest; contract-and-pin strict; publish via the tag-triggered lane.
+Escalation: L2/L3/L4 upstream changes are manual; conflicting priorities go to the user.
+
+---
+
+## 9. Next-session prompt (generic, reusable)
+
+Use this as the first message of any new session:
+
+> YOUR PACT ROLE: orchestrator. Invoke Skill(PACT:bootstrap) immediately. Then read docs/roadmap.md, docs/plan.md, docs/progress.md and the latest CHANGELOG entries. This repository is pact-harness, a universal host for the unmodified PACT plugin. Work the highest-priority OPEN gap in docs/roadmap.md whose dependencies are done (start with milestone P1 unless the roadmap says otherwise). Follow the session operating protocol in that document: create PACT tasks, use evidence-first verification, never edit vendor/pact-plugin, never bypass PACT gates or merge approvals, and before ending update the roadmap statuses, session log and CHANGELOG, save memory, and release when a milestone definition is met. Report progress as milestones: what is now proven, what remains, and exactly which gap IDs changed.
+
+---
+
+## 10. Session log
+
+| Date | Version | Session/work | Evidence | Roadmap updates |
+|---|---|---|---|---|
+| 2026-11-27/28 | v0.1.6 | contract/runtime/bridge, upstream sync, conformance corpus, release lane | CI lanes, conformance corpus | foundations |
+| 2026-11-28 | v0.1.7 | absorbed PACT v4.8.39 (L0) via radar PR; release published | contract run, PR #2 | pin maintenance |
+| 2026-11-29 | v0.1.8 | subagent role classification, child-mirror suppression, merge-approval normalization; GUI proof | PR #3, contract success, 61/61 | G-27/G-28 done |
+| 2026-11-29 | v0.1.9 | terminal-command gating; live GUI denial check; contract green | PR #4, 65/65, PyPI/npm 0.1.9 | terminal gating done |
+| 2026-11-29 | - | wrap-up, memory diagnosis (harvest dead), state critique, roadmap created | 4 saved memories, this document | gap register seeded |
+
+---
+
+## 11. Open decisions
+
+1. Compatibility strategy for Claude-hardcoded paths: HOME sandbox vs compat symlink vs upstream proposal. Recommendation: symlink + sandbox tests first, upstream issue second.
+2. Second platform for D6: implement a native adapter for another host, or a platform-neutral contract suite that proves the ABI. Recommendation: contract suite first, then a native adapter.
+3. Generic/MCP final tier: keep T0 as declared policy or implement T1+ (G-17).
+4. Gate promotion tolerance: which gates are safe to enforce given false-positive risk; define per-gate criteria.
+5. Whether statusline/notifications/Telegram/plan-tool surfaces are permanently unsupported or need platform equivalents.
+6. Release cadence for parity milestones: every milestone or every two.
+
+---
+
+## 12. References
+
+- docs/plan.md — approved original plan (contract, adapters, milestones)
+- docs/progress.md — milestone history (stale; reconcile against this roadmap)
+- docs/platforms/claude-code.md, dsh.md, generic.md, mcp.md — per-platform behavior and tiers
+- docs/latency.md — transport measurements
+- docs/architecture.md — architecture and capability model
+- CHANGELOG.md — release history
+- This roadmap is canonical; no external session brief is required.
+- Memory entries in pact-memory for project pact-harness (currently 4; must become harvest-derived)

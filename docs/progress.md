@@ -1,5 +1,7 @@
 # Progress
 
+See [roadmap.md](roadmap.md) for the living plan and gap register; this file records milestone history.
+
 Updated as milestones land. This file is the handover point: a fresh session
 reads this and [plan.md](plan.md) before touching code.
 

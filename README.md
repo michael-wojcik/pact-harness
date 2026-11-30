@@ -212,6 +212,7 @@ link whose tree has moved or been deleted is ignored rather than breaking every
 command, and `doctor` warns when the tree in use has uncommitted changes.
 
 - [docs/plan.md](docs/plan.md) — the approved plan: contract, adapters, milestones.
+- [docs/roadmap.md](docs/roadmap.md) — the living universalization roadmap: gap register, milestones, session protocol.
 - [docs/progress.md](docs/progress.md) — where the implementation is, and what is next.
 - [docs/architecture.md](docs/architecture.md) — subsystem map.
 
