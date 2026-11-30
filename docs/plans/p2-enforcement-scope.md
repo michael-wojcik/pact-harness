@@ -18,7 +18,7 @@ Status: planning input for the next milestone (docs/roadmap.md §5). Written whi
 
 - Mutating channels already gated: Bash (including `terminal_send`), Edit/Write, task tools (canonicalised), `Agent` via dispatch_gate. Not gated: `run_code`, native `subagent`/`subagent_fork`, `job_*`, `schedule_*`, `workflow`, `present`, `update_goal`.
 - The dispatch gate's ownership-order limitation (create → spawn → assign) is recorded as G-32; P2 must not regress it.
-- `pact_task_metadata` is canonicalised as `TaskUpdate`, but the vendored gates read camelCase `taskId`/`status`, so the task-tool vocabulary translation is still missing (G-36). A P2 fix must prove it by running the real vendored gate against a bridge-shaped event.
+- G-36 is closed by PR #6: the task-tool vocabulary is translated and proven against the real vendored gate. The remaining task-gate blockers are G-39 (PreToolUse parity), G-40 (owner/blocker composite) and G-41 (status semantics).
 - The DSH adapter's tier is T2. Promotion to T3 requires `event.compact.pre`, which has no rendering seam; do not re-claim it.
 
 ## Evidence standard
@@ -49,5 +49,6 @@ implementation immediately after the P1 release.
    architect's promotion policy rendered from it; doctor and tests read the same file.
 6. **Ordering inside P2:** G-22/G-26 catalog + doctor guard first (it makes every later gate visible),
    then G-10/G-20 (matrix + mode), then G-07/G-08 policy rules, then G-21 plan amendment last (docs
-   only). G-36 (task vocabulary) blocks handoff_ordering_gate promotion; keep it out of P2's
-   promotion set until fixed.
+   only). handoff_ordering_gate promotion is blocked by G-39 (PreToolUse parity), G-40
+   (owner/blocker composite) and G-41 (status semantics); keep it out of P2's promotion set
+   until those close.

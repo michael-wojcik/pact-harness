@@ -91,7 +91,7 @@ from `subagent/start`; roster truth requires `pact_agent`.
 | `worktree_guard` | PreToolUse Edit\|Write | deny | edit outside `PACT_WORKTREE_PATH` (no-op unset) | tool.pre deny | shadow |
 | `pin_staleness_gate` / `pin_caps_gate` | PreToolUse Edit\|Write | deny | stale-pins marker (inert, #1651) / pin cap overflow | tool.pre deny | shadow |
 | `task_claim_gate` | PreToolUse Edit\|Write\|Bash | none | advisory only ("NEVER denies") | n/a | not promotable |
-| `handoff_ordering_gate` | PreToolUse TaskUpdate | deny | #865 variety wiring only; reads camel `taskId` | tool.pre deny | shadow; blocked by G-36 |
+| `handoff_ordering_gate` | PreToolUse TaskUpdate | deny | #865 variety wiring only; reads camel `taskId` | tool.pre deny | shadow; G-36 closed by PR #6 — promotion blocked by G-39/G-40/G-41 |
 | `stop_background_gate` | Stop | block | turn end with live background jobs | turn.stop **steer**; `mode !== 'shadow'` ignores the per-gate table (`index.js:1192-1201`) | implicit under `enforce` |
 | `validate_handoff` | SubagentStop | block | missing/invalid HANDOFF | **none** — `subagent/end` discards directives (`index.js:1233-1245`) | unroutable today |
 
@@ -100,7 +100,7 @@ SessionStart/End, compaction modules. `merge_guard_post` is token lifecycle, not
 `docs/conformance/gate-matrix.json` as SSOT (one row per module above) and render the table in `docs/platforms/dsh.md` (generated or test-checked).
 Fields: `gate`, `event`, `matcher`, `refusal`, `trigger`, `reads` (tool_input keys), `normalisation`, `emitter` (kind + hook point), `control`
 (deny/ask/block/steer/none), `mode`, `parity` (`proven|absent|blocked:<id>`), `witness`. **4.3 Promotion policy (all must hold).** P1 emitter witness
-(event emitted; DSH hook key matches the emitter — G-37 caveat binds non-session kinds). P2 input parity (every key the gate reads is produced by
+(event emitted; DSH hook key matches the emitter; G-37 closed by PR #6 with declaration-derived fixtures). P2 input parity (every key the gate reads is produced by
 `lib/tools.js:166` (`normalizeArguments`, with G-36's task alias block above it); G-36 for task args; `file_path` for `str_replace_editor`). P3 verdict parity (same operation through a direct Claude frame and a
 bridge-synthesised frame yields the same exit/directive set — extend `conformance/suite.py:98-127` and `parity.py:1-16` with a DSH-frame cell per
 gate). P4 control rendering (branch exists, else observe-only). P5 fail direction (unreachable harness denies in enforce, `index.js:767-779`; gate
@@ -172,7 +172,7 @@ regeneration), and `office_*` → `Write` path synthesis.
 - G-07 depends on the criterion amendment (load-bearing: without it enforce claims an invisible boundary); the
   witness test needs only a test. G-08 depends on `tool.native` (already in events) and the §3 rule; residual risk
   is the persona-token heuristic — a PACT-shaped prompt without the token slips, and the matrix must say so.
-- G-10 depends on G-36 (handoff gate), G-20 (table) and the turn-stop routing fix; SubagentStop/TeammateIdle have
+- G-10's handoff gate depends on G-39/G-40/G-41 (G-36 closed by PR #6), on G-20 (table) and the turn-stop routing fix; SubagentStop/TeammateIdle have
   no control channel, so they stay observe-only. G-20 depends on bridge config + installer + doctor; the
   managed-block edit must stay idempotent (the pattern exists).
 - G-21 depends on the docs amendment (optional profile `defaultEnabled`); it must not read as "fallback

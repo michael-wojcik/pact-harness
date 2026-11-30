@@ -129,7 +129,10 @@ bridge now supplies both halves:
   DSH's task arguments (`task_id`→`taskId`, `action`→`status` for the four transition
   actions) to the camelCase vocabulary the vendored gates read, proven by a test that runs
   the real gate end to end (G-36). `release`/`reassign` status semantics stay deliberately
-  unmapped pending G-41. A handoff stored after the task already completed still dispatches, and a
+  unmapped pending G-41. The vendored advisory that suggests `addBlocks=[…]` has no DSH
+  spelling: the platform equivalent is to set the dependent task's `blocked_by` before
+  reassigning the teachback task, and the mirror's derived `blocks` then satisfies the gate.
+  A handoff stored after the task already completed still dispatches, and a
   revised handoff dispatches again, so completion cannot race a HANDOFF away. Attribution
   is PACT-parity: one team is one trust domain, so the bridge does not add per-task write
   authorization beyond what a Claude Code teammate already has. Concretely, any team member
