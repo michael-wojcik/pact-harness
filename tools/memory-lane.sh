@@ -109,21 +109,47 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Hash the live state this lane must not touch, with the interpreter the lane
+# already requires. No external tool is trusted here: shasum is a Perl utility a
+# minimal runner image need not have, and a bare `find` over a missing directory
+# fails under `set -o pipefail` -- on ubuntu (fresh HOME, no ~/.pact/pact-sessions)
+# both failure modes killed the script with no diagnostic (task-25, CI run
+# 46351086257). hashlib over a sorted path list plus the task-store and memory-DB
+# presence is the whole contract, and a failure here is reported, never silent.
 live_state_hash() {
-  {
-    if [ -d "$HOME/.pact/tasks" ]; then echo "LIVE-TASKS-PRESENT"; fi
-    if [ -f "$HOME/.claude/pact-memory/memory.db" ]; then
-      printf 'memory-db '
-      "$PYTHON" - "$HOME/.claude/pact-memory/memory.db" <<'PYHASH'
-import os, sys
-stat = os.stat(sys.argv[1])
-print(stat.st_size, int(stat.st_mtime))
+  "$PYTHON" - "$HOME" <<'PYHASH'
+import hashlib
+import os
+import sys
+
+home = sys.argv[1]
+digest = hashlib.sha256()
+state = os.path.join(home, '.pact')
+sessions = os.path.join(state, 'pact-sessions')
+try:
+    if os.path.isdir(os.path.join(state, 'tasks')):
+        digest.update(b'tasks-present\n')
+    journals = []
+    if os.path.isdir(sessions):
+        for dirpath, dirnames, filenames in os.walk(sessions):
+            dirnames.sort()
+            for name in sorted(filenames):
+                if name == 'session-journal.jsonl':
+                    journals.append(os.path.join(dirpath, name))
+    for path in sorted(journals):
+        digest.update(path.encode('utf-8', 'replace') + b'\x00')
+        with open(path, 'rb') as handle:
+            digest.update(hashlib.sha256(handle.read()).digest())
+    database = os.path.join(home, '.claude', 'pact-memory', 'memory.db')
+    if os.path.isfile(database):
+        stat = os.stat(database)
+        digest.update(b'memory-db\x00')
+        digest.update(('%d:%d' % (stat.st_size, int(stat.st_mtime))).encode())
+except OSError as exc:
+    print('memory-lane: cannot hash the live state: %s' % exc, file=sys.stderr)
+    raise SystemExit(2)
+print(digest.hexdigest())
 PYHASH
-    fi
-    find "$HOME/.pact/pact-sessions" -name 'session-journal.jsonl' -type f -print 2>/dev/null | sort | while IFS= read -r file; do
-      shasum -a 256 "$file"
-    done
-  } | shasum -a 256 | awk '{print $1}'
 }
 
 run_limited() {
@@ -147,10 +173,22 @@ echo "memory-lane:   REAL     DSH runtime, bridge, vendored hooks, mirrored task
 echo "memory-lane:            harvest scripts, memory DB, CLAUDE.md, scratch git repo"
 echo "memory-lane:   SCRIPTED the model (tools/memory_lane_provider.py decides every tool call)"
 echo "memory-lane: throwaway workdir: $WORK"
-PRE_LIVE="$(live_state_hash)"
+# Pre-flight steps fail loudly: under `set -euo pipefail` an unguarded command
+# substitution used to abort the lane here with no diagnostic at all (task-25).
+PRE_HAD_TASKS=0
+if [ -d "$HOME/.pact/tasks" ]; then PRE_HAD_TASKS=1; fi
+if ! PRE_LIVE="$(live_state_hash)"; then
+  echo "memory-lane: cannot compute the pre-run live-state hash (see the stderr line above)" >&2
+  bad "isolation-hash: pre-run live-state hash failed"
+  exit 1
+fi
 echo "memory-lane: live-state pre hash $PRE_LIVE"
 
-( cd "$SCRATCH" && git init -q && git -c user.email=lane@example.invalid -c user.name=lane commit -q --allow-empty -m init )
+if ! ( cd "$SCRATCH" && git init -q && git -c user.email=lane@example.invalid -c user.name=lane commit -q --allow-empty -m init ); then
+  echo "memory-lane: cannot initialise the scratch git repo at $SCRATCH" >&2
+  bad "scratch-repo: git init/commit failed"
+  exit 1
+fi
 
 echo "memory-lane: installing profile $PROFILE from this checkout"
 if ! ( cd "$ROOT" && PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness install dsh \
@@ -162,14 +200,18 @@ fi
 INSTALLED=1
 ok "profile-install: $PROFILE installed under $DSH_HOME"
 
-PORT="$("$PYTHON" - <<'PYPORT'
+if ! PORT="$("$PYTHON" - <<'PYPORT'
 import socket
 sock = socket.socket()
 sock.bind(('127.0.0.1', 0))
 print(sock.getsockname()[1])
 sock.close()
 PYPORT
-)"
+)"; then
+  echo "memory-lane: cannot allocate a local port for the scripted provider" >&2
+  bad "provider-port: could not allocate a local port"
+  exit 1
+fi
 "$PYTHON" "$ROOT/tools/memory_lane_provider.py" --port "$PORT" --log "$ART/model.log" \
   --artifact-dir "$ART" --plugin-root "$PLUGIN" &
 PROVIDER_PID=$!
@@ -388,7 +430,7 @@ for path in sorted(glob.glob(os.path.join(state, 'pact-sessions', '*', '*', 'pac
         best = (count, path)
 print(best[1] if best else '')
 PYLEADCTX
-)"
+)" || LEAD_CTX=""
 fi
 
 HARVEST_OK=0
@@ -443,7 +485,7 @@ with open(os.path.join(art, 'memory-payload.json'), 'w') as handle:
     json.dump(payload, handle)
 print(event.get('task_id', ''))
 PYPAYLOAD
-)"
+)" || TASK_ID=""
       if ( cd "$SCRATCH" && env CLAUDE_CONFIG_DIR="$PACT_HOME" CLAUDE_PROJECT_DIR="$SCRATCH" \
           "$PYTHON" "$MEM" save --stdin --no-sync <"$ART/memory-payload.json" ) >"$ART/memory-save.json" 2>"$ART/memory-save.err"; then
         ok "harvest-step4-7: pact-memory save --no-sync"
@@ -470,7 +512,7 @@ rows = parsed if isinstance(parsed, list) else [parsed]
 handoff = (rows[-1] if rows else {}).get('handoff') or {}
 print(unit_token(task_id, handoff) or '')
 PYTOKEN
-)"
+)" || TOKEN=""
       TEAM_NAME="$("$PYTHON" - "$LEAD_CTX" <<'PYTEAM'
 import json
 import sys
@@ -479,7 +521,7 @@ with open(sys.argv[1]) as handle:
     context = json.load(handle)
 print(context.get('team_name', ''))
 PYTEAM
-)"
+)" || TEAM_NAME=""
       if [ -n "$TOKEN" ] && [ -n "$TEAM_NAME" ]; then
         {
           printf '## team=%s\n' "$TEAM_NAME"
@@ -582,7 +624,7 @@ except (OSError, ValueError):
 result = data.get('result') if isinstance(data.get('result'), dict) else data
 print(result.get('memory_id', '') if isinstance(result, dict) else '')
 PYMEMID
-)"
+)" || MEMORY_ID=""
       "$PYTHON" - "$ART" "$SCRATCH" "$MEMORY_ID" <<'PYWM'
 import os
 import sys
@@ -699,15 +741,20 @@ else
 fi
 
 # --- Isolation: this session's live state must not have moved ----------------
-POST_LIVE="$(live_state_hash)"
-if [ "$PRE_LIVE" = "$POST_LIVE" ]; then
+if ! POST_LIVE="$(live_state_hash)"; then
+  bad "isolation-live-state: post-run live-state hash failed (see the stderr line above)"
+  POST_LIVE="<unavailable>"
+fi
+if [ "$PRE_LIVE" = "$POST_LIVE" ] && [ "$POST_LIVE" != "<unavailable>" ] && [ ! -d "$HOME/.pact/tasks" ]; then
   ok "isolation-live-state: live journal tree unchanged and ~/.pact/tasks absent"
-else
-  if grep -q "LIVE-TASKS-PRESENT" <<<"$POST_LIVE"; then
-    bad "isolation-live-state: ~/.pact/tasks now exists; the lane wrote outside its throwaway root"
+elif [ -d "$HOME/.pact/tasks" ]; then
+  if [ "$PRE_HAD_TASKS" = "1" ]; then
+    bad "isolation-live-state: ~/.pact/tasks exists before and after the run (expected absent); the lane did not create it"
   else
-    bad "isolation-live-state: live state hash changed ($PRE_LIVE -> $POST_LIVE); see run.err"
+    bad "isolation-live-state: ~/.pact/tasks appeared during the run; the lane wrote outside its throwaway root"
   fi
+elif [ "$POST_LIVE" != "<unavailable>" ]; then
+  bad "isolation-live-state: live state hash changed ($PRE_LIVE -> $POST_LIVE); see run.err"
 fi
 
 FAILS=$(grep -c '^FAIL ' "$ART/checks.txt" || true)
