@@ -19,12 +19,18 @@ hooks, the mirrored task file, the journal, the harvest scripts and the memory D
 
 Usage:
     memory_lane_provider.py --port PORT --log PATH --artifact-dir DIR \
-        --plugin-root DIR --context-file PATH
+        --plugin-root DIR [--python PATH]
+
+--python is the interpreter the scripted bash leg uses to run the vendored
+resolver. It defaults to $PACT_PYTHON when that is set, else python3, so the
+lane's PACT_PYTHON override is honoured where the lane exercises the resolver.
 """
 
 import argparse
 import json
+import os
 import re
+import shlex
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ARGS = None
@@ -69,6 +75,11 @@ def parse_args() -> None:
     parser.add_argument('--log', required=True)
     parser.add_argument('--artifact-dir', required=True)
     parser.add_argument('--plugin-root', required=True)
+    parser.add_argument(
+        '--python',
+        default=os.environ.get('PACT_PYTHON') or 'python3',
+        help='interpreter for the scripted bash leg (default: $PACT_PYTHON, else python3)',
+    )
     ARGS = parser.parse_args()
     HANDLE = open(ARGS.log, 'a')
 
@@ -187,7 +198,7 @@ def bash_command() -> str:
         'set -eu\n'
         'printf "%s" "${CLAUDE_CONFIG_DIR:-}" > "' + art + '/bash-claude-config-dir.txt"\n'
         'CTX="$(ls -1 "${PACT_HOME:?}"/pact-sessions/*/*/pact-session-context.json | head -n 1)"\n'
-        'python3 "' + ARGS.plugin_root + '/hooks/shared/pact_harvest.py" resolve-session-dir '
+        + shlex.quote(ARGS.python) + ' "' + ARGS.plugin_root + '/hooks/shared/pact_harvest.py" resolve-session-dir '
         '--context-file "$CTX" > "' + art + '/bash-resolve-session-dir.txt"\n'
         'printf "%s" "$PWD" > "' + art + '/bash-pwd.txt"\n'
     )

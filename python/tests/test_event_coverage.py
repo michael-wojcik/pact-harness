@@ -31,6 +31,7 @@ from pact_harness.conformance import coverage
 from pact_harness.conformance.coverage import (
     DECLARE_UNSUPPORTED,
     EMITTED,
+    MATCHER_GAP,
     BridgeInventory,
     EmittedKind,
     UnsupportedDeclaration,
@@ -262,6 +263,53 @@ def test_the_frame_map_is_single_sourced() -> None:
         frame = json.loads(claude.legacy_stdin(event_for(kind)).data)
         assert frame["hook_event_name"] == manifest, kind
 
+
+def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
+    # N5: a MATCHER-GAP row is a registration whose gate would never fire on
+    # this platform. It is accounted for, but it is not reachable, and the
+    # doctor summary (JSON and text) must say so.
+    from pact_harness import cli
+
+    inventory = fixture_inventory()
+    gapped = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools - {"Bash"},
+    )
+    report = evaluate_coverage(plugin_root(), "dsh", gapped)
+    gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
+    emitted_rows = [row for row in report.rows if row.verdict == EMITTED]
+    # Every matcher naming Bash becomes a gap: 3 PreToolUse hooks + task_claim_gate
+    # + track_files + merge_guard_post + 2 PostToolUseFailure hooks.
+    assert len(gap_rows) == 8
+    assert {row.event for row in gap_rows} == {
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+    }
+    assert all("not a canonical tool name: Bash" in row.detail for row in gap_rows)
+    assert any(
+        f"matcher_gap: {row.event}" in failure
+        for row in gap_rows
+        for failure in report.failures
+    )
+    summary = summarize(report)
+    assert summary["reachable"] == len(emitted_rows) == 25
+    assert summary["reachable"] < report.registrations
+
+    # The doctor surface derives its count from the same value.
+    monkeypatch.setattr(
+        coverage, "read_bridge_inventory", lambda *args, **kwargs: gapped
+    )
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 1  # the gaps are failures, and failures are errors
+    assert payload["event_coverage"]["reachable"] == 25
+    assert payload["event_coverage"]["registrations"] == 34
+    assert any("matcher_gap" in error for error in payload["errors"])
+    cli.main(["doctor", "--adapter", "dsh"])
+    text = capsys.readouterr().out
+    assert "event coverage: 25/34 registrations reachable, 1 declared unsupported" in text
 
 def test_a_missing_emitter_is_reported() -> None:
     # The mutation test: if the declaration is edited to drop an emitter, the

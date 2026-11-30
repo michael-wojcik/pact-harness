@@ -14,7 +14,7 @@
  * of replacing it.
  */
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const DIR_MODE = 0o700;
@@ -90,6 +90,38 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
 }
 
 /**
+ * The tasks this task blocks, derived from the rest of the mirrored team.
+ *
+ * DSH's board models a dependency as the blocked task's `blockedBy`; PACT's
+ * vendored lifecycle gate reads the inverse `blocks` list to walk from a
+ * teachback gate task (Task A) to the work task (Task B) and resolve the
+ * required variety band. Nothing on the board carries `blocks`, so it is
+ * derived at write time from the sibling files: a sibling whose blockedBy names
+ * this task is something this task blocks. O(n) over a small team directory; a
+ * missing directory is an empty list.
+ */
+function derivedBlocks(stateRoot, teamName, taskId, logger) {
+  const id = String(taskId ?? '');
+  let names;
+  try {
+    names = readdirSync(tasksDirectory(stateRoot, teamName));
+  } catch {
+    return [];
+  }
+  const blocks = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const siblingId = name.slice(0, -'.json'.length);
+    if (!NAME_PATTERN.test(siblingId) || siblingId === id) continue;
+    const sibling = readTaskFile(stateRoot, teamName, siblingId, logger);
+    const blockedBy = Array.isArray(sibling.blockedBy) ? sibling.blockedBy.map(String) : [];
+    if (blockedBy.includes(id)) blocks.push(siblingId);
+  }
+  blocks.sort();
+  return blocks;
+}
+
+/**
  * Write one mirrored task atomically.
  *
  * .tmp + renameSync matches lib/team.js, and the same modes keep task text (which
@@ -99,6 +131,7 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
  */
 export function writeTaskFile(stateRoot, teamName, task) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
+  const payload = { ...task, blocks: derivedBlocks(stateRoot, teamName, task?.id) };
   const directory = path.dirname(file);
   mkdirSync(directory, { recursive: true, mode: DIR_MODE });
   // mkdir's mode is filtered by umask and does nothing to an existing directory,
@@ -111,7 +144,7 @@ export function writeTaskFile(stateRoot, teamName, task) {
     // 'wx' is O_CREAT|O_EXCL: it never follows a path that already exists
     // (including an attacker-planted symlink), and fails instead of truncating
     // whatever the path points at.
-    writeFileSync(temporary, JSON.stringify(task, null, 2) + '\n', { mode: FILE_MODE, flag: 'wx' });
+    writeFileSync(temporary, JSON.stringify(payload, null, 2) + '\n', { mode: FILE_MODE, flag: 'wx' });
     created = true;
     refuseSymlinkedTaskFile(file);
     renameSync(temporary, file);

@@ -432,8 +432,10 @@ def summarize(report: CoverageReport) -> dict[str, object]:
     """The doctor JSON payload for one report.
 
     reachable counts EMITTED registrations only. A declared-unsupported
-    registration is accounted for but not reachable; counting it as reachable
-    made the summary contradict the table it summarises.
+    registration is accounted for but not reachable, and neither is a
+    MATCHER-GAP row: an event whose gate would never fire because its matcher
+    names an unknown tool is not reachable in any sense. Counting either as
+    reachable made the summary contradict the table it summarises.
     """
     reachable = sum(1 for row in report.rows if row.verdict == EMITTED)
     return {

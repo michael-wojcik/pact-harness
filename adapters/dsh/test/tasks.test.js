@@ -117,6 +117,38 @@ test('a failed rename cleans the temp sidecar', () => {
   }
 });
 
+test('blocks are derived from the team dependency graph', () => {
+  const stateRoot = fixture();
+  try {
+    tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', subject: 'teachback gate', status: 'in_progress' });
+    // B and C are blocked by A, so A blocks B and C. DSH carries only blockedBy.
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-2',
+      subject: 'work task B',
+      status: 'in_progress',
+      blockedBy: ['task-1'],
+    });
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-3',
+      subject: 'work task C',
+      status: 'in_progress',
+      blockedBy: ['task-1'],
+    });
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, 'task-2').blocks, []);
+    // A's blocks are refreshed on A's next write — which is the same write the
+    // vendored gate reads after a teachback submission on A.
+    tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', subject: 'teachback gate', status: 'in_progress' });
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, 'task-1').blocks, ['task-2', 'task-3']);
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, 'task-2').blocks, []);
+
+    tasks.removeTaskFile(stateRoot, TEAM, 'task-2');
+    tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', subject: 'teachback gate', status: 'in_progress' });
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, 'task-1').blocks, ['task-3']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('a corrupt mirror reads as {} once and a board rewrite repairs it', () => {
   const stateRoot = fixture();
   const warnings = [];

@@ -20,6 +20,9 @@ function fakeCtx(services = {}) {
   const warnings = [];
   return {
     warnings,
+    // Every (hook, args) pair the test drove, so a declaration assertion can
+    // check the session event type actually travelled through the listener.
+    emitted: [],
     logger: {
       info() {},
       warn(message) {
@@ -39,6 +42,7 @@ function fakeCtx(services = {}) {
       return listeners.get(event) ?? [];
     },
     async emit(event, ...args) {
+      this.emitted.push({ event, args });
       const results = [];
       for (const listener of this.listenersFor(event)) results.push(await listener(...args));
       return results;
@@ -247,16 +251,37 @@ test('every emitted kind is bound to code that produces it', async () => {
   }
 });
 
-test('the declaration matches the hook points the bridge really registers', () => {
-  const r = rig();
-  const hooked = new Set(events.EMITTED_EVENTS.map((entry) => entry.dshHook.split(':')[0]));
-  for (const hook of hooked) {
-    assert.ok(
-      r.ctx.listenersFor(hook).length > 0,
-      'EMITTED_EVENTS names a DSH hook with no registered listener: ' + hook,
-    );
+test('the declaration matches the hook points the bridge really registers', async () => {
+  // The exact session event type each session/event-backed kind must ride on.
+  const expectedSessionTypes = new Map([
+    ['task.completed', 'team/task'],
+    ['compact.post', 'compaction/end'],
+  ]);
+  for (const entry of events.EMITTED_EVENTS) {
+    const [hook, type] = entry.dshHook.split(':');
+    const r = rig();
+    try {
+      // Exact key, never a prefix: 'session' is not 'session/event'.
+      assert.ok(
+        r.ctx.listenersFor(hook).length > 0,
+        'EMITTED_EVENTS names a DSH hook with no listener registered on exactly ' + hook,
+      );
+      if (type === undefined) {
+        assert.equal(expectedSessionTypes.has(entry.kind), false, entry.kind + ' should not name a session type');
+        continue;
+      }
+      assert.equal(hook, 'session/event');
+      assert.equal(type, expectedSessionTypes.get(entry.kind), entry.kind + ' declares the wrong session event type');
+      // Prove the type travels through the driven path, not just the string.
+      await FIXTURES[entry.kind](r);
+      const driven = r.ctx.emitted
+        .filter((item) => item.event === 'session/event')
+        .map((item) => item.args[1]?.type);
+      assert.ok(driven.includes(type), entry.kind + ' did not drive a ' + type + ' session event');
+    } finally {
+      fs.rmSync(r.stateRoot, { recursive: true, force: true });
+    }
   }
-  fs.rmSync(r.stateRoot, { recursive: true, force: true });
 });
 
 test('both completion paths claim through one ledger and dispatch once', async () => {
@@ -771,4 +796,29 @@ test('compaction event ids are unique when the compaction id is missing', () => 
   const prefixed = events.compactEvent({ id: 'session-' + LEAD_SESSION, header: { cwd: PROJECT_DIR } }, 'same', 'x');
   const bare = events.compactEvent({ id: LEAD_SESSION, header: { cwd: PROJECT_DIR } }, 'same', 'x');
   assert.equal(prefixed.id, bare.id);
+});
+
+test('pact_task_metadata canonicalises as TaskUpdate and carries metadata to the gates', async () => {
+  const r = rig();
+  try {
+    const args = {
+      task_id: 'task-1',
+      metadata: { teachback_submit: { understanding: 'the design is frozen' } },
+    };
+    await r.ctx.emit('tools/pre-execute', execFor('pact_task_metadata', args), nextAllow);
+    await r.ctx.emit(
+      'tools/post-execute',
+      execFor('pact_task_metadata', args),
+      { isError: false, value: { task_id: 'task-1', revision: 1, metadata_keys: ['teachback_submit'] } },
+      nextAllow,
+    );
+    const pre = r.calls.find((event) => event.kind === 'tool.pre');
+    assert.equal(pre.tool.canonical, 'TaskUpdate');
+    assert.deepEqual(pre.tool.input.metadata, args.metadata);
+    const post = r.calls.find((event) => event.kind === 'tool.post');
+    assert.equal(post.tool.canonical, 'TaskUpdate');
+    assert.deepEqual(post.tool.input.metadata, args.metadata);
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
 });

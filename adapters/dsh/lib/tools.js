@@ -29,6 +29,11 @@ export const CANONICAL_TOOLS = Object.freeze({
   pact_agent: 'Agent',
   team_task_create: 'TaskCreate',
   team_task_update: 'TaskUpdate',
+  // The bridge's own metadata tool is the DSH spelling of
+  // TaskUpdate(metadata={...}). Mapping it to TaskUpdate is what makes the
+  // write-time task_lifecycle_gate (matcher TaskCreate|TaskUpdate) run for a
+  // metadata write and read tool_input.metadata, exactly as on Claude Code.
+  pact_task_metadata: 'TaskUpdate',
   team_task_list: 'TaskList',
   team_task_get: 'TaskGet',
   send_message: 'SendMessage',

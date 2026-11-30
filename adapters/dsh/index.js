@@ -380,14 +380,20 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
         delivery: 'parent',
       });
       try {
-        const parentSession = events.sessionIdOf(exec.agent);
-        team.recordMember(settings.stateRoot, {
-          teamName: events.teamNameForSession(parentSession),
-          sessionId: parentSession,
-          cwd: events.cwdOf(exec.agent),
-          name: label,
-          agentType: persona,
-        });
+        // The mirror is optional; a caller that omitted the state root must not
+        // make it relative to whatever directory the process was started in.
+        if (!settings.stateRoot) {
+          logger?.warn?.('pact-dsh: no state root configured; the specialist team mirror was not written');
+        } else {
+          const parentSession = events.sessionIdOf(exec.agent);
+          team.recordMember(settings.stateRoot, {
+            teamName: events.teamNameForSession(parentSession),
+            sessionId: parentSession,
+            cwd: events.cwdOf(exec.agent),
+            name: label,
+            agentType: persona,
+          });
+        }
       } catch (error) {
         logger?.warn?.(
           'pact-dsh: could not mirror the spawned specialist: ' + (error?.message ?? error),

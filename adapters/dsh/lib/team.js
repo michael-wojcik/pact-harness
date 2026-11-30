@@ -19,12 +19,27 @@ import path from 'node:path';
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
-/** File-system location of one mirrored team. */
+/** The state root, or undefined when it is empty/whitespace. */
+function resolvedRoot(stateRoot) {
+  const root = String(stateRoot ?? '').trim();
+  return root ? root : undefined;
+}
+
+/**
+ * File-system location of one mirrored team.
+ *
+ * Returns undefined for an empty state root rather than `path.join('', ...)`,
+ * which would build a CWD-relative path. A mirror is optional; writing into
+ * whatever directory the process happened to start in is not.
+ */
 export function teamDirectory(stateRoot, teamName) {
-  return path.join(String(stateRoot ?? ''), 'teams', String(teamName ?? ''));
+  const root = resolvedRoot(stateRoot);
+  if (!root) return undefined;
+  return path.join(root, 'teams', String(teamName ?? ''));
 }
 
 function readConfig(file) {
+  if (!file) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     return parsed && typeof parsed === 'object' ? parsed : undefined;
@@ -41,7 +56,8 @@ function writeJson(file, value) {
 }
 
 function configPath(stateRoot, teamName) {
-  return path.join(teamDirectory(stateRoot, teamName), 'config.json');
+  const directory = teamDirectory(stateRoot, teamName);
+  return directory === undefined ? undefined : path.join(directory, 'config.json');
 }
 
 function leadMember(teamName, sessionId, cwd) {
@@ -65,8 +81,9 @@ function leadMember(teamName, sessionId, cwd) {
  * already-written secretary entry is never dropped by a later lead event.
  */
 export function ensureTeam(stateRoot, { teamName, sessionId, cwd }) {
-  if (!teamName) return undefined;
+  if (!teamName || !resolvedRoot(stateRoot)) return undefined;
   const file = configPath(stateRoot, teamName);
+  if (!file) return undefined;
   const existing = readConfig(file);
   if (existing && Array.isArray(existing.members)) return existing;
   const config = {
@@ -92,7 +109,7 @@ export function ensureTeam(stateRoot, { teamName, sessionId, cwd }) {
  */
 export function recordMember(stateRoot, { teamName, sessionId, cwd, name, agentType }) {
   const memberName = String(name ?? '').trim();
-  if (!teamName || !memberName) return undefined;
+  if (!teamName || !memberName || !resolvedRoot(stateRoot)) return undefined;
   const config = ensureTeam(stateRoot, { teamName, sessionId, cwd });
   if (!config) return undefined;
   const known = config.members.some((member) => member && member.name === memberName);
@@ -108,7 +125,9 @@ export function recordMember(stateRoot, { teamName, sessionId, cwd, name, agentT
     });
     writeJson(configPath(stateRoot, teamName), config);
   }
-  const inbox = path.join(teamDirectory(stateRoot, teamName), 'inboxes', memberName + '.json');
+  const directory = teamDirectory(stateRoot, teamName);
+  if (!directory) return undefined;
+  const inbox = path.join(directory, 'inboxes', memberName + '.json');
   if (!existsSync(inbox)) writeJson(inbox, { name: memberName, team: teamName, messages: [] });
   return config;
 }

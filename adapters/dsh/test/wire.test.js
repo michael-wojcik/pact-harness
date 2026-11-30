@@ -802,6 +802,48 @@ test('the team mirror writes the roster and the secretary inbox witness', () => 
   assert.equal(again.members.length, 2);
 });
 
+test('the team mirror refuses an empty state root instead of building a relative path', () => {
+  assert.equal(team.teamDirectory('', 'session-x'), undefined);
+  assert.equal(team.teamDirectory('   ', 'session-x'), undefined);
+  assert.equal(
+    team.ensureTeam(undefined, { teamName: 'session-x', sessionId: 's', cwd: '/tmp' }),
+    undefined,
+  );
+  assert.equal(
+    team.recordMember('', {
+      teamName: 'session-x',
+      sessionId: 's',
+      cwd: '/tmp',
+      name: 'architect',
+      agentType: 'pact-architect',
+    }),
+    undefined,
+  );
+  assert.equal(team.readTeam('', 'session-x'), undefined);
+});
+
+test('a mirror call with no state root never writes a CWD-relative team', async () => {
+  const previous = process.cwd();
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-cwd-'));
+  process.chdir(scratch);
+  try {
+    const services = agentServices();
+    const ctx = fakeCtx({ tools: services.tools, subagents: services.subagents });
+    await registerPactAgent(ctx, {}, ctx.logger, { defineTool: services.defineTool });
+    // The tool must still work when the optional mirror cannot be written.
+    const value = await services.registered[0].execute(
+      { subagent_type: 'pact-architect', prompt: 'design it' },
+      { agent: { id: 'lead' }, signal: 's' },
+    );
+    assert.equal(value.name, 'architect');
+    assert.match(ctx.warnings.join('\n'), /no state root configured/);
+    assert.equal(fs.existsSync(path.join(scratch, 'teams')), false);
+  } finally {
+    process.chdir(previous);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('command bodies are exposed as model-invocable skills', async () => {
   const providers = [];
   const ctx = fakeCtx({ skills: { registerProvider: (factory) => providers.push(factory()) } });

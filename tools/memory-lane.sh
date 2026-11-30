@@ -233,7 +233,7 @@ PYPORT
   exit 1
 fi
 "$PYTHON" "$ROOT/tools/memory_lane_provider.py" --port "$PORT" --log "$ART/model.log" \
-  --artifact-dir "$ART" --plugin-root "$PLUGIN" &
+  --artifact-dir "$ART" --plugin-root "$PLUGIN" --python "$PYTHON" &
 PROVIDER_PID=$!
 READY=0
 for _ in $(seq 1 50); do
