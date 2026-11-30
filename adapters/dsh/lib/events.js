@@ -51,6 +51,53 @@ export function teamNameForSession(sessionId) {
   return 'session-' + (suffix || '00000000');
 }
 
+/**
+ * Every event kind this bridge emits, and the DSH hook point that produces it.
+ *
+ * `dshHook` is either a whole hook name or `<hook>:<session event type>` for a
+ * session/event append. This list is deliberately NOT the kind->manifest map:
+ * that map lives in the Python runtime/manifest.py, which owns the hook
+ * registry and the capability model, so the declaration cannot drift from the
+ * frame map the way a second JS copy would. test/event_coverage.test.js drives
+ * every entry here through the fakeCtx harness, which is what keeps the
+ * declaration bound to code instead of a hopeful list.
+ */
+export const EMITTED_EVENTS = Object.freeze([
+  { kind: 'session.start', dshHook: 'agent/created' },
+  { kind: 'session.end', dshHook: 'session/disposed' },
+  { kind: 'prompt.submit', dshHook: 'agent/pre-step' },
+  { kind: 'tool.pre', dshHook: 'tools/pre-execute' },
+  { kind: 'agent.spawn.pre', dshHook: 'tools/pre-execute' },
+  { kind: 'tool.post', dshHook: 'tools/post-execute' },
+  { kind: 'tool.fail', dshHook: 'tools/post-execute' },
+  { kind: 'agent.start', dshHook: 'subagent/start' },
+  { kind: 'agent.stop', dshHook: 'subagent/end' },
+  { kind: 'agent.idle', dshHook: 'agent/status' },
+  { kind: 'turn.stop', dshHook: 'agent/turn-stopping' },
+  { kind: 'task.completed', dshHook: 'session/event:team/task' },
+  { kind: 'compact.post', dshHook: 'session/event:compaction/end' },
+]);
+
+/**
+ * Hook-point declarations this platform cannot honour, reported by `pact doctor`.
+ *
+ * PreCompact is declared unsupported rather than emitted-and-dropped: the
+ * vendored hook's only output is `custom_instructions`, DSH's decision renderer
+ * has no branch for it, and the summarizer prompt is module-private, so an
+ * emitted compact.pre event would be a dead event that looks alive — exactly
+ * what the event-coverage test exists to forbid.
+ */
+export const UNSUPPORTED_EVENTS = Object.freeze([
+  {
+    manifest: 'PreCompact',
+    capability: 'event.compact.pre',
+    reason:
+      'custom_instructions has no DSH rendering seam (decisions.js renders deny/ask/cancel/block/inject/notify only; the summarizer prompt is module-private)',
+    warning:
+      'PreCompact hooks (precompact_state_reminder.py) cannot run on DSH; the custom_instructions channel is unsupported',
+  },
+]);
+
 /** The working directory a DSH agent carries. */
 export function cwdOf(agent, fallback = process.cwd()) {
   return agent?.session?.header?.cwd ?? agent?.cwd ?? fallback;
@@ -220,22 +267,86 @@ export function sessionEndEvent(session, ctx) {
   };
 }
 
-/** Build a task-completed event from a team task projection. */
-export function taskEvent(task, ctx) {
+/**
+ * The session block for a DSH `Session` (not an `Agent`).
+ *
+ * A Session carries `.id` and `.header.cwd` directly; `sessionIdOf()` reads
+ * `agent.session.id` and would return its `'session'` fallback when handed a
+ * Session. Team and compaction events are delivered with the Session, so this
+ * is the only correct shape for them.
+ */
+export function sessionEventOf(session) {
+  const cwd = session?.header?.cwd ?? process.cwd();
+  return {
+    id: sanitizeId(stripSessionPrefix(session?.id)),
+    cwd,
+    project_dir: String(cwd),
+  };
+}
+
+/**
+ * Build a task-completed event from a committed team task revision.
+ *
+ * The event belongs to the LEAD session (the one the post gates and the harvest
+ * read), while the actor and teammate_name are the task owner. `teamName` is
+ * the session team minted from that same lead session id; it is passed in so
+ * the caller never re-derives it from a task snapshot that has no team field.
+ */
+export function taskEvent(task, session, teamName) {
+  const owner = String(task?.owner ?? task?.ownerName ?? '');
   return {
     v: 1,
-    id: eventId(`${task?.id}:task.completed:${task?.revision ?? 0}`),
+    id: eventId(`${teamName}:${task?.id}:task.completed:${task?.revision ?? 0}`),
     kind: 'task.completed',
     at: new Date().toISOString(),
     adapter: 'dsh',
-    session: { id: 'team-task', cwd: process.cwd() },
-    actor: { role: 'unknown' },
+    session: sessionEventOf(session),
+    actor: { role: 'teammate', name: sanitizeId(owner), type: sanitizeId(owner) },
+    team: { name: String(teamName ?? '') },
     task: {
       id: sanitizeId(task?.id),
       subject: task?.subject,
-      team_name: task?.teamName,
-      teammate_name: task?.ownerName ?? task?.owner,
-      status: task?.status,
+      team_name: String(teamName ?? ''),
+      teammate_name: owner,
+      status: 'completed',
+      owner,
     },
+  };
+}
+
+/**
+ * Build the post-compaction event.
+ *
+ * DSH emits compaction/end after the summary (or alone on a prune); the summary
+ * belongs to the compaction id, not to the event, so the caller joins them.
+ * An empty summary is legitimate (a prune-only compaction) and the vendored
+ * archive no-ops on it rather than inventing content.
+ *
+ * `lead` marks the compacted session as the team lead's own session. The
+ * vendored post-compaction archive only writes for a lead frame: it gates its
+ * only side effect on `is_lead(stdin_data)`, and the adapter derives
+ * `agent_type` from the actor role (lead -> pact-orchestrator). A non-lead
+ * role leaves `agent_type` off the frame, so a teammate compaction runs the
+ * hook and writes nothing instead of clobbering the lead's artifacts.
+ *
+ * The id seed uses the same stripped/sanitised session id as every other
+ * builder, and a malformed compaction with no id gets a per-event fallback:
+ * without one, two id-less compactions in one session would share an event id.
+ */
+let compactFallbackCounter = 0;
+export function compactEvent(session, compactionId, compactSummary = '', { lead = false } = {}) {
+  const sessionId = sessionEventOf(session).id;
+  compactFallbackCounter += 1;
+  const rawCompaction = String(compactionId ?? '').trim();
+  const compactionKey = rawCompaction ? sanitizeId(rawCompaction) : 'missing-' + compactFallbackCounter;
+  return {
+    v: 1,
+    id: eventId(`${sessionId}:compact.post:${compactionKey}`),
+    kind: 'compact.post',
+    at: new Date().toISOString(),
+    adapter: 'dsh',
+    session: sessionEventOf(session),
+    actor: lead ? { role: 'lead' } : { role: 'unknown' },
+    payload: { compact_summary: String(compactSummary ?? '') },
   };
 }

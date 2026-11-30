@@ -19,6 +19,7 @@ import path from 'node:path';
 
 import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
+import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
 import { HarnessWorker } from './lib/worker.js';
 
@@ -47,6 +48,9 @@ const DSH_NAMING_NOTES = [
   '- Skill("PACT:<name>") means the skill tool with the un-namespaced name: <name> when that',
   '  skill exists, otherwise pact-<name> (PACT command bodies are registered as skills here).',
   '  User-facing commands are registered as /pact-<name>.',
+  '- TaskUpdate(metadata={...}) has no metadata argument on DSH: use',
+  '  pact_task_metadata({task_id, metadata, replace?}) to store PACT task metadata',
+  '  (teachback_submit, handoff, variety, intentional_wait).',
 ].join(String.fromCharCode(10));
 
 const DEFAULTS = Object.freeze({
@@ -77,14 +81,20 @@ export function normalizeConfig(config = {}, env = process.env) {
   if (typeof merged.teamTasks !== 'boolean') {
     throw new TypeError('pact-dsh: teamTasks must be a boolean');
   }
+  // The same default the Python side resolves: a DSH install keeps its state
+  // under ~/.pact, separate from Claude Code's ~/.claude. A record written to
+  // the temporary directory instead would be invisible to pact doctor. An
+  // explicitly empty value (PACT_HOME='') is rejected rather than silently
+  // becoming a CWD-relative write.
+  const stateRoot = config.stateRoot ?? env.PACT_HOME ?? path.join(os.homedir(), '.pact');
+  if (typeof stateRoot !== 'string' || !stateRoot.trim()) {
+    throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+  }
   return {
     ...merged,
     python: config.python ?? env.PACT_DSH_PYTHON ?? env.PACT_PYTHON ?? 'python3',
     pluginRoot: config.pluginRoot ?? env.PACT_PLUGIN_ROOT ?? undefined,
-    // The same default the Python side resolves: a DSH install keeps its state
-    // under ~/.pact, separate from Claude Code's ~/.claude. A record written to
-    // the temporary directory instead would be invisible to pact doctor.
-    stateRoot: config.stateRoot ?? env.PACT_HOME ?? path.join(os.homedir(), '.pact'),
+    stateRoot,
     playbook: config.playbook ?? env.PACT_DSH_PLAYBOOK ?? undefined,
     subagentProvider: config.subagentProvider ?? 'spawn',
     socketPath: config.socketPath,
@@ -370,14 +380,20 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
         delivery: 'parent',
       });
       try {
-        const parentSession = events.sessionIdOf(exec.agent);
-        team.recordMember(settings.stateRoot, {
-          teamName: events.teamNameForSession(parentSession),
-          sessionId: parentSession,
-          cwd: events.cwdOf(exec.agent),
-          name: label,
-          agentType: persona,
-        });
+        // The mirror is optional; a caller that omitted the state root must not
+        // make it relative to whatever directory the process was started in.
+        if (!settings.stateRoot) {
+          logger?.warn?.('pact-dsh: no state root configured; the specialist team mirror was not written');
+        } else {
+          const parentSession = events.sessionIdOf(exec.agent);
+          team.recordMember(settings.stateRoot, {
+            teamName: events.teamNameForSession(parentSession),
+            sessionId: parentSession,
+            cwd: events.cwdOf(exec.agent),
+            name: label,
+            agentType: persona,
+          });
+        }
       } catch (error) {
         logger?.warn?.(
           'pact-dsh: could not mirror the spawned specialist: ' + (error?.message ?? error),
@@ -552,6 +568,183 @@ export function recordActivation(settings, extra = {}) {
   return record;
 }
 
+/**
+ * Give the host process the state root PACT's hooks resolve.
+ *
+ * Hook children already receive CLAUDE_CONFIG_DIR from the worker, but an agent's
+ * own bash child inherits the host process environment, where the variable is
+ * absent — so the harvest (and every other agent-run PACT command) resolves no
+ * session directory (G-30). Exporting the same root at bridge init makes both
+ * kinds of child agree. DSH's subprocess layer scrubs only credential-shaped
+ * names, so this variable survives into a bash child.
+ *
+ * The caller passes the env object so tests can use a copy. An explicit value is
+ * never overwritten: the operator's CLAUDE_CONFIG_DIR is authoritative, and a
+ * mismatch is logged loudly rather than silently corrected.
+ */
+export function exportHarvestRoot(settings = {}, env = process.env, logger) {
+  if (!env || typeof env !== 'object') return { set: false, value: undefined };
+  const stateRoot = String(settings?.stateRoot ?? '').trim();
+  if (!stateRoot) {
+    logger?.warn?.('pact-dsh: no state root to export as CLAUDE_CONFIG_DIR');
+    return { set: false, value: env.CLAUDE_CONFIG_DIR };
+  }
+  const existing = env.CLAUDE_CONFIG_DIR;
+  if (existing) {
+    if (String(existing) !== stateRoot) {
+      logger?.warn?.(
+        'pact-dsh: CLAUDE_CONFIG_DIR is ' + String(existing) + ', not the harness state root ' + stateRoot + '; leaving it alone',
+      );
+    }
+    return { set: false, value: existing };
+  }
+  env.CLAUDE_CONFIG_DIR = stateRoot;
+  logger?.info?.('pact-dsh: exported CLAUDE_CONFIG_DIR=' + stateRoot);
+  return { set: true, value: stateRoot };
+}
+
+/** True when metadata carries a non-empty handoff object (the emitter's input). */
+function hasHandoff(metadata) {
+  const handoff = metadata?.handoff;
+  return Boolean(
+    handoff && typeof handoff === 'object' && !Array.isArray(handoff) && Object.keys(handoff).length,
+  );
+}
+
+/** Deterministic JSON, so a key-order change is not mistaken for a content change. */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') {
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key]))
+        .join(',') +
+      '}'
+    );
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** True when the task's handoff is present and its content actually changed. */
+function handoffChanged(before, after) {
+  if (!hasHandoff(after)) return false;
+  return canonicalJson(before?.handoff ?? null) !== canonicalJson(after.handoff);
+}
+
+/** Serialised metadata size, saturating to Infinity when it cannot be measured. */
+const MAX_METADATA_BYTES = 1024 * 1024;
+function metadataSize(metadata) {
+  try {
+    return Buffer.byteLength(JSON.stringify(metadata), 'utf8');
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/**
+ * Ask the harness to run the TaskCompleted hooks; never throws.
+ *
+ * The event is built from the mirrored task (so it carries the owner and
+ * revision the ledger just wrote) and the LEAD session (the journal the harvest
+ * reads). A missing session or a harness failure is logged, not thrown: the
+ * bridge must never fail the host tool call that completed the task.
+ */
+async function dispatchTaskCompleted({ deps, settings, task, session, teamName, actorName }) {
+  try {
+    if (!session) {
+      deps?.logger?.warn?.('pact-dsh: task.completed has no lead session; not dispatched');
+      return;
+    }
+    const owner = tasks.ownerNameOf(task) || String(actorName ?? '');
+    const shaped = { ...task, owner };
+    await ask(deps, settings, events.taskEvent(shaped, session, teamName));
+  } catch (error) {
+    deps?.logger?.warn?.('pact-dsh: could not dispatch task.completed: ' + (error?.message ?? error));
+  }
+}
+
+/**
+ * Mirror the task revision a team_task_* tool call just returned.
+ *
+ * This is the self-healing duplicate of the session/event listener, not a second
+ * emission path: the mirrored file is the ledger, so this path dispatches only
+ * when the listener did not already claim the transition (the file still shows
+ * a pre-completed status). A failure here logs and returns; the host tool call
+ * that succeeded must not fail because the mirror did.
+ */
+function mirrorToolTaskResult({ ctx, settings, deps, exec, result }) {
+  try {
+    const native = String(exec?.name ?? '');
+    if (native !== 'team_task_create' && native !== 'team_task_update') return;
+    if (result?.isError) return;
+    const value = result?.value;
+    if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.status) return;
+    const agent = exec?.agent;
+    const subagents = safeService(ctx, 'subagents');
+    let root = agent;
+    if (subagents && typeof subagents.rootOf === 'function') {
+      try {
+        root = subagents.rootOf(agent) ?? agent;
+      } catch {
+        root = agent;
+      }
+    } else if (events.roleOf(ctx, agent) !== 'lead') {
+      deps?.logger?.warn?.('pact-dsh: cannot resolve the task team for ' + native + '; the mirror was not written');
+      return;
+    }
+    const teamName = events.teamNameForSession(events.sessionIdOf(root));
+    const claim = tasks.claimCompletion(settings.stateRoot, teamName, value, deps?.logger);
+    if (!claim?.transitioned) return;
+    const session = root?.session ?? agent?.session ?? null;
+    void dispatchTaskCompleted({ deps, settings, task: claim.task, session, teamName, actorName: claim.task?.owner });
+  } catch (error) {
+    deps?.logger?.warn?.('pact-dsh: could not mirror a task tool result: ' + (error?.message ?? error));
+  }
+}
+
+/**
+ * Reconcile the task mirror for tasks that predate this bridge version.
+ *
+ * Two jobs at lead activation. First, a board task created before the mirror
+ * existed has no file; write it, preserving any metadata already mirrored.
+ * Second, a task whose mirror already says completed with a handoff has a
+ * dispatch that may never have landed: the mirror claim is followed by a
+ * fire-and-forget evaluate, so a worker rejection or a process death before the
+ * emitter appended leaves no other re-dispatch path (the tool path reads
+ * prior=completed and skips). Re-dispatching here is duplicate-safe: the
+ * vendored emitter's content-keyed marker suppresses an identical HANDOFF, and
+ * a revised handoff is supposed to re-emit.
+ */
+function backfillTaskMirror({ ctx, settings, deps, agent, teamName, logger }) {
+  try {
+    const board = safeService(ctx, 'agentTeams');
+    if (!board || typeof board.listTasks !== 'function') return;
+    const list = board.listTasks(agent);
+    for (const task of Array.isArray(list) ? list : []) {
+      if (!task || !task.id) continue;
+      if (task.status === 'deleted') {
+        tasks.removeTaskFile(settings.stateRoot, teamName, task.id);
+        continue;
+      }
+      const claim = tasks.claimCompletion(settings.stateRoot, teamName, task, logger);
+      if (claim?.task?.status === 'completed' && hasHandoff(claim.task.metadata)) {
+        void dispatchTaskCompleted({
+          deps,
+          settings,
+          task: claim.task,
+          session: agent?.session ?? null,
+          teamName,
+          actorName: claim.task.owner,
+        });
+      }
+    }
+  } catch (error) {
+    logger?.warn?.('pact-dsh: could not backfill the task mirror: ' + (error?.message ?? error));
+  }
+}
+
 /** The bridge's dependency surface, injectable so it can be tested. */
 export function dependenciesFor(ctx, worker) {
   const logger = ctx?.logger ?? {};
@@ -585,12 +778,256 @@ async function ask(deps, settings, event) {
   }
 }
 
+/**
+ * Register pact_task_metadata: the bridge-owned metadata substrate (G-04).
+ *
+ * DSH's task board has no metadata field, so every PACT instruction of the form
+ * TaskUpdate(metadata={...}) has nowhere to land. Rather than change the host's
+ * tool schema (the board stays the SSOT for task fields), the bridge registers
+ * one tool that writes into the mirrored task file, which is exactly where the
+ * vendored hooks read metadata from. The tool is also the late-handoff repair:
+ * a completion that raced ahead of the handoff write gets its TaskCompleted
+ * dispatch when the handoff finally lands, and the vendor's content-keyed marker
+ * keeps a repeated write from double-emitting.
+ */
+export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
+  const tools = safeService(ctx, 'tools');
+  if (!tools || typeof tools.register !== 'function') {
+    logger?.info?.('pact-dsh: tools service unavailable; pact_task_metadata is not registered');
+    return 0;
+  }
+  const definition = {
+    name: 'pact_task_metadata',
+    description:
+      'Store PACT task metadata (teachback_submit, handoff, variety, intentional_wait) in the ' +
+      'bridge-owned mirrored task file. Use this where PACT prose says TaskUpdate(metadata={...}); ' +
+      'DSH team_task_update has no metadata argument.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: {
+          type: 'string',
+          maxLength: 128,
+          description: 'Shared task id, for example task-3.',
+        },
+        metadata: {
+          type: 'object',
+          additionalProperties: true,
+          maxProperties: 64,
+          description: 'Metadata to merge at the top level; a null value deletes that key.',
+        },
+        replace: {
+          type: 'boolean',
+          description: 'Replace the whole metadata object instead of merging.',
+        },
+      },
+      required: ['task_id', 'metadata'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          task_id: { type: 'string' },
+          revision: { type: 'number' },
+          metadata_keys: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['task_id', 'revision', 'metadata_keys'],
+      },
+      render: (args, value) => [
+        { type: 'text', text: 'stored metadata for ' + String(value?.task_id ?? '') },
+      ],
+    },
+    isConcurrencySafe: () => false,
+    execute: async (args, exec) => {
+      const taskId = String(args?.task_id ?? '').trim();
+      if (!taskId) throw new Error('pact_task_metadata: task_id is required');
+      const patch = args?.metadata;
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('pact_task_metadata: metadata must be an object');
+      }
+      if (metadataSize(patch) > MAX_METADATA_BYTES) {
+        throw new Error('pact_task_metadata: metadata exceeds the 1 MiB serialized limit');
+      }
+      const caller = exec?.agent;
+      if (!caller) throw new Error('pact_task_metadata: no calling agent to resolve the task team');
+      const subagents = safeService(ctx, 'subagents');
+      if (!subagents || typeof subagents.rootOf !== 'function') {
+        throw new Error('pact_task_metadata: the subagents service is unavailable, so the task team cannot be resolved');
+      }
+      let root;
+      try {
+        root = subagents.rootOf(caller) ?? caller;
+      } catch (error) {
+        throw new Error('pact_task_metadata: could not resolve the task team: ' + (error?.message ?? error));
+      }
+      const teamName = events.teamNameForSession(events.sessionIdOf(root));
+      let current = tasks.readTaskFile(settings.stateRoot, teamName, taskId, logger);
+      if (!current.id) {
+        // No mirror yet: seed the canonical file from the board so the metadata
+        // write lands on a complete task record instead of an id-only stub.
+        const board = safeService(ctx, 'agentTeams');
+        if (!board || typeof board.getTask !== 'function') {
+          throw new Error(
+            'pact_task_metadata: no mirrored task ' + taskId + ' and the shared task board is unavailable',
+          );
+        }
+        const view = board.getTask(caller, taskId);
+        if (!view) throw new Error('pact_task_metadata: task ' + taskId + ' was not found');
+        if (view.status === 'deleted') throw new Error('pact_task_metadata: task ' + taskId + ' is deleted');
+        current = tasks.canonicalTask(view, {});
+      }
+      if (current.status === 'deleted') throw new Error('pact_task_metadata: task ' + taskId + ' is deleted');
+      const priorMetadata =
+        current.metadata && typeof current.metadata === 'object' ? current.metadata : {};
+      const metadata = tasks.mergeMetadata(priorMetadata, patch, { replace: Boolean(args?.replace) });
+      if (metadataSize(metadata) > MAX_METADATA_BYTES) {
+        throw new Error('pact_task_metadata: merged metadata exceeds the 1 MiB serialized limit');
+      }
+      const next = { ...current, id: taskId, metadata };
+      tasks.writeTaskFile(settings.stateRoot, teamName, next);
+      // A completed task re-dispatches when its handoff CONTENT changes, not
+      // merely when the prior handoff was absent: a revised handoff is supposed
+      // to re-emit, while an identical re-write stays silent (the vendor marker
+      // is the cross-process backstop). Teachback-only writes never change the
+      // handoff and so never dispatch.
+      if (next.status === 'completed' && handoffChanged(priorMetadata, metadata)) {
+        if (typeof deps?.evaluate === 'function') {
+          // Await the repair, bounded by the worker timeout: a one-shot session
+          // must not end before the hook has its chance to run. dispatchTask-
+          // Completed never throws, so this cannot fail the tool call.
+          await dispatchTaskCompleted({
+            deps,
+            settings,
+            task: next,
+            session: root?.session ?? caller?.session ?? null,
+            teamName,
+            actorName: next.owner,
+          });
+        } else {
+          logger?.warn?.('pact-dsh: no harness evaluator; the late handoff was stored but not dispatched');
+        }
+      }
+      return {
+        task_id: taskId,
+        revision: next.revision,
+        metadata_keys: Object.keys(metadata).sort(),
+      };
+    },
+  };
+  const dispose = tools.register(definition);
+  if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
+    ctx.effect(() => dispose);
+  }
+  logger?.info?.('pact-dsh: registered pact_task_metadata');
+  return 1;
+}
+
 /** Register the bridge's listeners against a cordis context. */
 export function wire(ctx, settings, deps) {
   if (!ctx || typeof ctx.on !== 'function') {
     throw new TypeError('pact-dsh: a cordis context with on() is required');
   }
   if (settings.mode === 'off') return;
+
+  // Summaries of an in-flight compaction, keyed "<session id>:<compaction id>".
+  // Bounded by construction: every entry is deleted on the matching end, a
+  // restart of the same compaction, or the session's disposal.
+  const compactionSummaries = new Map();
+
+  // The team lead's session id, learned from the lead's agent/created or from a
+  // team/task append (which the host writes to the lead's session only).
+  // Compactions arrive as Sessions, not Agents, so this capture is the reliable
+  // lead signal; an origin-unknown session that matches nothing stays non-lead.
+  let leadSessionId = null;
+  const isLeadSession = (session) => {
+    if (!session || session?.header?.origin === 'subagent') return false;
+    const id = events.sanitizeId(events.stripSessionPrefix(session?.id));
+    return Boolean(leadSessionId) && id === leadSessionId;
+  };
+
+  /**
+   * Mirror one board revision and dispatch when it enters completed.
+   *
+   * The mirror write is synchronous on purpose: it is the transition ledger and
+   * it must land before the host tool call returns, so tools/post-execute and
+   * the post gates read the completed file (and the tool-result path sees the
+   * transition already claimed). The dispatch itself is fire-and-forget; the
+   * hook evaluation is async and must not hold the host's team/task append.
+   */
+  const observeTaskRevision = (session, teamName, task) => {
+    if (!task || !task.id) return;
+    if (task.status === 'deleted') {
+      tasks.removeTaskFile(settings.stateRoot, teamName, task.id);
+      return;
+    }
+    let claim;
+    try {
+      claim = tasks.claimCompletion(settings.stateRoot, teamName, task, deps?.logger);
+    } catch (error) {
+      deps?.logger?.warn?.(
+        'pact-dsh: could not mirror task ' + String(task.id) + ': ' + (error?.message ?? error),
+      );
+      return;
+    }
+    if (claim?.transitioned) {
+      void dispatchTaskCompleted({
+        deps,
+        settings,
+        task: claim.task,
+        session,
+        teamName,
+        actorName: claim.task?.owner,
+      });
+    }
+  };
+
+  // Team and compaction events arrive only through session/event. A team/task
+  // append lands in the LEAD session (the journal the harvest reads), so this
+  // listener is the primary task-mirror + TaskCompleted path, and the
+  // tools/post-execute hook below is its self-healing duplicate.
+  ctx.on('session/event', (session, event) => {
+    try {
+      const type = event?.type;
+      if (!type) return;
+      if (type === 'team/task') {
+        const data = event.data ?? {};
+        const adminTeamId = String(data.teamId ?? session?.id ?? '');
+        if (!leadSessionId && data.teamId) {
+          // team/task appends land in the lead session only, so its teamId is a
+          // second reliable lead capture (the first is the lead's agent/created).
+          leadSessionId = events.sanitizeId(events.stripSessionPrefix(String(data.teamId)));
+        }
+        const teamName = events.teamNameForSession(adminTeamId);
+        observeTaskRevision(session, teamName, data.task);
+        return;
+      }
+      if (type === 'compaction/summary' || type === 'compaction/start' || type === 'compaction/end') {
+        const data = event.data ?? {};
+        const key = String(session?.id ?? '') + ':' + String(data.compactionId ?? '');
+        if (type === 'compaction/summary') {
+          compactionSummaries.set(key, events.textOfContent(data.summary));
+          return;
+        }
+        if (type === 'compaction/start') {
+          compactionSummaries.delete(key);
+          return;
+        }
+        const summary = compactionSummaries.get(key) ?? '';
+        compactionSummaries.delete(key);
+        if (data.error) return; // a failed compaction archives nothing
+        const compacted = events.compactEvent(session, data.compactionId, summary, {
+          lead: isLeadSession(session),
+        });
+        void ask(deps, settings, compacted).catch((error) => {
+          deps?.logger?.warn?.('pact-dsh: could not dispatch compact.post: ' + (error?.message ?? error));
+        });
+      }
+    } catch (error) {
+      deps?.logger?.warn?.('pact-dsh: session/event listener failed: ' + (error?.message ?? error));
+    }
+  });
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const event = events.toolEvent('tool.pre', exec, ctx);
@@ -601,6 +1038,9 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
+    // Mirror the board revision before asking the harness, so the post ToolUse
+    // gates (handoff_ordering_gate) read the file this mutation produced.
+    mirrorToolTaskResult({ ctx, settings, deps, exec, result });
     const event = events.toolEvent(result?.isError ? 'tool.fail' : 'tool.post', exec, ctx, result);
     const envelope = await ask(deps, settings, event);
     const directives = envelope.directives ?? [];
@@ -645,6 +1085,12 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('agent/created', async (payload) => {
+    // Capture the team-lead session id here for the compaction path: the
+    // post-compaction archive only writes for a lead frame, and a compaction
+    // event carries a Session (no agent), so this is the reliable signal.
+    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      leadSessionId = events.sessionIdOf(payload.agent);
+    }
     // Mirror the session team where PACT's unmodified hooks read it. Without
     // this file the bootstrap marker writer can never stamp (it verifies a
     // roster or inbox witness) and every dispatch gate treats the team as an
@@ -664,6 +1110,16 @@ export function wire(ctx, settings, deps) {
           teamName: mirrorTeam,
           sessionId: mirrorSession,
           cwd: mirrorCwd,
+        });
+        // Tasks created before this bridge version have no mirrored file; seed
+        // them now so a later handoff has somewhere to land.
+        backfillTaskMirror({
+          ctx,
+          settings,
+          deps,
+          agent: payload?.agent,
+          teamName: mirrorTeam,
+          logger: deps.logger,
         });
       } else if (!isSubagentSession && payload?.agent?.name) {
         const persona = findPersona(deps.playbook, payload.agent.name);
@@ -751,6 +1207,12 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('session/disposed', async (session) => {
+    // Drop any compaction summary this session never ended, so the map cannot
+    // grow across long sessions.
+    const prefix = String(session?.id ?? '') + ':';
+    for (const key of compactionSummaries.keys()) {
+      if (key.startsWith(prefix)) compactionSummaries.delete(key);
+    }
     await ask(deps, settings, events.sessionEndEvent(session, ctx));
   });
 
@@ -791,6 +1253,10 @@ export function apply(ctx, config = {}) {
     ctx.logger?.info?.('pact-dsh: off');
     return;
   }
+  // Before the worker snapshots the environment (and before any agent bash
+  // child exists), make the host process agree with the hook children about the
+  // state root, or the harvest resolves no session directory (G-30).
+  exportHarvestRoot(settings, process.env, ctx.logger);
   const worker = new HarnessWorker({
     python: settings.python,
     pluginRoot: settings.pluginRoot,
@@ -831,6 +1297,7 @@ export function apply(ctx, config = {}) {
     commands: 0,
     skills: 0,
     pactAgent: 0,
+    pactTaskMetadata: 0,
     diagnostics,
   };
   const activationExtra = () => ({
@@ -906,5 +1373,10 @@ export function apply(ctx, config = {}) {
       .catch((error) => {
         logger.warn('pact-dsh: pact_agent registration failed: ' + (error?.message ?? error));
       });
+  });
+  runWhenReady(['tools'], 'pact_task_metadata', () => {
+    if (registration.pactTaskMetadata) return;
+    registration.pactTaskMetadata = registerPactTaskMetadata(ctx, settings, logger, deps);
+    record();
   });
 }

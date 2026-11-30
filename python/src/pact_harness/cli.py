@@ -306,6 +306,34 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except PactHarnessError:
             applicability_payload = None
 
+    event_coverage_payload: dict[str, object] | None = None
+    if adapter == "dsh" and root is not None and plugin is not None:
+        from .conformance.coverage import (
+            CoverageError,
+            bridge_inventory_paths,
+            evaluate_coverage,
+            read_bridge_inventory,
+            summarize,
+        )
+
+        events_js, tools_js = bridge_inventory_paths(root)
+        try:
+            report = evaluate_coverage(
+                plugin, adapter, read_bridge_inventory(events_js, tools_js)
+            )
+        except CoverageError as exc:
+            # An installed wheel need not ship adapters/dsh, and node may be
+            # absent: the evidence is unreadable, not the platform broken. One
+            # warning keeps the doctor usable while saying the check did not run.
+            warnings.append(f"event coverage unavailable: {exc}")
+        except PactHarnessError as exc:
+            warnings.append(f"event coverage unavailable: {exc}")
+        else:
+            event_coverage_payload = summarize(report)
+            for declaration in report.unsupported:
+                warnings.append(declaration.warning)
+            errors.extend(report.failures)
+
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
     activation_path = state.path / "pact-harness" / "dsh-activation.json"
@@ -357,6 +385,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "registry": registry_payload,
         "modules": modules_payload,
         "applicability": applicability_payload,
+        "event_coverage": event_coverage_payload,
         "activation": activation_payload,
         "activation_error": activation_error,
         "transport": {"cold": True, "warm": warm_supported()},
@@ -397,6 +426,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 counts[action] = counts.get(action, 0) + 1
             summary = ", ".join(f"{value} {name}" for name, value in sorted(counts.items()))
             print(f"applicability: {summary}")
+        if event_coverage_payload:
+            reachable = event_coverage_payload["reachable"]
+            registrations = event_coverage_payload["registrations"]
+            unsupported = len(event_coverage_payload["unsupported"])
+            print(
+                "event coverage: "
+                f"{reachable}/{registrations} registrations reachable, "
+                f"{unsupported} declared unsupported"
+            )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
             if activation_payload:

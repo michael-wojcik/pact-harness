@@ -17,6 +17,7 @@ import {
   wire,
 } from '../index.js';
 import * as events from '../lib/events.js';
+import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 
 export function fakeCtx(services = {}) {
@@ -267,12 +268,17 @@ test('off mode registers no listeners', () => {
   const ctx = fakeCtx();
   wire(ctx, settings({ mode: 'off' }), depsFor(async () => envelope([]), ctx));
   assert.equal(ctx.listenersFor('tools/pre-execute').length, 0);
+  assert.equal(ctx.listenersFor('session/event').length, 0);
 });
 
 test('invalid configuration is rejected', () => {
   assert.throws(() => normalizeConfig({ mode: 'sometimes' }), TypeError);
   assert.throws(() => normalizeConfig({ enforceGates: 'merge_guard_pre' }), TypeError);
   assert.throws(() => normalizeConfig({ timeoutMs: 0 }), TypeError);
+  // An empty state root would make every mirror/store path CWD-relative.
+  assert.throws(() => normalizeConfig({ stateRoot: '' }, {}), TypeError);
+  assert.throws(() => normalizeConfig({}, { PACT_HOME: '' }), TypeError);
+  assert.throws(() => normalizeConfig({ stateRoot: '   ' }, {}), TypeError);
 });
 
 test('defaults enforce exactly the two command gates', () => {
@@ -567,6 +573,7 @@ test('the persona carries the DSH naming map for PACT prose', () => {
   assert.match(text, /team_task_create/);
   assert.match(text, /pact_agent/);
   assert.match(text, /pact-<name>/);
+  assert.match(text, /pact_task_metadata/);
 });
 
 test('a missing system prompt service is reported, not thrown', () => {
@@ -795,6 +802,48 @@ test('the team mirror writes the roster and the secretary inbox witness', () => 
   assert.equal(again.members.length, 2);
 });
 
+test('the team mirror refuses an empty state root instead of building a relative path', () => {
+  assert.equal(team.teamDirectory('', 'session-x'), undefined);
+  assert.equal(team.teamDirectory('   ', 'session-x'), undefined);
+  assert.equal(
+    team.ensureTeam(undefined, { teamName: 'session-x', sessionId: 's', cwd: '/tmp' }),
+    undefined,
+  );
+  assert.equal(
+    team.recordMember('', {
+      teamName: 'session-x',
+      sessionId: 's',
+      cwd: '/tmp',
+      name: 'architect',
+      agentType: 'pact-architect',
+    }),
+    undefined,
+  );
+  assert.equal(team.readTeam('', 'session-x'), undefined);
+});
+
+test('a mirror call with no state root never writes a CWD-relative team', async () => {
+  const previous = process.cwd();
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-cwd-'));
+  process.chdir(scratch);
+  try {
+    const services = agentServices();
+    const ctx = fakeCtx({ tools: services.tools, subagents: services.subagents });
+    await registerPactAgent(ctx, {}, ctx.logger, { defineTool: services.defineTool });
+    // The tool must still work when the optional mirror cannot be written.
+    const value = await services.registered[0].execute(
+      { subagent_type: 'pact-architect', prompt: 'design it' },
+      { agent: { id: 'lead' }, signal: 's' },
+    );
+    assert.equal(value.name, 'architect');
+    assert.match(ctx.warnings.join('\n'), /no state root configured/);
+    assert.equal(fs.existsSync(path.join(scratch, 'teams')), false);
+  } finally {
+    process.chdir(previous);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('command bodies are exposed as model-invocable skills', async () => {
   const providers = [];
   const ctx = fakeCtx({ skills: { registerProvider: (factory) => providers.push(factory()) } });
@@ -1004,5 +1053,83 @@ test('a lead agent with no subagent origin still mirrors its session team', asyn
   assert.ok(config);
   assert.equal(config.leadSessionId, sessionId);
   assert.deepEqual(config.members.map((member) => member.name), ['team-lead']);
+  fs.rmSync(stateRoot, { recursive: true, force: true });
+});
+
+test('lead activation backfills a mirror for pre-existing board tasks', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-task-backfill-'));
+  const sessionId = 'eeeeeeee-1111-2222-3333-444444444444';
+  const teamName = events.teamNameForSession(sessionId);
+  const calls = [];
+  const agentTeams = {
+    isEnabled: () => true,
+    setEnabled: async () => {},
+    listTasks: () => [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: 'old task',
+        description: 'still running',
+        status: 'in_progress',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+      {
+        id: 'task-2',
+        revision: 5,
+        subject: 'finished task',
+        description: 'already done',
+        status: 'completed',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+      {
+        id: 'task-3',
+        revision: 1,
+        subject: 'finished without a handoff',
+        description: 'nothing to reconcile',
+        status: 'completed',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+    ],
+  };
+  // A handoff already on disk must survive the backfill rewrite.
+  tasks.writeTaskFile(
+    stateRoot,
+    teamName,
+    tasks.canonicalTask(
+      { id: 'task-2', subject: 'finished task', status: 'completed', owner: 'architect', revision: 4 },
+      { handoff: { produced: 'earlier' } },
+    ),
+  );
+  const ctx = fakeCtx({ agentTeams });
+  wire(ctx, settings({ stateRoot }), depsFor(async (event) => {
+    calls.push(event);
+    return envelope([]);
+  }, ctx));
+
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: 'session-' + sessionId, header: { cwd: '/tmp/project' } },
+      name: 'lead',
+      inject: () => {},
+    },
+    source: 'startup',
+  });
+
+  const running = tasks.readTaskFile(stateRoot, teamName, 'task-1');
+  assert.equal(running.status, 'in_progress');
+  assert.equal(running.owner, 'architect');
+  const finished = tasks.readTaskFile(stateRoot, teamName, 'task-2');
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.metadata.handoff.produced, 'earlier');
+  // Reconciliation: a completed task that carries a handoff re-dispatches once
+  // (the earlier fire-and-forget dispatch may have been lost), while the
+  // in-progress task and a completion without a handoff do not.
+  assert.equal(calls.filter((event) => event.kind === 'task.completed').length, 1);
   fs.rmSync(stateRoot, { recursive: true, force: true });
 });

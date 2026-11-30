@@ -22,25 +22,27 @@ from typing import Any, Mapping, Sequence
 from ..capabilities import Capability, CapabilitySet
 from ..contract import ActorRef, Directive, EventV1, SessionRef, TaskRef, TeamRef, ToolRef
 from ..runtime.env import HookEnv, build_hook_env
+from ..runtime.manifest import MANIFEST_BY_KIND
 from ..runtime.vocabulary import canonicalize, inject_target_for
 from .base import AdapterContext, LegacyFrame
 
-#: Claude's hook event names, mapped to harness kinds.
-_EVENT_KIND: dict[str, str] = {
-    "SessionStart": "session.start",
-    "SessionEnd": "session.end",
-    "UserPromptSubmit": "prompt.submit",
-    "PreToolUse": "tool.pre",
-    "PostToolUse": "tool.post",
-    "PostToolUseFailure": "tool.fail",
-    "SubagentStart": "agent.start",
-    "SubagentStop": "agent.stop",
-    "TaskCompleted": "task.completed",
-    "PreCompact": "compact.pre",
-    "PostCompact": "compact.post",
-    "Stop": "turn.stop",
-    "TeammateIdle": "agent.idle",
-}
+
+def _incoming_kind_map() -> dict[str, str]:
+    """Claude hook event name -> the kind an incoming frame normalises to.
+
+    Derived from the single kind->manifest source rather than copied. The first
+    declared kind for a manifest is its generic one (PreToolUse -> tool.pre);
+    the spawn kind is an upgrade the adapter makes below from tool_name ==
+    "Agent", never a second entry in this map.
+    """
+    primary: dict[str, str] = {}
+    for kind, manifest in MANIFEST_BY_KIND.items():
+        primary.setdefault(manifest, kind)
+    return primary
+
+
+#: Claude's hook event names, mapped to harness kinds (derived, not a copy).
+_EVENT_KIND: dict[str, str] = _incoming_kind_map()
 
 #: The exact agent_type values that mean "team lead".
 LEAD_AGENT_TYPES: frozenset[str] = frozenset(
@@ -239,7 +241,7 @@ class ClaudeCodeAdapter:
             data = json.dumps(event.raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             return LegacyFrame(data=data, source="raw-frame")
         frame: dict[str, Any] = {
-            "hook_event_name": _KIND_TO_EVENT[event.kind],
+            "hook_event_name": MANIFEST_BY_KIND[event.kind],
             "session_id": event.session.id,
             "cwd": event.session.cwd,
             "agent_type": event.actor.type,
@@ -284,20 +286,6 @@ class ClaudeCodeAdapter:
         return list(directives)
 
 
-#: The inverse mapping, for synthesising a frame from an event.
-_KIND_TO_EVENT: dict[str, str] = {
-    "session.start": "SessionStart",
-    "session.end": "SessionEnd",
-    "prompt.submit": "UserPromptSubmit",
-    "tool.pre": "PreToolUse",
-    "tool.post": "PostToolUse",
-    "tool.fail": "PostToolUseFailure",
-    "agent.spawn.pre": "PreToolUse",
-    "agent.start": "SubagentStart",
-    "agent.stop": "SubagentStop",
-    "agent.idle": "TeammateIdle",
-    "task.completed": "TaskCompleted",
-    "compact.pre": "PreCompact",
-    "compact.post": "PostCompact",
-    "turn.stop": "Stop",
-}
+# Legacy private name for the same dict: kept so an external reader that
+# imported it before the move keeps resolving to the single source, not a copy.
+_KIND_TO_EVENT = MANIFEST_BY_KIND

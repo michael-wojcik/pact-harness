@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 from ..capabilities import Capability, CapabilitySet
 from ..contract import Directive, EventV1
 from ..runtime.env import HookEnv, build_hook_env
+from ..runtime.manifest import MANIFEST_BY_KIND
 from .base import AdapterContext, LegacyFrame
 
 #: The agent_type a lead must present to the vendored hooks.
@@ -64,7 +65,6 @@ class DshAdapter:
                 Capability.EVENT_AGENT_STOP,
                 Capability.EVENT_AGENT_IDLE,
                 Capability.EVENT_TASK_COMPLETED,
-                Capability.EVENT_COMPACT_PRE,
                 Capability.EVENT_COMPACT_POST,
                 Capability.EVENT_TURN_STOP,
                 Capability.CONTROL_TOOL_VETO,
@@ -72,7 +72,6 @@ class DshAdapter:
                 Capability.CONTROL_TURN_BLOCK,
                 Capability.UI_CONTEXT_INJECT,
                 Capability.UI_NOTIFY,
-                Capability.UI_COMPACT_INSTRUCTIONS,
                 Capability.NATIVE_TASK_BOARD,
                 Capability.NATIVE_MESSAGING,
                 Capability.NATIVE_SKILLS,
@@ -89,7 +88,7 @@ class DshAdapter:
     def legacy_stdin(self, event: EventV1) -> LegacyFrame:
         """Synthesise the frame the vendored hooks read."""
         frame: dict[str, Any] = {
-            "hook_event_name": _KIND_TO_MANIFEST[event.kind],
+            "hook_event_name": MANIFEST_BY_KIND[event.kind],
             "session_id": event.session.id,
             "cwd": event.session.cwd,
             "project_dir": event.session.project_dir,
@@ -157,19 +156,6 @@ def _agent_type_for(event: EventV1) -> str | None:
     return None
 
 
-_KIND_TO_MANIFEST: dict[str, str] = {
-    "session.start": "SessionStart",
-    "session.end": "SessionEnd",
-    "prompt.submit": "UserPromptSubmit",
-    "tool.pre": "PreToolUse",
-    "tool.post": "PostToolUse",
-    "tool.fail": "PostToolUseFailure",
-    "agent.spawn.pre": "PreToolUse",
-    "agent.start": "SubagentStart",
-    "agent.stop": "SubagentStop",
-    "agent.idle": "TeammateIdle",
-    "task.completed": "TaskCompleted",
-    "compact.pre": "PreCompact",
-    "compact.post": "PostCompact",
-    "turn.stop": "Stop",
-}
+# Legacy private name for the same dict: kept so an external reader that
+# imported it before the move keeps resolving to the single source, not a copy.
+_KIND_TO_MANIFEST = MANIFEST_BY_KIND

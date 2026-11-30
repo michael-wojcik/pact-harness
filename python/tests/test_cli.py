@@ -88,11 +88,13 @@ def test_unimplemented_adapter_is_a_note_not_a_claim(capsys: pytest.CaptureFixtu
     assert code == (1 if payload["errors"] else 0)
 
 
-def test_dsh_declares_the_full_tier(capsys: pytest.CaptureFixture[str]) -> None:
+def test_dsh_declares_the_enforced_tier(capsys: pytest.CaptureFixture[str]) -> None:
+    # T3 needs PreCompact; DSH cannot render the hook's custom_instructions, so
+    # the deliberate correction (G-03) is T2.
     assert cli.main(["capabilities", "--adapter", "dsh", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["implemented"] is True
-    assert payload["tier"] == "T3"
+    assert payload["tier"] == "T2"
 
 
 def test_paths_json_reports_separate_memory(capsys: pytest.CaptureFixture[str]) -> None:
@@ -121,9 +123,9 @@ def test_doctor_fails_a_tier_requirement_it_cannot_meet(capsys: pytest.CaptureFi
 def test_a_shipped_adapter_can_meet_its_tier_requirement(capsys: pytest.CaptureFixture[str]) -> None:
     if paths.find_harness_root() is None:
         pytest.skip("not running inside the harness checkout")
-    code = cli.main(["doctor", "--adapter", "dsh", "--require-tier", "T3", "--json"])
+    code = cli.main(["doctor", "--adapter", "dsh", "--require-tier", "T2", "--json"])
     payload = json.loads(capsys.readouterr().out)
-    assert payload["tier"] == "T3"
+    assert payload["tier"] == "T2"
     assert code == (1 if payload["errors"] else 0)
 
 

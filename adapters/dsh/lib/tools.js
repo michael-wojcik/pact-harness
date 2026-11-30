@@ -29,6 +29,11 @@ export const CANONICAL_TOOLS = Object.freeze({
   pact_agent: 'Agent',
   team_task_create: 'TaskCreate',
   team_task_update: 'TaskUpdate',
+  // The bridge's own metadata tool is the DSH spelling of
+  // TaskUpdate(metadata={...}). Mapping it to TaskUpdate is what makes the
+  // write-time task_lifecycle_gate (matcher TaskCreate|TaskUpdate) run for a
+  // metadata write and read tool_input.metadata, exactly as on Claude Code.
+  pact_task_metadata: 'TaskUpdate',
   team_task_list: 'TaskList',
   team_task_get: 'TaskGet',
   send_message: 'SendMessage',
@@ -38,6 +43,15 @@ export const CANONICAL_TOOLS = Object.freeze({
   exit_plan_mode: 'ExitPlanMode',
   run_code: 'RunCode',
 });
+
+/**
+ * The canonical tool names, as a flat list.
+ *
+ * The Python event-coverage check has to verify that every hook matcher names a
+ * tool this bridge can actually canonicalise, and it reads that vocabulary from
+ * here instead of carrying a second copy that would drift.
+ */
+export const CANONICAL_TOOL_NAMES = Object.freeze(Object.values(CANONICAL_TOOLS));
 
 /** Translate one DSH tool name into the canonical vocabulary. */
 export function canonicalize(name) {

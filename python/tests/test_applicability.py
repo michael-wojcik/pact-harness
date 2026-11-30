@@ -41,6 +41,18 @@ def test_an_advisory_adapter_disables_every_module_with_the_reason() -> None:
     assert all(row.required for row in rows)
 
 
+def test_precompact_is_disabled_without_a_compact_pre_event() -> None:
+    # G-03 correction: the DSH adapter no longer claims event.compact.pre, so
+    # the one module that runs only on PreCompact flips to disable -- and it is
+    # the only row that does.
+    rows = applicability_for(pin_plugin_root(), get_adapter("dsh").capabilities)
+    assert len(rows) == 28
+    disabled = [row for row in rows if row.applies is Applies.DISABLE]
+    assert len(disabled) == 1
+    assert disabled[0].hook == "precompact_state_reminder"
+    assert "event.compact.pre" in disabled[0].reason
+
+
 def test_the_doctor_prints_the_table(monkeypatch, capsys) -> None:
     from pact_harness import cli
 
@@ -48,4 +60,7 @@ def test_the_doctor_prints_the_table(monkeypatch, capsys) -> None:
     assert code in (0, 1)
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["applicability"]) == 28
-    assert {row["applies"] for row in payload["applicability"]} == {"run"}
+    counts: dict[str, int] = {}
+    for row in payload["applicability"]:
+        counts[row["applies"]] = counts.get(row["applies"], 0) + 1
+    assert counts == {"run": 27, "disable": 1}

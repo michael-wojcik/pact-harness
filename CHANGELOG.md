@@ -8,6 +8,45 @@
 
 ## Unreleased
 
+## v0.2.0 — 2026-11-30
+
+### Event and memory truth (milestone P1)
+
+- DSH now emits PACT's `TaskCompleted` and `PostCompact` events: the bridge subscribes
+  to DSH's `session/event` stream for `team/task` revisions and compaction summaries,
+  so the vendored `agent_handoff_emitter.py` and `postcompact_archive.py` finally run.
+  `PreCompact` is declared unsupported (its `custom_instructions` output has no DSH
+  rendering seam) and the doctor prints the warning; `ui.compact.instructions` is no
+  longer claimed.
+- The DSH adapter's declared tier drops from the overstated T3 to T2: T3 requires
+  `event.compact.pre`, which this platform cannot honestly provide. `pact doctor` no
+  longer calls an emitter-less hook "run": it derives applicability and an
+  `event_coverage` table from the same declaration the tests assert, and a registration
+  that loses its emitter fails the doctor instead of silently never firing.
+- New `pact_task_metadata` tool and a write-through task mirror: every shared-board
+  revision is mirrored to `{CLAUDE_CONFIG_DIR}/tasks/{team}/{id}.json` (atomic write,
+  metadata preserved verbatim), giving PACT's teachback/handoff/variety/intentional-wait
+  metadata a real substrate for the vendored readers (the write-time task-gate
+  vocabulary translation is a known gap: G-36). The mirror is the transition ledger: each observed
+  completion transition dispatches `TaskCompleted` once, and a handoff stored or revised
+  after completion dispatches again (the vendored emitter's content-keyed marker keeps
+  identical content from duplicating). A crash or a failed hook dispatch between the mirror
+  claim and the emit is reconciled at the next lead activation, so the durability claim is
+  duplicate-safe at-most-once per session, not exactly-once (roadmap G-34).
+- Memory chain end to end: the bridge exports its state root into the host environment
+  at activation, so agent shells and hook children agree on `CLAUDE_CONFIG_DIR` and the
+  harvest resolves the session journal (it previously composed an empty `~/.claude` path
+  and returned zero events). Proven by `tools/memory-lane.sh`, a keyless throwaway lane
+  that runs the real DSH runtime, bridge, vendored hooks, harvest scripts, memory DB and
+  Working Memory file with a scripted model: 21/21 checks cover HANDOFF -> mirrored task
+  file -> exactly one `agent_handoff` in the lead journal -> harvest -> pact-memory row
+  -> Working Memory sync, plus `session_end{source:wrap-up}` and `session_consolidated`.
+  The lane runs in CI as `.github/workflows/memory-lane.yml`.
+- Docs: `docs/platforms/dsh.md` describes event coverage, the T2 tier, the metadata
+  channel and the memory chain; `docs/roadmap.md` records P1 closure and the gaps found
+  while closing it (G-29..G-35). Test suites: 397 Python (1 skipped), 100 Node.
+
+
 ## v0.1.9 — 2026-11-29
 
 - DSH terminal commands now pass through PACT's Bash gates: terminal_send is

@@ -1,0 +1,432 @@
+"""Event coverage: the declaration the bridge makes and the registry it serves.
+
+G-03 exists because a dead event looks alive. These tests bind two independent
+lists together: the vendored registry (what would run) and the bridge declaration
+(what the platform actually builds). Checks 1-6 drive the evaluation from a
+fixture frozen to the design so they stay runnable while the JS half is in flight;
+check 7 reads the real adapters/dsh declaration and is the integration gate -- it
+fails, never skips, when the declaration is absent or node cannot read it.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.adapters import claude_code as claude_module
+from pact_harness.adapters import dsh as dsh_module
+from pact_harness.adapters.claude_code import ClaudeCodeAdapter
+from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.capabilities import (
+    T3_REQUIREMENTS,
+    Capability,
+    CapabilitySet,
+    Tier,
+)
+from pact_harness.conformance import coverage
+from pact_harness.conformance.coverage import (
+    DECLARE_UNSUPPORTED,
+    EMITTED,
+    MATCHER_GAP,
+    BridgeInventory,
+    EmittedKind,
+    UnsupportedDeclaration,
+    evaluate_coverage,
+    read_bridge_inventory,
+    summarize,
+)
+from pact_harness.contract import ActorRef, EventV1, SessionRef, TaskRef, ToolRef
+from pact_harness import engine
+from pact_harness.runtime.manifest import KIND_BY_MANIFEST, MANIFEST_BY_KIND
+
+#: The declaration design section 3.1 freezes. Fixture-driven so checks 1-6 do
+#: not depend on coder-bridge having landed; test 7 reads the real file.
+EMITTED_FIXTURE = (
+    {"kind": "session.start", "dshHook": "agent/created"},
+    {"kind": "session.end", "dshHook": "session/disposed"},
+    {"kind": "prompt.submit", "dshHook": "agent/pre-step"},
+    {"kind": "tool.pre", "dshHook": "tools/pre-execute"},
+    {"kind": "agent.spawn.pre", "dshHook": "tools/pre-execute"},
+    {"kind": "tool.post", "dshHook": "tools/post-execute"},
+    {"kind": "tool.fail", "dshHook": "tools/post-execute"},
+    {"kind": "agent.start", "dshHook": "subagent/start"},
+    {"kind": "agent.stop", "dshHook": "subagent/end"},
+    {"kind": "agent.idle", "dshHook": "agent/status"},
+    {"kind": "turn.stop", "dshHook": "agent/turn-stopping"},
+    {"kind": "task.completed", "dshHook": "session/event:team/task"},
+    {"kind": "compact.post", "dshHook": "session/event:compaction/end"},
+)
+
+UNSUPPORTED_FIXTURE = {
+    "manifest": "PreCompact",
+    "capability": "event.compact.pre",
+    "reason": (
+        "custom_instructions has no DSH rendering seam (decisions.js renders "
+        "deny/ask/cancel/block/inject/notify only)"
+    ),
+    "warning": (
+        "PreCompact hooks (precompact_state_reminder.py) cannot run on DSH; "
+        "the custom_instructions channel is unsupported"
+    ),
+}
+
+#: Object.values(CANONICAL_TOOLS) from adapters/dsh/lib/tools.js.
+CANONICAL_TOOLS_FIXTURE = frozenset(
+    {
+        "Agent",
+        "AskUserQuestion",
+        "Bash",
+        "Edit",
+        "ExitPlanMode",
+        "Glob",
+        "Grep",
+        "Read",
+        "RunCode",
+        "SendMessage",
+        "Skill",
+        "TaskCreate",
+        "TaskGet",
+        "TaskList",
+        "TaskUpdate",
+        "TodoWrite",
+        "Write",
+    }
+)
+
+
+def harness_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    return root
+
+
+def plugin_root() -> Path:
+    candidate = paths.resolve_plugin_root(env={}, harness_root=harness_root())
+    if candidate is None or not candidate.is_dir():
+        pytest.skip("vendored submodule not checked out")
+    return candidate
+
+
+def fixture_inventory() -> BridgeInventory:
+    emitted = tuple(
+        EmittedKind(
+            kind=item["kind"],
+            dsh_hook=item["dshHook"],
+            manifest=MANIFEST_BY_KIND[item["kind"]],
+        )
+        for item in EMITTED_FIXTURE
+    )
+    unsupported = (UnsupportedDeclaration(**UNSUPPORTED_FIXTURE),)
+    return BridgeInventory(
+        emitted=emitted,
+        unsupported=unsupported,
+        canonical_tools=CANONICAL_TOOLS_FIXTURE,
+    )
+
+
+def fixture_report() -> coverage.CoverageReport:
+    return evaluate_coverage(plugin_root(), "dsh", fixture_inventory())
+
+
+def without_kind(inventory: BridgeInventory, kind: str) -> BridgeInventory:
+    return BridgeInventory(
+        emitted=tuple(item for item in inventory.emitted if item.kind != kind),
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+    )
+
+
+def event_for(kind: str) -> EventV1:
+    base: dict[str, object] = {
+        "id": "evt_1",
+        "kind": kind,
+        "at": "2026-11-24T12:00:00Z",
+        "adapter": "dsh",
+        "session": SessionRef(id="sess", cwd="/tmp/project"),
+        "actor": ActorRef(role="lead", name="lead", type="pact-orchestrator"),
+    }
+    if kind in {"tool.pre", "tool.post", "tool.fail"}:
+        base["tool"] = ToolRef(canonical="Edit", native="edit", input={})
+    elif kind == "task.completed":
+        base["task"] = TaskRef(id="task-1")
+    return EventV1(**base)  # type: ignore[arg-type]
+
+
+def test_every_registration_is_accounted_for() -> None:
+    report = fixture_report()
+    assert report.registrations == 34
+    assert len(report.rows) == 34
+    assert {row.verdict for row in report.rows} == {EMITTED, DECLARE_UNSUPPORTED}
+    assert report.failures == ()
+    # AR-S2: the summary may not contradict the table. Reachable is the EMITTED
+    # count; the declared-unsupported row is accounted for, not reachable.
+    emitted = [row for row in report.rows if row.verdict == EMITTED]
+    declared_unsupported = [
+        row for row in report.rows if row.verdict == DECLARE_UNSUPPORTED
+    ]
+    assert len(emitted) == 33
+    assert len(declared_unsupported) == 1
+    assert summarize(report)["reachable"] == len(emitted)
+
+
+def test_the_p1_emitters_are_witnessed() -> None:
+    report = fixture_report()
+    emitted_manifests = {item.manifest for item in report.emitted}
+    assert "TaskCompleted" in emitted_manifests
+    assert "PostCompact" in emitted_manifests
+    precompact = [row for row in report.rows if row.event == "PreCompact"]
+    assert len(precompact) == 1
+    assert precompact[0].verdict == DECLARE_UNSUPPORTED
+    task_completed = [row for row in report.rows if row.event == "TaskCompleted"]
+    assert len(task_completed) == 1
+    assert task_completed[0].verdict == EMITTED
+    # A manifest with two kinds must name both: naming one would tell a Bash gate
+    # it depends on the spawn emitter. PreToolUse carries tool.pre + agent.spawn.pre.
+    pretool = [row for row in report.rows if row.event == "PreToolUse"]
+    assert pretool
+    assert {row.detail for row in pretool} == {
+        "emitted by kinds tool.pre, agent.spawn.pre"
+    }
+    assert task_completed[0].detail == "emitted by kind task.completed"
+
+
+def test_every_declared_event_capability_has_a_witness() -> None:
+    report = fixture_report()
+    assert not [failure for failure in report.failures if "capability_without_witness" in failure]
+    declared = DshAdapter().capabilities
+    assert declared.tier is Tier.T2
+    assert declared.missing(T3_REQUIREMENTS) == {Capability.EVENT_COMPACT_PRE}
+    assert not declared.has(Capability.EVENT_COMPACT_PRE)
+    assert not declared.has(Capability.UI_COMPACT_INSTRUCTIONS)
+
+
+def test_the_unsupported_warning_reaches_the_doctor(monkeypatch, capsys) -> None:
+    from pact_harness import cli
+
+    inventory = fixture_inventory()
+    monkeypatch.setattr(
+        coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory
+    )
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["tier"] == "T2"
+    assert payload["event_coverage"] is not None
+    assert payload["event_coverage"]["registrations"] == 34
+    unsupported = payload["event_coverage"]["unsupported"]
+    assert len(unsupported) == 1
+    assert unsupported[0]["warning"].strip()
+    assert unsupported[0]["warning"] in payload["warnings"]
+    assert not payload["event_coverage"]["failures"]
+    # AR-S2: PreCompact is accounted for but NOT reachable.
+    assert payload["event_coverage"]["reachable"] == 33
+    pretool_rows = [
+        row
+        for row in payload["event_coverage"]["rows"]
+        if row["event"] == "PreToolUse"
+    ]
+    assert pretool_rows
+    assert {row["detail"] for row in pretool_rows} == {
+        "emitted by kinds tool.pre, agent.spawn.pre"
+    }
+
+    cli.main(["doctor", "--adapter", "dsh"])
+    text = capsys.readouterr().out
+    assert "event coverage: 33/34 registrations reachable, 1 declared unsupported" in text
+
+
+def test_the_frame_map_is_single_sourced() -> None:
+    assert engine.MANIFEST_BY_KIND is MANIFEST_BY_KIND
+    assert engine._KIND_TO_MANIFEST is MANIFEST_BY_KIND
+    assert dsh_module.MANIFEST_BY_KIND is MANIFEST_BY_KIND
+    for kind, manifest in MANIFEST_BY_KIND.items():
+        frame = json.loads(DshAdapter().legacy_stdin(event_for(kind)).data)
+        assert frame["hook_event_name"] == manifest, kind
+    for manifest, kinds in KIND_BY_MANIFEST.items():
+        assert sorted(kind for kind, value in MANIFEST_BY_KIND.items() if value == manifest) == list(kinds)
+    # AR-S4: the Claude Code adapter imports the same map instead of holding a
+    # third copy. Its incoming-frame map is derived (generic kind first), so the
+    # PreToolUse generic kind must stay tool.pre; spawn is an upgrade below it.
+    assert claude_module.MANIFEST_BY_KIND is MANIFEST_BY_KIND
+    assert claude_module._KIND_TO_EVENT is MANIFEST_BY_KIND
+    assert claude_module._EVENT_KIND["PreToolUse"] == "tool.pre"
+    assert set(claude_module._EVENT_KIND) == set(MANIFEST_BY_KIND.values())
+    for manifest, kind in claude_module._EVENT_KIND.items():
+        assert MANIFEST_BY_KIND[kind] == manifest
+    claude = ClaudeCodeAdapter()
+    for kind, manifest in MANIFEST_BY_KIND.items():
+        frame = json.loads(claude.legacy_stdin(event_for(kind)).data)
+        assert frame["hook_event_name"] == manifest, kind
+
+
+def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
+    # N5: a MATCHER-GAP row is a registration whose gate would never fire on
+    # this platform. It is accounted for, but it is not reachable, and the
+    # doctor summary (JSON and text) must say so.
+    from pact_harness import cli
+
+    inventory = fixture_inventory()
+    gapped = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools - {"Bash"},
+    )
+    report = evaluate_coverage(plugin_root(), "dsh", gapped)
+    gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
+    emitted_rows = [row for row in report.rows if row.verdict == EMITTED]
+    # Every matcher naming Bash becomes a gap: 3 PreToolUse hooks + task_claim_gate
+    # + track_files + merge_guard_post + 2 PostToolUseFailure hooks.
+    assert len(gap_rows) == 8
+    assert {row.event for row in gap_rows} == {
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+    }
+    assert all("not a canonical tool name: Bash" in row.detail for row in gap_rows)
+    assert any(
+        f"matcher_gap: {row.event}" in failure
+        for row in gap_rows
+        for failure in report.failures
+    )
+    summary = summarize(report)
+    assert summary["reachable"] == len(emitted_rows) == 25
+    assert summary["reachable"] < report.registrations
+
+    # The doctor surface derives its count from the same value.
+    monkeypatch.setattr(
+        coverage, "read_bridge_inventory", lambda *args, **kwargs: gapped
+    )
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 1  # the gaps are failures, and failures are errors
+    assert payload["event_coverage"]["reachable"] == 25
+    assert payload["event_coverage"]["registrations"] == 34
+    assert any("matcher_gap" in error for error in payload["errors"])
+    cli.main(["doctor", "--adapter", "dsh"])
+    text = capsys.readouterr().out
+    assert "event coverage: 25/34 registrations reachable, 1 declared unsupported" in text
+
+def test_a_missing_emitter_is_reported() -> None:
+    # The mutation test: if the declaration is edited to drop an emitter, the
+    # checks must FAIL. A coverage test that cannot fail is a verbose pass.
+    report = evaluate_coverage(
+        plugin_root(), "dsh", without_kind(fixture_inventory(), "tool.post")
+    )
+    assert any("never_emitted: PostToolUse" in failure for failure in report.failures)
+    assert any(
+        "capability_without_witness: event.tool.post" in failure
+        for failure in report.failures
+    )
+    # Same mutation for the capability with no EVENT_CAPABILITIES entry: the
+    # kind-derived witness rule (approved) is what makes this observable.
+    spawn_report = evaluate_coverage(
+        plugin_root(), "dsh", without_kind(fixture_inventory(), "agent.spawn.pre")
+    )
+    assert any(
+        "capability_without_witness: event.agent.spawn.pre" in failure
+        for failure in spawn_report.failures
+    )
+
+
+class _CompactPreOnlyAdapter:
+    """A stub adapter whose only event claim is the one under test."""
+
+    capabilities = CapabilitySet(frozenset({Capability.EVENT_COMPACT_PRE}))
+
+
+def conflicting_inventory() -> BridgeInventory:
+    inventory = fixture_inventory()
+    extra = UnsupportedDeclaration(
+        manifest="PostCompact",
+        capability="event.compact.post",
+        reason="synthetic conflict: also emitted",
+        warning="synthetic conflict warning",
+    )
+    return BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported + (extra,),
+        canonical_tools=inventory.canonical_tools,
+    )
+
+
+def test_an_unsupported_manifest_never_reads_as_emitted() -> None:
+    # AR-S5(b): a bridge that adds an emitter and forgets to delete the
+    # unsupported declaration must fail, and the row must not read EMITTED.
+    report = evaluate_coverage(plugin_root(), "dsh", conflicting_inventory())
+    rows = [row for row in report.rows if row.event == "PostCompact"]
+    assert rows
+    assert {row.verdict for row in rows} == {DECLARE_UNSUPPORTED}
+    assert any(
+        "declaration_conflict: PostCompact is both emitted and declared unsupported"
+        in failure
+        for failure in report.failures
+    )
+
+
+def test_an_unsupported_manifest_is_not_a_capability_witness(monkeypatch) -> None:
+    # AR-S5(a): the old witness accepted 'manifest in unsupported_manifests'.
+    # A declaration says the bridge CANNOT emit the event -- the opposite of a
+    # witness -- so the capability must fail even before an emitter exists.
+    monkeypatch.setattr(
+        coverage, "get_adapter", lambda adapter_id: _CompactPreOnlyAdapter()
+    )
+    report = evaluate_coverage(plugin_root(), "dsh", fixture_inventory())
+    assert any(
+        "capability_without_witness: event.compact.pre" in failure
+        for failure in report.failures
+    )
+
+
+def test_a_node_timeout_is_a_coverage_error(monkeypatch) -> None:
+    # RB-N3: a hung node must not traceback the doctor.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="node", timeout=60)
+
+    monkeypatch.setattr(coverage.subprocess, "run", fake_run)
+    with pytest.raises(coverage.CoverageError, match="timed out"):
+        read_bridge_inventory(events_js, tools_js)
+
+
+def test_a_non_executable_node_is_a_coverage_error(tmp_path: Path) -> None:
+    # RB-N3: PermissionError is an OSError from the subprocess call, not a
+    # platform verdict.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    fake = tmp_path / "node"
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake.chmod(0o644)
+    with pytest.raises(coverage.CoverageError, match="could not be executed"):
+        read_bridge_inventory(events_js, tools_js, node=str(fake))
+
+def test_unreadable_evidence_raises_coverage_error(tmp_path: Path) -> None:
+    # CoverageError is the "evidence could not be read" signal: the test fails,
+    # the doctor warns. It must never be a silent pass.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    with pytest.raises(coverage.CoverageError, match="node not found"):
+        read_bridge_inventory(events_js, tools_js, node=str(tmp_path / "no-node"))
+    with pytest.raises(coverage.CoverageError, match="bridge module missing"):
+        read_bridge_inventory(tmp_path / "events.js", tmp_path / "tools.js")
+
+
+def test_the_real_bridge_declaration_matches_the_frozen_shape() -> None:
+    # The integration gate. coder-bridge must export EMITTED_EVENTS and
+    # UNSUPPORTED_EVENTS from events.js and CANONICAL_TOOL_NAMES from tools.js;
+    # until then this fails with a CoverageError naming the missing export.
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    inventory = read_bridge_inventory(events_js, tools_js)
+    assert len(inventory.emitted) == 13
+    assert [item.kind for item in inventory.emitted].count("task.completed") == 1
+    assert [item.kind for item in inventory.emitted].count("compact.post") == 1
+    assert len(inventory.unsupported) == 1
+    assert inventory.unsupported[0].manifest == "PreCompact"
+    report = evaluate_coverage(plugin_root(), "dsh", inventory)
+    assert report.registrations == 34
+    assert report.failures == (), report.failures
+    summary = summarize(report)
+    assert summary["reachable"] == 33
