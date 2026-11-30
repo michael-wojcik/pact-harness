@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
 Status: canonical planning document. Last updated 2026-11-29.
-Current release: v0.1.9 (main 292c1b9). Pinned PACT plugin: v4.8.39 (2b3c668).
+Current release: v0.1.9 (baseline main 76372e3). Pinned PACT plugin: v4.8.39 (2b3c668).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | main 292c1b9, tag v0.1.9, GitHub release + PyPI + npm published; contract-and-pin green |
+| Repo/release | main 76372e3, tag v0.1.9, GitHub release + PyPI + npm published; contract-and-pin green |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | bootstrap ritual proven keyless and with a real model; merge-guard approvals fixed; terminal commands gated in v0.1.9; event parity and memory chain still open |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |
