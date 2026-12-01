@@ -47,6 +47,12 @@
   while closing it (G-29..G-35). Test suites: 397 Python (1 skipped), 100 Node.
 
 
+### Follow-up parity fix (PR #6)
+
+- DSH task-tool arguments now reach the vendored task gates: `task_id`→`taskId`, `action`→`status` for claim/complete/reopen/delete, with the native field authoritative and the `blocked_by` alias scoped to the actions DSH applies. Proven by a test that runs the real vendored `task_lifecycle_gate` (camelCase fires the advisories, snake_case suppresses) plus an engine-level deny probe that closes the composite-write false deny.
+- Event coverage binds every declared hook to the kind it produces; a real declaration mutation fails three tests.
+- G-36, G-37 and G-42 closed; G-39, G-40, G-41 and G-43 recorded as the remaining residuals. Platform doc, P2 plan/research and the review record updated.
+
 ## v0.1.9 — 2026-11-29
 
 - DSH terminal commands now pass through PACT's Bash gates: terminal_send is

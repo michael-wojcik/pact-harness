@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
 Status: canonical planning document. Last updated 2026-11-30.
-Current release: v0.1.9 released; v0.2.0 is cut for milestone P1 (tag follows the merge). Pinned PACT plugin: v4.8.39 (2b3c668).
+Current release: v0.2.0 (tagged from `383d6b0`; GitHub release, PyPI and npm published 2026-12-01). Pinned PACT plugin: v4.8.39 (2b3c668).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -200,8 +200,9 @@ Use this as the first message of any new session:
 | 2026-11-29 | v0.1.8 | subagent role classification, child-mirror suppression, merge-approval normalization; GUI proof | PR #3, contract success, 61/61 | G-27/G-28 done |
 | 2026-11-29 | v0.1.9 | terminal-command gating; live GUI denial check; contract green | PR #4, 65/65, PyPI/npm 0.1.9 | terminal gating done |
 | 2026-11-29 | - | wrap-up, memory diagnosis (harvest dead), state critique, roadmap created | 4 saved memories, this document | gap register seeded |
-| 2026-11-30 | v0.2.0 (tag pending) | G-36/G-37 follow-up (PR #6): task-tool vocabulary reaches the vendored gates with a real-gate proof; per-kind hook binding; blocked_by alias narrowed; P1 docs carried | 401 Python / 107 Node; real vendored `task_lifecycle_gate` camel-vs-snake proof; engine deny probe closed; 3 declaration mutations fail | G-36, G-37, G-42 DONE; G-39/G-40/G-41 OPEN |
-| 2026-11-30 | v0.2.0 (tag pending) | P1 event and memory truth: `session/event` emitters (TaskCompleted, PostCompact), PreCompact declared unsupported, event-coverage test + doctor table, tier T3→T2, task-file mirror + `pact_task_metadata`, harvest-root export, memory-lane acceptance | 397 Python / 100 Node; `g06-memory-lane` 21/21 on the runner (run 46355035823); `contract-and-pin` pass (run 46355035812); review record docs/review/p1-event-memory.md | G-01..G-06, G-30, G-23 DONE; G-33..G-37 registered OPEN |
+| 2026-11-30 | v0.2.0 | G-36/G-37 follow-up (PR #6): task-tool vocabulary reaches the vendored gates with a real-gate proof; per-kind hook binding; blocked_by alias narrowed; P1 docs carried | 401 Python / 107 Node; real vendored `task_lifecycle_gate` camel-vs-snake proof; engine deny probe closed; 3 declaration mutations fail | G-36, G-37, G-42 DONE; G-39/G-40/G-41 OPEN |
+| 2026-11-30 | v0.2.0 | P1 event and memory truth: `session/event` emitters (TaskCompleted, PostCompact), PreCompact declared unsupported, event-coverage test + doctor table, tier T3→T2, task-file mirror + `pact_task_metadata`, harvest-root export, memory-lane acceptance | 397 Python / 100 Node; `g06-memory-lane` 21/21 on the runner (run 46355035823); `contract-and-pin` pass (run 46355035812); review record docs/review/p1-event-memory.md | G-01..G-06, G-30, G-23 DONE; G-33..G-37 registered OPEN |
+| 2026-12-01 | v0.2.0 | Release: PR #6 merged (`393b447`); tag `v0.2.0` on `383d6b0`; GitHub release, PyPI `pact-harness` and npm `@pact-harness/dsh` at 0.2.0 verified | release run 46562210956; https://github.com/michael-wojcik/pact-harness/releases/tag/v0.2.0; PyPI/npm 0.2.0 | released |
 
 ---
 
