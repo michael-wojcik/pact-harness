@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.1: upstream PACT v4.8.40
+
+- Absorbs upstream PACT 4.8.40 (ee954898). The surface diff is L0, so this
+  is the mechanical part only: pin, surface manifest, corpus baseline and version bump.
+- Pre-qualification: verify clean, conformance/parity clean, corpus verdicts unchanged.
+
 - The release lane splits publishing into two jobs with their own environments:
   PyPI under the pypi environment and npm under the npm environment. Both use
   trusted publishing (OIDC); no registry token is stored. This is the path npm

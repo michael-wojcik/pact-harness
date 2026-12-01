@@ -889,9 +889,9 @@
     }
   ],
   "pact": {
-    "commit": "2b3c6688cb7d04243a9fe4b575f1d5f494a8aa4a",
-    "tag": "v4.8.39",
-    "version": "4.8.39"
+    "commit": "ee954898f347977477916ce36f78cd4b31b9b346",
+    "tag": "v4.8.40",
+    "version": "4.8.40"
   },
   "plugin_root": "<plugin>",
   "registry": {
