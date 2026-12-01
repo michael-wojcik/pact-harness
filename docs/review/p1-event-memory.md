@@ -122,3 +122,8 @@ New issues from the re-check and their disposition:
 - **Second-activation snapshot duplication** — added as an open question to docs/plans/g34-durability-leg.md.
 
 Coverage boundary of the merged artifact: the cold lane reviewed product code at **3efbe7d**. The commits after it (`de592c1` and the final lane commit) touch `tools/` (the acceptance lane and its provider) and `docs/` only — no product code. The post-remediation lane delta was verified by the warm test-integrity reviewer and by the runner run itself; the vocabulary gap the re-check found is recorded as G-36 rather than claimed fixed.
+## Runner verification (head 05fe3c5)
+
+- `g06-memory-lane` run [46355035823](https://github.com/michael-wojcik/pact-harness/actions/runs/46355035823): **21/21, 0 failed, 0 not run**, all job steps success, artifact `memory-lane-46355035823` retained.
+- In-child values parsed from the DSH tool result (no files written by the child): `LANE-BASH-PWD=<work>/scratch-repo`, `LANE-BASH-CLAUDE-CONFIG-DIR=<work>/state`, `LANE-BASH-RESOLVED=<work>/state/pact-sessions/scratch-repo/2a019fe7-...` — the resolved dir matches the lead session dir the lane harvests character for character.
+- This closes the CI leg of G-06 and G-30 on Linux; the lane's pre-fix red runs (46351086257, 46351621963, 46353734959, 46354608296) are the recorded progression.

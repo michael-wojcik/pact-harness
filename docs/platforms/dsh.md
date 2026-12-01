@@ -125,10 +125,11 @@ bridge now supplies both halves:
   `task_lifecycle_gate`), which can drop an interleaved update and recreates the file
   under the hook process umask. That window is roadmap gap G-33.
 - **Metadata channel.** `pact_task_metadata` merges the metadata the host board
-  cannot carry, and the mirror is what the vendored readers open; **the write-time task
-  gates still cannot see these writes** because DSH's task arguments are snake_case
-  (`task_id`) while the vendored gates read Claude's camelCase (`taskId`), so their
-  advisories do not fire on DSH yet — roadmap gap G-36; a handoff stored after the task already completed still dispatches, and a
+  cannot carry, and the mirror is what the vendored readers open. The bridge also aliases
+  DSH's task arguments (`task_id`→`taskId`, `action`→`status` for the four transition
+  actions) to the camelCase vocabulary the vendored gates read, proven by a test that runs
+  the real gate end to end (G-36). `release`/`reassign` status semantics stay deliberately
+  unmapped pending G-41. A handoff stored after the task already completed still dispatches, and a
   revised handoff dispatches again, so completion cannot race a HANDOFF away. Attribution
   is PACT-parity: one team is one trust domain, so the bridge does not add per-task write
   authorization beyond what a Claude Code teammate already has. Concretely, any team member
