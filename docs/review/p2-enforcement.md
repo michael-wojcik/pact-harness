@@ -183,3 +183,49 @@ The writer accepts any `[a-z0-9_]+` id (`modes.py:141-147`, `render_gates_sectio
 **Changed paths whose diff hunk I did not read:** `docs/architecture/p2-enforcement.md`, `docs/review/p2-enforcement.md` — reason: instructed to avoid those paths (author's design/review narrative); all other 32 changed paths' hunks were read.
 
 **Commands not run:** no lint gate is configured in CI (none run); `tools/memory-lane.sh` and `tools/orchestration-lane.sh` were not run (instructed not to); no live DSH bridge/doctor session (no DSH runtime/CLI in scope) and no PR/`gh` queries (barred). No push/merge/branch-delete commands were run, and the worktree was not edited.
+## Round 2 — warm verify-only re-reviews (artifact 2e3a28e)
+
+| Reviewer | Task | Verdict |
+|---|---|---|
+| `review-arch-p2` | 77 | All round-1 items resolved; new items NEW-1/2/3/4 (design §4 rows, global-off doc, residual-field gap, false-positive residual) — the doc corrections landed in the closing/round-3 commits. |
+| `review-test-p2b` | 78 | B2/S1/S2/S3/S4/S6/S7/S8 resolved; B1 partial at that head (availability/bridge exemptions let `run_code`'s canonical stay unbound) and S5 partial (ambient DSH home) — both fixed in the closing head. |
+| `review-backend-p2` | 79 | S1–S4 resolved (P5 fail-closed, drift/source, atomic write, declared-only); N2/N4 nits accepted; N5 withdrawn as a reader false flag; seven new issue notes (A10 row, `__all__`, mode preservation, source enum, §4 sync, P5 isolation, unused var) — all fixed in the closing head. |
+| `review-security-p2` | 80 | B1/B2 resolved (unconditional `run_code` refusal; staged `terminal_send` denied on the first call); N3 declared in docs; N-I1/N-I2 fixed in the closing head. |
+
+## Closing head (a4e4c13) — final verify-only re-reviews
+
+- `review-arch-p2` (81): clean-clone suites 495/1 Python, 146 Node; docs-block equality mutation-sensitive; the four doc corrections present; delta product change confined to the committed micro-fixes; the only open item was the review record's receipts (this section).
+- `review-test-p2b` (82): 30/30 round-2 mutations caught, including the two round-2 residuals (`run_code`→`RunCode` and the activation-wiring witness); suites 495/146; N3 witness alignment requested and fixed.
+- `review-security-p2` (83): N-I1/N-I2 resolved; B1/B2 probes unchanged; 0444/0664 byte-identical receipts; nothing blocking.
+- `review-backend-p2` (84): all seven items resolved with measured mode/inode values; New-A (session-start P5 comment) and New-B (symlink writer) raised — both fixed in round 3.
+
+## Round 3 (bc23ebf) — verify-only re-reviews
+
+- `review-arch-p2` (86): clean-clone 516/1 Python, 146 Node; policy split probed end-to-end (matrix error vs runtime warning with source); profile/symlink hardening verified; only the docs qualifier and the receipts were open (both in this close commit).
+- `review-security-p2` (88): six-case policy split exactly as ruled; `pact mode` unproven-enforce allowed; proven→off still needs `--force`; B1/B2 and crafted/read-only probes hold; N-1 docs (fixed here).
+- `review-backend-p2` (89): New-B(a)-(d) measured (symlink link/target sha+inode+mode, 0444 through link, cycle, dangling, plain 0664); S1–S4 intact; New-C/New-D registered as G-46.
+- `review-test-p2b` (87): all round-3 checkpoints resolved and mutation-caught, but **NEW-1 blocking**: the symlink-cycle test failed on the CI-certified Python 3.12 (RuntimeError vs 3.13+ behavior) — fixed in round 4.
+
+## Round 4 (da4e95c) — CI-portability re-check
+
+- `review-test-p2b` (90): **nothing blocks**. Python 3.12.7 full suite 520 passed / 1 skipped (was 1 failed / 515 passed at bc23ebf), Python 3.14.6 520/1, Node 146; the exact filtered cycle command passes on both interpreters and the message is version-independent (real loop, simulated RuntimeError, simulated ELOOP); N2 (corrupt-matrix install refusal) and N3 (`profile_shape_invalid` doctor errors) both bite; round-3 witnesses undisturbed. Two wording nitpicks (duplicated matrix-error prefix, `cannot open` on write-path cycles) registered under G-46.
+
+## Round-2 cold re-check (agent-4, artifact bc23ebf)
+
+All 14 listed findings were reported **resolved** in behavior. New items and dispositions:
+
+- **N1** (committed platform doc still denied runtime opt-in): fixed in the docs-only close commit (matrix-row vs runtime split, doctor id list).
+- **N2** (install conflated 'no checkout' with 'unreadable matrix', so a typo `--enforce-gate` could slip in): fixed in `da4e95c` (install refuses when a checkout's matrix is unreadable; wheel keeps the fallback); re-checked by task 90.
+- **N3** (profile shape errors normalized away before the doctor checks): fixed in `da4e95c` (`ProfileTable.problems` → `profile_shape_invalid` doctor errors); re-checked by task 90.
+- Open questions recorded as answers: the runtime-opt-in rule is a ratified lead ruling (A4/B1b); the catalog snapshot intentionally excludes bridge-registered tools (they carry `availability: bridge` rows and the S2 rule accepts any bridge row); `ctx.tools.definitions()` reachability remains a declared unverified host assumption; `pact install --mode off` empty `enforceGates` registered as G-45.
+
+## NOT RUN (never asserted)
+
+Both model-lane live witnesses (design §9) and the PTY root-side staging confirmation — no credential / subagents cannot open terminals. Declared in the review and PR body.
+
+## Final state
+
+- Product head: **`da4e95c`** (Python 520 passed + 1 pre-existing skip on 3.12.7 and 3.14.6; Node 146 passed).
+- Docs-only close commit: roadmap P2 rows flipped to DONE with witness evidence, G-07 criterion amended, G-44/G-45/G-46 registered, parity invariant qualified (matrix vs runtime), doctor id list extended, this record completed.
+- Residual gaps after P2: G-09, G-11–G-19, G-23–G-26 (partly closed by P2: G-26 DONE), G-33–G-46 as listed in `docs/roadmap.md`; the next milestone is P3.
+- Tag `v0.3.0` and the merge of PR #9 follow the merge checkpoint.

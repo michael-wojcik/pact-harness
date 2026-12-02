@@ -218,8 +218,12 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 - **P5 fail direction** — an unreachable harness denies in enforce mode
 - **P6 doctor visibility** — the row prints mode, parity and witness
 
-No gate may be `enforce` without `parity: proven`; a fixture that promotes one
-with `parity: absent` must fail `test_gate_matrix.py`. `handoff_ordering_gate`
+No **matrix row** may claim `enforce` without `parity: proven`; a fixture that promotes one
+with `parity: absent` must fail `test_gate_matrix.py`. A **runtime** profile or
+activation entry may opt in to enforcing a gate the matrix has not promoted: the
+gate then acts, `pact doctor` exits 0, and it reports
+`gate_enforced_without_parity_runtime: <gate> (source: profile|activation|enforceGates|global)`
+as a warning — runtime truth is the deployment's, while the matrix stays honest. `handoff_ordering_gate`
 stays ineligible until G-39, G-40 and G-41 close.
 
 ### Declared enforcement residuals
