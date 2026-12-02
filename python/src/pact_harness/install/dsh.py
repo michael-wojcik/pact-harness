@@ -31,6 +31,7 @@ from .modes import (
     MODES,
     apply_managed_block,
     is_empty_sequence,
+    parse_profile_table,
     render_managed_block,
     strip_managed_block,
 )
@@ -329,8 +330,16 @@ def install_dsh(
     )
     patch_path = profile_dir / "cordis.patch.yml"
     existing = patch_path.read_text(encoding="utf-8") if patch_path.is_file() else "[]\n"
+    # A reinstall is a redeploy, not a reset. The per-gate table is user state
+    # edited by `pact mode`, so it survives the block rewrite; only a profile
+    # with no managed block at all seeds the empty table (F1: silent loss).
+    existing_table = parse_profile_table(existing)
+    existing_gates = dict(existing_table.gates) if existing_table is not None else None
     patch_path.write_text(
-        apply_managed_block(existing, managed_block(mode, gates, playbook_path, pinned)),
+        apply_managed_block(
+            existing,
+            managed_block(mode, gates, playbook_path, pinned, gates=existing_gates),
+        ),
         encoding="utf-8",
     )
 

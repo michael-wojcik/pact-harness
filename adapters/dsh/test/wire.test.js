@@ -1192,6 +1192,22 @@ test('an off gate drops its injected context at the post sink', async () => {
   assert.deepEqual(result, { kind: 'allow-from-next' });
 });
 
+test('an off gate drops its prompt-time directive at the pre-step sink', async () => {
+  // Design §5: an off gate's directives are dropped at EVERY render sink. The
+  // tool, post and turn-stop sinks had a witness; the pre-step sink did not, so
+  // this minimal case closes it: the same off gate carries both a refusal and an
+  // injection, and neither may reach the step (and nothing may be logged).
+  const ctx = fakeCtx();
+  wire(ctx, settings({ gates: { bootstrap_gate: 'off' } }), depsFor(async () => envelope([
+    { kind: 'deny', reason: 'stop', rule: 'bootstrap_gate' },
+    { kind: 'inject', text: 'read the plan first', rule: 'bootstrap_gate' },
+  ]), ctx));
+  const payload = { agent: { session: { id: 's', header: { cwd: '/tmp' } } }, messages: [], turn: 1, step: 1 };
+  const [result] = await ctx.emit('agent/pre-step', payload, nextAllow);
+  assert.deepEqual(result, { kind: 'allow-from-next' });
+  assert.deepEqual(ctx.warnings, []);
+});
+
 test('the post-execute block path honours the table (lead ruling 5)', async () => {
   const shadowCtx = fakeCtx();
   wire(shadowCtx, settings(), depsFor(async () => envelope([

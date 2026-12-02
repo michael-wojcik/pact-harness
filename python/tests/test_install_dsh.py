@@ -15,7 +15,12 @@ from pact_harness.install.dsh import (
     managed_block,
     uninstall_dsh,
 )
-from pact_harness.install.modes import parse_profile_table
+from pact_harness.install.modes import (
+    ProfileTarget,
+    edit_profile_table,
+    parse_profile_table,
+    read_profile_table,
+)
 
 
 class Completed:
@@ -289,6 +294,41 @@ def test_install_writes_the_seeded_gates_table(tmp_path: Path) -> None:
     home = tmp_path / "dsh"
     install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
     text = (home / "profiles" / "pact" / "cordis.patch.yml").read_text()
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_reinstall_preserves_an_edited_gates_table(tmp_path: Path) -> None:
+    # F1: re-running `pact install` used to rewrite the managed block with
+    # gates: {}, silently discarding edits made through `pact mode`. The
+    # edit is user state and a reinstall is a redeploy, not a reset.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    target = ProfileTarget(profile="pact", profile_dir=patch.parent, patch_path=patch)
+    edit_profile_table(target, {"bootstrap_gate": "enforce"})
+    edited = read_profile_table(target)
+    assert edited is not None
+    assert dict(edited.gates) == {"bootstrap_gate": "enforce"}
+
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+
+    after = read_profile_table(target)
+    assert after is not None
+    assert dict(after.gates) == {"bootstrap_gate": "enforce"}
+    text = patch.read_text()
+    assert "bootstrap_gate: enforce" in text
+    assert "gates: {}" not in text
+
+
+def test_reinstall_preserves_an_explicit_empty_table(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    text = patch.read_text()
     assert "    gates: {}" in text
     parsed = parse_profile_table(text)
     assert parsed is not None

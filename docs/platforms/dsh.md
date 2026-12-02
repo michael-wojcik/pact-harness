@@ -320,6 +320,15 @@ can import pact_harness.
 DSH Agent Teams task board is close to PACT task model, but three seams need an
 explicit adaptation on this platform:
 
+- **Task-tool fallback is deliberately absent (G-21).** DSH mounts
+  `dsh-agent-team`/`dsh-tool-agent-team` unconditionally in every dsh-base
+  profile, so PACT's fallback trigger never fires; with Team mode off the board
+  itself raises `TEAM_DISABLED`, so a bridge-owned board could only compete with
+  the host board. The bridge never emulates it. If a profile ever lacks the
+  packages, the activation record reports `services.agentTeams: false` and
+  `pact doctor` errors `task board unavailable: agentTeams is not mounted; the
+  G-21 amendment is void and the fallback tools are required` — which voids the
+  amendment and resumes the fallback work.
 - **Ownership order.** The board only reassigns a task to an owner that is
   already a continuable descendant of the lead. PACT canonical order (create a
   task, assign it to the named specialist, then spawn that specialist) cannot be
