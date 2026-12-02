@@ -26,3 +26,4 @@ node_modules/
 !docs/**
 .model-lane/
 .memory-lane/
+.state-contract-lane/

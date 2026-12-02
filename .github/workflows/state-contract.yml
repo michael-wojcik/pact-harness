@@ -30,11 +30,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # fetch-depth: 0, not 1: the G-11 lane runs pact doctor, which verifies the
+      # pin names an exact tag on the vendored commit. A shallow checkout carries no
+      # tags in the submodule, so doctor fails with "vendored commit carries no exact
+      # tag; pin names v4.8.39". Full history fetches the tags the pin check needs.
       - name: Check out with the vendored tree
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Use Node 24
         uses: actions/setup-node@v4

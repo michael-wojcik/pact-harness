@@ -155,5 +155,7 @@ def test_is_temp_root_accepts_tmp_and_the_system_temp_dir() -> None:
     # tempfile.gettempdir() names /var/folders; both must count as throwaway.
     assert paths.is_temp_root(Path("/tmp/pact-paths-probe"))
     assert paths.is_temp_root(Path(tempfile.gettempdir()) / "pact-paths-probe")
-    assert paths.is_temp_root(Path("/private/tmp/pact-paths-probe"))  # macOS realpath
+    # The realpath of /tmp is /private/tmp on macOS and /tmp on Linux; build it
+    # instead of hard-coding the macOS alias (the CI runner is Linux).
+    assert paths.is_temp_root(Path("/tmp").resolve() / "pact-paths-probe")
     assert not paths.is_temp_root(Path("/pact-harness-durable-state"))

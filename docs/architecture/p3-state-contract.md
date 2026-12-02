@@ -193,3 +193,15 @@ Observation method: enumerate `PACT_HOME` and `$WORK/project` after each phase (
 ## 9. HANDOFF plan
 
 `metadata.handoff` on the work task: `produced` (this doc; the ratified-decision reconciliation; W1-W9), `decisions` (contract artifact = docs table + code table + parity test; project memory = declared compat + scratch-cwd; G-12 = new command with dry-run default; verify = byte identity + shim integrity; per-project parity in the lane; G-34 deferred), `reasoning_chain` (brief → evidence → seam ruling → contingency), `uncertainty` (audit completeness; whether the lead accepts the G-34 deferral; whether DSH's real HOME works in CI without the app bundle), `integration` (Python vs bridge scopes; lead-owned docs), `open_questions` (both are resolved by the lead rulings at the top of this document; any new question raised during implementation goes to the lead). Do not commit.
+## 10. Implementation deviations (ratified 2026-12-02)
+
+The implementation surfaced facts the design's inventory missed; the lead ratified all of them:
+
+1. **Contract is 18 rows, not 15.** The W3 audit found three additional persisted paths: agent definitions (`PACT_HOME/agents/` symlinks), the protocols link (`PACT_HOME/protocols/pact-plugin`), and the bridge activation + worker socket (`PACT_HOME/pact-harness/`: `dsh-activation.json` + the transient socket). They are rows in `docs/state-contract.md`, not a new compat class.
+2. **Auditor semantics.** A symlink that resolves into the read-only checkout is an **asset link** (a reference, not durable state) and is allowed only where the bridge installs such links; a dangling symlink under the declared cache class is allowed; a symlinked `tasks`/`tasks/<team>` component remains refused (`SYMLINKED_TEAM`).
+3. **Sandbox env additions.** `PNPM_HOME`, `npm_config_store_dir`, `npm_config_state_dir`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `HF_HOME` are pinned under `PACT_HOME/cache`; they live in the declared cache class, so no new compat write.
+4. **Inspect shim specifics.** `mode=ro&immutable=1` (a plain `mode=ro` fails `PRAGMA integrity_check` on a WAL database) and the **vendored module's own** `database.sqlite3` connection (the vendored `except` clause catches that class, not stdlib pysqlite3); still only the two declared vendored functions, only on the staging copy.
+5. **Project-memory lock file.** The vendor writer leaves `.claude/.CLAUDE.md.lock` beside compat #2; it is part of that compat class, documented, not a new persisted store.
+6. **Refusal list is 14 codes** (the design's 12 plus `INSUFFICIENT_SPACE` and `SWITCH_UNVERIFIED`); the state-contract workflow timeout is 30 minutes for the migration leg's first-run headroom.
+
+Committed artifacts: `docs/state-contract.md` (the 18-row contract), `python/src/pact_harness/state_contract.py`, `memory_migration.py`, `tools/state-contract-lane.sh`, `.github/workflows/state-contract.yml`.
