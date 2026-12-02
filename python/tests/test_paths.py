@@ -141,3 +141,19 @@ def test_plugin_root_falls_back_to_vendor() -> None:
     plugin = paths.resolve_plugin_root(env={}, harness_root=root)
     assert plugin is not None
     assert (plugin / "hooks" / "hooks.json").is_file()
+
+
+def test_compat_root_sits_inside_the_state_root(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    assert paths.resolve_compat_root(state) == state / "claude-compat"
+
+
+def test_is_temp_root_accepts_tmp_and_the_system_temp_dir() -> None:
+    import tempfile
+
+    # D2 (P3 design 4.3): the memory lane workdirs under /tmp while macOS
+    # tempfile.gettempdir() names /var/folders; both must count as throwaway.
+    assert paths.is_temp_root(Path("/tmp/pact-paths-probe"))
+    assert paths.is_temp_root(Path(tempfile.gettempdir()) / "pact-paths-probe")
+    assert paths.is_temp_root(Path("/private/tmp/pact-paths-probe"))  # macOS realpath
+    assert not paths.is_temp_root(Path("/pact-harness-durable-state"))

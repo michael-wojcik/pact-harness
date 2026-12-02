@@ -1,0 +1,88 @@
+name: state-contract
+
+# Keyless acceptance lane for P3 G-11 (state neutrality, D4: no durable write
+# outside PACT_HOME except the four declared compat classes) and G-12 (the
+# legacy memory-DB migration). Design: docs/architecture/p3-state-contract.md.
+#
+# What is real: the DSH runtime, the bridge, PACT's unmodified hooks, the
+# mirrored task file, the vendored memory store and the vendored migration
+# verification. What is scripted: the model (tools/memory_lane_provider.py).
+# A leg the lane cannot drive is printed NOT RUN and fails the job.
+#
+# The auditor's self-test runs first: a broken auditor cannot report green.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  state-contract:
+    name: g11-state-contract-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Same rationale as memory-lane.yml: DSH's bash tool needs the
+      # subprocess-local postinstall, and its plugin manager shells out to pnpm.
+      - name: Install DSH
+        run: >-
+          npm install --global
+          --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+          @deepseek-ai/dsh@0.2.2-rc.5
+
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Prove the auditor bites (fresh-HOME contract)
+        run: |
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+            tools/state-contract-lane.sh --selftest
+
+      - name: Drive the G-11 HOME-sandboxed state lane
+        run: |
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+            tools/state-contract-lane.sh --state
+
+      - name: Drive the G-12 migration leg
+        run: |
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+            tools/state-contract-lane.sh --migration
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-contract-lane-${{ github.run_id }}
+          path: .state-contract-lane/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

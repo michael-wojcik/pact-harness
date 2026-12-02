@@ -206,6 +206,29 @@ if ! live_state_snapshot "$ART/live-state-pre.json"; then
 fi
 echo "memory-lane: live-state pre snapshot $ART/live-state-pre.json"
 
+# G-38: the pre-run digest of this repository's CLAUDE.md. The lane pins
+# CLAUDE_PROJECT_DIR to the scratch repo, so this file must not change.
+if ! "$PYTHON" - "$ROOT/CLAUDE.md" > "$ART/claude-md-pre.sha" <<'PYCMDPRE'
+import hashlib
+import os
+import sys
+
+path = sys.argv[1]
+if not os.path.isfile(path):
+    print("absent")
+else:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    print(digest.hexdigest())
+PYCMDPRE
+then
+  echo "memory-lane: cannot digest the live CLAUDE.md" >&2
+  bad "live-claude-md-unchanged: pre-run digest failed"
+  exit 1
+fi
+
 if ! ( cd "$SCRATCH" && git init -q && git -c user.email=lane@example.invalid -c user.name=lane commit -q --allow-empty -m init ); then
   echo "memory-lane: cannot initialise the scratch git repo at $SCRATCH" >&2
   bad "scratch-repo: git init/commit failed"
@@ -287,7 +310,9 @@ COPIER_PID=$!
 
 echo "memory-lane: driving the real DSH runtime with the scripted provider"
 set +e
-( cd "$SCRATCH" && CLAUDE_CONFIG_DIR= CLAUDE_PROJECT_DIR= \
+# G-38: pin the project-memory root explicitly. Clearing it (or inheriting the
+# cwd) would let the vendored project-scope writer land in the caller's repo.
+( cd "$SCRATCH" && CLAUDE_CONFIG_DIR= CLAUDE_PROJECT_DIR="$SCRATCH" \
     DEEPSEEK_API_KEY=mock-key DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
     run_limited 420 "$DSH" --profile "$PROFILE" --json \
     "PACT-MEMORY-LANE:lead Run the G-06 memory acceptance scenario now." \
@@ -859,6 +884,83 @@ else
   notrun "working-memory: no lead session dir resolved"
   notrun "session-consolidated: no lead session dir resolved"
 fi
+
+# --- G-38: project memory is pinned; the live repo CLAUDE.md is untouched ----
+"$PYTHON" - "$ART" "$ROOT" "$SCRATCH" <<'PYG38'
+import hashlib
+import os
+import sys
+
+art, root, scratch = sys.argv[1:4]
+checks = os.path.join(art, "checks.txt")
+
+
+def emit(line):
+    print(line)
+    with open(checks, "a") as handle:
+        handle.write(line + "\n")
+
+
+def ok(name, detail=""):
+    emit("ok   " + name + ((" -- " + detail) if detail else ""))
+
+
+def bad(name, detail=""):
+    emit("FAIL " + name + ((" -- " + detail) if detail else ""))
+
+
+def notrun(name, detail=""):
+    emit("NOT RUN " + name + ((" -- " + detail) if detail else ""))
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+live = os.path.join(root, "CLAUDE.md")
+scratch_md = os.path.join(scratch, ".claude", "CLAUDE.md")
+try:
+    before = open(os.path.join(art, "claude-md-pre.sha")).read().strip()
+except OSError:
+    before = ""
+if not before:
+    bad("live-claude-md-unchanged", "the pre-run digest was not recorded")
+elif before == "absent":
+    if os.path.isfile(live):
+        bad("live-claude-md-unchanged", "a live CLAUDE.md appeared at %s during the run" % live)
+    else:
+        ok("live-claude-md-unchanged", "no live CLAUDE.md before or after the run")
+elif not os.path.isfile(live):
+    bad("live-claude-md-unchanged", "the live CLAUDE.md disappeared during the run")
+else:
+    after = sha256(live)
+    if before != after:
+        bad("live-claude-md-unchanged", "the live CLAUDE.md changed (%s -> %s); project memory is not pinned" % (before[:16], after[:16]))
+    else:
+        ok("live-claude-md-unchanged", "sha256 %s unchanged across the run" % after[:16])
+
+if not os.path.isfile(scratch_md):
+    bad("project-memory-pinned", "no %s: CLAUDE_PROJECT_DIR was not honoured" % scratch_md)
+else:
+    try:
+        scratch_text = open(scratch_md, errors="replace").read()
+        live_text = open(live, errors="replace").read() if os.path.isfile(live) else ""
+    except OSError as exc:
+        bad("project-memory-pinned", "cannot read the project memory files: %s" % exc)
+    else:
+        if not scratch_text.strip():
+            bad("project-memory-pinned", "%s is empty" % scratch_md)
+        elif "## Current Session" in live_text and "## Current Session" not in scratch_text:
+            bad("project-memory-pinned", "the Current Session block landed in the live repo, not the scratch project")
+        elif "## Current Session" in scratch_text:
+            ok("project-memory-pinned", "Current Session block written under CLAUDE_PROJECT_DIR=%s" % scratch)
+        else:
+            ok("project-memory-pinned", "project memory written under CLAUDE_PROJECT_DIR=%s (no Current Session block in this run)" % scratch)
+PYG38
 
 # --- Isolation: live path SETS must not change; content deltas are info -------
 if ! live_state_snapshot "$ART/live-state-post.json"; then

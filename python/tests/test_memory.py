@@ -140,3 +140,104 @@ def test_the_cli_reports_the_backend(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("HOME", str(tmp_path))
     code = cli.main(["memory", "status", "--json", "--plugin-root", str(plugin_root())])
     assert code == 0
+
+
+def test_the_d2_guard_refuses_the_test_override_outside_a_temp_root() -> None:
+    from pact_harness.memory import require_temp_root_for_test_override
+
+    with pytest.raises(MemoryBackendError) as caught:
+        require_temp_root_for_test_override({"PACT_TEST_MEMORY_DIR": "/tmp/pact-mem"})
+    assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in str(caught.value)
+
+
+def test_the_d2_guard_allows_a_throwaway_temp_state_root(tmp_path: Path) -> None:
+    from pact_harness.memory import require_temp_root_for_test_override
+
+    require_temp_root_for_test_override(
+        {
+            "PACT_TEST_MEMORY_DIR": str(tmp_path / "mem"),
+            "PACT_HOME": str(tmp_path / "state"),
+        }
+    )
+
+
+def test_inspect_copy_verifies_without_touching_the_staging_copy(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from _memory_db import make_memory_db
+
+    staging = make_memory_db(tmp_path / "staging" / "memory.db")
+    before = hashlib.sha256(staging.read_bytes()).hexdigest()
+    backend = CliMemoryBackend(
+        plugin_root=plugin_root(),
+        env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+    )
+    result = backend.inspect_copy(staging)
+    assert result["integrity_ok"] is True
+    assert result["total_count"] == 0
+    assert sorted(path.name for path in staging.parent.iterdir()) == ["memory.db"]
+    assert hashlib.sha256(staging.read_bytes()).hexdigest() == before
+
+
+def test_the_product_never_imports_sqlite3() -> None:
+    # The seam invariant (P3 design 4.4): only the isolated shim may use sqlite3,
+    # and it does so from a child-process string, not an import of the product.
+    import ast
+
+    source_root = Path(__file__).resolve().parents[1] / "src"
+    offenders: list[str] = []
+    for path in sorted(source_root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                if any(alias.name.split(".")[0] == "sqlite3" for alias in node.names):
+                    offenders.append(str(path))
+            elif isinstance(node, ast.ImportFrom):
+                if (node.module or "").split(".")[0] == "sqlite3":
+                    offenders.append(str(path))
+    assert offenders == []
+
+
+def test_the_cli_plans_a_migration_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from _memory_db import make_memory_db as build_db
+
+    from pact_harness import cli
+
+    home = tmp_path / "home"
+    mem = tmp_path / "mem"
+    state = tmp_path / "state"
+    mem.mkdir()
+    build_db(mem / "memory.db")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(mem))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
+    code = cli.main(
+        [
+            "migrate-memory",
+            "--to", str(state / "memory"),
+            "--json",
+            "--plugin-root", str(plugin_root()),
+        ]
+    )
+    assert code == 0
+    assert not (state / "memory" / "memory.db").exists()
+    assert not (mem / "memory.db").is_symlink()
+
+
+def test_the_cli_refuses_apply_and_dry_run_together(tmp_path: Path) -> None:
+    from pact_harness import cli
+
+    code = cli.main(
+        [
+            "migrate-memory",
+            "--apply",
+            "--dry-run",
+            "--plugin-root", str(plugin_root()),
+        ]
+    )
+    assert code == 2

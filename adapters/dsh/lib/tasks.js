@@ -30,6 +30,25 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 // a key, losing the metadata and changing behaviour for every later read.
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+// Stable refusal codes: grep-able by the doctor and matched exactly by tests.
+const SYMLINKED_COMPONENT = 'MIRROR_SYMLINKED_COMPONENT';
+const METADATA_TOO_DEEP = 'MIRROR_METADATA_TOO_DEEP';
+
+// Metadata depth cap, the companion of the tool layer's 1 MiB byte cap. PACT
+// metadata is only a handful of levels deep (handoff, variety, teachback,
+// intentional_wait), so 64 containers is generous; the cap exists because plain
+// JSON.stringify survives depths at which the bridge's recursive canonicalJson
+// (index.js:695-708) and the vendored Python readers overflow. The mirror must
+// refuse such a blob before writing it, not store one no hook can read.
+export const MAX_METADATA_DEPTH = 64;
+
+/** A refusal carrying a stable code, so callers and tests can match it exactly. */
+function mirrorError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
 // One warning per unreadable file, not one per event.
 const warned = new Set();
 let temporaryCounter = 0;
@@ -67,6 +86,49 @@ export function taskFilePath(stateRoot, teamName, taskId) {
     throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
   }
   return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
+}
+
+/**
+ * Refuse a symlinked component of the team-directory path.
+ *
+ * Only the task file itself used to be lstat'ed; the two bridge-created
+ * components above it (`tasks` and `tasks/<team>`) were still followed, so a
+ * planted link made mkdir/chmod/write land inside an attacker-chosen victim
+ * directory (and the 0700 chmod retightened it). Refuse before any mutation.
+ * The state root is deliberately NOT checked: it is operator-owned and may
+ * legitimately be a symlink (PACT_HOME can be), and the vendored hooks read
+ * through it too.
+ *
+ * lstat, not stat: the link itself is visible without following it. The window
+ * between this check and the write is the path-based API's usual TOCTOU limit;
+ * the bridge trusts its own state root, and this refusal removes the
+ * pre-planted-link attack the P1 probe describes.
+ */
+function refuseSymlinkedComponents(stateRoot, teamName) {
+  const root = String(stateRoot);
+  const components = [path.join(root, 'tasks'), tasksDirectory(stateRoot, teamName)];
+  for (const component of components) {
+    let stat;
+    try {
+      stat = lstatSync(component);
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      // A link cycle in the chain is the same class of failure.
+      if (error?.code === 'ELOOP') {
+        throw mirrorError(
+          SYMLINKED_COMPONENT,
+          'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
+        );
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw mirrorError(
+        SYMLINKED_COMPONENT,
+        'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
+      );
+    }
+  }
 }
 
 /** Read one mirrored task; absent, corrupt or unsafe reads as {} (logged once). */
@@ -122,15 +184,53 @@ function derivedBlocks(stateRoot, teamName, taskId, logger) {
 }
 
 /**
+ * Depth of a value's container chain; primitives are 0 and a container is one
+ * level plus its deepest child. Iterative on purpose: a recursive walk would
+ * overflow on exactly the input it guards. A cycle cannot come from JSON input
+ * but would otherwise spin forever, so the walk stops once it has proven the
+ * value too deep.
+ */
+function metadataDepth(value) {
+  let deepest = 0;
+  const stack = [[value, 0]];
+  while (stack.length) {
+    const [current, depth] = stack.pop();
+    if (!current || typeof current !== 'object') continue;
+    const next = depth + 1;
+    if (next > deepest) deepest = next;
+    if (next > MAX_METADATA_DEPTH) return next;
+    for (const child of Object.values(current)) stack.push([child, next]);
+  }
+  return deepest;
+}
+
+/**
  * Write one mirrored task atomically.
  *
  * .tmp + renameSync matches lib/team.js, and the same modes keep task text (which
  * may carry a handoff) out of group/other read. A rename is atomic across a
  * second bridge process too, though two processes can still both claim a
  * transition; the vendor's content-keyed marker is the cross-process backstop.
+ *
+ * Both refusals below run before the first filesystem call: a refused write
+ * must create no directory, retighten no victim directory, and leave an
+ * existing mirror byte-identical.
  */
 export function writeTaskFile(stateRoot, teamName, task) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
+  refuseSymlinkedComponents(stateRoot, teamName);
+  const depth = metadataDepth(task?.metadata);
+  if (depth > MAX_METADATA_DEPTH) {
+    throw mirrorError(
+      METADATA_TOO_DEEP,
+      'pact-dsh: refusing task metadata deeper than ' +
+        MAX_METADATA_DEPTH +
+        ' containers (depth ' +
+        depth +
+        '): ' +
+        file,
+    );
+  }
   const payload = { ...task, blocks: derivedBlocks(stateRoot, teamName, task?.id) };
   const directory = path.dirname(file);
   mkdirSync(directory, { recursive: true, mode: DIR_MODE });
@@ -160,7 +260,10 @@ export function writeTaskFile(stateRoot, teamName, task) {
 function refuseSymlinkedTaskFile(file) {
   try {
     if (lstatSync(file).isSymbolicLink()) {
-      throw new Error('pact-dsh: refusing to replace a symlinked task file: ' + file);
+      throw mirrorError(
+        SYMLINKED_COMPONENT,
+        'pact-dsh: refusing to replace a symlinked task file: ' + file,
+      );
     }
   } catch (error) {
     if (error?.code === 'ENOENT') return;
@@ -171,6 +274,11 @@ function refuseSymlinkedTaskFile(file) {
 /** Remove one mirrored task (a deleted board revision has no file). */
 export function removeTaskFile(stateRoot, teamName, taskId) {
   try {
+    // Removing through a symlinked component would unlink a victim's file, so
+    // the write path's refusal applies here too — as a quiet no-op: cleanup
+    // must never throw and never touch the victim (the board is the source of
+    // truth; a refused removal leaves the stale mirror for a later repair).
+    refuseSymlinkedComponents(stateRoot, teamName);
     rmSync(taskFilePath(stateRoot, teamName, taskId), { force: true });
   } catch {
     // An unsafe id never produced a file, so there is nothing to remove.
