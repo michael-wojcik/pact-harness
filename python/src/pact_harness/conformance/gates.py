@@ -635,6 +635,27 @@ def evaluate_matrix(
     activation_enforce = _activation_enforce_gates(activation_modes)
     global_mode, global_source = _global_mode(profile, activation_modes)
 
+    # S4: the doctor must not silently drop invalid profile state. The bridge
+    # refuses an invalid mode at boot, so a profile that would not boot is an
+    # error here rather than a defaulted row.
+    if isinstance(profile, Mapping):
+        if "mode" in profile:
+            raw_mode = profile.get("mode")
+            if not isinstance(raw_mode, str) or raw_mode not in MODES:
+                failures.append(f"invalid_profile_global_mode: {raw_mode}")
+        raw_gates = profile.get("gates")
+        if isinstance(raw_gates, Mapping):
+            for key, value in raw_gates.items():
+                if not isinstance(value, str) or value not in MODES:
+                    failures.append(f"invalid_profile_gate_mode: {key}={value}")
+        raw_enforce = profile.get("enforceGates")
+        if raw_enforce is not None and (
+            not isinstance(raw_enforce, Sequence)
+            or isinstance(raw_enforce, (str, bytes))
+            or not all(isinstance(item, str) for item in raw_enforce)
+        ):
+            failures.append(f"invalid_profile_enforce_gates: {raw_enforce}")
+
     for row in matrix.rows:
         if row.kind == "hook" and index is not None:
             registrations = index.get(row.hook or "", ())
@@ -758,13 +779,24 @@ def evaluate_matrix(
             warnings.append(f"gate_ignored_under_global_off: {gate_id}")
 
     enforced: list[str] = []
-    for row, mode, _source in effective:
+    for row, mode, source in effective:
         if mode == "enforce":
             enforced.append(row.gate)
             if row.parity != "proven" or not row.witness:
-                failure = f"gate_enforced_without_parity: {row.gate}"
-                if failure not in failures:
-                    failures.append(failure)
+                if source == "default":
+                    # The MATRIX row itself claims enforce: a declaration
+                    # contradiction, still an error (B1a).
+                    failure = f"gate_enforced_without_parity: {row.gate}"
+                    if failure not in failures:
+                        failures.append(failure)
+                else:
+                    # Runtime opt-in enforcement is allowed (A4/B1b): a profile
+                    # or activation entry may enforce a gate whose matrix parity
+                    # is not proven. It is a warning; the row keeps its mode.
+                    warnings.append(
+                        f"gate_enforced_without_parity_runtime: {row.gate} "
+                        f"(source: {source})"
+                    )
         # FIX 6: a proven gate the deployment has turned off or down is visible
         # even when nothing is being wrongly enforced.
         if row.parity == "proven" and mode != "enforce":

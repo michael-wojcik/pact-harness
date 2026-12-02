@@ -194,17 +194,19 @@ test('every non-dispatch canonical row is bound to the live canonicalizer (B1)',
   assert.equal(canonicalize('pact_task_metadata'), 'TaskUpdate');
 });
 
-test('every snapshot name is rowed live except the documented exceptions (S2)', () => {
-  // pact_agent is registered by the bridge and is rowed as availability bridge
-  // even though the live snapshot observes it; that is the one documented
-  // exception. Anything else must be a live row.
-  const documented = new Map([['pact_agent', 'bridge']]);
+test('every snapshot name is rowed live except any bridge or declaredOnly row (S2)', () => {
+  // A snapshot name's row must be live unless the row declares availability
+  // bridge (the bridge registers its own tools) or declaredOnly (declarative
+  // classification only). This mirrors the Python checker, which accepts ANY
+  // bridge row rather than a hardcoded native name -- otherwise a future
+  // snapshot name marked bridge could pass Python and false-red this test.
   const stray = [];
   for (const native of snapshotNames) {
     const row = rowsByNative.get(native);
     assert.ok(row, native + ' has a row');
     if (row.availability === 'live') continue;
-    if (documented.get(native) !== row.availability) stray.push(native + '=' + row.availability);
+    if (row.availability === 'bridge' || row.declaredOnly === true) continue;
+    stray.push(native + '=' + row.availability);
   }
   assert.deepEqual(stray, []);
 });

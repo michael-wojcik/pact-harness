@@ -339,14 +339,21 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     matrix_obj: Any = None
     matrix_error: str | None = None
-    if adapter == "dsh" and root is not None:
+    if adapter == "dsh":
         from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
-        try:
-            matrix_obj = load_matrix(harness_matrix_path(root))
-        except GateMatrixError as exc:
-            matrix_error = str(exc)
-            warnings.append(f"gate matrix unavailable: {exc}")
+        if root is None:
+            matrix_error = "harness root not found; the matrix is not shipped in an installed wheel"
+            warnings.append(f"gate matrix unavailable: {matrix_error}")
+        else:
+            try:
+                matrix_obj = load_matrix(harness_matrix_path(root))
+            except GateMatrixError as exc:
+                # In a checkout an unreadable/corrupt matrix is a broken SSOT,
+                # not a missing optional: the doctor fails (S3). The wheel path
+                # above stays warning-only.
+                matrix_error = str(exc)
+                errors.append(f"gate_matrix_load_failed: {exc}")
 
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
@@ -372,9 +379,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             if profile_table is not None:
                 profile_settings = profile_table.settings()
         elif len(profile_targets) > 1:
-            notes.append(
-                "multiple pact-harness profiles found; gate drift is compared against "
-                "the activation record only"
+            names = ", ".join(target.profile for target in profile_targets)
+            warnings.append(
+                f"gate_profile_ambiguous: multiple pact-harness profiles found ({names}); "
+                "gate drift is not compared -- pass --profile to pact mode"
             )
 
     gates_payload: dict[str, object] | None = None
@@ -783,6 +791,7 @@ def _cmd_mode(args: argparse.Namespace) -> int:
         edit_profile_table,
         read_profile_table,
         resolve_target,
+        validate_gate_id,
     )
 
     adapter = args.adapter or "dsh"
@@ -819,6 +828,14 @@ def _cmd_mode(args: argparse.Namespace) -> int:
             matrix_error = str(exc)
     else:
         matrix_error = "harness root not found; enter a harness checkout to validate gate ids"
+    # Format/reserved-key validation comes first (even without a matrix): a
+    # colliding id must be refused with its own message, not "unknown gate".
+    for gate in changes:
+        try:
+            validate_gate_id(gate)
+        except ModeTableError as exc:
+            print(f"pact: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     if matrix is not None:
         known = matrix.gate_ids()
         for gate in changes:

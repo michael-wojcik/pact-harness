@@ -403,9 +403,7 @@
       "event": "tool.pre",
       "matcher": "run_code",
       "control": "deny",
-      "reads": [
-        "sandbox_permissions"
-      ],
+      "reads": [],
       "emitter": {
         "kind": "tool.pre",
         "dshHook": "tools/pre-execute"

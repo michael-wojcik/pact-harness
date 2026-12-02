@@ -140,11 +140,20 @@ def test_an_unknown_gate_id_in_the_profile_is_an_error() -> None:
     assert any(failure.startswith("unknown_gate_id: not_a_gate") for failure in report.failures)
 
 
-def test_activation_can_enforce_a_gate_without_parity() -> None:
+def test_activation_can_enforce_a_gate_without_parity_as_a_warning() -> None:
+    # B1: runtime opt-in enforcement is allowed; the matrix row stays guarded,
+    # the runtime decision is a warning and the row keeps its mode.
     report = gates.evaluate_matrix(
         matrix(), activation={"mode": "shadow", "enforceGates": [], "gates": {"worktree_guard": "enforce"}}
     )
-    assert "gate_enforced_without_parity: worktree_guard" in report.failures
+    assert (
+        "gate_enforced_without_parity_runtime: worktree_guard (source: activation)"
+        in report.warnings
+    )
+    assert "gate_enforced_without_parity: worktree_guard" not in report.failures
+    row = next(row for row in report.rows if row.gate == "worktree_guard")
+    assert row.mode == "enforce"
+    assert row.source == "activation"
 
 
 def test_a_clean_activation_reports_the_effective_sources() -> None:
@@ -281,12 +290,19 @@ def test_global_off_makes_every_gate_off_and_names_ignored_entries() -> None:
     assert "gate_ignored_under_global_off: worktree_guard" in report.warnings
 
 
-def test_shadow_with_an_explicit_enforce_and_absent_parity_still_errors() -> None:
+def test_a_profile_enforce_of_an_unproven_gate_warns_not_errors() -> None:
     report = gates.evaluate_matrix(
         matrix(),
         profile={"mode": "shadow", "enforceGates": [], "gates": {"worktree_guard": "enforce"}},
     )
-    assert "gate_enforced_without_parity: worktree_guard" in report.failures
+    assert (
+        "gate_enforced_without_parity_runtime: worktree_guard (source: profile)"
+        in report.warnings
+    )
+    assert "gate_enforced_without_parity: worktree_guard" not in report.failures
+    row = next(row for row in report.rows if row.gate == "worktree_guard")
+    assert row.mode == "enforce"
+    assert row.source == "profile"
 
 
 def test_unknown_enforce_gates_ids_are_errors() -> None:
@@ -344,3 +360,68 @@ def test_matrix_rows_reject_unknown_fields() -> None:
     payload["rows"][0]["typoField"] = True  # type: ignore[index]
     with pytest.raises(gates.GateMatrixError, match="unknown field"):
         gates.matrix_from_dict(payload)
+
+
+def test_a_matrix_row_enforce_without_parity_is_still_an_error() -> None:
+    # B1a stays: the split only softens RUNTIME enforcement.
+    payload = matrix().to_dict()
+    for row in payload["rows"]:  # type: ignore[index]
+        if row["gate"] == "worktree_guard":
+            row["mode"] = "enforce"
+            row["witness"] = []
+    report = gates.evaluate_matrix(gates.matrix_from_dict(payload))
+    assert "gate_enforced_without_parity: worktree_guard" in report.failures
+    assert not any(
+        warning.startswith("gate_enforced_without_parity_runtime: worktree_guard")
+        for warning in report.warnings
+    )
+
+
+def test_the_run_code_capability_row_reads_no_tool_input() -> None:
+    # N2: the rule keys on the native name and the sandbox-policy answer; after
+    # A9 the transport is refused unconditionally, so sandbox_permissions is
+    # not consumed.
+    row = matrix().by_id["run_code_capability"]
+    assert row.reads == ()
+
+
+def test_invalid_profile_gate_and_global_modes_are_errors() -> None:
+    # S4: the bridge refuses these at boot; the doctor must not drop them.
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={
+            "mode": "sometimes",
+            "enforceGates": ["merge_guard_pre"],
+            "gates": {"worktree_guard": "bogus"},
+        },
+    )
+    assert "invalid_profile_global_mode: sometimes" in report.failures
+    assert "invalid_profile_gate_mode: worktree_guard=bogus" in report.failures
+
+
+def test_an_invalid_profile_enforce_gates_list_is_an_error() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": "merge_guard_pre", "gates": {}},
+    )
+    assert "invalid_profile_enforce_gates: merge_guard_pre" in report.failures
+
+
+def test_the_runtime_warning_names_enforce_gates_and_global_sources() -> None:
+    enforce_report = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": ["worktree_guard"], "gates": {}},
+    )
+    assert (
+        "gate_enforced_without_parity_runtime: worktree_guard (source: enforceGates)"
+        in enforce_report.warnings
+    )
+
+    global_report = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "enforce", "enforceGates": [], "gates": {}},
+    )
+    assert (
+        "gate_enforced_without_parity_runtime: worktree_guard (source: global)"
+        in global_report.warnings
+    )

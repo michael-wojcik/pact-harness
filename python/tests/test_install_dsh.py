@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from pact_harness.install.dsh import (
+    _DEFAULT_GATES,
     MANAGED_BEGIN,
     MANAGED_END,
     InstallError,
@@ -384,3 +385,54 @@ def test_a_crafted_enforce_gate_scalar_cannot_inject_yaml(tmp_path: Path, monkey
             register=False,
             enforce_gates=["x" + chr(10) + "    gates: {}"],
         )
+
+
+def _matrix_enforce_rows() -> tuple[str, ...]:
+    from pact_harness import paths
+    from pact_harness.conformance.gates import harness_matrix_path, load_matrix
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    matrix = load_matrix(harness_matrix_path(root))
+    return tuple(row.gate for row in matrix.rows if row.mode == "enforce")
+
+
+def test_the_default_enforce_seed_is_derived_from_the_matrix(tmp_path: Path) -> None:
+    # S2: the constants are the wheel fallback, not a second SSOT. Bind them to
+    # the matrix's enforce rows and to what an install actually writes.
+    expected = _matrix_enforce_rows()
+    assert _DEFAULT_GATES == expected
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    assert result.enforce_gates == expected
+
+
+def test_the_wheel_fallback_uses_the_default_constants(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("pact_harness.install.dsh._load_matrix", lambda: None)
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    assert result.enforce_gates == _DEFAULT_GATES
+
+
+def test_install_may_enforce_a_known_unproven_gate(tmp_path: Path) -> None:
+    # B1c: opt-in enforcement for a known matrix id needs no --force.
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+        mode="enforce",
+        enforce_gates=["worktree_guard"],
+    )
+    assert result.enforce_gates == ("worktree_guard",)

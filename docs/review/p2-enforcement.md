@@ -118,3 +118,68 @@ Fixes land in tasks 75 (JS) and 76 (Python) plus the lead's design/doc edits; ro
 Round 2 artifact: head `2e3a28e`, base `origin/main`. Cold first-round reviewer spawned as `agent-4`; placeholders: worktree `/Users/mj/Sites/pact-harness`, base `origin/main`, head `2e3a28e`, scratch `/tmp/p2-cold-scratch2`.
 
 Warm verify-only re-review tasks: 77 (arch), 78 (test), 79 (backend), 80 (security).
+### Round 2 cold first-round report (verbatim, head 2e3a28e)
+
+agentId `agent-4`; placeholders: worktree `/Users/mj/Sites/pact-harness`, base `origin/main`, head `2e3a28e`, scratch `/tmp/p2-cold-scratch2`.
+
+## What the diff claims to do (from the diff alone)
+
+At `2e3a28e` the change claims to make PACT enforcement on DSH honest and per-gate. It adds a committed **gate matrix** (`docs/conformance/gate-matrix.json`, 14 rows: 12 hooks + 2 policy rows) as the declared baseline, with a promotion policy (P1–P6) and the rule "a row may say `enforce` only with `parity: proven`". It adds a runtime **per-gate mode table** (`gates:` in the profile's managed block), read/edited by a new `pact mode` command, resolved by the JS bridge (`off`/`shadow`/`enforce` per gate, global mode `off` wins, `gates[id]` wins otherwise, `enforceGates` promotes only under global `shadow`). It adds **doctor** cross-checks: matrix vs vendored registry/events.js, docs block vs rendered matrix, profile vs activation-record drift, and adds two **policy rows** evaluated before the hook round — `run_code_capability` (refuse the PTC transport when enforced, log the would-deny in shadow) and `native_dispatch` (refuse native dispatch channels that carry PACT roster/persona semantics). It adds a **tool catalog** (`tool-catalog.json`, 59 rows over a 52-name snapshot, 2 unverified `office_*` rows) plus doctor checks (every mutating canonical mapped/exempt, live drift). It attributes directives to their emitting gate (`gate` on `inject`/`notify`/`block`) so `off` filters every render sink, makes staged `terminal_send` text gate-visible, makes `pact install dsh` validate the profile id and renderer, preserve an edited `gates:` table on reinstall, and claims T2 (not T3) because `compact.pre` has no DSH rendering seam.
+
+## Findings
+
+### Blocking
+
+**B1. `pact mode` can enforce a parity-unproven gate — or all of them — with exit 0, and the bridge honours it, while the same subsystem's read path calls it an error.**
+`python/src/pact_harness/cli.py:842-857` builds `protected_gates` from `parity == "proven"` and passes them to `edit_profile_table`, whose only guard is proven→`off` (`python/src/pact_harness/install/modes.py:433-443`). Nothing refuses `enforce` on a row whose parity is `absent`/`blocked`; `--all` writes an explicit entry for all 14 matrix ids (`modes.py:445-449`). `pact install dsh --mode enforce` is still offered (`cli.py:1788-1790`, `:711`) and sets the global mode that the resolver applies to every gate (`conformance/gates.py:597-598`).
+
+Concrete failure: `pact mode --gate worktree_guard=enforce` exits 0 and prints `written`; the JS bridge resolves that gate to `enforce` (`adapters/dsh/lib/decisions.js:69-89`), yet its matrix row is `"parity": "blocked"` with `"UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children"` — so the deployment starts denying Edit/Write on unproven input parity. A following `pact mode` read exits 1 with `gate_enforced_without_parity: worktree_guard`; `--all enforce` produces 12 such errors, including `validate_handoff`, which the matrix says has no DSH control channel at all. I reproduced both exit codes against the real CLI/bridge (`--gate worktree_guard=enforce` → 0; read → 1 with the failure above; `--all enforce` → 0). This contradicts `docs/platforms/dsh.md` ("**No gate may be `enforce` without `parity: proven`**") and `conformance/gates.py:10-12`. Either refuse/`--force` unproven promotions (and gate `install --mode enforce` the same way), or stop treating runtime enforcement of unproven gates as a doctor error and correct the docs.
+
+### Suggestions
+
+**S1. Gate ids that collide with managed-block keys silently corrupt the profile on the next edit.**
+The writer accepts any `[a-z0-9_]+` id (`modes.py:141-147`, `render_gates_section` at `:217-232`); the reader dispatches on line prefixes (`modes.py:285-321`), so a gate named `mode`, `gates`, `playbook`, `python` or `config` is read as a block key, not a gate. The no-matrix CLI path explicitly permits such ids (`cli.py:833-840`). I reproduced: `pact mode --gate mode=off` writes `gates:\n  mode: off`, then the *next* edit re-parses that line as the global mode and re-renders `mode: off` at the top of the block, deleting the gate — profile-wide enforcement silently switched off. `--gate python=off` similarly leaves the hand-rolled parser reporting the gate entry as the interpreter (`modes.py:313-315`), and a later edit can write a bogus `python:` value (DSH then fails to start). The round-trip tests exercise the writer against the same hand-rolled reader, so they cannot catch this divergence from the YAML consumer.
+
+**S2. The fresh-install enforce list is a second copy of the matrix's `mode: enforce` rows.**
+`python/src/pact_harness/install/dsh.py:46` hardcodes `_DEFAULT_GATES = ("merge_guard_pre", "git_commit_check")`, while the matrix declares those two as `enforce` (`docs/conformance/gate-matrix.json:55,83`) and claims to be the "single source of truth". If a later row is promoted (mode `enforce`, parity `proven`, witness added), every matrix test and `evaluate_matrix` passes, but a fresh install still seeds only the two hardcoded gates; the only signal is the warning `gate_proven_gate_not_enforced` (`gates.py:768-773`), not a failure. Derive the seed list from `matrix.rows` where `mode == "enforce"`, or bind the two with a test.
+
+**S3. An unreadable/corrupt gate matrix is a warning, and `pact doctor` exits 0.**
+`cli.py:342-349` appends `gate matrix unavailable: …` to `warnings` and never to `errors`; `gates` is then `None` in the JSON and the parity/unknown-gate checks simply do not run. I reproduced by making `load_matrix` raise: doctor exit 0, `gate_matrix_error` set, `gates` null, warning only (catalog checks also self-disable with a warning). The wheel rationale (`root is None` → doctor already errors with "harness root not found") does not apply when a checkout exists with a broken committed matrix; a botched merge that corrupts the SSOT currently yields a green doctor. Make this an error when `find_harness_root()` found the checkout (and keep warning-only for a legitimately matrix-less wheel).
+
+**S4. Profile validation is lenient exactly where the bridge is strict, so the doctor can be green on a profile the bridge rejects at boot.**
+`conformance/gates.py:514-525` drops any `gates` entry whose value is not in `MODES`, and `:554-569` ignores an invalid global `mode`; no failure or warning is recorded. I reproduced with a profile edited to `gates:\n      worktree_guard: enforced`: `pact doctor` exited 0, the row was reported as `shadow/global`, and no error mentioned the entry — yet `normalizeConfig` (`adapters/dsh/index.js:71-80`) throws `TypeError: gate worktree_guard must be one of…` at plugin load. Related: with more than one pact-harness profile the doctor skips profile checks entirely and only appends a note (`cli.py:361-378`), so the documented "fails when the profile names an unknown gate" is not true in that deployment.
+
+### Nitpicks
+
+**N1. `python/src/pact_harness/conformance/catalog.py:418` exports a name that does not exist.**
+`__all__` lists `"Catalog"`; there is no `Catalog` in the module, so `from pact_harness.conformance.catalog import *` raises `AttributeError` (verified). Any future wildcard consumer breaks; delete or rename it.
+
+**N2. The matrix's `reads` for `run_code_capability` does not describe what the policy reads.**
+`docs/conformance/gate-matrix.json:406-408` says the row reads `sandbox_permissions`, but `runCodeRefusal` (`adapters/dsh/lib/decisions.js:228-235`) ignores tool input entirely; it keys on `event.tool.native` and on the sandbox-policy service answer resolved in `index.js`. The row's input-parity claim is therefore inaccurate for the one policy that controls the P0 PTC channel.
+
+**Merge-block sentence:** A merge is blocked on B1 — the diff's own editor creates runtime enforcement of parity-unproven gates while the diff's stated invariant forbids it; if B1 is resolved by declaring runtime opt-in enforcement allowed (and fixing the docs/doctor policy instead of the code), then S1–S4 are pre-merge improvements but would not block in my view.
+
+## Open questions
+
+- **Is `pact mode` meant to allow enforcing an unproven gate without `--force`?** The code says yes (exit 0, bridge enforces); the doctor and `docs/platforms/dsh.md` say it must not happen. That choice decides whether B1 is a code fix or a documentation/policy fix.
+- **Catalog snapshot provenance.** The 52-name snapshot includes the bridge tool `pact_agent` but omits `pact_task_metadata`, which the same bridge registers synchronously whenever the tools service exists (`adapters/dsh/index.js:877-1007`); a live capture would contain both. Under the catalog's own S2 rule the snapshot is a live observation, so this looks either stale or like an undocumented exception — I cannot settle it from the diff (I did not observe the original session).
+- **Host `definitions()` API.** The live-drift claim depends on `ctx.get('tools').definitions()` (`index.js:211-222`); every test fakes that method, and I could not read the DSH host source (packed in `app.asar`) to confirm it exists. If it does not, the activation record's `tools` stays null and the doctor's live-drift warning never runs.
+- **Pre-existing, not introduced here:** `pact install dsh --mode off` emits `enforceGates:` with no items (base `managed_block` at `addb087e` does the same, and `install_dsh` clears `gates` before rendering). YAML reads that as null and `normalizeConfig` requires an array, so the supported "off" install may fail the bridge at load. I could not settle whether DSH's loader drops nulls; noted because the new shared renderer now also serves `pact mode`.
+
+## Coverage boundary and receipt
+
+**Artifact:** `git diff origin/main...2e3a28e`; commit read at `2e3a28e1e…`. At review start the worktree reported HEAD `2e3a28e` and `git status --porcelain --untracked-files=all` showing ` M docs/review/p2-enforcement.md` (not an untracked docs/ directory), so every reported test run was executed in a **clone** at `/tmp/p2-cold-scratch2/repo-2e3a28e` — `git clone` of the worktree path (never a remote URL), remote removed, checked out at `2e3a28e`. The clone did not initialize submodules, so I populated `vendor/pact-plugin` from the worktree where the submodule is clean at the pinned `2b3c6688` (v4.8.39) and pointed its `.git` at a copied module dir; without that, vendor/doctor tests fail for clone-setup reasons, not for the diff. (Mid-review the worktree moved to `a4e4c136` with a clean status — another actor's change; not used for any reported run.)
+
+**Reported runs (all in the clone):**
+- JS: `env -u CLAUDE_CONFIG_DIR /Users/mj/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node --test 'adapters/dsh/test/*.test.js'` → **145 tests, 145 pass, 0 fail, 0 skipped** (2.76 s). HEAD before/after `2e3a28e`; `git status --porcelain --untracked-files=all` empty before/after → no reproduced paths, run stands for the diff.
+- Python: `env -u CLAUDE_CONFIG_DIR PATH=/Users/mj/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin:$PATH PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python -m pytest python/tests -q` → **492 passed, 1 skipped, 0 failed** (148.06 s); the skip is the documented `test_cli.py:59` pre-existing skip. HEAD before/after `2e3a28e`; status empty before/after → no reproduced paths.
+
+**Probes (all confined to `/tmp/p2-cold-scratch2` copies, no worktree writes):** CLI `pact mode` edit/read exit codes and the resulting `gate_enforced_without_parity` list; bridge `modeOf` evidence; profile reserved-key round-trip corruption through `edit_profile_table`; doctor with a patched-to-fail `load_matrix`; doctor with an invalid profile gate mode; catalog/matrix counts (59 rows, 52 snapshot, 2 unverified); PyYAML parse of the rendered block.
+
+**Paths read:** all changed code/test/doc diffs except the two below; full reads of `conformance/gates.py`, `conformance/catalog.py`, `install/modes.py`, `gate-matrix.json`, `tool-catalog.json`, the JS/CLI diffs, all changed tests, and surrounding production code (`index.js` sinks/apply, `engine.fold`, `runtime/registry.matcher_matches`, `install/dsh.py`, `paths.find_harness_root`).
+
+**Paths not examined:** `docs/architecture/p2-enforcement.md` and `docs/review/p2-enforcement.md` (instructed AVOID-by-path); the team task directory, handoff files, pact-memory stores, `CLAUDE.md`, and any PR/commit message text (barred) — including the working-tree modification to `docs/review/p2-enforcement.md`, which I did not open.
+
+**Changed paths whose diff hunk I did not read:** `docs/architecture/p2-enforcement.md`, `docs/review/p2-enforcement.md` — reason: instructed to avoid those paths (author's design/review narrative); all other 32 changed paths' hunks were read.
+
+**Commands not run:** no lint gate is configured in CI (none run); `tools/memory-lane.sh` and `tools/orchestration-lane.sh` were not run (instructed not to); no live DSH bridge/doctor session (no DSH runtime/CLI in scope) and no PR/`gh` queries (barred). No push/merge/branch-delete commands were run, and the worktree was not edited.

@@ -15,6 +15,7 @@ import pytest
 from pact_harness import cli, paths
 from pact_harness.install.dsh import (
     MANAGED_BEGIN,
+    MANAGED_END,
     install_dsh,
     managed_block,
     uninstall_dsh,
@@ -298,9 +299,14 @@ def test_activation_drift_and_enforced_without_parity_are_surfaced(
         monkeypatch,
         state,
     )
-    assert code == 1
+    # B1: runtime enforcement of an unproven gate is a warning, not a failure.
+    assert code == 0, err
     payload = json.loads(out)
-    assert "gate_enforced_without_parity: worktree_guard" in payload["failures"]
+    assert payload["failures"] == []
+    assert (
+        "gate_enforced_without_parity_runtime: worktree_guard (source: activation)"
+        in payload["warnings"]
+    )
 
 
 def test_find_and_resolve_helpers(tmp_path: Path) -> None:
@@ -519,3 +525,167 @@ def test_an_edit_preserves_the_target_mode(tmp_path: Path, capsys, monkeypatch) 
     after = patch.stat()
     assert (after.st_mode & 0o777) == 0o664
     assert after.st_ino != before.st_ino
+
+
+def test_enforcing_an_unproven_gate_is_allowed(tmp_path: Path, capsys, monkeypatch) -> None:
+    # B1c: pact mode may set enforce for any known matrix id; no --force needed.
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        [
+            "mode",
+            "--dsh-home",
+            str(home),
+            "--profile",
+            "pact",
+            "--gate",
+            "worktree_guard=enforce",
+        ],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    table = read_profile_table(resolve_target(home, "pact"))
+    assert table is not None
+    assert table.gates["worktree_guard"] == "enforce"
+
+
+def test_a_reserved_block_key_cannot_be_a_gate_id(tmp_path: Path, capsys, monkeypatch) -> None:
+    # S1: a gate id equal to a managed-block key would be re-read as that key
+    # and corrupt the profile; refuse it and prove the block key did not move.
+    home, patch = install_profile(tmp_path)
+    before = patch.read_text()
+    for reserved in ("mode", "gates", "playbook", "python", "config"):
+        code, out, err = run_cli(
+            capsys,
+            [
+                "mode",
+                "--dsh-home",
+                str(home),
+                "--profile",
+                "pact",
+                "--gate",
+                reserved + "=off",
+            ],
+            monkeypatch,
+            tmp_path / "state",
+        )
+        assert code == 2, reserved
+        assert "reserved managed-block key" in err, reserved
+    assert patch.read_text() == before
+    table = read_profile_table(resolve_target(home, "pact"))
+    assert table is not None
+    assert table.mode == "shadow"
+
+
+def test_the_parser_does_not_treat_a_gate_entry_as_a_block_key() -> None:
+    # S1 defence in depth: even a hand-written colliding entry stays inside the
+    # gates mapping; the global mode is read from the indented block key only.
+    crafted = chr(10).join(
+        [
+            MANAGED_BEGIN,
+            "- id: pact-dsh",
+            "  config:",
+            "    mode: shadow",
+            "    enforceGates:",
+            "      - merge_guard_pre",
+            "    gates:",
+            "      mode: off",
+            "    playbook: \"/tmp/p.json\"",
+            MANAGED_END,
+        ]
+    )
+    parsed = parse_profile_table(crafted + chr(10))
+    assert parsed is not None
+    assert parsed.mode == "shadow"
+    assert dict(parsed.gates) == {"mode": "off"}
+
+
+def test_an_edit_follows_a_symlinked_profile(tmp_path: Path, capsys, monkeypatch) -> None:
+    # New-B: a dotfiles-managed profile is a symlink; the link must survive and
+    # the real target must be updated with its mode preserved.
+    home, patch = install_profile(tmp_path)
+    real = tmp_path / "dotfiles" / "cordis.patch.yml"
+    real.parent.mkdir()
+    patch.rename(real)
+    patch.symlink_to(real)
+    real.chmod(0o664)
+    before = real.stat()
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    assert patch.is_symlink()
+    assert patch.resolve() == real.resolve()
+    assert "worktree_guard: shadow" in real.read_text()
+    after = real.stat()
+    assert (after.st_mode & 0o777) == 0o664
+    assert after.st_ino != before.st_ino
+
+
+def test_a_read_only_target_is_refused_through_a_symlink(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    from pact_harness.install.dsh import MANAGED_BEGIN  # noqa: F401 -- same block owner
+
+    home, patch = install_profile(tmp_path)
+    real = tmp_path / "dotfiles" / "cordis.patch.yml"
+    real.parent.mkdir()
+    patch.rename(real)
+    patch.symlink_to(real)
+    real.chmod(0o444)
+    before = real.read_bytes()
+    try:
+        code, out, err = run_cli(
+            capsys,
+            ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+            monkeypatch,
+            tmp_path / "state",
+        )
+    finally:
+        real.chmod(0o644)
+    assert code == 2
+    assert "pact:" in err
+    assert "read-only" in err
+    assert real.read_bytes() == before
+
+
+def test_a_symlink_cycle_is_refused_cleanly(tmp_path: Path, capsys, monkeypatch) -> None:
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.symlink_to(b)
+    b.symlink_to(a)
+    (profile / "cordis.patch.yml").symlink_to(a)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "pact:" in err
+    assert "symlink cycle" in err
+    assert "Traceback" not in err
+
+
+def test_a_dangling_symlink_is_refused_cleanly(tmp_path: Path, capsys, monkeypatch) -> None:
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    (profile / "cordis.patch.yml").symlink_to(tmp_path / "missing.yml")
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "pact:" in err
+    assert "symlink target does not exist" in err
+    assert "Traceback" not in err

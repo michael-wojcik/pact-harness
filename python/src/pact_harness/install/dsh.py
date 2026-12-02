@@ -21,7 +21,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ..capabilities import Tier
 from ..errors import PactHarnessError
@@ -244,13 +244,11 @@ def _run(argv: Sequence[str], *, runner: Callable[..., subprocess.CompletedProce
     )
 
 
-def _known_gate_ids() -> frozenset[str] | None:
-    """Gate ids from the committed matrix, or None when it is unavailable.
+def _load_matrix() -> Any:
+    """The committed gate matrix, or None when it is unavailable.
 
-    EnforceGates is a list the installer writes into the profile patch. An id
-    that is not in the matrix is a typo that would otherwise be silently inert
-    (FIX 4), so validate it when the evidence is readable and stay quiet when it
-    is not (a wheel install has no matrix).
+    A wheel install has no checkout; a checkout with an unreadable matrix returns
+    None here too (install stays usable; the doctor owns the load-failure error).
     """
     try:
         from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
@@ -259,9 +257,37 @@ def _known_gate_ids() -> frozenset[str] | None:
         root = find_harness_root()
         if root is None:
             return None
-        return frozenset(load_matrix(harness_matrix_path(root)).gate_ids())
+        return load_matrix(harness_matrix_path(root))
     except GateMatrixError:
         return None
+
+
+def _known_gate_ids() -> frozenset[str] | None:
+    """Gate ids from the committed matrix, or None when it is unavailable.
+
+    EnforceGates is a list the installer writes into the profile patch. An id
+    that is not in the matrix is a typo that would otherwise be silently inert
+    (FIX 4), so validate it when the evidence is readable and stay quiet when it
+    is not (a wheel install has no matrix).
+    """
+    matrix = _load_matrix()
+    if matrix is None:
+        return None
+    return frozenset(matrix.gate_ids())
+
+
+def _default_enforce_gates() -> tuple[str, ...]:
+    """The install-time enforce seed, derived from the matrix when readable.
+
+    A second hand-maintained copy of the matrix's enforce rows drifts (S2). The
+    constants stay as the wheel fallback; a test binds them to the matrix rows so
+    the fallback cannot silently disagree either.
+    """
+    matrix = _load_matrix()
+    if matrix is None:
+        return _DEFAULT_GATES
+    seeded = tuple(row.gate for row in matrix.rows if row.mode == "enforce")
+    return seeded or _DEFAULT_GATES
 
 
 def install_dsh(
@@ -291,7 +317,7 @@ def install_dsh(
     validate_profile_name(profile)
     if mode not in _MODES:
         raise InstallError(f"mode must be one of {sorted(_MODES)}, got {mode!r}")
-    gates = tuple(_DEFAULT_GATES if enforce_gates is None else enforce_gates)
+    gates = tuple(_default_enforce_gates() if enforce_gates is None else enforce_gates)
     if mode == "off" and gates:
         gates = ()
     known_gate_ids = _known_gate_ids()

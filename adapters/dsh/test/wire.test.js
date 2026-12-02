@@ -239,8 +239,10 @@ test('an off gate drops its session.start directive at the agent/created sink (A
 test('a harness failure at session start injects a visible message (P5)', async () => {
   const ctx = fakeCtx();
   const injected = [];
-  // enforceGates is empty so ONLY the gates-table branch of anyGateEnforced can
-  // enable the deny (New-6); the default enforceGates would mask that branch.
+  // enforceGates is empty so the gates-table entry is what enables the deny when
+  // the branch works (New-6). This test covers the session.start RENDERING path:
+  // a visible message is injected either way, because ask()'s notify fallback
+  // carries the same text; the pre-execute P5 test is the discriminating one.
   wire(ctx, settings({ enforceGates: [], gates: { merge_guard_pre: 'enforce' } }),
     depsFor(async () => { throw new Error('worker down'); }, ctx));
   const agent = {

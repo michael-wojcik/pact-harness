@@ -47,6 +47,13 @@ _PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: Gate ids are the matrix's ids and the bridge's map keys.
 _GATE_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
+#: Keys of the managed block itself. A gate id equal to one of these would be
+#: re-read as the block key on the next parse and corrupt the profile (S1), so
+#: the id grammar excludes them.
+RESERVED_GATE_IDS: frozenset[str] = frozenset(
+    {"id", "config", "mode", "enforceGates", "gates", "playbook", "python"}
+)
+
 
 class ModeTableError(PactHarnessError):
     """The profile patch cannot be read or edited as a mode table."""
@@ -144,6 +151,10 @@ def validate_gate_id(gate: str) -> str:
         raise ModeTableError(
             f"invalid gate id {gate!r}: expected [a-z0-9_]+"
         )
+    if gate in RESERVED_GATE_IDS:
+        raise ModeTableError(
+            f'invalid gate id "{gate}": reserved managed-block key'
+        )
     return gate
 
 
@@ -167,6 +178,42 @@ def _yaml_value(raw: str) -> str:
     return text
 
 
+def _resolve_write_target(path: Path) -> Path:
+    """Follow a symlinked profile to its final target, refusing a cycle.
+
+    A dotfiles-managed profile is a symlink; writing through os.replace onto the
+    LINK would replace the link with a regular file and break the management. The
+    final target is resolved first so the link survives and the real file updates
+    (New-B). An unresolvable chain (cycle, ELOOP) is refused, never guessed.
+    """
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise ModeTableError(
+            f"cannot write {path}: unresolvable path ({exc})"
+        ) from exc
+    # resolve(strict=False) returns the unresolved path instead of raising on a
+    # symlink loop (measured on the supported Python); a result that is still a
+    # symlink means the chain never terminated.
+    try:
+        cyclic = resolved.is_symlink()
+    except OSError:
+        cyclic = False
+    if cyclic:
+        raise ModeTableError(
+            f"cannot write {path}: unresolvable path (symlink cycle)"
+        )
+    try:
+        was_link = path.is_symlink()
+    except OSError:
+        was_link = False
+    if was_link and not resolved.exists():
+        raise ModeTableError(
+            f"cannot write {path}: symlink target does not exist"
+        )
+    return resolved
+
+
 def _write_atomic(path: Path, text: str) -> None:
     """Replace one file atomically, in the same directory, or raise ModeTableError.
 
@@ -178,11 +225,14 @@ def _write_atomic(path: Path, text: str) -> None:
     * an editable target keeps its permission bits (0644/0664 survive), because
       a tempfile is created 0600 by default and replacing the inode would
       otherwise narrow the profile to owner-only.
+
+    A symlinked target is resolved first so the link survives (New-B).
     """
-    directory = path.parent
+    target = _resolve_write_target(path)
+    directory = target.parent
     existing_mode: int | None = None
     try:
-        stat_result = path.stat()
+        stat_result = target.stat()
     except FileNotFoundError:
         stat_result = None
     except OSError as exc:
@@ -208,7 +258,7 @@ def _write_atomic(path: Path, text: str) -> None:
             handle.write(text)
         if existing_mode is not None:
             os.chmod(tmp_name, existing_mode)
-        os.replace(tmp_name, path)
+        os.replace(tmp_name, target)
         tmp_name = None
     except OSError as exc:
         raise ModeTableError(f"cannot write {path}: {exc}") from exc
@@ -319,6 +369,18 @@ def parse_profile_table(text: str) -> ProfileTable | None:
             continue
         if stripped in {"- id: pact-dsh", "config:"}:
             continue
+        # Nested entries are decided by INDENT first, so a gate whose id equals
+        # a block key (e.g. "mode: off" inside gates:) cannot be re-read as the
+        # block key itself (S1 defence in depth).
+        indent = len(line) - len(line.lstrip(" "))
+        if section == "enforce" and stripped.startswith("- ") and indent >= 6:
+            enforce_gates.append(stripped[2:].strip())
+            continue
+        if section == "gates" and indent >= 6:
+            key, _, value = stripped.partition(":")
+            if key.strip() and value.strip():
+                gates[key.strip()] = _yaml_value(value)
+            continue
         if stripped.startswith("mode:"):
             mode = stripped.split(":", 1)[1].strip()
             section = None
@@ -388,6 +450,14 @@ def resolve_target(dsh_home: Path, profile: str | None = None) -> ProfileTarget:
         validate_profile_name(profile)
         directory = home / "profiles" / profile
         patch = directory / "cordis.patch.yml"
+        try:
+            _resolve_write_target(patch)
+        except ModeTableError as exc:
+            # The write resolver owns the cycle/dangling wording; a read/refusal
+            # path says "open" rather than "write".
+            raise ModeTableError(
+                str(exc).replace("cannot write", "cannot open", 1)
+            ) from exc
         text = patch.read_text(encoding="utf-8") if patch.is_file() else ""
         if MANAGED_BEGIN not in text:
             raise ModeTableError(
