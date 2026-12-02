@@ -436,3 +436,45 @@ def test_install_may_enforce_a_known_unproven_gate(tmp_path: Path) -> None:
         enforce_gates=["worktree_guard"],
     )
     assert result.enforce_gates == ("worktree_guard",)
+
+
+def test_a_corrupt_matrix_refuses_the_install(tmp_path: Path, monkeypatch) -> None:
+    # N2: a checkout with a broken matrix must not silently skip the
+    # enforceGates membership check and write the typo.
+    from pact_harness.conformance.gates import GateMatrixError
+
+    def broken(*args, **kwargs):
+        raise GateMatrixError("synthetic corruption")
+
+    monkeypatch.setattr("pact_harness.conformance.gates.load_matrix", broken)
+    with pytest.raises(InstallError, match="gate matrix unreadable"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["typo"],
+        )
+
+
+def test_a_wheel_install_keeps_format_only_validation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # N2: no checkout means no membership list, but the id grammar still holds.
+    monkeypatch.setattr("pact_harness.paths.find_harness_root", lambda *args, **kwargs: None)
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+        enforce_gates=["worktree_guard"],
+    )
+    assert result.enforce_gates == ("worktree_guard",)
+    with pytest.raises(ModeTableError, match="invalid gate id"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh2",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["Bad-ID"],
+        )

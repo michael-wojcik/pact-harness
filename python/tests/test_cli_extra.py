@@ -731,3 +731,39 @@ def test_a_missing_matrix_in_a_checkout_is_an_error(
         for error in payload["errors"]
     ), payload["errors"]
     assert payload["gates"] is None
+
+
+def test_doctor_errors_on_profile_shape_problems(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    dsh = tmp_path / "dsh"
+    profile = dsh / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    (profile / "cordis.patch.yml").write_text(
+        chr(10).join(
+            [
+                "# >>> pact-harness managed (pact install dsh)",
+                "- id: pact-dsh",
+                "  config:",
+                "    mode: shadow",
+                "    enforceGates: merge_guard_pre",
+                "    gates: {}",
+                "# <<< pact-harness managed",
+            ]
+        )
+        + chr(10),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(dsh))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert "profile_shape_invalid: enforceGates must be a list" in payload["errors"], payload["errors"]

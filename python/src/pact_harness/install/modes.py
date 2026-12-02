@@ -19,6 +19,7 @@ touches a line the installer did not write.
 from __future__ import annotations
 
 import difflib
+import errno
 import json
 import os
 import re
@@ -79,6 +80,9 @@ class ProfileTable:
     playbook: str | None = None
     interpreter: str | None = None
     profile: str | None = None
+    #: Shape problems found while parsing (N3): a container that is valid YAML
+    #: but the wrong shape for the bridge, e.g. `gates:` as a sequence.
+    problems: tuple[str, ...] = ()
 
     def settings(self) -> dict[str, Any]:
         """The shape the bridge's normalizeConfig reads and the doctor evaluates."""
@@ -98,6 +102,7 @@ class ProfileTable:
             "gates": dict(sorted(self.gates.items())),
             "playbook": self.playbook,
             "python": self.interpreter,
+            "problems": list(self.problems),
         }
 
 
@@ -185,23 +190,39 @@ def _resolve_write_target(path: Path) -> Path:
     LINK would replace the link with a regular file and break the management. The
     final target is resolved first so the link survives and the real file updates
     (New-B). An unresolvable chain (cycle, ELOOP) is refused, never guessed.
+
+    Symlink-loop behaviour is Python-version dependent: 3.12 raises
+    RuntimeError('Symlink loop ...'), while 3.13/3.14 with `strict=False` return
+    the unresolved path. Both are refused with the same version-independent
+    message, and the post-resolve guard covers the returning variant.
     """
     try:
         resolved = path.resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
+    except RuntimeError as exc:
+        if "symlink loop" in str(exc).lower():
+            raise ModeTableError(
+                f"cannot open {path}: unresolvable path (symlink cycle)"
+            ) from exc
         raise ModeTableError(
-            f"cannot write {path}: unresolvable path ({exc})"
+            f"cannot open {path}: unresolvable path ({exc})"
         ) from exc
-    # resolve(strict=False) returns the unresolved path instead of raising on a
-    # symlink loop (measured on the supported Python); a result that is still a
-    # symlink means the chain never terminated.
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ModeTableError(
+                f"cannot open {path}: unresolvable path (symlink cycle)"
+            ) from exc
+        raise ModeTableError(
+            f"cannot open {path}: unresolvable path ({exc})"
+        ) from exc
+    # 3.13/3.14 return the unresolved path instead of raising on a symlink loop;
+    # a result that is still a symlink means the chain never terminated.
     try:
         cyclic = resolved.is_symlink()
     except OSError:
         cyclic = False
     if cyclic:
         raise ModeTableError(
-            f"cannot write {path}: unresolvable path (symlink cycle)"
+            f"cannot open {path}: unresolvable path (symlink cycle)"
         )
     try:
         was_link = path.is_symlink()
@@ -362,6 +383,7 @@ def parse_profile_table(text: str) -> ProfileTable | None:
     playbook: str | None = None
     interpreter: str | None = None
     section: str | None = None
+    problems: list[str] = []
     for raw in lines:
         line = raw.rstrip()
         stripped = line.strip()
@@ -373,10 +395,16 @@ def parse_profile_table(text: str) -> ProfileTable | None:
         # a block key (e.g. "mode: off" inside gates:) cannot be re-read as the
         # block key itself (S1 defence in depth).
         indent = len(line) - len(line.lstrip(" "))
-        if section == "enforce" and stripped.startswith("- ") and indent >= 6:
-            enforce_gates.append(stripped[2:].strip())
+        if section == "enforce" and indent >= 6:
+            if stripped.startswith("- "):
+                enforce_gates.append(stripped[2:].strip())
+            else:
+                problems.append("enforceGates entries must be a list item")
             continue
         if section == "gates" and indent >= 6:
+            if stripped.startswith("- "):
+                problems.append("gates entries must be a mapping item")
+                continue
             key, _, value = stripped.partition(":")
             if key.strip() and value.strip():
                 gates[key.strip()] = _yaml_value(value)
@@ -385,20 +413,38 @@ def parse_profile_table(text: str) -> ProfileTable | None:
             mode = stripped.split(":", 1)[1].strip()
             section = None
         elif stripped.startswith("enforceGates:"):
-            section = "enforce"
             rest = stripped.split(":", 1)[1].strip()
-            if rest.startswith("[]"):
+            if rest == "":
+                section = "enforce"
+            elif rest == "[]":
                 enforce_gates = []
+                section = None
+            elif rest.startswith("[") and rest.endswith("]"):
+                body = rest[1:-1].strip()
+                enforce_gates = (
+                    [item.strip().strip("'\"") for item in body.split(",") if item.strip()]
+                    if body
+                    else []
+                )
+                section = None
+            else:
+                problems.append("enforceGates must be a list")
+                section = None
         elif stripped.startswith(f"{GATES_KEY}:"):
-            section = "gates"
             rest = stripped.split(":", 1)[1].strip()
-            if rest.startswith("{") and rest.endswith("}"):
+            if rest == "":
+                section = "gates"
+            elif rest.startswith("{") and rest.endswith("}"):
+                section = None
                 body = rest[1:-1].strip()
                 if body:
                     for pair in body.split(","):
                         key, _, value = pair.partition(":")
                         if key.strip():
                             gates[key.strip().strip("'\"")] = value.strip().strip("'\"")
+            else:
+                problems.append("gates must be a mapping")
+                section = None
         elif stripped.startswith("playbook:"):
             playbook = _yaml_value(stripped.split(":", 1)[1])
             section = None
@@ -418,6 +464,7 @@ def parse_profile_table(text: str) -> ProfileTable | None:
         gates=gates,
         playbook=playbook,
         interpreter=interpreter,
+        problems=tuple(problems),
     )
 
 
@@ -495,6 +542,7 @@ def read_profile_table(target: ProfileTarget | Path) -> ProfileTable | None:
         playbook=table.playbook,
         interpreter=table.interpreter,
         profile=profile,
+        problems=table.problems,
     )
 
 
@@ -581,6 +629,7 @@ def edit_profile_table(
             playbook=updated.playbook,
             interpreter=updated.interpreter,
             profile=target.profile,
+            problems=updated.problems,
         ),
         diff=diff,
         dry_run=dry_run,

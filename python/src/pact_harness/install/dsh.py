@@ -245,21 +245,23 @@ def _run(argv: Sequence[str], *, runner: Callable[..., subprocess.CompletedProce
 
 
 def _load_matrix() -> Any:
-    """The committed gate matrix, or None when it is unavailable.
+    """The committed gate matrix, or None only when there is no checkout.
 
-    A wheel install has no checkout; a checkout with an unreadable matrix returns
-    None here too (install stays usable; the doctor owns the load-failure error).
+    A wheel install (no harness root) has no matrix and falls back to constants
+    plus format-only validation. A CHECKOUT whose matrix is unreadable/corrupt is
+    a broken SSOT: returning None here would silently skip the enforceGates
+    membership check and write a typo (N2), so it raises InstallError instead.
     """
-    try:
-        from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
-        from ..paths import find_harness_root
+    from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
+    from ..paths import find_harness_root
 
-        root = find_harness_root()
-        if root is None:
-            return None
-        return load_matrix(harness_matrix_path(root))
-    except GateMatrixError:
+    root = find_harness_root()
+    if root is None:
         return None
+    try:
+        return load_matrix(harness_matrix_path(root))
+    except GateMatrixError as exc:
+        raise InstallError(f"gate matrix unreadable: {exc}") from exc
 
 
 def _known_gate_ids() -> frozenset[str] | None:

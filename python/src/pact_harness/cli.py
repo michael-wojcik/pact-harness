@@ -377,6 +377,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if len(profile_targets) == 1:
             profile_table = read_profile_table(profile_targets[0])
             if profile_table is not None:
+                # N3: valid YAML of the wrong shape would be rejected by the
+                # bridge at load; the doctor must say so instead of normalising
+                # it into empty containers.
+                for problem in profile_table.problems:
+                    errors.append(f"profile_shape_invalid: {problem}")
                 profile_settings = profile_table.settings()
         elif len(profile_targets) > 1:
             names = ", ".join(target.profile for target in profile_targets)

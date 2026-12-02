@@ -689,3 +689,30 @@ def test_a_dangling_symlink_is_refused_cleanly(tmp_path: Path, capsys, monkeypat
     assert "pact:" in err
     assert "symlink target does not exist" in err
     assert "Traceback" not in err
+
+
+def test_the_parser_records_shape_problems() -> None:
+    # N3: valid YAML of the wrong shape becomes a recorded problem, not an
+    # empty container the doctor cannot see.
+    base = managed_block("shadow", ("merge_guard_pre",), gates={})
+    broken_enforce = base.replace(
+        "    enforceGates:" + chr(10) + "      - merge_guard_pre",
+        "    enforceGates: merge_guard_pre",
+    )
+    parsed = parse_profile_table(broken_enforce)
+    assert parsed is not None
+    assert parsed.problems == ("enforceGates must be a list",)
+
+    broken_sequence = base.replace("    gates: {}", "    gates:" + chr(10) + "      - nope")
+    parsed = parse_profile_table(broken_sequence)
+    assert parsed is not None
+    assert "gates entries must be a mapping item" in parsed.problems
+
+    inline = base.replace(
+        "    enforceGates:" + chr(10) + "      - merge_guard_pre",
+        "    enforceGates: [merge_guard_pre]",
+    )
+    parsed = parse_profile_table(inline)
+    assert parsed is not None
+    assert parsed.problems == ()
+    assert parsed.enforce_gates == ("merge_guard_pre",)
