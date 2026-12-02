@@ -205,9 +205,14 @@ def test_every_declared_event_capability_has_a_witness() -> None:
     assert not declared.has(Capability.UI_COMPACT_INSTRUCTIONS)
 
 
-def test_the_unsupported_warning_reaches_the_doctor(monkeypatch, capsys) -> None:
+def test_the_unsupported_warning_reaches_the_doctor(
+    tmp_path, monkeypatch, capsys
+) -> None:
     from pact_harness import cli
 
+    # S5: the doctor reads the profile's managed block; a developer's real DSH
+    # home must not be able to red this test.
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     inventory = fixture_inventory()
     monkeypatch.setattr(
         coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory
@@ -430,3 +435,17 @@ def test_the_real_bridge_declaration_matches_the_frozen_shape() -> None:
     assert report.failures == (), report.failures
     summary = summarize(report)
     assert summary["reachable"] == 33
+
+
+def test_the_canonical_vocabulary_covers_every_bridge_tool_name() -> None:
+    # G-26: the Python vocabulary is the gate vocabulary. Everything the bridge
+    # can emit must exist here, or a mutating tool arrives unclassified -- which
+    # looks exactly like a pass. RunCode is the P2 addition.
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS, MUTATING_TOOLS
+
+    assert "RunCode" in CANONICAL_TOOLS
+    assert MUTATING_TOOLS <= CANONICAL_TOOLS
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    inventory = read_bridge_inventory(events_js, tools_js)
+    missing = sorted(set(inventory.canonical_tools) - CANONICAL_TOOLS)
+    assert missing == [], missing

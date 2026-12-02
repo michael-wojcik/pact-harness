@@ -68,7 +68,8 @@
         "kind": { "const": "inject" },
         "text": { "type": "string", "minLength": 1 },
         "target": { "enum": ["step", "turn", "user"] },
-        "source": { "type": "string", "minLength": 1 }
+        "source": { "type": "string", "minLength": 1 },
+        "gate": { "type": "string", "minLength": 1 }
       }
     },
     "notify": {
@@ -78,7 +79,8 @@
       "properties": {
         "kind": { "const": "notify" },
         "text": { "type": "string", "minLength": 1 },
-        "level": { "enum": ["info", "warning"] }
+        "level": { "enum": ["info", "warning"] },
+        "gate": { "type": "string", "minLength": 1 }
       }
     },
     "block": {
@@ -87,7 +89,8 @@
       "required": ["kind", "reason"],
       "properties": {
         "kind": { "const": "block" },
-        "reason": { "type": "string", "minLength": 1 }
+        "reason": { "type": "string", "minLength": 1 },
+        "gate": { "type": "string", "minLength": 1 }
       }
     },
     "compact_instructions": {

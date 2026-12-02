@@ -143,6 +143,7 @@ def test_doctor_reports_modules_and_the_last_activation(
         "pact_harness.cli.resolve_state_root",
         lambda **kwargs: StateRoot(path=state, source="test"),
     )
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
     payload = json.loads(out)
     assert payload["modules"] is not None
@@ -203,3 +204,566 @@ def test_migrate_state_rejects_nested_targets(tmp_path: Path, monkeypatch, capsy
     )
     assert code != 0
     assert "must not contain" in err
+
+
+def test_doctor_reports_the_catalog_and_the_gate_matrix(tmp_path: Path, monkeypatch, capsys) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["gate_matrix_error"] is None
+    assert payload["gates"]["enforced"] == ["merge_guard_pre", "git_commit_check"]
+    assert payload["gates"]["ineligible"] == 12
+    assert payload["gates"]["rows"][0]["parity"] == "proven"
+    assert payload["gates"]["source"] == "default"
+    catalog = payload["tool_catalog"]
+    assert catalog is not None
+    assert catalog["failures"] == []
+    assert catalog["summary"]["declared"] >= 50
+    assert catalog["summary"]["unverified"] == 2
+    assert any("catalog_row_unverified" in warning for warning in payload["warnings"])
+
+
+def test_doctor_text_prints_the_catalog_and_gate_matrix(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+    assert code == 0, err
+    assert "tool catalog : " in out
+    assert "gate matrix : 14 controls (12 gates + 2 policies), 2 enforced, 12 ineligible" in out
+    assert "(global mode source: default)" in out
+    assert "  merge_guard_pre" in out
+
+
+def test_doctor_errors_when_the_task_board_is_not_mounted(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "services": {"agentTeams": False, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any("task board unavailable" in error for error in payload["errors"]), payload["errors"]
+
+
+def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {"dispatch_gate": "enforce"},
+                "vendorModes": {"PACT_DISPATCH_INLINE_MISSION_MODE": "warn"},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert any(
+        warning.startswith(
+            "gate_env_conflict: dispatch_gate bridge=enforce PACT_DISPATCH_INLINE_MISSION_MODE=warn"
+        )
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    # B1: runtime enforcement of an unproven gate is a warning, not an error.
+    assert any(
+        warning == "gate_enforced_without_parity_runtime: dispatch_gate (source: activation)"
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    row = next(row for row in payload["gates"]["rows"] if row["gate"] == "dispatch_gate")
+    assert row["mode"] == "enforce"
+    assert not any("gate_enforced_without_parity:" in error for error in payload["errors"])
+    assert code == 0, payload["errors"]
+
+
+def test_doctor_fails_for_an_incomplete_tool_catalog(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    catalog_file = tmp_path / "tool-catalog.json"
+    catalog_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "observed": {"dshVersion": "test", "profile": "pact", "at": "2026-12-02"},
+                "snapshot": {"source": "test", "tools": ["bash"]},
+                "unsupportedCanonical": [],
+                "tools": [
+                    {
+                        "native": "bash",
+                        "canonical": "Bash",
+                        "mutating": True,
+                        "channel": "tool",
+                        "policy": "gated",
+                        "gate": "merge_guard_pre",
+                        "appliesTo": ["dsh"],
+                        "availability": "live",
+                        "evidence": "witness",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.adapters.dsh.DshAdapter.tool_catalog", str(catalog_file)
+    )
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        error.startswith("mutating_tool_unmapped:") for error in payload["errors"]
+    ), payload["errors"]
+
+
+def test_doctor_reports_live_tool_drift_from_the_activation_record(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {"capturedAt": "2026-12-02T00:00:00Z", "names": ["bash", "phantom_tool"]},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert "live_tool_not_in_catalog: phantom_tool" in payload["warnings"]
+    assert any(
+        warning.startswith("catalog_tool_not_live: ") for warning in payload["warnings"]
+    )
+
+
+def test_a_claude_code_doctor_is_not_failed_by_dsh_activation_state(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # S6: the gate-matrix block is adapter-scoped. A DSH activation record with
+    # invalid gates and an unmounted board must not fail a claude-code doctor.
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "enforce",
+                "enforceGates": ["not_a_gate"],
+                "gates": {"also_not_a_gate": "enforce"},
+                "services": {"agentTeams": False},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "claude-code", "--json"])
+    payload = json.loads(out)
+    assert payload["gates"] is None
+    assert payload["tool_catalog"] is None
+    assert payload["activation"] is None
+    assert not any("unknown_gate_id" in item for item in payload["errors"])
+    assert not any("task board unavailable" in item for item in payload["errors"])
+
+
+def test_doctor_global_off_does_not_raise_parity_errors(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "off",
+                "enforceGates": ["merge_guard_pre"],
+                "gates": {"worktree_guard": "enforce"},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["gates"]["enforced"] == []
+    assert {row["mode"] for row in payload["gates"]["rows"]} == {"off"}
+    assert not any(
+        error.startswith("gate_enforced_without_parity:")
+        for error in payload["errors"]
+    ), payload["errors"]
+    assert any(
+        warning.startswith("gate_ignored_under_global_off: worktree_guard")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    assert code == 0, payload["errors"]
+
+
+def test_doctor_warns_when_a_proven_gate_is_turned_down(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {"merge_guard_pre": "shadow"},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert any(
+        warning.startswith(
+            "gate_proven_gate_not_enforced: merge_guard_pre parity=proven mode=shadow"
+        )
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    assert code == 0, payload["errors"]
+
+
+def test_install_refuses_a_traversal_profile(tmp_path: Path, monkeypatch, capsys) -> None:
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        ["install", "dsh", "--profile", "../x", "--no-register", "--dsh-home", str(tmp_path / "dsh")],
+    )
+    assert code == 2
+    assert "pact:" in err
+    assert "single path component" in err
+    assert not (tmp_path / "dsh" / "profiles").exists()
+
+
+def test_doctor_runtime_enforcement_warns_not_errors(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {"worktree_guard": "enforce"},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code == 0, payload["errors"]
+    assert any(
+        warning == "gate_enforced_without_parity_runtime: worktree_guard (source: activation)"
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    row = next(row for row in payload["gates"]["rows"] if row["gate"] == "worktree_guard")
+    assert row["mode"] == "enforce"
+
+
+def test_a_corrupt_matrix_in_a_checkout_is_an_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.conformance.gates import GateMatrixError
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+
+    def broken(*args, **kwargs):
+        raise GateMatrixError("gate matrix unreadable: synthetic corruption")
+
+    monkeypatch.setattr("pact_harness.conformance.gates.load_matrix", broken)
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        error.startswith("gate_matrix_load_failed:") for error in payload["errors"]
+    ), payload["errors"]
+    assert payload["gates"] is None
+    assert payload["gate_matrix_error"] is not None
+
+
+def test_a_matrix_less_wheel_keeps_the_load_failure_as_a_warning(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.setattr("pact_harness.cli.find_harness_root", lambda: None)
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["gates"] is None
+    assert not any(
+        error.startswith("gate_matrix_load_failed:") for error in payload["errors"]
+    ), payload["errors"]
+    assert any(
+        warning.startswith("gate matrix unavailable:") for warning in payload["warnings"]
+    ), payload["warnings"]
+
+
+def _write_profile_block(profile_dir: Path, text: str) -> None:
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "cordis.patch.yml").write_text(text + chr(10), encoding="utf-8")
+
+
+def test_doctor_errors_on_invalid_profile_state(tmp_path: Path, monkeypatch, capsys) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    dsh = tmp_path / "dsh"
+    _write_profile_block(
+        dsh / "profiles" / "pact",
+        chr(10).join(
+            [
+                "# >>> pact-harness managed (pact install dsh)",
+                "- id: pact-dsh",
+                "  config:",
+                "    mode: sometimes",
+                "    enforceGates:",
+                "      - merge_guard_pre",
+                "    gates:",
+                "      worktree_guard: bogus",
+                "# <<< pact-harness managed",
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(dsh))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert "invalid_profile_global_mode: sometimes" in payload["errors"], payload["errors"]
+    assert (
+        "invalid_profile_gate_mode: worktree_guard=bogus" in payload["errors"]
+    ), payload["errors"]
+
+
+def test_doctor_warns_when_multiple_profiles_make_drift_ambiguous(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.install.modes import render_managed_block
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    dsh = tmp_path / "dsh"
+    block = render_managed_block(
+        "shadow",
+        ("merge_guard_pre", "git_commit_check"),
+        gates={},
+        interpreter="/usr/bin/python3",
+    )
+    _write_profile_block(dsh / "profiles" / "pact", block)
+    _write_profile_block(dsh / "profiles" / "other", block)
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(dsh))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert any(
+        warning.startswith("gate_profile_ambiguous:") for warning in payload["warnings"]
+    ), payload["warnings"]
+    ambiguous = next(
+        warning for warning in payload["warnings"]
+        if warning.startswith("gate_profile_ambiguous:")
+    )
+    assert "pact" in ambiguous and "other" in ambiguous, ambiguous
+
+
+def test_a_missing_matrix_in_a_checkout_is_an_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # Ruling (3): a missing matrix is the same SSOT failure as a corrupt one.
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.setattr(
+        "pact_harness.conformance.gates.harness_matrix_path",
+        lambda root: tmp_path / "missing-gate-matrix.json",
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        error.startswith("gate_matrix_load_failed:") and "missing" in error
+        for error in payload["errors"]
+    ), payload["errors"]
+    assert payload["gates"] is None
+
+
+def test_doctor_errors_on_profile_shape_problems(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    dsh = tmp_path / "dsh"
+    profile = dsh / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    (profile / "cordis.patch.yml").write_text(
+        chr(10).join(
+            [
+                "# >>> pact-harness managed (pact install dsh)",
+                "- id: pact-dsh",
+                "  config:",
+                "    mode: shadow",
+                "    enforceGates: merge_guard_pre",
+                "    gates: {}",
+                "# <<< pact-harness managed",
+            ]
+        )
+        + chr(10),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(dsh))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert "profile_shape_invalid: enforceGates must be a list" in payload["errors"], payload["errors"]

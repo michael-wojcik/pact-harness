@@ -8,6 +8,18 @@
 
 ## Unreleased
 
+## v0.3.0 — 2026-12-02
+
+### Tool/agent coverage and enforcement (milestone P2)
+
+- **Gate matrix (G-10).** `docs/conformance/gate-matrix.json` is the single source of truth: 12 hook gates + 2 policy rows with event, matcher, control, declared mode, parity and witness, plus the machine-readable P1–P6 promotion policy. `pact doctor` prints it (text and JSON) and fails when a matrix row claims enforce without proven parity.
+- **Per-gate mode table (G-20).** `gates:` joins `mode`/`enforceGates` in the profile's managed block; `pact mode` reads, edits, prints and `--json`-emits the effective table, and the bridge applies it at every render sink. Directive kinds `inject`/`notify`/`block` now carry a `gate` attribution so `off`/`enforce` are reachable for them. The installer seeds and preserves the table; the doctor reports drift, env conflicts and runtime opt-in warnings.
+- **Tool catalog (G-22/G-26).** `adapters/dsh/lib/tool-catalog.json` declares 59 rows over the 52-name snapshot plus packaged, bridge and unsupported rows; the doctor fails on an unmapped mutating canonical and warns on live drift. A binding test keeps each declared canonical equal to the bridge's canonicalizer, and `RunCode` joins the mutating canonical vocabulary.
+- **Policy rules (G-07/G-08).** `run_code_capability` refuses the PTC transport in `enforce` mode: DSH bounds file writes only, while PTC command execution and network are neither gateable nor sandbox-bounded. `native_dispatch` allows `pact_agent` and the anonymous cold-reviewer lane and denies named/preset/PACT-token spawns, `subagent_fork`/`spawn_teammate`, `workflow`/`ralph` and other declared dispatch channels; spawn events carry the native tool name.
+- **G-21 amendment.** The task-tool fallback is documented as unreachable on DSH (agent-team mounts unconditionally) with the reintroduction check: a profile without the packages reports `services.agentTeams: false` and the doctor errors, voiding the amendment.
+- **Hardening.** `pact install` preserves an edited gates table, validates the profile id and refuses a corrupt/missing matrix in a checkout; `pact mode` writes atomically, follows symlinked profiles, preserves the target's mode and refuses read-only targets; symlink-cycle wording is version-independent so Python 3.12 (the CI interpreter) is supported.
+
+
 ## v0.2.0 — 2026-11-30
 
 ### Event and memory truth (milestone P1)

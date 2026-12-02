@@ -51,6 +51,11 @@ class DshAdapter:
 
     id = "dsh"
 
+    #: The conformance catalog the doctor checks (G-22): every mutating DSH
+    #: channel mapped to a PACT gate or declared exempt with a reason. Resolved
+    #: against the harness checkout; the bridge never reads it (design A8).
+    tool_catalog = "adapters/dsh/lib/tool-catalog.json"
+
     capabilities = CapabilitySet(
         frozenset(
             {

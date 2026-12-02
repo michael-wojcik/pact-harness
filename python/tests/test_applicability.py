@@ -53,7 +53,8 @@ def test_precompact_is_disabled_without_a_compact_pre_event() -> None:
     assert "event.compact.pre" in disabled[0].reason
 
 
-def test_the_doctor_prints_the_table(monkeypatch, capsys) -> None:
+def test_the_doctor_prints_the_table(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     from pact_harness import cli
 
     code = cli.main(["doctor", "--adapter", "dsh", "--json"])

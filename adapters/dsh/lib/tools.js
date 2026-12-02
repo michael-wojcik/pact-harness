@@ -23,6 +23,10 @@ export const CANONICAL_TOOLS = Object.freeze({
   apply_patch: 'Edit',
   glob: 'Glob',
   grep: 'Grep',
+  // Outbound reads: the gates classify these by canonical name (bootstrap_gate's
+  // read-only set names WebFetch/WebSearch), and the catalog rows declare them.
+  web_fetch: 'WebFetch',
+  web_search: 'WebSearch',
   subagent: 'Agent',
   subagent_fork: 'Agent',
   spawn_teammate: 'Agent',
@@ -168,14 +172,11 @@ export function normalizeArguments(canonical, rawArgs, native) {
   if (FILE_TOOLS.has(canonical) && typeof args.file_path !== 'string') {
     if (typeof args.path === 'string') args.file_path = args.path;
   }
-  // submit === false stages the text without running it, so there is no command
-  // to gate; synthesising one would gate a command that never ran.
-  if (
-    native === 'terminal_send' &&
-    canonical === 'Bash' &&
-    typeof args.text === 'string' &&
-    args.submit !== false
-  ) {
+  // terminal_send's text is the command the PTY will execute, including when
+  // submit === false: the staged text is a pending execution and the next
+  // submit runs it, so it must be gate-visible now. Without this synthesis a
+  // staged `git push --force` reaches the shell with no merge_guard_pre verdict.
+  if (native === 'terminal_send' && canonical === 'Bash' && typeof args.text === 'string') {
     args.command = args.text;
   }
   if (TASK_WRITE_TOOLS.has(canonical)) return normalizeTaskArguments(args, native);

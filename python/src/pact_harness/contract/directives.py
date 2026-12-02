@@ -16,6 +16,11 @@ A field that does not belong to a kind is rejected rather than ignored: an
 adapter that fills the wrong field has a bug, and a silently dropped directive
 is worse than a failed decode.
 
+`inject`, `notify` and `block` may carry an optional `gate` attribution —
+the id of the hook that emitted them — so the per-gate mode table can filter
+every sink, not only `deny`. `deny` keeps `rule`; a gate field on it is
+rejected like any other field that does not belong to the kind (A11).
+
 An envelope with no directives means allow. The runtime always emits at least
 one directive, so an empty envelope is a decoder artifact rather than a
 policy decision.
@@ -71,9 +76,9 @@ _KIND_FIELDS: dict[str, frozenset[str]] = {
     "ask": frozenset({"reason"}),
     "cancel": frozenset(),
     "allow": frozenset(),
-    "inject": frozenset({"text", "target", "source"}),
-    "notify": frozenset({"text", "level"}),
-    "block": frozenset({"reason"}),
+    "inject": frozenset({"text", "target", "source", "gate"}),
+    "notify": frozenset({"text", "level", "gate"}),
+    "block": frozenset({"reason", "gate"}),
     "compact_instructions": frozenset({"text"}),
     "silent": frozenset(),
     "hook_error": frozenset({"hook", "stage", "message", "fatal"}),
@@ -110,6 +115,8 @@ class Directive:
     stage: str | None = None
     message: str | None = None
     fatal: bool = False
+    #: The emitting hook's id on inject/notify/block (A11); deny uses `rule`.
+    gate: str | None = None
 
     def __post_init__(self) -> None:
         require_enum(self.kind, DIRECTIVE_KINDS, "kind")
@@ -154,6 +161,7 @@ class Directive:
             "hook",
             "stage",
             "message",
+            "gate",
         }
         supplied = {name for name in names if getattr(self, name) is not None}
         if self.fatal:
@@ -174,6 +182,7 @@ class Directive:
             "hook",
             "stage",
             "message",
+            "gate",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -200,6 +209,7 @@ class Directive:
                 "stage",
                 "message",
                 "fatal",
+                "gate",
             },
             path,
         )
@@ -218,6 +228,7 @@ class Directive:
             stage=optional_str(obj.get("stage"), f"{path}.stage"),
             message=optional_str(obj.get("message"), f"{path}.message"),
             fatal=obj.get("fatal", False),
+            gate=optional_str(obj.get("gate"), f"{path}.gate"),
         )
 
     # -- constructors -----------------------------------------------------
@@ -243,19 +254,28 @@ class Directive:
         return cls(kind="allow")
 
     @classmethod
-    def inject(cls, text: str, *, target: str = "step", source: str = "pact") -> "Directive":
+    def inject(
+        cls,
+        text: str,
+        *,
+        target: str = "step",
+        source: str = "pact",
+        gate: str | None = None,
+    ) -> "Directive":
         """Deliver text into the agent's context."""
-        return cls(kind="inject", text=text, target=target, source=source)
+        return cls(kind="inject", text=text, target=target, source=source, gate=gate)
 
     @classmethod
-    def notify(cls, text: str, *, level: str = "warning") -> "Directive":
+    def notify(
+        cls, text: str, *, level: str = "warning", gate: str | None = None
+    ) -> "Directive":
         """Show text to the user."""
-        return cls(kind="notify", text=text, level=level)
+        return cls(kind="notify", text=text, level=level, gate=gate)
 
     @classmethod
-    def block(cls, reason: str) -> "Directive":
+    def block(cls, reason: str, *, gate: str | None = None) -> "Directive":
         """Refuse the end of the turn."""
-        return cls(kind="block", reason=reason)
+        return cls(kind="block", reason=reason, gate=gate)
 
     @classmethod
     def compact_instructions(cls, text: str) -> "Directive":

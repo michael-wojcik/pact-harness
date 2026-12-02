@@ -16,21 +16,28 @@ and uninstall honest — the installer never removes a line it does not own.
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ..capabilities import Tier
 from ..errors import PactHarnessError
+from .modes import (
+    MANAGED_BEGIN,
+    MANAGED_END,
+    MODES,
+    apply_managed_block,
+    is_empty_sequence,
+    parse_profile_table,
+    render_managed_block,
+    strip_managed_block,
+    validate_profile_name,
+)
 
 PACKAGE_NAME = "@pact-harness/dsh"
-
-MANAGED_BEGIN = "# >>> pact-harness managed (pact install dsh)"
-MANAGED_END = "# <<< pact-harness managed"
 
 _DEFAULT_MACOS_CLI = (
     Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
@@ -38,11 +45,7 @@ _DEFAULT_MACOS_CLI = (
 
 _DEFAULT_GATES: tuple[str, ...] = ("merge_guard_pre", "git_commit_check")
 
-_MODES = frozenset({"off", "shadow", "enforce"})
-
-_BLOCK_RE = re.compile(
-    r"(?ms)^" + re.escape(MANAGED_BEGIN) + r".*?^" + re.escape(MANAGED_END) + r"\n?"
-)
+_MODES = MODES
 
 
 class InstallError(PactHarnessError):
@@ -167,6 +170,7 @@ def managed_block(
     enforce_gates: Sequence[str],
     playbook_path: Path | None = None,
     interpreter: str | None = None,
+    gates: Mapping[str, str] | None = None,
 ) -> str:
     """Render the profile patch entry the installer owns.
 
@@ -175,50 +179,19 @@ def managed_block(
     installed from a virtualenv stops activating the moment DSH starts outside
     that virtualenv, with a "No module named pact_harness" that names the wrong
     problem.
+
+    The gates: table is seeded EMPTY by an install (lead ruling 2): the matrix
+    records the declared baseline, and pact mode edits this deployment's table.
+    The renderer is shared with pact mode (install/modes.py), so the two cannot
+    drift.
     """
-    lines = [
-        MANAGED_BEGIN,
-        "- id: pact-dsh",
-        "  config:",
-        f"    mode: {mode}",
-        "    enforceGates:",
-    ]
-    for gate in enforce_gates:
-        lines.append(f"      - {gate}")
-    if playbook_path is not None:
-        lines.append(f"    playbook: {playbook_path}")
-    if interpreter:
-        lines.append(f"    python: {interpreter}")
-    lines.append(MANAGED_END)
-    return "\n".join(lines) + "\n"
-
-
-def _strip_managed(text: str) -> str:
-    return _BLOCK_RE.sub("", text)
-
-
-def _content_lines(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-
-
-def _is_empty_sequence(text: str) -> bool:
-    lines = _content_lines(text)
-    return not lines or lines == ["[]"]
-
-
-def apply_managed_block(text: str, block: str) -> str:
-    """Insert the managed block into a profile patch, idempotently."""
-    stripped = _strip_managed(text)
-    if _is_empty_sequence(stripped):
-        kept = [
-            line
-            for line in stripped.splitlines()
-            if line.strip().startswith("#") or (line.strip() and line.strip() != "[]")
-        ]
-        remainder = "\n".join(kept).rstrip()
-        return (remainder + "\n" if remainder else "") + block
-    remainder = stripped.rstrip()
-    return remainder + "\n" + block
+    return render_managed_block(
+        mode,
+        enforce_gates,
+        gates=gates,
+        playbook=str(playbook_path) if playbook_path is not None else None,
+        interpreter=interpreter,
+    )
 
 
 def _write_playbook(profile_dir: Path, adapter_dir: Path, notes: list[str]) -> Path | None:
@@ -271,6 +244,54 @@ def _run(argv: Sequence[str], *, runner: Callable[..., subprocess.CompletedProce
     )
 
 
+def _load_matrix() -> Any:
+    """The committed gate matrix, or None only when there is no checkout.
+
+    A wheel install (no harness root) has no matrix and falls back to constants
+    plus format-only validation. A CHECKOUT whose matrix is unreadable/corrupt is
+    a broken SSOT: returning None here would silently skip the enforceGates
+    membership check and write a typo (N2), so it raises InstallError instead.
+    """
+    from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
+    from ..paths import find_harness_root
+
+    root = find_harness_root()
+    if root is None:
+        return None
+    try:
+        return load_matrix(harness_matrix_path(root))
+    except GateMatrixError as exc:
+        raise InstallError(f"gate matrix unreadable: {exc}") from exc
+
+
+def _known_gate_ids() -> frozenset[str] | None:
+    """Gate ids from the committed matrix, or None when it is unavailable.
+
+    EnforceGates is a list the installer writes into the profile patch. An id
+    that is not in the matrix is a typo that would otherwise be silently inert
+    (FIX 4), so validate it when the evidence is readable and stay quiet when it
+    is not (a wheel install has no matrix).
+    """
+    matrix = _load_matrix()
+    if matrix is None:
+        return None
+    return frozenset(matrix.gate_ids())
+
+
+def _default_enforce_gates() -> tuple[str, ...]:
+    """The install-time enforce seed, derived from the matrix when readable.
+
+    A second hand-maintained copy of the matrix's enforce rows drifts (S2). The
+    constants stay as the wheel fallback; a test binds them to the matrix rows so
+    the fallback cannot silently disagree either.
+    """
+    matrix = _load_matrix()
+    if matrix is None:
+        return _DEFAULT_GATES
+    seeded = tuple(row.gate for row in matrix.rows if row.mode == "enforce")
+    return seeded or _DEFAULT_GATES
+
+
 def install_dsh(
     *,
     profile: str = "pact",
@@ -293,11 +314,22 @@ def install_dsh(
     ordering is why the flag is on this installer rather than in the docs: a
     quickstart that produces a profile which cannot start is not a quickstart.
     """
+    # The profile is one directory name under profiles/, never a path: a crafted
+    # value must not escape the DSH home (the same class as pact mode's guard).
+    validate_profile_name(profile)
     if mode not in _MODES:
         raise InstallError(f"mode must be one of {sorted(_MODES)}, got {mode!r}")
-    gates = tuple(_DEFAULT_GATES if enforce_gates is None else enforce_gates)
+    gates = tuple(_default_enforce_gates() if enforce_gates is None else enforce_gates)
     if mode == "off" and gates:
         gates = ()
+    known_gate_ids = _known_gate_ids()
+    if known_gate_ids is not None:
+        unknown_gates = [gate for gate in gates if gate not in known_gate_ids]
+        if unknown_gates:
+            raise InstallError(
+                f'unknown gate "{unknown_gates[0]}"; '
+                f'known: {", ".join(sorted(known_gate_ids))}'
+            )
 
     home = dsh_home if dsh_home is not None else resolve_dsh_home(env)
     adapter = adapter_dir if adapter_dir is not None else resolve_adapter_dir()
@@ -358,8 +390,16 @@ def install_dsh(
     )
     patch_path = profile_dir / "cordis.patch.yml"
     existing = patch_path.read_text(encoding="utf-8") if patch_path.is_file() else "[]\n"
+    # A reinstall is a redeploy, not a reset. The per-gate table is user state
+    # edited by `pact mode`, so it survives the block rewrite; only a profile
+    # with no managed block at all seeds the empty table (F1: silent loss).
+    existing_table = parse_profile_table(existing)
+    existing_gates = dict(existing_table.gates) if existing_table is not None else None
     patch_path.write_text(
-        apply_managed_block(existing, managed_block(mode, gates, playbook_path, pinned)),
+        apply_managed_block(
+            existing,
+            managed_block(mode, gates, playbook_path, pinned, gates=existing_gates),
+        ),
         encoding="utf-8",
     )
 
@@ -393,9 +433,9 @@ def uninstall_dsh(
 
     if patch_path.is_file():
         existing = patch_path.read_text(encoding="utf-8")
-        stripped = _strip_managed(existing)
+        stripped = strip_managed_block(existing)
         removed = stripped != existing
-        patch_path.write_text(stripped if not _is_empty_sequence(stripped) else "[]\n", encoding="utf-8")
+        patch_path.write_text(stripped if not is_empty_sequence(stripped) else "[]\n", encoding="utf-8")
 
     # The compiled playbook is generated by this installer, so uninstall removes
     # it too. Leaving a 600 KB artifact behind would make "uninstalled" a lie.

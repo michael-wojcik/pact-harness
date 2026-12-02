@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from pact_harness.install.dsh import (
+    _DEFAULT_GATES,
     MANAGED_BEGIN,
     MANAGED_END,
     InstallError,
@@ -14,6 +15,13 @@ from pact_harness.install.dsh import (
     install_dsh,
     managed_block,
     uninstall_dsh,
+)
+from pact_harness.install.modes import (
+    ModeTableError,
+    ProfileTarget,
+    edit_profile_table,
+    parse_profile_table,
+    read_profile_table,
 )
 
 
@@ -52,8 +60,10 @@ def test_managed_block_is_a_yaml_sequence_entry() -> None:
 
 def test_managed_block_pins_the_interpreter() -> None:
     text = managed_block("shadow", ("a",), interpreter="/opt/pact/bin/python")
-    assert "    python: /opt/pact/bin/python" in text
+    assert '    python: "/opt/pact/bin/python"' in text
     assert "python:" not in managed_block("shadow", ("a",))
+    parsed = parse_profile_table(text)
+    assert parsed is not None and parsed.interpreter == "/opt/pact/bin/python"
 
 
 def test_block_replaces_an_empty_sequence() -> None:
@@ -225,7 +235,9 @@ def test_install_writes_a_playbook_and_references_it(tmp_path: Path) -> None:
     playbook = result.profile_dir / "pact-playbook.json"
     text = result.patch_path.read_text()
     if playbook.is_file():
-        assert f"playbook: {playbook}" in text
+        parsed = parse_profile_table(text)
+        assert parsed is not None
+        assert parsed.playbook == str(playbook)
     else:
         # Compilation is best-effort; when it fails the install says why.
         assert any("playbook not built" in note for note in result.notes)
@@ -267,3 +279,202 @@ def test_uninstall_calls_the_remove_command(tmp_path: Path) -> None:
             "@pact-harness/dsh",
         ]
     ]
+
+
+def test_managed_block_seeds_an_empty_gates_table() -> None:
+    text = managed_block("shadow", ("a",))
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_managed_block_renders_an_explicit_gates_table() -> None:
+    text = managed_block("shadow", ("a",), gates={"worktree_guard": "enforce"})
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert dict(parsed.gates) == {"worktree_guard": "enforce"}
+
+
+def test_install_writes_the_seeded_gates_table(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    text = (home / "profiles" / "pact" / "cordis.patch.yml").read_text()
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_reinstall_preserves_an_edited_gates_table(tmp_path: Path) -> None:
+    # F1: re-running `pact install` used to rewrite the managed block with
+    # gates: {}, silently discarding edits made through `pact mode`. The
+    # edit is user state and a reinstall is a redeploy, not a reset.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    target = ProfileTarget(profile="pact", profile_dir=patch.parent, patch_path=patch)
+    edit_profile_table(target, {"bootstrap_gate": "enforce"})
+    edited = read_profile_table(target)
+    assert edited is not None
+    assert dict(edited.gates) == {"bootstrap_gate": "enforce"}
+
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+
+    after = read_profile_table(target)
+    assert after is not None
+    assert dict(after.gates) == {"bootstrap_gate": "enforce"}
+    text = patch.read_text()
+    assert "bootstrap_gate: enforce" in text
+    assert "gates: {}" not in text
+
+
+def test_reinstall_preserves_an_explicit_empty_table(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    text = patch.read_text()
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_an_unknown_enforce_gate_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(InstallError, match='unknown gate "not_a_gate"'):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["not_a_gate"],
+        )
+
+
+def test_a_traversal_profile_is_refused(tmp_path: Path) -> None:
+    # The install path must validate the profile exactly like pact mode: one
+    # directory name, never a path that escapes profiles/.
+    with pytest.raises(ModeTableError, match="single path component"):
+        install_dsh(profile="../x", dsh_home=tmp_path / "dsh", register=False)
+    with pytest.raises(ModeTableError, match="single path component"):
+        install_dsh(profile="a/b", dsh_home=tmp_path / "dsh", register=False)
+
+
+def test_a_crafted_enforce_gate_scalar_cannot_inject_yaml(tmp_path: Path, monkeypatch) -> None:
+    # The renderer validates every enforceGates id, so a crafted value cannot
+    # break out of the block even when the matrix (and its membership check) is
+    # unavailable.
+    crafted_values = (
+        "x" + chr(10) + "    gates: {}",
+        "merge_guard_pre: enforce",
+        "- merge_guard_pre",
+    )
+    for crafted in crafted_values:
+        with pytest.raises(ModeTableError, match="invalid gate id"):
+            managed_block("shadow", (crafted,))
+    text = managed_block("shadow", ("merge_guard_pre",))
+    assert "      - merge_guard_pre" in text
+
+    monkeypatch.setattr("pact_harness.install.dsh._known_gate_ids", lambda: None)
+    with pytest.raises(ModeTableError, match="invalid gate id"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["x" + chr(10) + "    gates: {}"],
+        )
+
+
+def _matrix_enforce_rows() -> tuple[str, ...]:
+    from pact_harness import paths
+    from pact_harness.conformance.gates import harness_matrix_path, load_matrix
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    matrix = load_matrix(harness_matrix_path(root))
+    return tuple(row.gate for row in matrix.rows if row.mode == "enforce")
+
+
+def test_the_default_enforce_seed_is_derived_from_the_matrix(tmp_path: Path) -> None:
+    # S2: the constants are the wheel fallback, not a second SSOT. Bind them to
+    # the matrix's enforce rows and to what an install actually writes.
+    expected = _matrix_enforce_rows()
+    assert _DEFAULT_GATES == expected
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    assert result.enforce_gates == expected
+
+
+def test_the_wheel_fallback_uses_the_default_constants(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("pact_harness.install.dsh._load_matrix", lambda: None)
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    assert result.enforce_gates == _DEFAULT_GATES
+
+
+def test_install_may_enforce_a_known_unproven_gate(tmp_path: Path) -> None:
+    # B1c: opt-in enforcement for a known matrix id needs no --force.
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+        mode="enforce",
+        enforce_gates=["worktree_guard"],
+    )
+    assert result.enforce_gates == ("worktree_guard",)
+
+
+def test_a_corrupt_matrix_refuses_the_install(tmp_path: Path, monkeypatch) -> None:
+    # N2: a checkout with a broken matrix must not silently skip the
+    # enforceGates membership check and write the typo.
+    from pact_harness.conformance.gates import GateMatrixError
+
+    def broken(*args, **kwargs):
+        raise GateMatrixError("synthetic corruption")
+
+    monkeypatch.setattr("pact_harness.conformance.gates.load_matrix", broken)
+    with pytest.raises(InstallError, match="gate matrix unreadable"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["typo"],
+        )
+
+
+def test_a_wheel_install_keeps_format_only_validation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # N2: no checkout means no membership list, but the id grammar still holds.
+    monkeypatch.setattr("pact_harness.paths.find_harness_root", lambda *args, **kwargs: None)
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+        enforce_gates=["worktree_guard"],
+    )
+    assert result.enforce_gates == ("worktree_guard",)
+    with pytest.raises(ModeTableError, match="invalid gate id"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh2",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["Bad-ID"],
+        )

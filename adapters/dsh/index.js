@@ -56,6 +56,7 @@ const DSH_NAMING_NOTES = [
 const DEFAULTS = Object.freeze({
   mode: 'shadow',
   enforceGates: DEFAULT_ENFORCE_GATES,
+  gates: {},
   timeoutMs: 60000,
   // PACT's orchestration vocabulary is task-based (TaskCreate/TaskUpdate/...).
   // On DSH those are the Agent Teams tools, which are per-session opt-in and
@@ -74,6 +75,16 @@ export function normalizeConfig(config = {}, env = process.env) {
   }
   if (!Array.isArray(merged.enforceGates) || merged.enforceGates.some((gate) => typeof gate !== 'string')) {
     throw new TypeError('pact-dsh: enforceGates must be an array of gate names');
+  }
+  if (merged.gates !== undefined) {
+    if (!merged.gates || typeof merged.gates !== 'object' || Array.isArray(merged.gates)) {
+      throw new TypeError('pact-dsh: gates must be an object of gate name -> off|shadow|enforce');
+    }
+    for (const [gate, mode] of Object.entries(merged.gates)) {
+      if (!decisions.GATE_MODES.includes(mode)) {
+        throw new TypeError(`pact-dsh: gate ${gate} must be one of ${decisions.GATE_MODES.join(', ')}`);
+      }
+    }
   }
   if (merged.timeoutMs !== undefined && (!Number.isFinite(merged.timeoutMs) || merged.timeoutMs <= 0)) {
     throw new TypeError('pact-dsh: timeoutMs must be a positive number');
@@ -194,6 +205,75 @@ export function safeService(ctx, name) {
   } catch {
     return undefined;
   }
+}
+
+/** Capture the host's live tool-definition names for the activation record. */
+export function captureToolCatalog(ctx) {
+  const tools = safeService(ctx, 'tools');
+  if (!tools || typeof tools.definitions !== 'function') return null;
+  try {
+    const definitions = tools.definitions();
+    const names = (Array.isArray(definitions) ? definitions : [])
+      .map((definition) => definition?.name)
+      .filter((name) => typeof name === 'string' && name !== '')
+      .sort();
+    return { capturedAt: new Date().toISOString(), names };
+  } catch {
+    return null;
+  }
+}
+
+/** The vendor PACT_* mode knobs visible to the bridge process (A6). */
+export function vendorModeEnv(env = process.env) {
+  const modes = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (/^PACT_.*_MODE$/.test(key) && typeof value === 'string') modes[key] = value;
+  }
+  return modes;
+}
+
+/**
+ * Resolve the DSH sandbox policy for one execution (P2 F1).
+ *
+ * Returns `{mode}` on success and `{error}` when the service is absent or the
+ * resolution throws; run_code_capability fails closed on every non-mode answer.
+ */
+export function resolveSandboxPolicy(ctx, exec) {
+  const service = safeService(ctx, 'sandboxPolicy');
+  if (!service || typeof service.resolve !== 'function') return { error: 'sandboxPolicy unavailable' };
+  try {
+    const policy = service.resolve({ session: exec?.agent?.session });
+    return { mode: policy?.mode };
+  } catch (error) {
+    return { error: error?.message ?? String(error) };
+  }
+}
+
+/**
+ * Build the activation-record extras (P2 §8).
+ *
+ * Exported so the caller contract is testable: the four doctor-facing fields
+ * (gates, tools, services, vendorModes) must be populated from the live context,
+ * not assumed. apply() passes the previous capture as `options.tools` so an
+ * unmounted service at plugin load cannot erase a later, richer capture.
+ */
+export function buildActivationExtras(ctx, settings = {}, options = {}) {
+  const capturedTools = captureToolCatalog(ctx);
+  return {
+    gates: { ...(settings.gates ?? {}) },
+    tools: capturedTools ?? options.tools ?? null,
+    services: {
+      agentTeams: Boolean(safeService(ctx, 'agentTeams')),
+      subagents: Boolean(safeService(ctx, 'subagents')),
+      tools: Boolean(safeService(ctx, 'tools')),
+      sandboxPolicy: Boolean(safeService(ctx, 'sandboxPolicy')),
+    },
+    vendorModes: vendorModeEnv(options.env ?? process.env),
+    pluginRoot: settings.pluginRoot ?? null,
+    python: settings.python,
+    playbook: settings.playbook ?? null,
+    registrations: options.registration,
+  };
 }
 
 /**
@@ -771,7 +851,10 @@ async function ask(deps, settings, event) {
   } catch (error) {
     const message = `PACT harness unavailable: ${error?.message ?? error}`;
     deps.logger?.warn?.(`pact-dsh: ${message}`);
-    if (settings.mode === 'enforce') {
+    // P5 fail direction: if any gate is effectively enforcing, an unreachable
+    // harness must deny. Testing only the global mode would silently allow a
+    // single per-gate `enforce` entry under a global shadow.
+    if (decisions.anyGateEnforced(settings)) {
       return { v: 1, directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }] };
     }
     return { v: 1, directives: [{ kind: 'notify', level: 'warning', text: message }] };
@@ -1031,8 +1114,28 @@ export function wire(ctx, settings, deps) {
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const event = events.toolEvent('tool.pre', exec, ctx);
+    // Policy rows are declared bounds rather than vendored gates. Evaluate them
+    // before the hook round so a refused transport never reaches it; the same
+    // per-gate mode table governs them independently of every hook.
+    const policy = decisions.policyRefusal(event, {
+      settings,
+      playbook: deps.playbook,
+      sandboxPolicy:
+        event?.tool?.native === 'run_code' ? resolveSandboxPolicy(ctx, exec) : undefined,
+    });
+    if (policy) {
+      if (decisions.shouldEnforce(policy.rule, settings)) {
+        return { kind: 'deny', reason: policy.reason };
+      }
+      if (decisions.modeOf(policy.rule, settings) === 'shadow') {
+        deps.logger?.warn?.(`pact-dsh: PACT would have denied (${policy.rule}): ${policy.reason}`);
+      }
+    }
     const envelope = await ask(deps, settings, event);
-    const { decision, shadowed } = decisions.decidePre(envelope.directives ?? [], settings);
+    const { decision, shadowed } = decisions.decidePre(
+      decisions.visibleDirectives(envelope.directives ?? [], settings),
+      settings,
+    );
     if (shadowed) deps.logger?.warn?.(`pact-dsh: ${shadowed}`);
     return decision ?? next();
   });
@@ -1043,18 +1146,24 @@ export function wire(ctx, settings, deps) {
     mirrorToolTaskResult({ ctx, settings, deps, exec, result });
     const event = events.toolEvent(result?.isError ? 'tool.fail' : 'tool.post', exec, ctx, result);
     const envelope = await ask(deps, settings, event);
-    const directives = envelope.directives ?? [];
+    const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const block = decisions.blockOf(directives);
     const messages = decisions
       .injectionsOf(directives)
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
     if (block) {
-      return {
-        kind: 'block',
-        feedback: [{ type: 'text', text: block.reason }],
-        additionalContexts: messages,
-      };
+      const gate = decisions.directiveGate(block);
+      if (decisions.shouldEnforce(gate, settings)) {
+        return {
+          kind: 'block',
+          feedback: [{ type: 'text', text: block.reason }],
+          additionalContexts: messages,
+        };
+      }
+      deps.logger?.warn?.(
+        `pact-dsh: PACT would have blocked the tool result (${gate ?? 'unknown gate'}): ${block.reason}`,
+      );
     }
     if (messages.length) return { kind: 'accept', additionalContexts: messages };
     return next();
@@ -1063,14 +1172,15 @@ export function wire(ctx, settings, deps) {
   ctx.on('agent/pre-step', async (payload, next) => {
     const event = events.promptEvent(payload, ctx);
     const envelope = await ask(deps, settings, event);
-    const directives = envelope.directives ?? [];
+    const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const refusal = decisions.refusalOf(directives);
-    if (refusal && decisions.shouldEnforce(refusal.rule, settings)) {
+    const refusalGate = decisions.directiveGate(refusal);
+    if (refusal && decisions.shouldEnforce(refusalGate, settings)) {
       return { kind: 'reject' };
     }
     if (refusal) {
       deps.logger?.warn?.(
-        `pact-dsh: PACT would have rejected the step (${refusal.rule ?? 'unknown gate'}): ${refusal.reason}`,
+        `pact-dsh: PACT would have rejected the step (${refusalGate ?? 'unknown gate'}): ${refusal.reason}`,
       );
     }
     const messages = decisions
@@ -1090,6 +1200,20 @@ export function wire(ctx, settings, deps) {
     // event carries a Session (no agent), so this is the reliable signal.
     if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       leadSessionId = events.sessionIdOf(payload.agent);
+    }
+    // The activation record is the doctor's live-state witness (F8): capture the
+    // host's tool definitions when an agent is created so catalog drift and a
+    // mounted-service change are visible without a model.
+    const capturedTools = captureToolCatalog(ctx);
+    if (capturedTools) {
+      deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
+      try {
+        deps.recordActivation?.();
+      } catch (error) {
+        deps.logger?.warn?.(
+          'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
+        );
+      }
     }
     // Mirror the session team where PACT's unmodified hooks read it. Without
     // this file the bootstrap marker writer can never stamp (it verifies a
@@ -1162,11 +1286,18 @@ export function wire(ctx, settings, deps) {
       source: payload?.source,
     });
     const envelope = await ask(deps, settings, event);
-    const directives = envelope.directives ?? [];
+    const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const messages = decisions
       .injectionsOf(directives)
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
+    const refusal = decisions.refusalOf(directives);
+    if (refusal && typeof refusal.reason === 'string') {
+      // P5: an unreachable harness denies at this sink too. Render the refusal
+      // as an injected message (the same visible shape the other sinks use)
+      // instead of dropping the only directive the event produced.
+      messages.unshift(deps.makeMessage(refusal.reason));
+    }
 
     // A teammate gets its specialist persona on creation. This is the DSH
     // analogue of Claude Code loading the agent file named by subagent_type:
@@ -1192,8 +1323,8 @@ export function wire(ctx, settings, deps) {
   ctx.on('agent/turn-stopping', async (payload) => {
     const event = events.lifecycleEvent('turn.stop', payload?.agent, ctx);
     const envelope = await ask(deps, settings, event);
-    const block = decisions.blockOf(envelope.directives ?? []);
-    if (block && settings.mode !== 'shadow') {
+    const block = decisions.blockOf(decisions.visibleDirectives(envelope.directives ?? [], settings));
+    if (block && decisions.shouldEnforce(decisions.directiveGate(block), settings)) {
       payload?.agent?.steer?.(deps.makeMessage(block.reason));
     } else if (block) {
       deps.logger?.warn?.(`pact-dsh: PACT would have refused the turn end: ${block.reason}`);
@@ -1300,17 +1431,26 @@ export function apply(ctx, config = {}) {
     pactTaskMetadata: 0,
     diagnostics,
   };
-  const activationExtra = () => ({
-    pluginRoot: settings.pluginRoot ?? null,
-    python: settings.python,
-    playbook: settings.playbook ?? null,
-    registrations: registration,
-  });
-  try {
-    recordActivation(settings, activationExtra());
-  } catch (error) {
-    logger.warn('pact-dsh: could not write the activation record: ' + (error?.message ?? error));
-  }
+  const activationExtra = () => {
+    const extras = buildActivationExtras(ctx, settings, {
+      registration,
+      env: process.env,
+      tools: deps.activation?.tools,
+    });
+    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
+    return extras;
+  };
+  const record = () => {
+    try {
+      recordActivation(settings, activationExtra());
+    } catch (error) {
+      logger.warn('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
+    }
+  };
+  // Wire captures the live tool catalog on agent/created and calls back here so
+  // the record keeps up with a host whose services mount after plugin load.
+  deps.recordActivation = record;
+  record();
   ctx.logger?.info?.(
     'pact-dsh: ' + settings.mode + ' mode, enforcing ' + (settings.enforceGates.join(', ') || 'nothing'),
   );
@@ -1320,13 +1460,6 @@ export function apply(ctx, config = {}) {
   // and silently degrades (the first live run reported three unavailable
   // services). ctx.inject waits for each group and runs the registration when
   // it can. Each group records its outcome in the activation diagnostics.
-  const record = () => {
-    try {
-      recordActivation(settings, activationExtra());
-    } catch (error) {
-      logger.warn('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
-    }
-  };
   const runWhenReady = (services, label, callback) => {
     try {
       if (typeof ctx.inject === 'function') {

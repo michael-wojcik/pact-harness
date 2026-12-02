@@ -1,0 +1,463 @@
+{
+  "schemaVersion": 1,
+  "promotionPolicy": {
+    "id": "P1-P6",
+    "enforceRequires": "proven",
+    "rules": [
+      {
+        "id": "P1",
+        "name": "emitter witness",
+        "requires": "the event kind is declared in adapters/dsh/lib/events.js and emitted by the bridge"
+      },
+      {
+        "id": "P2",
+        "name": "input parity",
+        "requires": "every reads key is produced by the bridge's argument normalisation (or the synthetic frame)"
+      },
+      {
+        "id": "P3",
+        "name": "verdict parity",
+        "requires": "the same operation through a direct Claude frame and the DSH-synthesised frame yields the same directive set; the witness names the test"
+      },
+      {
+        "id": "P4",
+        "name": "control rendering",
+        "requires": "a DSH sink exists for the directive kind"
+      },
+      {
+        "id": "P5",
+        "name": "fail direction",
+        "requires": "an unreachable harness denies in enforce mode"
+      },
+      {
+        "id": "P6",
+        "name": "doctor visibility",
+        "requires": "the row prints mode, parity and witness"
+      }
+    ]
+  },
+  "rows": [
+    {
+      "gate": "merge_guard_pre",
+      "kind": "hook",
+      "hook": "merge_guard_pre",
+      "module": "hooks/merge_guard_pre.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "enforce",
+      "parity": "proven",
+      "witness": [
+        "adapters/dsh/test/worker.test.js:86 (real vendored hook, real force-push denied through the DSH frame)"
+      ],
+      "sideEffects": [
+        "consumes one use of a merge token via a per-use .use-N marker (merge_guard_pre.py:281)"
+      ],
+      "promotion": {
+        "eligible": true,
+        "blockedBy": []
+      }
+    },
+    {
+      "gate": "git_commit_check",
+      "kind": "hook",
+      "hook": "git_commit_check",
+      "module": "hooks/git_commit_check.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "enforce",
+      "parity": "proven",
+      "witness": [
+        "adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": true,
+        "blockedBy": []
+      }
+    },
+    {
+      "gate": "bootstrap_gate",
+      "kind": "hook",
+      "hook": "bootstrap_gate",
+      "module": "hooks/bootstrap_gate.py",
+      "event": "PreToolUse",
+      "matcher": null,
+      "control": "deny",
+      "reads": [
+        "name",
+        "subagent_type"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness",
+          "false-positive risk; promote last"
+        ]
+      }
+    },
+    {
+      "gate": "wait_filler_gate",
+      "kind": "hook",
+      "hook": "wait_filler_gate",
+      "module": "hooks/wait_filler_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness",
+          "low value"
+        ]
+      }
+    },
+    {
+      "gate": "dispatch_gate",
+      "kind": "hook",
+      "hook": "dispatch_gate",
+      "module": "hooks/dispatch_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Agent",
+      "control": "deny",
+      "reads": [
+        "subagent_type",
+        "name",
+        "prompt",
+        "team_name"
+      ],
+      "emitter": {
+        "kind": "agent.spawn.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [
+        "session journal event for every decision; cloud-roster intent/foreign record on an admitted named spawn (dispatch_gate.py:30-40)"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness"
+        ]
+      }
+    },
+    {
+      "gate": "worktree_guard",
+      "kind": "hook",
+      "hook": "worktree_guard",
+      "module": "hooks/worktree_guard.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness",
+          "UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children"
+        ]
+      }
+    },
+    {
+      "gate": "pin_staleness_gate",
+      "kind": "hook",
+      "hook": "pin_staleness_gate",
+      "module": "hooks/pin_staleness_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path",
+        "content",
+        "old_string",
+        "new_string",
+        "replace_all"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness",
+          "inert: the marker writer is never reached (#1651)"
+        ]
+      }
+    },
+    {
+      "gate": "pin_caps_gate",
+      "kind": "hook",
+      "hook": "pin_caps_gate",
+      "module": "hooks/pin_caps_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path",
+        "content",
+        "old_string",
+        "new_string",
+        "replace_all"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [
+        "failure_log entry on an exception path (pin_caps_gate.py:38)"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness",
+          "promote after worktree_guard"
+        ]
+      }
+    },
+    {
+      "gate": "task_claim_gate",
+      "kind": "hook",
+      "hook": "task_claim_gate",
+      "module": "hooks/task_claim_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write|Bash",
+      "control": "none",
+      "reads": [],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [
+        "may write the mirrored/session task file as claim bookkeeping (task_claim_gate.py:386)"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "never denies (control: none); not promotable"
+        ]
+      }
+    },
+    {
+      "gate": "handoff_ordering_gate",
+      "kind": "hook",
+      "hook": "handoff_ordering_gate",
+      "module": "hooks/handoff_ordering_gate.py",
+      "event": "PreToolUse",
+      "matcher": "TaskUpdate",
+      "control": "deny",
+      "reads": [
+        "status",
+        "metadata",
+        "taskId",
+        "owner"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "G-39",
+          "G-40",
+          "G-41",
+          "P2 input parity",
+          "P3 verdict parity"
+        ]
+      }
+    },
+    {
+      "gate": "stop_background_gate",
+      "kind": "hook",
+      "hook": "stop_background_gate",
+      "module": "hooks/stop_background_gate.py",
+      "event": "Stop",
+      "matcher": null,
+      "control": "block",
+      "reads": [
+        "background_tasks",
+        "session_crons",
+        "stop_hook_active"
+      ],
+      "emitter": {
+        "kind": "turn.stop",
+        "dshHook": "agent/turn-stopping"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness"
+        ]
+      }
+    },
+    {
+      "gate": "validate_handoff",
+      "kind": "hook",
+      "hook": "validate_handoff",
+      "module": "hooks/validate_handoff.py",
+      "event": "SubagentStop",
+      "matcher": null,
+      "control": "block",
+      "reads": [
+        "last_assistant_message",
+        "transcript",
+        "agent_type",
+        "stop_hook_active",
+        "background_tasks",
+        "session_crons"
+      ],
+      "emitter": {
+        "kind": "agent.stop",
+        "dshHook": "subagent/end"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [],
+      "sideEffects": [
+        "session journal event from the validation path (validate_handoff.py:388-394)"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P4: no DSH SubagentStop control channel; subagent/end discards directives"
+        ]
+      }
+    },
+    {
+      "gate": "run_code_capability",
+      "kind": "policy",
+      "hook": null,
+      "module": "adapters/dsh/lib/decisions.js",
+      "event": "tool.pre",
+      "matcher": "run_code",
+      "control": "deny",
+      "reads": [],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: wire.test.js policy cases are the witness"
+        ]
+      }
+    },
+    {
+      "gate": "native_dispatch",
+      "kind": "policy",
+      "hook": null,
+      "module": "adapters/dsh/lib/decisions.js",
+      "event": [
+        "agent.spawn.pre",
+        "tool.pre"
+      ],
+      "matcher": "dispatch channels",
+      "control": "deny",
+      "reads": [
+        "native",
+        "agent_preset",
+        "name",
+        "prompt"
+      ],
+      "emitter": [
+        {
+          "kind": "agent.spawn.pre",
+          "dshHook": "tools/pre-execute"
+        },
+        {
+          "kind": "tool.pre",
+          "dshHook": "tools/pre-execute"
+        }
+      ],
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: wire.test.js allow/deny matrix is the witness"
+        ]
+      }
+    }
+  ]
+}
