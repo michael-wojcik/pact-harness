@@ -358,3 +358,29 @@ def test_a_traversal_profile_is_refused(tmp_path: Path) -> None:
         install_dsh(profile="../x", dsh_home=tmp_path / "dsh", register=False)
     with pytest.raises(ModeTableError, match="single path component"):
         install_dsh(profile="a/b", dsh_home=tmp_path / "dsh", register=False)
+
+
+def test_a_crafted_enforce_gate_scalar_cannot_inject_yaml(tmp_path: Path, monkeypatch) -> None:
+    # The renderer validates every enforceGates id, so a crafted value cannot
+    # break out of the block even when the matrix (and its membership check) is
+    # unavailable.
+    crafted_values = (
+        "x" + chr(10) + "    gates: {}",
+        "merge_guard_pre: enforce",
+        "- merge_guard_pre",
+    )
+    for crafted in crafted_values:
+        with pytest.raises(ModeTableError, match="invalid gate id"):
+            managed_block("shadow", (crafted,))
+    text = managed_block("shadow", ("merge_guard_pre",))
+    assert "      - merge_guard_pre" in text
+
+    monkeypatch.setattr("pact_harness.install.dsh._known_gate_ids", lambda: None)
+    with pytest.raises(ModeTableError, match="invalid gate id"):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["x" + chr(10) + "    gates: {}"],
+        )

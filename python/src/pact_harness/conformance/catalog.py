@@ -415,7 +415,6 @@ __all__ = [
     "CHANNELS",
     "EVIDENCE",
     "POLICIES",
-    "Catalog",
     "CatalogReport",
     "CatalogRow",
     "ToolCatalogError",

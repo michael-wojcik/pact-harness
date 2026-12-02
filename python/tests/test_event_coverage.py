@@ -205,9 +205,14 @@ def test_every_declared_event_capability_has_a_witness() -> None:
     assert not declared.has(Capability.UI_COMPACT_INSTRUCTIONS)
 
 
-def test_the_unsupported_warning_reaches_the_doctor(monkeypatch, capsys) -> None:
+def test_the_unsupported_warning_reaches_the_doctor(
+    tmp_path, monkeypatch, capsys
+) -> None:
     from pact_harness import cli
 
+    # S5: the doctor reads the profile's managed block; a developer's real DSH
+    # home must not be able to red this test.
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     inventory = fixture_inventory()
     monkeypatch.setattr(
         coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory

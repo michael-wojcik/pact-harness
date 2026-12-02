@@ -242,9 +242,12 @@ and policy rows know about and declare rather than hide:
   the gates.
 - **Native dispatch.** `native_dispatch` is name-keyed and prompt-heuristic: a
   renamed host dispatch tool is invisible until live drift warns, and an
-  anonymous prompt shaped like a PACT dispatch without a marker can slip. It
-  closes accidental bypass, not a hostile author; `pact_agent` is the supported
-  path and stays rostered.
+  anonymous prompt shaped like a PACT dispatch without a marker can slip. The
+  heuristic also has a false-positive direction: a legitimate anonymous prompt
+  that merely mentions a persona name (for example cites `pact-architect.md`)
+  is denied in `enforce` mode — keep anonymous prompts free of persona tokens.
+  It closes accidental bypass, not a hostile author; `pact_agent` is the
+  supported path and stays rostered.
 - **`cua`.** Desktop input can drive a terminal or editor that runs commands;
   the catalog marks the row exempt with that reason. Do not treat a PACT gate as
   a bound on desktop automation.

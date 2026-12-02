@@ -224,6 +224,7 @@ def test_doctor_reports_the_catalog_and_the_gate_matrix(tmp_path: Path, monkeypa
     assert payload["gates"]["enforced"] == ["merge_guard_pre", "git_commit_check"]
     assert payload["gates"]["ineligible"] == 12
     assert payload["gates"]["rows"][0]["parity"] == "proven"
+    assert payload["gates"]["source"] == "default"
     catalog = payload["tool_catalog"]
     assert catalog is not None
     assert catalog["failures"] == []
@@ -250,6 +251,7 @@ def test_doctor_text_prints_the_catalog_and_gate_matrix(
     assert code == 0, err
     assert "tool catalog : " in out
     assert "gate matrix : 14 controls (12 gates + 2 policies), 2 enforced, 12 ineligible" in out
+    assert "(global mode source: default)" in out
     assert "  merge_guard_pre" in out
 
 

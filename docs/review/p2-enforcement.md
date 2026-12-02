@@ -113,3 +113,8 @@ All four warm reviews and the cold report were run on `ad6382d`; the worktree ch
 ## Round 2 (remediation)
 
 Fixes land in tasks 75 (JS) and 76 (Python) plus the lead's design/doc edits; round 2 re-runs the four warm reviewers verify-only and the cold lane on the remediation head, whose receipts are appended below.
+### Round 2 cold lane
+
+Round 2 artifact: head `2e3a28e`, base `origin/main`. Cold first-round reviewer spawned as `agent-4`; placeholders: worktree `/Users/mj/Sites/pact-harness`, base `origin/main`, head `2e3a28e`, scratch `/tmp/p2-cold-scratch2`.
+
+Warm verify-only re-review tasks: 77 (arch), 78 (test), 79 (backend), 80 (security).

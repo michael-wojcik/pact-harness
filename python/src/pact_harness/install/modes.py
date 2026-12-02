@@ -168,8 +168,32 @@ def _yaml_value(raw: str) -> str:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    """Replace one file atomically, in the same directory, or raise ModeTableError."""
+    """Replace one file atomically, in the same directory, or raise ModeTableError.
+
+    Two mechanisms are deliberately separate (New-3 correction):
+
+    * a read-only target is refused BEFORE any tempfile is created. os.replace
+      is a rename that needs directory write permission, so chmod plus rename
+      alone would still edit a 0444 file;
+    * an editable target keeps its permission bits (0644/0664 survive), because
+      a tempfile is created 0600 by default and replacing the inode would
+      otherwise narrow the profile to owner-only.
+    """
     directory = path.parent
+    existing_mode: int | None = None
+    try:
+        stat_result = path.stat()
+    except FileNotFoundError:
+        stat_result = None
+    except OSError as exc:
+        raise ModeTableError(f"cannot write {path}: {exc}") from exc
+    if stat_result is not None:
+        mode = stat_result.st_mode & 0o777
+        if (stat_result.st_mode & 0o222) == 0:
+            raise ModeTableError(
+                f"cannot write {path}: file is read-only (mode {mode:04o})"
+            )
+        existing_mode = mode
     tmp_name: str | None = None
     try:
         handle = tempfile.NamedTemporaryFile(
@@ -182,6 +206,8 @@ def _write_atomic(path: Path, text: str) -> None:
         tmp_name = handle.name
         with handle:
             handle.write(text)
+        if existing_mode is not None:
+            os.chmod(tmp_name, existing_mode)
         os.replace(tmp_name, path)
         tmp_name = None
     except OSError as exc:
@@ -243,6 +269,10 @@ def render_managed_block(
     """Render the whole installer-owned block (the one renderer)."""
     if mode not in MODES:
         raise ModeTableError(f"mode must be one of {sorted(MODES)}, got {mode!r}")
+    # enforceGates is a YAML sequence of plain scalars; a crafted value would
+    # otherwise break out of the mapping when the matrix (and therefore the
+    # install-time membership check) is unavailable. Ids are the matrix grammar.
+    validated_enforce = [validate_gate_id(str(gate)) for gate in enforce_gates]
     lines = [
         MANAGED_BEGIN,
         "- id: pact-dsh",
@@ -250,7 +280,7 @@ def render_managed_block(
         f"    mode: {mode}",
         "    enforceGates:",
     ]
-    for gate in enforce_gates:
+    for gate in validated_enforce:
         lines.append(f"      - {gate}")
     lines.extend(render_gates_section(gates))
     if playbook is not None:

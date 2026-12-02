@@ -578,7 +578,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
                 f"({gate_count} gates + {policy_count} policies), "
                 f"{len(enforced_rows) if isinstance(enforced_rows, list) else 0} enforced, "
-                f"{gates_payload['ineligible']} ineligible"
+                f"{gates_payload['ineligible']} ineligible "
+                f"(global mode source: {gates_payload.get('source')})"
             )
             if isinstance(gate_rows, list):
                 for row in gate_rows:
@@ -836,7 +837,8 @@ def _cmd_mode(args: argparse.Namespace) -> int:
     if editing:
         if matrix is None:
             print(
-                f"pact: note: gate matrix unavailable ({matrix_error}); gate ids are not validated",
+                f"pact: note: gate matrix unavailable ({matrix_error}); "
+                "gate ids are not validated against the matrix",
                 file=sys.stderr,
             )
         protected_gates = (

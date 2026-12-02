@@ -633,7 +633,7 @@ def evaluate_matrix(
     profile_enforce = _profile_enforce_gates(profile)
     activation_table = _activation_table(activation_modes)
     activation_enforce = _activation_enforce_gates(activation_modes)
-    global_mode, _global_source = _global_mode(profile, activation_modes)
+    global_mode, global_source = _global_mode(profile, activation_modes)
 
     for row in matrix.rows:
         if row.kind == "hook" and index is not None:
@@ -805,6 +805,9 @@ def evaluate_matrix(
         enforced=tuple(enforced),
         ineligible=sum(1 for row in matrix.rows if not row.promotion.eligible),
         policy_rules=matrix.policy_rules,
+        # Where the effective global mode came from (profile | activation |
+        # default); the doctor prints it on the gate-matrix line (New-7).
+        source=global_source,
     )
 
 

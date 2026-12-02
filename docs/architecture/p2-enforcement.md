@@ -49,7 +49,7 @@ One change set, implemented in the decided order: **(1)** tool catalog + doctor 
 | A8 | Catalog is conformance evidence, not runtime config. The runtime dispatch-channel set is a constant in `lib/decisions.js` bound to catalog `channel: dispatch` rows by a JS test. | read the JSON at boot | One less runtime failure mode; the binding test keeps one truth. |
 | A9 | `run_code_capability` refuses the transport in enforce mode **unconditionally** (including when the sandbox policy is unavailable — fail-closed): PTC command execution and network are neither gateable nor sandbox-bounded, so no session policy makes the channel bounded. `shadow` keeps PTC usable and logs the would-deny. | allow under workspace-write (the review's first reading) | The macOS seatbelt profile is `(allow default) (deny file-write*)` and the bwrap profile has no `--unshare-net`, so `workspace-write` bounds file writes only; a PTC program can run a force-push with no `tool.pre` event. A visible bound that does not bound execution would be a false claim. |
 | A11 | Directive kinds `inject`, `notify` and `block` gain a `gate` attribution field (additive, optional in the contract, set by `decode.py` from the emitting hook), so the per-gate mode table can filter every sink. `deny` keeps `rule`. The bridge keys on `directive.gate ?? directive.rule`. | keying only on `rule` (the cold review's blocking finding) | `rule` is allowed only on `deny`, so `off`/`enforce` were unreachable for `inject`/`block`/`notify`, and the four tests asserting otherwise used a shape the contract rejects. |
-| A10 | Decision 3's `office_*` rows follow its intent but correct its premise: source shows `office_render` is read-only (`kind: 'read'`) and `office_convert`/`office_recalculate` take `input` and return a temp file whose destination the model copies with a gated Bash call. The catalog marks render read-only/exempt, and gives convert/recalculate the `Write` mapping with `file_path` synthesised from `input`, and their catalog rows carry the literal `guards the input path only` while keeping `evidence: unverified` (lead ruling 3); the destination write is already gated Bash. | mapping all three to `Write`; exempting convert/recalculate silently | The verified argument shape and side effect differ from the decision's assumed `file_path` write; hiding that would misstate what the gate sees. |
+| A10 | Decision 3's `office_*` rows follow its intent but correct its premise (the `Write` mapping is **catalog-declared only, not implemented** in the bridge; the rows are exempt with `canonical: null` and `declaredOnly: true`): source shows `office_render` is read-only (`kind: 'read'`) and `office_convert`/`office_recalculate` take `input` and return a temp file whose destination the model copies with a gated Bash call. The catalog marks render read-only/exempt; convert/recalculate are exempt too (`canonical: null`, `declaredOnly: true`, `evidence: unverified`) with a reason naming that the copy into place is a gated Bash call and that decision 3's `Write` mapping is catalog-declared only — the bridge emits the native name. | mapping all three to `Write`; exempting convert/recalculate silently | The verified argument shape and side effect differ from the decision's assumed `file_path` write; hiding that would misstate what the gate sees. |
 
 ## 3. Interface A — adapter tool catalog (G-22, G-26)
 
@@ -100,16 +100,18 @@ One change set, implemented in the decided order: **(1)** tool catalog + doctor 
 | git_commit_check | PreToolUse | Bash | deny | enforce | proven | new `worker.test.js` case (real hook, staged secret) |
 | bootstrap_gate | PreToolUse | none | deny | shadow | absent | false-positive risk; promote last |
 | wait_filler_gate | PreToolUse | Bash | deny | shadow | absent | low value |
-| dispatch_gate | PreToolUse | Agent | deny | shadow | absent | promote after G-08 rule lands |
+| dispatch_gate | PreToolUse | Agent | deny | shadow | absent | P2 input parity; P3 verdict parity |
 | worktree_guard | PreToolUse | Edit\|Write | deny | shadow | blocked | UNVERIFIED 1: `PACT_WORKTREE_PATH` reaching hook children |
 | pin_staleness_gate | PreToolUse | Edit\|Write | deny | shadow | absent | inert (#1651) |
 | pin_caps_gate | PreToolUse | Edit\|Write | deny | shadow | absent | promote after worktree_guard |
-| task_claim_gate | PreToolUse | Edit\|Write\|Bash | none | off | absent | never denies; not promotable |
+| task_claim_gate | PreToolUse | Edit\|Write\|Bash | none | shadow | absent | never denies; not promotable |
 | handoff_ordering_gate | PreToolUse | TaskUpdate | deny | shadow | blocked | G-39, G-40, G-41 — excluded from P2 |
-| stop_background_gate | Stop | none | block | shadow | absent | needs the turn-stop routing fix (JS coder, §8) |
-| validate_handoff | SubagentStop | none | block | off | blocked | no DSH control channel for `subagent/end` |
+| stop_background_gate | Stop | none | block | shadow | absent | P2 input parity; P3 verdict parity |
+| validate_handoff | SubagentStop | none | block | shadow | blocked | no DSH control channel for `subagent/end` |
 | run_code_capability | tool.pre | run_code | deny | shadow | absent | policy row; witness in §6 |
 | native_dispatch | agent.spawn.pre / tool.pre | dispatch channels | deny | shadow | absent | policy row; witness in §6 |
+
+The committed `docs/conformance/gate-matrix.json` is authoritative; this table is the design-time snapshot, and `test_gate_matrix.py` enforces that the block in `docs/platforms/dsh.md` equals the matrix render.
 
 **Promotion policy (rendered in `docs/platforms/dsh.md`; all must hold).** P1 emitter witness (event emitted, declaration-bound). P2 input parity (every `reads` key is produced by `normalizeArguments`). P3 verdict parity (the same operation through a direct Claude frame and the DSH-synthesised frame yields the same directive set; the witness names the test). P4 a DSH sink exists for the directive kind. P5 fail direction (unreachable harness denies in enforce). P6 doctor visibility (row prints mode/parity/witness). No gate may be `enforce` without `parity: proven`; a fixture that promotes one with `parity: absent` must fail.
 
@@ -132,11 +134,11 @@ One change set, implemented in the decided order: **(1)** tool catalog + doctor 
 **Resolution (`lib/decisions.js`):** `modeOf(rule, settings)` — explicit `settings.gates[rule]` if present; else `off`→`off`; `enforce`→`enforce`; in `shadow`, `enforce` iff `rule ∈ enforceGates`, else `shadow`. `shouldEnforce(rule, settings) = modeOf(...) === 'enforce'`. `visibleDirectives(directives, settings)` drops `off` directives; every sink uses it (pre, post, pre-step, turn-stop). `normalizeConfig` validates `gates` as an object of `off|shadow|enforce` values.
 
 **CLI:** `pact mode [--adapter dsh] [--profile pact] [--dsh-home DIR] [--gate ID=MODE ...] [--all MODE] [--json] [--dry-run]`.
-- Read (no edit flags): table of `gate | event | control | mode | source | parity | eligible`; source `profile|enforceGates|global|default`. `--json` emits `{adapter, profile, patch_path, gates: [...], source}`.
+- Read (no edit flags): table of `gate | event | control | mode | source | parity | eligible`; source `profile|activation|enforceGates|global|default`. `--json` emits `{adapter, profile, patch_path, gates: [...], source}`.
 - Edit: validate every id against the matrix (`unknown gate "x"; known: ...`, exit 2; bad mode → `mode must be one of off, shadow, enforce`; `--gate` with `--all` → error); strip and re-render the managed block idempotently, preserving `mode`, `enforceGates`, `playbook`, `python`; print the diff lines. No managed block → `no pact-harness block in <path>; run pact install dsh --profile <name>` (exit 2).
 - The installer's `managed_block()` gains the same `gates` rendering so `pact install` and `pact mode` share one renderer.
 
-**Doctor:** after the event-coverage line, `gate matrix : {total} controls ({gates} gates + {policies} policies), {enforced} enforced, {ineligible} ineligible` then one line per row (`  {gate:28} {mode:7} parity {parity:8} {witness|blockedBy}`). JSON `"gates": {"rows": [...], "enforced": [...], "failures": [...], "warnings": [...]}`. Errors: `gate_enforced_without_parity: <gate>` (matrix enforce or activation enforce with parity not proven); `unknown_gate_id: <id>` (patch/activation id absent from the matrix). Warnings: `gate_mode_drift: <gate> patch=<x> activation=<y>`; `gate_env_conflict: <gate> bridge=enforce <PACT_VAR>=<value>`. Text prints the effective source.
+**Doctor:** after the event-coverage line, `gate matrix : {total} controls ({gates} gates + {policies} policies), {enforced} enforced, {ineligible} ineligible` then one line per row (`  {gate:28} {mode:7} parity {parity:8} {witness|blockedBy}`). JSON `"gates": {"rows": [...], "enforced": [...], "failures": [...], "warnings": [...]}`. Errors: `gate_enforced_without_parity: <gate>` (matrix enforce or activation enforce with parity not proven); the check is suppressed when the effective global mode is `off` (the bridge never wires then), where the doctor instead warns `gate_ignored_under_global_off: <gate>` per ignored entry; `unknown_gate_id: <id>` (patch/activation id absent from the matrix). Warnings: `gate_mode_drift: <gate> patch=<x> activation=<y>`; `gate_env_conflict: <gate> bridge=enforce <PACT_VAR>=<value>`. Text prints the effective source.
 
 ## 6. Interface D — bridge policy rules (G-07, G-08)
 
@@ -161,7 +163,7 @@ G-07's criterion is amended to: *tool-mediated mutations are gated; PTC file wri
 | `native === 'workflow' \| 'ralph'` | deny — the script/objective cannot be inspected for PACT intent |
 | any catalog row `channel: dispatch` not listed above | deny (fail-closed by declaration) |
 
-Residuals (declared beside the matrix row and in `docs/platforms/dsh.md`): (a) a PACT-shaped anonymous prompt without a marker slips; (b) the dispatch set is name-keyed, so a renamed host dispatch tool is invisible to both this rule and `dispatch_gate` until live drift warns — it closes accidental bypass, not a hostile author. Rules read `deps.playbook` personas, which `apply()` already loads.
+Residuals (declared beside the matrix row and in `docs/platforms/dsh.md`): (a) a PACT-shaped anonymous prompt without a marker slips; (b) the dispatch set is name-keyed, so a renamed host dispatch tool is invisible to both this rule and `dispatch_gate` until live drift warns; (c) the persona-token heuristic has a false-positive direction — a legitimate anonymous prompt that only mentions a persona name is denied in enforce mode; it closes accidental bypass, not a hostile author. Rules read `deps.playbook` personas, which `apply()` already loads.
 
 ## 7. G-21 amendment (docs only; exact text to land in `docs/plan.md` after the line-371 promise, and a matching note in `docs/platforms/dsh.md`)
 
@@ -203,7 +205,7 @@ JS scope (`adapters/dsh/{lib/decisions.js,lib/events.js,index.js,lib/tool-catalo
 | Live tool list is profile-derived | A1: declarative gaps fail, drift warns; delete the doctor block to roll back |
 | DSH rc API drift (`sandboxPolicy`, `tools.definitions`) | reads are guarded; activation records `services`; policy fails closed in enforce; set `gates.run_code_capability: off` to disable |
 | `off` cannot stop hook-process side effects | per-row `sideEffects` in the matrix; documented in `docs/platforms/dsh.md` |
-| native_dispatch heuristic | anonymous cold lane is the explicit allow; residual stated in the matrix row; not a security boundary |
+| native_dispatch heuristic | anonymous cold lane is the explicit allow; residuals are stated beside the matrix row (§6 and the platform doc) — the row schema has no residual field, and the strict row parser rejects an unknown `residual` key; not a security boundary |
 | git_commit witness flaky under inherited `PACT_*` | clear `PACT_*` in the test env (the G-43 pattern) |
 | Matrix/activation drift | doctor warning + source column; tests run against the committed matrix |
 | Mode table typo in a profile | `normalizeConfig` rejects bad values at boot; doctor errors on unknown ids |

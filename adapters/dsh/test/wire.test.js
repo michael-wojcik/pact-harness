@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  apply,
   buildActivationExtras,
   captureToolCatalog,
   findPersona,
@@ -150,7 +151,8 @@ test('a harness failure denies in enforce mode', async () => {
 
 test('a harness failure denies when one gate is enforced under global shadow (P5)', async () => {
   const ctx = fakeCtx();
-  wire(ctx, settings({ gates: { merge_guard_pre: 'enforce' } }),
+  // enforceGates empty: the deny must come from the gates table alone (New-6).
+  wire(ctx, settings({ enforceGates: [], gates: { merge_guard_pre: 'enforce' } }),
     depsFor(async () => { throw new Error('worker down'); }, ctx));
   const [result] = await ctx.emit('tools/pre-execute', execFor('read', {}), nextAllow);
   assert.equal(result.kind, 'deny');
@@ -237,7 +239,9 @@ test('an off gate drops its session.start directive at the agent/created sink (A
 test('a harness failure at session start injects a visible message (P5)', async () => {
   const ctx = fakeCtx();
   const injected = [];
-  wire(ctx, settings({ gates: { merge_guard_pre: 'enforce' } }),
+  // enforceGates is empty so ONLY the gates-table branch of anyGateEnforced can
+  // enable the deny (New-6); the default enforceGates would mask that branch.
+  wire(ctx, settings({ enforceGates: [], gates: { merge_guard_pre: 'enforce' } }),
     depsFor(async () => { throw new Error('worker down'); }, ctx));
   const agent = {
     session: { id: 's', header: { cwd: '/tmp' } },
@@ -1549,6 +1553,45 @@ test('the activation-record builder populates the four doctor-facing fields (B2)
     sandboxPolicy: true,
   });
   assert.deepEqual(extras.vendorModes, { PACT_DISPATCH_VARIETY_MODE: 'warn' });
+});
+
+test('apply wires the activation-record refresh on agent/created (B2 residual)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-apply-'));
+  const activationFile = path.join(stateRoot, 'pact-harness', 'dsh-activation.json');
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    const ctx = fakeCtx({ tools: { definitions: () => [{ name: 'bash' }, { name: 'edit' }] } });
+    apply(ctx, {
+      stateRoot,
+      mode: 'shadow',
+      enforceGates: [],
+      // A real executable that exits immediately keeps the later ask() failure
+      // fast and deterministic; this test is about the record wiring.
+      python: process.execPath,
+    });
+    // Flush the registration callbacks that also call record().
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(activationFile), true, 'apply writes the initial record');
+    fs.rmSync(activationFile, { force: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(activationFile), false, 'no pending writer recreates the record');
+
+    const agent = {
+      session: { id: 's', header: { cwd: '/tmp' } },
+      name: 'lead',
+      inject: () => {},
+    };
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+    // This assertion fails if deps.recordActivation is not wired: capturing the
+    // tool list alone would leave the record absent.
+    assert.equal(fs.existsSync(activationFile), true, 'agent/created refreshes the record');
+    const onDisk = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.deepEqual(onDisk.tools.names, ['bash', 'edit']);
+  } finally {
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
 });
 
 test('the activation record carries gates, tools, services and vendor modes', () => {

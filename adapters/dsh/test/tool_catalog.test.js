@@ -173,24 +173,25 @@ test('send_message is declared exempt: no PACT gate refuses it', () => {
 
 test('every non-dispatch canonical row is bound to the live canonicalizer (B1)', () => {
   // canonicalize() is the runtime translation; a row that claims a canonical in
-  // any other bucket would be a declaration the frame cannot honour. Dispatch,
-  // bridge and packaged rows are explicit exemptions because they do not travel
-  // through the tool canonicalizer (native names reach their policy/row directly).
-  const exemptions = new Set(
-    rows
-      .filter((row) => row.channel === 'dispatch' || row.channel === 'bridge' || row.availability !== 'live')
-      .map((row) => row.native),
-  );
+  // any other bucket would be a declaration the frame cannot honour. Dispatch
+  // rows are excluded because they do not travel through the tool canonicalizer;
+  // declaredOnly:true is the ONLY other exemption marker (A10's declarative claim).
+  // Bridge and packaged rows are NOT exempt: their claims must bind too -- that
+  // is what catches a deleted mapping (run_code, pact_agent, pact_task_metadata).
   const declaredOnly = new Set(rows.filter((row) => row.declaredOnly).map((row) => row.native));
   const mismatched = [];
   for (const row of rows) {
     if (row.canonical === null) continue;
-    if (row.channel === 'dispatch' || declaredOnly.has(row.native) || exemptions.has(row.native)) continue;
+    if (row.channel === 'dispatch' || declaredOnly.has(row.native)) continue;
     if (canonicalize(row.native) !== row.canonical) {
       mismatched.push(row.native + ': ' + canonicalize(row.native) + ' != ' + row.canonical);
     }
   }
   assert.deepEqual(mismatched, []);
+  // The three cross-bucket claims the test-integrity review named must bind.
+  assert.equal(canonicalize('run_code'), 'RunCode');
+  assert.equal(canonicalize('pact_agent'), 'Agent');
+  assert.equal(canonicalize('pact_task_metadata'), 'TaskUpdate');
 });
 
 test('every snapshot name is rowed live except the documented exceptions (S2)', () => {

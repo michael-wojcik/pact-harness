@@ -384,7 +384,7 @@ def test_a_wheel_without_a_matrix_degrades_visibly(tmp_path: Path, capsys, monke
         tmp_path / "state",
     )
     assert code == 0, err
-    assert "gate ids are not validated" in err
+    assert "gate ids are not validated against the matrix" in err
 
 
 def test_a_proven_gate_cannot_be_switched_off_without_force(
@@ -468,3 +468,54 @@ def test_a_crafted_yaml_value_is_quoted_and_round_trips() -> None:
     parsed = parse_profile_table(text)
     assert parsed is not None
     assert parsed.playbook == crafted
+
+
+def test_a_read_only_profile_is_refused_before_any_write(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    # New-3: os.replace is a rename needing directory permission, so a 0444
+    # target must be refused explicitly -- even with --force.
+    home, patch = install_profile(tmp_path)
+    before = patch.read_bytes()
+    patch.chmod(0o444)
+    try:
+        code, out, err = run_cli(
+            capsys,
+            [
+                "mode",
+                "--dsh-home",
+                str(home),
+                "--profile",
+                "pact",
+                "--gate",
+                "worktree_guard=shadow",
+                "--force",
+            ],
+            monkeypatch,
+            tmp_path / "state",
+        )
+    finally:
+        patch.chmod(0o644)
+    assert code != 0
+    assert "pact:" in err
+    assert "read-only" in err
+    assert "0444" in err
+    assert patch.read_bytes() == before
+
+
+def test_an_edit_preserves_the_target_mode(tmp_path: Path, capsys, monkeypatch) -> None:
+    # New-3: the tempfile is 0600, so the target's 0664 must be copied onto it
+    # before the replace or the profile silently narrows.
+    home, patch = install_profile(tmp_path)
+    patch.chmod(0o664)
+    before = patch.stat()
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    after = patch.stat()
+    assert (after.st_mode & 0o777) == 0o664
+    assert after.st_ino != before.st_ino
