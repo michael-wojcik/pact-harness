@@ -146,7 +146,7 @@
       ],
       "availability": "live",
       "evidence": "source",
-      "reason": "desktop input is approval-gated by the host; no PACT gate models it"
+      "reason": "desktop input is an un-gated command channel: the host approval covers it, no PACT gate does"
     },
     {
       "native": "edit",
@@ -338,7 +338,8 @@
         "dsh"
       ],
       "availability": "packaged",
-      "evidence": "witness"
+      "evidence": "witness",
+      "reason": "reachable transport, absent from the PTC bindings snapshot"
     },
     {
       "native": "read",
@@ -429,13 +430,14 @@
       "canonical": "SendMessage",
       "mutating": true,
       "channel": "tool",
-      "policy": "gated",
-      "gate": "bootstrap_gate",
+      "policy": "exempt",
+      "gate": null,
       "appliesTo": [
         "dsh"
       ],
       "availability": "live",
-      "evidence": "source"
+      "evidence": "source",
+      "reason": "no PACT gate refuses it: bootstrap_gate's _BLOCKED_TOOLS is Edit/Write/Agent/NotebookEdit"
     },
     {
       "native": "session_event_read",
@@ -852,31 +854,33 @@
     },
     {
       "native": "office_convert",
-      "canonical": "Write",
+      "canonical": null,
       "mutating": true,
       "channel": "tool",
-      "policy": "gated",
-      "gate": "bootstrap_gate",
+      "policy": "exempt",
+      "gate": null,
       "appliesTo": [
         "dsh"
       ],
       "availability": "packaged",
       "evidence": "unverified",
-      "reason": "guards the input path only; the destination copy is a gated Bash call"
+      "reason": "no bridge canonical mapping exists (the frame carries the native name); the returned temp artifact is copied into place by a gated Bash call, and A10's Write mapping is catalog-declared only",
+      "declaredOnly": true
     },
     {
       "native": "office_recalculate",
-      "canonical": "Write",
+      "canonical": null,
       "mutating": true,
       "channel": "tool",
-      "policy": "gated",
-      "gate": "bootstrap_gate",
+      "policy": "exempt",
+      "gate": null,
       "appliesTo": [
         "dsh"
       ],
       "availability": "packaged",
       "evidence": "unverified",
-      "reason": "guards the input path only; the destination copy is a gated Bash call"
+      "reason": "no bridge canonical mapping exists (the frame carries the native name); the returned temp artifact is copied into place by a gated Bash call, and A10's Write mapping is catalog-declared only",
+      "declaredOnly": true
     },
     {
       "native": "pact_task_metadata",

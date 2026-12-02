@@ -331,3 +331,140 @@ def test_uninstall_removes_the_block_and_the_seeded_table(tmp_path: Path) -> Non
     assert "gates: {}" in patch.read_text()
     uninstall_dsh(profile="pact", dsh_home=home, unregister=False)
     assert MANAGED_BEGIN not in patch.read_text()
+
+
+def test_a_profile_traversal_argument_is_refused(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "../evil", "--json"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "single path component" in err
+
+
+def test_a_wheel_without_a_matrix_degrades_visibly(tmp_path: Path, capsys, monkeypatch) -> None:
+    # S7: an installed wheel has no docs/conformance matrix. The read still
+    # works from the profile, the loss is visible, and ids are format-validated
+    # but never membership-validated against a fabricated list.
+    home, _patch = install_profile(tmp_path)
+    monkeypatch.setattr("pact_harness.cli.find_harness_root", lambda: None)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    assert "matrix     : unavailable" in out
+
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "Bad-ID=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "invalid gate id" in err
+
+    code, out, err = run_cli(
+        capsys,
+        [
+            "mode",
+            "--dsh-home",
+            str(home),
+            "--profile",
+            "pact",
+            "--gate",
+            "unknown_but_valid=shadow",
+        ],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    assert "gate ids are not validated" in err
+
+
+def test_a_proven_gate_cannot_be_switched_off_without_force(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    home, patch = install_profile(tmp_path)
+    before = patch.read_text()
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "merge_guard_pre=off"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "refusing to disable proven gate" in err
+    assert "--force" in err
+    assert patch.read_text() == before
+
+    code, out, err = run_cli(
+        capsys,
+        [
+            "mode",
+            "--dsh-home",
+            str(home),
+            "--profile",
+            "pact",
+            "--gate",
+            "merge_guard_pre=off",
+            "--force",
+        ],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    table = read_profile_table(resolve_target(home, "pact"))
+    assert table is not None
+    assert table.gates["merge_guard_pre"] == "off"
+
+
+def test_all_off_is_guarded_too(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--all", "off"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "refusing to disable proven gate" in err
+
+
+def test_a_failed_write_is_a_pact_error_not_a_traceback(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    home, patch = install_profile(tmp_path)
+    directory = patch.parent
+    original_mode = directory.stat().st_mode
+    directory.chmod(0o555)
+    try:
+        code, out, err = run_cli(
+            capsys,
+            ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+            monkeypatch,
+            tmp_path / "state",
+        )
+    finally:
+        directory.chmod(original_mode)
+    assert code == 2
+    assert "pact:" in err
+    assert "cannot write" in err
+    assert "Traceback" not in err
+
+
+def test_a_crafted_yaml_value_is_quoted_and_round_trips() -> None:
+    from pact_harness.install.modes import render_managed_block
+
+    crafted = 'Candy: " path'
+    text = render_managed_block("shadow", ("merge_guard_pre",), gates={}, playbook=crafted)
+    assert f"    playbook: {json.dumps(crafted)}" in text
+    assert text.count("    playbook:") == 1
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.playbook == crafted

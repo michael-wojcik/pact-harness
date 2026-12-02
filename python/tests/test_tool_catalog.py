@@ -271,7 +271,7 @@ def test_the_real_catalog_covers_every_mutating_channel() -> None:
     path = catalog_path(root)
     if not path.is_file():
         pytest.skip("the bridge catalog is not checked out")
-    report = evaluate_catalog(read_catalog(path), matrix=real_matrix(), source=path)
+    report = evaluate_catalog(read_catalog(path), matrix=real_matrix())
     assert report.failures == (), report.failures
     assert report.declared >= 50
     assert report.mutating >= 20
@@ -292,3 +292,102 @@ def test_the_summary_is_the_doctor_shape() -> None:
     summary = payload["summary"]
     assert isinstance(summary, dict)
     assert set(summary) == {"declared", "observed", "mutating", "gated", "exempt", "unverified"}
+
+
+def test_run_code_is_a_mutating_canonical_and_must_be_covered() -> None:
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS, MUTATING_TOOLS
+
+    assert "RunCode" in MUTATING_TOOLS
+    assert MUTATING_TOOLS <= CANONICAL_TOOLS
+    payload = complete_catalog()
+    payload["tools"] = [
+        row for row in payload["tools"] if row["native"] != "run_code"  # type: ignore[index]
+    ]
+    report = evaluate(payload)
+    assert "mutating_tool_unmapped: RunCode" in report.failures
+
+
+def test_a_snapshot_name_must_be_a_live_row_or_a_documented_exception() -> None:
+    # S2: the snapshot is a live observation. A packaged/bridge row carrying a
+    # snapshot name must be documented (declaredOnly), or it is a claim of an
+    # observation that never happened.
+    packaged = complete_catalog()
+    for row in packaged["tools"]:  # type: ignore[index]
+        if row["native"] == "write":
+            row["availability"] = "packaged"
+    report = evaluate(packaged)
+    assert "snapshot_name_not_live: write (availability packaged)" in report.failures
+
+    documented = complete_catalog()
+    for row in documented["tools"]:  # type: ignore[index]
+        if row["native"] == "write":
+            row["availability"] = "packaged"
+            row["declaredOnly"] = True
+    assert not any(
+        failure.startswith("snapshot_name_not_live:")
+        for failure in evaluate(documented).failures
+    )
+
+    bridged = complete_catalog()
+    for row in bridged["tools"]:  # type: ignore[index]
+        if row["native"] == "write":
+            row["availability"] = "bridge"
+    assert not any(
+        failure.startswith("snapshot_name_not_live:")
+        for failure in evaluate(bridged).failures
+    )
+
+
+def test_declared_only_rows_are_not_asserted_against_the_matcher() -> None:
+    # B1: a packaged/bridge row was never observed live, so asserting the gate
+    # matcher admits it would be an unverified claim.
+    live = complete_catalog()
+    for row in live["tools"]:  # type: ignore[index]
+        if row["native"] == "bash":
+            row["canonical"] = "Edit"
+            row["gate"] = "merge_guard_pre"
+    report = evaluate(live)
+    assert "gate_does_not_match_tool: merge_guard_pre Edit" in report.failures
+
+    declared = complete_catalog()
+    for row in declared["tools"]:  # type: ignore[index]
+        if row["native"] == "bash":
+            row["canonical"] = "Edit"
+            row["gate"] = "merge_guard_pre"
+            row["availability"] = "packaged"
+            row["declaredOnly"] = True
+    report = evaluate(declared)
+    assert not any(
+        failure.startswith("gate_does_not_match_tool:") for failure in report.failures
+    )
+    # Completeness still runs on the mutated row.
+    assert "mutating_tool_unmapped: Bash" in report.failures
+
+
+def test_unknown_catalog_row_keys_are_refused() -> None:
+    payload = complete_catalog()
+    payload["tools"][0]["typoField"] = True  # type: ignore[index]
+    report = evaluate(payload)
+    assert any(
+        "unknown field(s) typoField" in failure for failure in report.failures
+    )
+
+
+def test_declared_only_only_serialises_when_true() -> None:
+    report = evaluate(complete_catalog())
+    row = next(item for item in report.rows if item.native == "bash")
+    assert "declaredOnly" not in row.to_dict()
+    declared = next(
+        item
+        for item in evaluate(
+            {
+                **complete_catalog(),
+                "tools": [
+                    {**row, "declaredOnly": True} if row["native"] == "bash" else row
+                    for row in complete_catalog()["tools"]  # type: ignore[index]
+                ],
+            }
+        ).rows
+        if item.native == "bash"
+    )
+    assert declared.to_dict()["declaredOnly"] is True

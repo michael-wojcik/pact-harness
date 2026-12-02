@@ -103,3 +103,43 @@ def test_meta_tier_must_be_known() -> None:
 def test_gate_skip_requires_both_fields() -> None:
     with pytest.raises(ContractError, match="skip.reason"):
         GateSkip.from_dict({"gate": "g"})
+
+
+def test_gate_attribution_is_optional_on_inject_notify_and_block() -> None:
+    # A11: the per-gate mode table must be able to filter every sink, not only
+    # deny. The attribution is additive and travels on the wire.
+    for directive in (
+        Directive.inject("context", gate="dispatch_gate"),
+        Directive.notify("heads up", gate="teammate_idle"),
+        Directive.block("finish the handoff", gate="stop_background_gate"),
+    ):
+        assert directive.gate is not None
+        wire = directive.to_dict()
+        assert wire["gate"] == directive.gate
+        assert Directive.from_dict(wire) == directive
+
+
+def test_gate_attribution_is_rejected_on_deny_and_hook_error() -> None:
+    with pytest.raises(ContractError, match="do not belong to kind"):
+        Directive(kind="deny", reason="no", gate="merge_guard_pre")
+    with pytest.raises(ContractError, match="do not belong to kind"):
+        Directive(kind="hook_error", hook="h", stage="decode", message="bad", gate="h")
+
+
+def test_the_schema_declares_the_gate_attribution() -> None:
+    import json
+    from pathlib import Path
+
+    import pact_harness
+
+    schema_path = (
+        Path(pact_harness.__file__).resolve().parent
+        / "contract"
+        / "schema"
+        / "directive.v1.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    defs = schema["$defs"]
+    for kind in ("inject", "notify", "block"):
+        assert "gate" in defs[kind]["properties"], kind
+    assert "gate" not in defs["deny"]["properties"]

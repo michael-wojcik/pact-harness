@@ -339,7 +339,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     matrix_obj: Any = None
     matrix_error: str | None = None
-    if root is not None:
+    if adapter == "dsh" and root is not None:
         from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
         try:
@@ -351,7 +351,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
     activation_path = state.path / "pact-harness" / "dsh-activation.json"
-    if activation_path.is_file():
+    if adapter == "dsh" and activation_path.is_file():
         try:
             loaded = json.loads(activation_path.read_text(encoding="utf-8"))
             activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
@@ -359,22 +359,23 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation_error = f"cannot read {activation_path}: {exc}"
 
     profile_settings: Mapping[str, Any] | None = None
-    from .install.dsh import resolve_dsh_home
-    from .install.modes import find_profile_targets, read_profile_table
+    if matrix_obj is not None:
+        from .install.dsh import resolve_dsh_home
+        from .install.modes import find_profile_targets, read_profile_table
 
-    try:
-        profile_targets = find_profile_targets(resolve_dsh_home())
-    except OSError:
-        profile_targets = ()
-    if len(profile_targets) == 1:
-        profile_table = read_profile_table(profile_targets[0])
-        if profile_table is not None:
-            profile_settings = profile_table.settings()
-    elif len(profile_targets) > 1:
-        notes.append(
-            "multiple pact-harness profiles found; gate drift is compared against "
-            "the activation record only"
-        )
+        try:
+            profile_targets = find_profile_targets(resolve_dsh_home())
+        except OSError:
+            profile_targets = ()
+        if len(profile_targets) == 1:
+            profile_table = read_profile_table(profile_targets[0])
+            if profile_table is not None:
+                profile_settings = profile_table.settings()
+        elif len(profile_targets) > 1:
+            notes.append(
+                "multiple pact-harness profiles found; gate drift is compared against "
+                "the activation record only"
+            )
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -382,6 +383,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         from .conformance.gates import summarize as summarize_gates
 
         emitted_kinds: list[str] | None = None
+        emitted_hooks: dict[str, str] | None = None
         if event_coverage_payload:
             emitted_value = event_coverage_payload.get("emitted")
             if isinstance(emitted_value, list):
@@ -390,6 +392,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     for item in emitted_value
                     if isinstance(item, dict)
                 ]
+                emitted_hooks = {
+                    str(item.get("kind")): str(item.get("dsh_hook"))
+                    for item in emitted_value
+                    if isinstance(item, dict) and item.get("kind")
+                }
         matrix_registry: HookRegistry | None = None
         if plugin is not None:
             try:
@@ -411,6 +418,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             matrix_obj,
             registry=matrix_registry,
             emitted_kinds=emitted_kinds,
+            emitted_hooks=emitted_hooks,
             profile=profile_settings,
             activation=activation_payload,
             env=gate_env,
@@ -447,7 +455,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 errors.extend(catalog_report.failures)
                 warnings.extend(catalog_report.warnings)
 
-    if isinstance(activation_payload, dict):
+    if adapter == "dsh" and isinstance(activation_payload, dict):
         services = activation_payload.get("services")
         if isinstance(services, dict) and services.get("agentTeams") is False:
             errors.append(
@@ -694,6 +702,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if args.platform != "dsh":
         print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
+    from .install.modes import ModeTableError
+
     try:
         result = install_dsh(
             profile=args.profile,
@@ -704,6 +714,10 @@ def _cmd_install(args: argparse.Namespace) -> int:
             register=not args.no_register,
             base_profile=None if args.no_base_profile else args.base_profile,
         )
+    except ModeTableError as exc:
+        # A refused profile/id argument is a usage error, not a failed install.
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     except (InstallError, PactHarnessError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
         return EXIT_PROBLEM
@@ -825,6 +839,11 @@ def _cmd_mode(args: argparse.Namespace) -> int:
                 f"pact: note: gate matrix unavailable ({matrix_error}); gate ids are not validated",
                 file=sys.stderr,
             )
+        protected_gates = (
+            tuple(row.gate for row in matrix.rows if row.parity == "proven")
+            if matrix is not None
+            else ()
+        )
         try:
             outcome = edit_profile_table(
                 target,
@@ -832,6 +851,8 @@ def _cmd_mode(args: argparse.Namespace) -> int:
                 all_mode=all_mode,
                 matrix_ids=matrix.gate_ids() if matrix is not None else None,
                 dry_run=args.dry_run,
+                force=args.force,
+                protected_gates=protected_gates,
             )
         except ModeTableError as exc:
             print(f"pact: {exc}", file=sys.stderr)
@@ -1829,6 +1850,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--all", metavar="MODE", help="set every matrix gate to this mode")
     mode.add_argument("--json", action="store_true", help="print JSON")
     mode.add_argument("--dry-run", action="store_true", help="print the diff without writing")
+    mode.add_argument(
+        "--force",
+        action="store_true",
+        help="allow switching a parity:proven gate to off",
+    )
     mode.set_defaults(func=_cmd_mode)
 
     event = subparsers.add_parser("event", help="evaluate one pact.event.v1 document from stdin")

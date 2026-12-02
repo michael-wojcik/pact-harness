@@ -9,6 +9,7 @@ docs block drifts from the file the lead commits.
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -216,4 +217,130 @@ def test_a_malformed_matrix_is_refused() -> None:
     payload = matrix().to_dict()
     payload["rows"].append(payload["rows"][0])  # type: ignore[index]
     with pytest.raises(gates.GateMatrixError, match="duplicate gate row"):
+        gates.matrix_from_dict(payload)
+
+
+def test_activation_sourced_rows_are_labelled_activation() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        activation={"mode": "shadow", "enforceGates": [], "gates": {"worktree_guard": "enforce"}},
+    )
+    row = next(row for row in report.rows if row.gate == "worktree_guard")
+    assert row.mode == "enforce"
+    assert row.source == "activation"
+
+
+def test_drift_covers_added_and_removed_entries() -> None:
+    added = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": [], "gates": {"bootstrap_gate": "off"}},
+        activation={"gates": {}},
+    )
+    assert "gate_mode_drift: bootstrap_gate patch=off activation=absent" in added.warnings
+
+    removed = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": [], "gates": {}},
+        activation={"gates": {"wait_filler_gate": "off"}},
+    )
+    assert "gate_mode_drift: wait_filler_gate patch=absent activation=off" in removed.warnings
+
+
+def test_global_mode_and_enforce_gates_drift_are_reported() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={
+            "mode": "shadow",
+            "enforceGates": ["merge_guard_pre", "git_commit_check"],
+            "gates": {},
+        },
+        activation={"mode": "enforce", "enforceGates": [], "gates": {}},
+    )
+    assert "gate_mode_drift: <global> patch=shadow activation=enforce" in report.warnings
+    assert (
+        "gate_mode_drift: enforceGates "
+        "patch=git_commit_check,merge_guard_pre activation=none"
+    ) in report.warnings
+
+
+def test_global_off_makes_every_gate_off_and_names_ignored_entries() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={
+            "mode": "off",
+            "enforceGates": ["merge_guard_pre"],
+            "gates": {"worktree_guard": "enforce"},
+        },
+    )
+    assert {row.mode for row in report.rows} == {"off"}
+    assert report.enforced == ()
+    assert not any(
+        failure.startswith("gate_enforced_without_parity:") for failure in report.failures
+    )
+    assert "gate_ignored_under_global_off: merge_guard_pre" in report.warnings
+    assert "gate_ignored_under_global_off: worktree_guard" in report.warnings
+
+
+def test_shadow_with_an_explicit_enforce_and_absent_parity_still_errors() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": [], "gates": {"worktree_guard": "enforce"}},
+    )
+    assert "gate_enforced_without_parity: worktree_guard" in report.failures
+
+
+def test_unknown_enforce_gates_ids_are_errors() -> None:
+    profile_report = gates.evaluate_matrix(
+        matrix(),
+        profile={"mode": "shadow", "enforceGates": ["not_a_gate"], "gates": {}},
+    )
+    assert "unknown_gate_id: not_a_gate (profile enforceGates)" in profile_report.failures
+
+    activation_report = gates.evaluate_matrix(
+        matrix(),
+        activation={"mode": "shadow", "enforceGates": ["typo_gate"], "gates": {}},
+    )
+    assert "unknown_gate_id: typo_gate (activation enforceGates)" in activation_report.failures
+
+
+def test_an_emitter_hook_that_does_not_match_the_bridge_fails() -> None:
+    loaded = matrix()
+    kinds = sorted({emitter.kind for row in loaded.rows for emitter in row.emitters})
+    report = gates.evaluate_matrix(
+        loaded,
+        emitted_kinds=kinds,
+        emitted_hooks={kind: "wrong/hook" for kind in kinds},
+    )
+    mismatches = [
+        failure
+        for failure in report.failures
+        if failure.startswith("gate_emitter_hook_mismatch: merge_guard_pre")
+    ]
+    assert mismatches
+    assert "wrong/hook" in mismatches[0]
+
+
+def test_a_proven_gate_turned_down_is_warned() -> None:
+    report = gates.evaluate_matrix(
+        matrix(),
+        profile={
+            "mode": "shadow",
+            "enforceGates": ["git_commit_check"],
+            "gates": {"merge_guard_pre": "shadow"},
+        },
+    )
+    assert (
+        "gate_proven_gate_not_enforced: merge_guard_pre parity=proven mode=shadow"
+        in report.warnings
+    )
+    assert not any(
+        failure == "gate_enforced_without_parity: merge_guard_pre"
+        for failure in report.failures
+    )
+
+
+def test_matrix_rows_reject_unknown_fields() -> None:
+    payload = matrix().to_dict()
+    payload["rows"][0]["typoField"] = True  # type: ignore[index]
+    with pytest.raises(gates.GateMatrixError, match="unknown field"):
         gates.matrix_from_dict(payload)

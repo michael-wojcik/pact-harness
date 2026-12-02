@@ -19,7 +19,10 @@ touches a line the installer did not write.
 from __future__ import annotations
 
 import difflib
+import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -37,6 +40,12 @@ GATES_KEY = "gates"
 _BLOCK_RE = re.compile(
     r"(?ms)^" + re.escape(MANAGED_BEGIN) + r".*?^" + re.escape(MANAGED_END) + r"\n?"
 )
+
+#: A profile is one directory name under `profiles/`, never a path.
+_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+#: Gate ids are the matrix's ids and the bridge's map keys.
+_GATE_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
 
 class ModeTableError(PactHarnessError):
@@ -112,6 +121,79 @@ class EditOutcome:
         }
 
 
+def validate_profile_name(profile: str) -> str:
+    """Refuse a profile argument that is not one directory component."""
+    if (
+        not isinstance(profile, str)
+        or not profile
+        or profile in {".", ".."}
+        or "/" in profile
+        or "\\" in profile
+        or _PROFILE_RE.match(profile) is None
+    ):
+        raise ModeTableError(
+            f"invalid profile {profile!r}: must be a single path component "
+            "(letters, digits, dot, dash or underscore)"
+        )
+    return profile
+
+
+def validate_gate_id(gate: str) -> str:
+    """Refuse a gate id that cannot be a matrix id or a YAML mapping key."""
+    if not isinstance(gate, str) or _GATE_ID_RE.match(gate) is None:
+        raise ModeTableError(
+            f"invalid gate id {gate!r}: expected [a-z0-9_]+"
+        )
+    return gate
+
+
+def _yaml_quote(value: str) -> str:
+    """Render one YAML scalar safely.
+
+    File bytes cannot break out of the mapping: a quote, newline or comment
+    introducer is escaped inside a double-quoted scalar (SECURITY S4).
+    """
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _yaml_value(raw: str) -> str:
+    """Read back a scalar written by :func:`_yaml_quote` (or left bare)."""
+    text = raw.strip()
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+        try:
+            return str(json.loads(text))
+        except ValueError:
+            return text
+    return text
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Replace one file atomically, in the same directory, or raise ModeTableError."""
+    directory = path.parent
+    tmp_name: str | None = None
+    try:
+        handle = tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=f".{path.name}.",
+            delete=False,
+        )
+        tmp_name = handle.name
+        with handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+        tmp_name = None
+    except OSError as exc:
+        raise ModeTableError(f"cannot write {path}: {exc}") from exc
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
 def strip_managed_block(text: str) -> str:
     """Remove the installer-owned block, leaving every other line untouched."""
     return _BLOCK_RE.sub("", text)
@@ -140,6 +222,7 @@ def render_gates_section(gates: Mapping[str, str] | None = None) -> list[str]:
     """
     items = sorted((str(gate), str(mode)) for gate, mode in (gates or {}).items())
     for gate, mode in items:
+        validate_gate_id(gate)
         if mode not in MODES:
             raise ModeTableError(f"mode for gate {gate!r} must be one of {sorted(MODES)}, got {mode!r}")
     if not items:
@@ -171,9 +254,9 @@ def render_managed_block(
         lines.append(f"      - {gate}")
     lines.extend(render_gates_section(gates))
     if playbook is not None:
-        lines.append(f"    playbook: {playbook}")
+        lines.append(f"    playbook: {_yaml_quote(playbook)}")
     if interpreter:
-        lines.append(f"    python: {interpreter}")
+        lines.append(f"    python: {_yaml_quote(interpreter)}")
     lines += [MANAGED_END]
     return "\n".join(lines) + "\n"
 
@@ -225,17 +308,17 @@ def parse_profile_table(text: str) -> ProfileTable | None:
                         if key.strip():
                             gates[key.strip().strip("'\"")] = value.strip().strip("'\"")
         elif stripped.startswith("playbook:"):
-            playbook = stripped.split(":", 1)[1].strip()
+            playbook = _yaml_value(stripped.split(":", 1)[1])
             section = None
         elif stripped.startswith("python:"):
-            interpreter = stripped.split(":", 1)[1].strip()
+            interpreter = _yaml_value(stripped.split(":", 1)[1])
             section = None
         elif section == "enforce" and stripped.startswith("- "):
             enforce_gates.append(stripped[2:].strip())
         elif section == "gates":
             key, _, value = stripped.partition(":")
             if key.strip() and value.strip():
-                gates[key.strip()] = value.strip()
+                gates[key.strip()] = _yaml_value(value)
     return ProfileTable(
         patch_path=Path(),
         mode=mode,
@@ -272,6 +355,7 @@ def resolve_target(dsh_home: Path, profile: str | None = None) -> ProfileTarget:
     """The profile whose table is read/edited, or a refusal naming the fix."""
     home = Path(dsh_home)
     if profile:
+        validate_profile_name(profile)
         directory = home / "profiles" / profile
         patch = directory / "cordis.patch.yml"
         text = patch.read_text(encoding="utf-8") if patch.is_file() else ""
@@ -321,26 +405,49 @@ def edit_profile_table(
     all_mode: str | None = None,
     matrix_ids: Iterable[str] | None = None,
     dry_run: bool = False,
+    force: bool = False,
+    protected_gates: Iterable[str] = (),
 ) -> EditOutcome:
-    """Update the `gates:` table and re-render the managed block idempotently."""
+    """Update the `gates:` table and re-render the managed block idempotently.
+
+    Hardening (SECURITY S4/S5, BACKEND S3): profile and gate ids are validated
+    even when no matrix is available, a parity-proven gate cannot be switched
+    `off` without `force`, and the write is atomic so a failed edit cannot
+    leave a half-written profile.
+    """
     table = read_profile_table(target)
     if table is None:
         raise ModeTableError(
             f"no pact-harness block in {target.patch_path}; "
             f"run pact install dsh --profile {target.profile}"
         )
+    validated: dict[str, str] = {}
     for gate, mode in (changes or {}).items():
+        validate_gate_id(str(gate))
         if mode not in MODES:
             raise ModeTableError(f"mode must be one of {sorted(MODES)}, got {mode!r}")
+        validated[str(gate)] = mode
     if all_mode is not None and all_mode not in MODES:
         raise ModeTableError(f"mode must be one of {sorted(MODES)}, got {all_mode!r}")
+    protected = {str(gate) for gate in protected_gates}
+    if not force:
+        disabling = sorted(
+            gate for gate, mode in validated.items() if mode == "off" and gate in protected
+        )
+        if all_mode == "off":
+            disabling.extend(sorted(protected))
+        if disabling:
+            raise ModeTableError(
+                f'refusing to disable proven gate "{disabling[0]}" without --force; '
+                "it has parity:proven"
+            )
     gates = dict(table.gates)
     if all_mode is not None:
         ids = tuple(matrix_ids or ())
         if not ids:
             raise ModeTableError("--all needs the gate matrix to name every gate")
         gates = {gate: all_mode for gate in ids}
-    for gate, mode in (changes or {}).items():
+    for gate, mode in validated.items():
         gates[gate] = mode
     old_text = target.patch_path.read_text(encoding="utf-8")
     block = render_managed_block(
@@ -359,7 +466,7 @@ def edit_profile_table(
         if line.startswith(("@", "+", "-")) and not line.startswith(("+++", "---"))
     )
     if not dry_run:
-        target.patch_path.write_text(new_text, encoding="utf-8")
+        _write_atomic(target.patch_path, new_text)
     updated = parse_profile_table(new_text)
     if updated is None:
         raise ModeTableError(f"the rendered block disappeared from {target.patch_path}")

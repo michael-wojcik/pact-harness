@@ -37,6 +37,28 @@ export const DISPATCH_CHANNELS = Object.freeze([
 ]);
 
 /**
+ * The matrix's hook gate ids (docs/conformance/gate-matrix.json §4).
+ *
+ * The bridge uses this list only for the harness-failure fail direction
+ * (anyGateEnforced); it never reads the matrix at runtime, and the policy ids
+ * are taken from POLICY_RULES rather than duplicated here.
+ */
+export const MATRIX_GATE_IDS = Object.freeze([
+  'merge_guard_pre',
+  'git_commit_check',
+  'bootstrap_gate',
+  'wait_filler_gate',
+  'dispatch_gate',
+  'worktree_guard',
+  'pin_staleness_gate',
+  'pin_caps_gate',
+  'task_claim_gate',
+  'handoff_ordering_gate',
+  'stop_background_gate',
+  'validate_handoff',
+]);
+
+/**
  * The mode that governs one gate (P2, G-20).
  *
  * Resolution order (design A6): an explicit per-gate entry wins; otherwise the
@@ -45,6 +67,11 @@ export const DISPATCH_CHANNELS = Object.freeze([
  * still runs, its directive is simply never rendered, and nothing is logged.
  */
 export function modeOf(rule, settings = {}) {
+  // The harness-failure pseudo-gate (P5): a refusal from `ask()` when the worker
+  // is unreachable carries the `pact-harness` rule. It is not a matrix row, so
+  // it resolves specially -- if ANY gate is effectively enforcing, the failure
+  // must deny rather than be shadowed by the global mode.
+  if (rule === 'pact-harness' && anyGateEnforced(settings)) return 'enforce';
   const gates = settings?.gates;
   if (
     rule !== undefined &&
@@ -68,6 +95,32 @@ export function shouldEnforce(rule, settings) {
 }
 
 /**
+ * The gate attribution of one directive (A11).
+ *
+ * `deny` carries `rule`; the additive kinds (`inject`, `notify`, `block`)
+ * carry `gate`. Keying every sink on `gate ?? rule` is what makes `off` and
+ * per-gate `enforce` reachable for the non-deny kinds.
+ */
+export function directiveGate(directive) {
+  if (!directive || typeof directive !== 'object') return undefined;
+  return directive.gate ?? directive.rule;
+}
+
+/**
+ * Whether ANY gate is effectively enforcing (promotion-policy P5).
+ *
+ * Used when the harness itself is unreachable: if any gate would refuse, that
+ * failure must deny rather than allow, even when the global mode is shadow and
+ * only a single per-gate entry enforces. Iterates the matrix gate ids plus the
+ * policy ids; an unknown explicit id is the doctor's to report.
+ */
+export function anyGateEnforced(settings) {
+  return [...MATRIX_GATE_IDS, ...Object.values(POLICY_RULES)].some(
+    (gate) => modeOf(gate, settings) === 'enforce',
+  );
+}
+
+/**
  * Drop directives whose gate is off.
  *
  * Every render sink goes through this: an `off` gate's directives must not be
@@ -76,7 +129,7 @@ export function shouldEnforce(rule, settings) {
  */
 export function visibleDirectives(directives, settings) {
   return (Array.isArray(directives) ? directives : []).filter(
-    (directive) => modeOf(directive?.rule, settings) !== 'off',
+    (directive) => modeOf(directiveGate(directive), settings) !== 'off',
   );
 }
 
@@ -118,13 +171,14 @@ export function noticesOf(directives) {
  */
 export function decidePre(directives, settings) {
   const refusal = refusalOf(directives);
+  const gate = directiveGate(refusal);
   if (refusal) {
-    if (shouldEnforce(refusal.rule, settings)) {
+    if (shouldEnforce(gate, settings)) {
       return { decision: { kind: 'deny', reason: refusal.reason }, shadowed: null };
     }
     return {
       decision: null,
-      shadowed: `PACT would have denied (${refusal.rule ?? 'unknown gate'}): ${refusal.reason}`,
+      shadowed: `PACT would have denied (${gate ?? 'unknown gate'}): ${refusal.reason}`,
     };
   }
   const ask = askOf(directives);
@@ -146,12 +200,10 @@ export function turnEndMessage(reason) {
 // These are pure: index.js resolves services and renders the {kind:'deny'}
 // payload, so the rules are unit-testable without a host.
 
-const RUN_CODE_DANGER_REASON =
-  'run_code is refused in enforce mode: the DSH file policy is danger-full-access, and direct Node I/O is bounded only by that policy. Lower the session to workspace-write (or read-only) to use PTC.';
-const RUN_CODE_REQUESTED_REASON =
-  'run_code is refused in enforce mode: sandbox_permissions requests danger-full-access, and direct Node I/O is bounded only by that policy. Lower the session to workspace-write (or read-only) to use PTC.';
-const RUN_CODE_UNRESOLVED_REASON =
-  'cannot resolve the DSH sandbox policy; refusing the unbounded transport (fail-closed)';
+const RUN_CODE_DENY_REASON =
+  'run_code is refused in enforce mode: the PTC transport can execute commands and reach the network with no PACT gate, and the DSH sandbox bounds file writes only. Use shadow mode (default) for PTC workflows.';
+const RUN_CODE_UNRESOLVED_SUFFIX =
+  ' The bridge cannot resolve the DSH sandbox policy (fail-closed).';
 const NATIVE_DISPATCH_REASON =
   'native dispatch cannot carry PACT roster/persona semantics; use pact_agent(subagent_type=<persona>, name=<short>)';
 const WORKFLOW_REASON = 'the script/objective cannot be inspected for PACT intent';
@@ -167,20 +219,19 @@ function hasPactToken(prompt, playbook) {
 }
 
 /**
- * run_code_capability (G-07): PTC's transport is bounded only by the DSH file
- * sandbox, so enforce mode refuses it when that bound is wider than
- * workspace-write. `context.sandboxPolicy` is `{mode}` when index.js resolved
- * it, `{error}` when the service threw or was absent, or undefined when the
- * caller could not attempt the resolution at all; all three fail closed.
+ * run_code_capability (G-07, A9): PTC can execute commands and reach the
+ * network with no PACT verdict; the DSH sandbox bounds file writes only, so no
+ * session policy makes the channel bounded and enforce mode refuses the
+ * transport unconditionally. The sandbox-policy resolution is used only to make
+ * the fail-closed wording explicit when the service is unreachable.
  */
 function runCodeRefusal(event, context) {
   if (event?.tool?.native !== 'run_code') return null;
   const resolved = context?.sandboxPolicy;
-  const requested = event?.tool?.input?.sandbox_permissions;
-  if (resolved?.mode === 'danger-full-access') return RUN_CODE_DANGER_REASON;
-  if (requested === 'danger-full-access') return RUN_CODE_REQUESTED_REASON;
-  if (resolved?.mode === 'read-only' || resolved?.mode === 'workspace-write') return null;
-  return RUN_CODE_UNRESOLVED_REASON;
+  if (!resolved || resolved.error || !resolved.mode) {
+    return RUN_CODE_DENY_REASON + RUN_CODE_UNRESOLVED_SUFFIX;
+  }
+  return RUN_CODE_DENY_REASON;
 }
 
 /**

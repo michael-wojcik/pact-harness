@@ -176,8 +176,7 @@
         "eligible": false,
         "blockedBy": [
           "P2 input parity: unproven",
-          "P3 verdict parity: no witness",
-          "G-08 native_dispatch rule lands first"
+          "P3 verdict parity: no witness"
         ]
       }
     },
@@ -288,7 +287,7 @@
         "kind": "tool.pre",
         "dshHook": "tools/pre-execute"
       },
-      "mode": "off",
+      "mode": "shadow",
       "parity": "absent",
       "witness": [],
       "sideEffects": [
@@ -358,8 +357,8 @@
       "promotion": {
         "eligible": false,
         "blockedBy": [
-          "P3 verdict parity: no witness",
-          "turn-stop routing honours the per-gate table (JS, design §8)"
+          "P2 input parity: unproven",
+          "P3 verdict parity: no witness"
         ]
       }
     },
@@ -383,7 +382,7 @@
         "kind": "agent.stop",
         "dshHook": "subagent/end"
       },
-      "mode": "off",
+      "mode": "shadow",
       "parity": "blocked",
       "witness": [],
       "sideEffects": [

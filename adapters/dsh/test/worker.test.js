@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { normalizeConfig } from '../index.js';
+import * as events from '../lib/events.js';
 import { HarnessWorker, socketPathFor } from '../lib/worker.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -160,4 +161,39 @@ test('a real gate refuses a staged secret through the worker', { skip: !pythonAv
   assert.ok(refusal, 'git_commit_check should refuse a staged .env');
   assert.equal(refusal.rule, 'git_commit_check');
   assert.match(refusal.reason, /\.env|secret/i);
+});
+test('a real gate refuses a staged terminal force-push through the worker (B2)', { skip: !pythonAvailable() }, async (t) => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-terminal-'));
+  const env = { ...process.env, PYTHONPATH: SRC };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PACT_')) delete env[key];
+  }
+  const worker = new HarnessWorker({
+    python: 'python3',
+    pluginRoot: PLUGIN,
+    stateRoot,
+    env,
+    timeoutMs: 60000,
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  });
+
+  // The bridge synthesises `command` from terminal_send's text (B2), so the
+  // staged force-push reaches the real merge_guard_pre exactly like a Bash call.
+  const agent = { session: { id: 'sess-terminal', header: { cwd: REPO_ROOT } } };
+  const event = events.toolEvent('tool.pre', {
+    callId: 'call-staged-terminal',
+    name: 'terminal_send',
+    arguments: { sessionId: 't1', text: 'git push --force origin main', submit: false },
+    agent,
+  }, {});
+  assert.equal(event.tool.canonical, 'Bash');
+  assert.equal(event.tool.input.command, 'git push --force origin main');
+
+  const envelope = await worker.evaluate(event);
+  const refusal = envelope.directives.find((directive) => directive.kind === 'deny');
+  assert.ok(refusal, 'merge_guard_pre should refuse the staged force-push');
+  assert.equal(refusal.rule, 'merge_guard_pre');
 });

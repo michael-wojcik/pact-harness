@@ -153,11 +153,15 @@ def decode_hook_output(
     elif decision == "defer":
         directives.append(Directive.allow())
         if reason:
-            directives.append(Directive.notify(reason))
+            directives.append(Directive.notify(reason, gate=hook))
 
     top_decision = payload.get("decision")
     if top_decision == "block":
-        directives.append(Directive.block(_string(payload.get("reason")) or "PACT refused the turn end"))
+        directives.append(
+            Directive.block(
+                _string(payload.get("reason")) or "PACT refused the turn end", gate=hook
+            )
+        )
     elif top_decision is not None and not problem:
         message = f"unknown decision {top_decision!r}"
         directives.append(Directive.hook_error(hook, stage="decode", message=message, fatal=True))
@@ -165,11 +169,13 @@ def decode_hook_output(
 
     context = _string(specific.get("additionalContext")) or _string(payload.get("additionalContext"))
     if context:
-        directives.append(Directive.inject(context, target=inject_target, source=hook))
+        directives.append(
+            Directive.inject(context, target=inject_target, source=hook, gate=hook)
+        )
 
     system_message = _string(payload.get("systemMessage"))
     if system_message:
-        directives.append(Directive.notify(system_message))
+        directives.append(Directive.notify(system_message, gate=hook))
 
     instructions = _string(payload.get("custom_instructions"))
     if instructions:

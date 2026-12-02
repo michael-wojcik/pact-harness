@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping
 
 from ..errors import PactHarnessError
 from ..runtime.registry import matcher_matches
@@ -37,6 +37,26 @@ CHANNELS = frozenset({"tool", "dispatch", "ptc-transport", "bridge"})
 POLICIES = frozenset({"gated", "exempt"})
 EVIDENCE = frozenset({"witness", "source", "unverified"})
 AVAILABILITY = frozenset({"live", "packaged", "bridge"})
+
+#: The exact keys a catalog row may carry (FIX 9: a typo fails, not drops).
+_ROW_KEYS = frozenset(
+    {
+        "native",
+        "canonical",
+        "mutating",
+        "channel",
+        "policy",
+        "gate",
+        "appliesTo",
+        "availability",
+        "evidence",
+        "reason",
+        "declaredOnly",
+    }
+)
+
+#: The exact keys an unsupportedCanonical entry may carry.
+_UNSUPPORTED_KEYS = frozenset({"canonical", "appliesTo", "reason"})
 
 
 class ToolCatalogError(PactHarnessError):
@@ -57,6 +77,9 @@ class CatalogRow:
     availability: str
     evidence: str
     reason: str = ""
+    #: True when the row is a declared-only channel whose observation could not
+    #: be taken (S2's documented exception to the snapshot-must-be-live rule).
+    declared_only: bool = False
 
     def to_dict(self) -> dict[str, object]:
         """A JSON-shaped view for the doctor."""
@@ -71,28 +94,8 @@ class CatalogRow:
             "availability": self.availability,
             "evidence": self.evidence,
             "reason": self.reason,
+            **({"declaredOnly": True} if self.declared_only else {}),
         }
-
-
-@dataclass(frozen=True, slots=True)
-class Catalog:
-    """The parsed catalog file."""
-
-    rows: tuple[CatalogRow, ...]
-    snapshot: tuple[str, ...] = ()
-    unsupported: tuple[dict[str, Any], ...] = ()
-    observed: dict[str, str] | None = None
-    source: Path | None = None
-    schema_version: int = 1
-
-    @property
-    def natives(self) -> frozenset[str]:
-        """Every native tool the catalog names."""
-        return frozenset(row.native for row in self.rows)
-
-    def by_native(self) -> dict[str, CatalogRow]:
-        """Rows keyed by native name."""
-        return {row.native: row for row in self.rows}
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +153,6 @@ def evaluate_catalog(
     *,
     matrix: GateMatrix | None = None,
     live_tools: Iterable[str] | None = None,
-    source: Path | None = None,
 ) -> CatalogReport:
     """Validate the catalog's schema, its completeness and (optionally) live drift."""
     failures: list[str] = []
@@ -196,6 +198,14 @@ def evaluate_catalog(
             if not isinstance(item, dict) or not isinstance(item.get("canonical"), str):
                 failures.append("catalog_schema_invalid: unsupportedCanonical entry needs canonical")
                 continue
+            unknown_keys = sorted(set(item) - _UNSUPPORTED_KEYS)
+            if unknown_keys:
+                failures.append(
+                    "catalog_schema_invalid: unsupportedCanonical["
+                    + str(item.get("canonical"))
+                    + "] has unknown field(s) "
+                    + ", ".join(unknown_keys)
+                )
             canonical = item["canonical"]
             applies = item.get("appliesTo", [])
             reason = item.get("reason", "")
@@ -243,7 +253,14 @@ def evaluate_catalog(
                     failures.append(f"declared_gate_unknown: {row.gate}")
                 else:
                     gate_row = matrix.by_id[row.gate]  # type: ignore[union-attr]
-                    if row.canonical is not None and gate_row.kind == "hook":
+                    # Declared-only rows (packaged/bridge) were never observed
+                    # live; asserting the gate's matcher admits them would be an
+                    # unverified claim (B1), so only live rows are asserted.
+                    if (
+                        row.availability == "live"
+                        and row.canonical is not None
+                        and gate_row.kind == "hook"
+                    ):
                         if not matcher_matches(gate_row.matcher, row.canonical):
                             failures.append(
                                 f"gate_does_not_match_tool: {gate_row.gate} {row.canonical}"
@@ -261,9 +278,18 @@ def evaluate_catalog(
             failures.append(f"mutating_tool_unmapped: {canonical}")
 
     rowed = {row.native for row in rows}
+    by_native = {row.native: row for row in rows}
     for name in sorted(set(snapshot) - rowed):
         failures.append(f"snapshot_tool_unmapped: {name}")
-    by_native = {row.native: row for row in rows}
+    # S2: the snapshot is a LIVE observation, so a snapshot name whose row says
+    # packaged/bridge is a declared row pretending to have been observed.
+    for name in sorted(set(snapshot) & rowed):
+        row = by_native[name]
+        documented_exception = row.availability == "bridge" or row.declared_only
+        if row.availability != "live" and not documented_exception:
+            failures.append(
+                f"snapshot_name_not_live: {name} (availability {row.availability})"
+            )
     for row in rows:
         if row.availability == "live" and row.native not in snapshot:
             failures.append(f"live_row_not_observed: {row.native}")
@@ -304,6 +330,12 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
         failures.append(f"catalog_schema_invalid: {where}.native must be a non-empty string")
         return None
     where = f"tools[{native}]"
+    unknown_keys = sorted(set(item) - _ROW_KEYS)
+    if unknown_keys:
+        failures.append(
+            f"catalog_schema_invalid: {where} has unknown field(s) "
+            + ", ".join(unknown_keys)
+        )
     canonical = item.get("canonical")
     if canonical is not None and not isinstance(canonical, str):
         failures.append(f"catalog_schema_invalid: {where}.canonical must be a string or null")
@@ -342,6 +374,10 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
     if not isinstance(reason, str):
         failures.append(f"catalog_schema_invalid: {where}.reason must be a string")
         reason = ""
+    declared_only = item.get("declaredOnly", False)
+    if not isinstance(declared_only, bool):
+        failures.append(f"catalog_schema_invalid: {where}.declaredOnly must be a boolean")
+        declared_only = False
     return CatalogRow(
         native=native,
         canonical=canonical,
@@ -353,6 +389,7 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
         availability=availability,
         evidence=evidence,
         reason=reason,
+        declared_only=declared_only,
     )
 
 
@@ -364,7 +401,7 @@ def evaluate_catalog_path(
 ) -> CatalogReport:
     """Read and evaluate one catalog file (the doctor's entry point)."""
     payload = read_catalog(path)
-    return evaluate_catalog(payload, matrix=matrix, live_tools=live_tools, source=Path(path))
+    return evaluate_catalog(payload, matrix=matrix, live_tools=live_tools)
 
 
 def summarize(report: CatalogReport) -> dict[str, object]:

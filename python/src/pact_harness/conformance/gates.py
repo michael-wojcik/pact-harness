@@ -35,6 +35,26 @@ GATE_MATRIX_RELATIVE = Path("docs") / "conformance" / "gate-matrix.json"
 BEGIN_MARKER = "<!-- gate-matrix:begin -->"
 END_MARKER = "<!-- gate-matrix:end -->"
 
+#: The exact fields a matrix row may carry (FIX 9: a typo fails, not drops).
+_ROW_KEYS = frozenset(
+    {
+        "gate",
+        "kind",
+        "hook",
+        "module",
+        "event",
+        "matcher",
+        "control",
+        "reads",
+        "emitter",
+        "mode",
+        "parity",
+        "witness",
+        "sideEffects",
+        "promotion",
+    }
+)
+
 KINDS = frozenset({"hook", "policy"})
 CONTROLS = frozenset({"deny", "ask", "block", "steer", "none"})
 MODES = frozenset({"off", "shadow", "enforce"})
@@ -343,6 +363,9 @@ def _row_from_dict(raw: Any, index: int) -> GateRow:
         raise GateMatrixError(f"{where}: must be an object")
     gate = _require_string(raw, "gate", where)
     where = f"row {gate}"
+    unknown = sorted(set(raw) - _ROW_KEYS)
+    if unknown:
+        raise GateMatrixError(f"{where}: unknown field(s) {', '.join(unknown)}")
     kind = _require_string(raw, "kind", where)
     if kind not in KINDS:
         raise GateMatrixError(f"{where}: kind must be one of {sorted(KINDS)}")
@@ -488,50 +511,93 @@ def _flatten_modes(activation: Mapping[str, Any] | None) -> dict[str, str]:
     return modes
 
 
+def _profile_table(profile: Mapping[str, Any] | None) -> dict[str, str]:
+    """The explicit per-gate entries the current profile patch carries."""
+    if not isinstance(profile, Mapping):
+        return {}
+    raw = profile.get("gates")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(key): str(value)
+        for key, value in raw.items()
+        if isinstance(key, str) and isinstance(value, str) and value in MODES
+    }
+
+
+def _profile_enforce_gates(profile: Mapping[str, Any] | None) -> tuple[str, ...] | None:
+    """The current profile's enforceGates list, or None when it says nothing."""
+    if not isinstance(profile, Mapping):
+        return None
+    raw = profile.get("enforceGates")
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return tuple(str(item) for item in raw if isinstance(item, str))
+    return None
+
+
+def _activation_table(activation_modes: Mapping[str, str]) -> dict[str, str]:
+    """The explicit per-gate entries the activation record captured."""
+    return {
+        key: value
+        for key, value in activation_modes.items()
+        if key not in {"__global__", "__enforce_gates__"}
+    }
+
+
+def _activation_enforce_gates(activation_modes: Mapping[str, str]) -> tuple[str, ...] | None:
+    """The activation record's enforceGates list, or None when it says nothing."""
+    if "__enforce_gates__" not in activation_modes:
+        return None
+    return tuple(item for item in activation_modes["__enforce_gates__"].split(",") if item)
+
+
+def _global_mode(
+    profile: Mapping[str, Any] | None, activation_modes: Mapping[str, str]
+) -> tuple[str | None, str]:
+    """The effective global mode, current profile first, recorded state second.
+
+    A6's precedence starts from the profile; the activation record is the
+    evidence of what the bridge last resolved. The source names which side won.
+    """
+    if isinstance(profile, Mapping):
+        raw_mode = profile.get("mode")
+        if isinstance(raw_mode, str) and raw_mode in MODES:
+            return raw_mode, "profile"
+    recorded = activation_modes.get("__global__")
+    if recorded in MODES:
+        return recorded, "activation"
+    return None, "default"
+
+
 def _resolve_mode(
     gate: str,
     *,
     matrix_row: GateRow,
-    profile: Mapping[str, Any] | None,
-    activation_modes: Mapping[str, str],
+    profile_table: Mapping[str, str],
+    profile_enforce: tuple[str, ...] | None,
+    activation_table: Mapping[str, str],
+    activation_enforce: tuple[str, ...] | None,
+    global_mode: str | None,
 ) -> tuple[str, str]:
-    """The effective mode and its source for one gate."""
-    table: Mapping[str, Any] = {}
-    global_mode: str | None = None
-    enforce_gates: tuple[str, ...] = ()
-    if isinstance(profile, Mapping):
-        raw_table = profile.get("gates")
-        if isinstance(raw_table, Mapping):
-            table = raw_table
-        raw_mode = profile.get("mode")
-        if isinstance(raw_mode, str) and raw_mode in MODES:
-            global_mode = raw_mode
-        raw_enforce = profile.get("enforceGates")
-        if isinstance(raw_enforce, Sequence) and not isinstance(raw_enforce, (str, bytes)):
-            enforce_gates = tuple(str(item) for item in raw_enforce if isinstance(item, str))
-    if gate in table and isinstance(table[gate], str) and table[gate] in MODES:
-        return str(table[gate]), "profile"
-    # The activation record carries the table the bridge resolved from the
-    # profile at activation time. It is the only evidence of an explicit entry
-    # for a gate the CURRENT patch no longer names (the profile was edited after
-    # the session started); reading it here is what makes drift visible instead
-    # of silently reporting the global mode.
-    recorded_explicit = activation_modes.get(gate)
-    if recorded_explicit in MODES:
-        return recorded_explicit, "profile"
-    if "__global__" in activation_modes:
-        global_mode = activation_modes["__global__"]
-        recorded = activation_modes.get("__enforce_gates__", "")
-        enforce_gates = tuple(item for item in recorded.split(",") if item)
-        if gate in enforce_gates:
-            return "enforce", "enforceGates"
-    if global_mode is None:
-        return matrix_row.mode, "default"
+    """The effective mode and its source for one gate.
+
+    Global `off` short-circuits everything: the bridge never wires under it, so
+    an explicit `enforce` entry is inert (FIX 3), not an error. Otherwise the
+    profile's explicit entry wins, then the recorded activation entry, then the
+    global mode and its `enforceGates` membership.
+    """
     if global_mode == "off":
         return "off", "global"
+    if gate in profile_table:
+        return profile_table[gate], "profile"
+    if gate in activation_table:
+        return activation_table[gate], "activation"
+    if global_mode is None:
+        return matrix_row.mode, "default"
     if global_mode == "enforce":
         return "enforce", "global"
-    if gate in enforce_gates:
+    enforce = profile_enforce if profile_enforce is not None else (activation_enforce or ())
+    if gate in enforce:
         return "enforce", "enforceGates"
     return "shadow", "global"
 
@@ -547,6 +613,7 @@ def evaluate_matrix(
     *,
     registry: HookRegistry | None = None,
     emitted_kinds: Iterable[str] | None = None,
+    emitted_hooks: Mapping[str, str] | None = None,
     profile: Mapping[str, Any] | None = None,
     activation: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
@@ -561,6 +628,12 @@ def evaluate_matrix(
     warnings: list[str] = []
     index = _registration_index(registry) if registry is not None else None
     kinds = set(emitted_kinds or ())
+    activation_modes = _flatten_modes(activation)
+    profile_table = _profile_table(profile)
+    profile_enforce = _profile_enforce_gates(profile)
+    activation_table = _activation_table(activation_modes)
+    activation_enforce = _activation_enforce_gates(activation_modes)
+    global_mode, _global_source = _global_mode(profile, activation_modes)
 
     for row in matrix.rows:
         if row.kind == "hook" and index is not None:
@@ -582,7 +655,14 @@ def evaluate_matrix(
                         f"matrix_hook_matcher_mismatch: {row.gate} "
                         f"matrix={row.matcher!r} registry={matchers}"
                     )
-        if row.mode == "enforce" and (row.parity != "proven" or not row.witness):
+        # Under global off nothing is enforced, so the declared baseline is
+        # not an enforce claim in this deployment (FIX 3). Proven rows still
+        # pass the check; a suppressed one here is the off state, not a pass.
+        if (
+            row.mode == "enforce"
+            and global_mode != "off"
+            and (row.parity != "proven" or not row.witness)
+        ):
             failures.append(f"gate_enforced_without_parity: {row.gate}")
         if row.promotion.eligible and row.parity != matrix.enforce_requires:
             failures.append(f"gate_promoted_without_parity: {row.gate}")
@@ -595,6 +675,17 @@ def evaluate_matrix(
                         f"gate_emitter_unwitnessed: {row.gate} kind {emitter.kind} "
                         "is not declared in adapters/dsh/lib/events.js"
                     )
+        # S8: the declared DSH hook point must be the one conformance/coverage.py
+        # read from events.js for that kind -- a row keyed on a stale hook would
+        # look wired in the matrix and never fire.
+        if emitted_hooks is not None:
+            for emitter in row.emitters:
+                expected_hook = emitted_hooks.get(emitter.kind)
+                if expected_hook is not None and expected_hook != emitter.dsh_hook:
+                    failures.append(
+                        f"gate_emitter_hook_mismatch: {row.gate} kind {emitter.kind} "
+                        f"matrix={emitter.dsh_hook} bridge={expected_hook}"
+                    )
 
     if registry is not None:
         rowed = {row.hook for row in matrix.gates()}
@@ -604,38 +695,67 @@ def evaluate_matrix(
                     f"unregistered_control_surface: {registration.event}:{registration.hook}"
                 )
 
-    activation_modes = _flatten_modes(activation)
-    table: Mapping[str, Any] = {}
-    if isinstance(profile, Mapping) and isinstance(profile.get("gates"), Mapping):
-        table = profile["gates"]
+    # -- Runtime truth: profile table, activation record, global mode ----------
     unknown: list[str] = []
     for source, ids in (
-        ("profile", tuple(table.keys()) if table else ()),
-        (
-            "activation",
-            tuple(
-                key for key in activation_modes if key not in {"__global__", "__enforce_gates__"}
-            ),
-        ),
+        ("profile", tuple(profile_table)),
+        ("activation", tuple(activation_table)),
+        ("profile enforceGates", profile_enforce or ()),
+        ("activation enforceGates", activation_enforce or ()),
     ):
         for gate_id in ids:
             if gate_id not in matrix.by_id and gate_id not in unknown:
                 unknown.append(gate_id)
                 failures.append(f"unknown_gate_id: {gate_id} ({source})")
-    if isinstance(profile, Mapping):
-        for gate_id, value in table.items():
-            recorded = activation_modes.get(str(gate_id))
-            if recorded is not None and value != recorded:
-                warnings.append(
-                    f"gate_mode_drift: {gate_id} patch={value} activation={recorded}"
-                )
+
+    # Drift is bidirectional: an entry only one side names is drift too,
+    # otherwise an edit that ADDS or REMOVES a gate reads as agreement.
+    for gate_id in sorted(set(profile_table) | set(activation_table)):
+        patch_value = profile_table.get(gate_id, "absent")
+        activation_value = activation_table.get(gate_id, "absent")
+        if patch_value != activation_value:
+            warnings.append(
+                f"gate_mode_drift: {gate_id} "
+                f"patch={patch_value} activation={activation_value}"
+            )
+    if isinstance(profile, Mapping) and "__global__" in activation_modes:
+        patch_mode = profile.get("mode")
+        recorded_mode = activation_modes["__global__"]
+        if isinstance(patch_mode, str) and patch_mode in MODES and patch_mode != recorded_mode:
+            warnings.append(
+                f"gate_mode_drift: <global> patch={patch_mode} activation={recorded_mode}"
+            )
+    if isinstance(profile, Mapping) and activation_enforce is not None:
+        patch_list = tuple(sorted(profile_enforce or ()))
+        recorded_list = tuple(sorted(activation_enforce))
+        if patch_list != recorded_list:
+            warnings.append(
+                "gate_mode_drift: enforceGates "
+                f"patch={','.join(patch_list) or 'none'} "
+                f"activation={','.join(recorded_list) or 'none'}"
+            )
 
     effective: list[tuple[GateRow, str, str]] = []
     for row in matrix.rows:
         mode, source = _resolve_mode(
-            row.gate, matrix_row=row, profile=profile, activation_modes=activation_modes
+            row.gate,
+            matrix_row=row,
+            profile_table=profile_table,
+            profile_enforce=profile_enforce,
+            activation_table=activation_table,
+            activation_enforce=activation_enforce,
+            global_mode=global_mode,
         )
         effective.append((row, mode, source))
+
+    # Global off: the bridge never wires, so every explicit selection is inert.
+    # Name each ignored entry once; the mode itself is already off.
+    if global_mode == "off":
+        ignored = set(profile_table) | set(activation_table)
+        ignored.update(profile_enforce or ())
+        ignored.update(activation_enforce or ())
+        for gate_id in sorted(ignored):
+            warnings.append(f"gate_ignored_under_global_off: {gate_id}")
 
     enforced: list[str] = []
     for row, mode, _source in effective:
@@ -645,6 +765,12 @@ def evaluate_matrix(
                 failure = f"gate_enforced_without_parity: {row.gate}"
                 if failure not in failures:
                     failures.append(failure)
+        # FIX 6: a proven gate the deployment has turned off or down is visible
+        # even when nothing is being wrongly enforced.
+        if row.parity == "proven" and mode != "enforce":
+            warnings.append(
+                f"gate_proven_gate_not_enforced: {row.gate} parity=proven mode={mode}"
+            )
     if env is not None:
         for row, mode, _source in effective:
             if mode != "enforce":

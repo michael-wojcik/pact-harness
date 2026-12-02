@@ -3,19 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { DISPATCH_CHANNELS, GATE_MODES, POLICY_RULES } from '../lib/decisions.js';
+import { DISPATCH_CHANNELS, GATE_MODES, MATRIX_GATE_IDS, POLICY_RULES } from '../lib/decisions.js';
+import { canonicalize } from '../lib/tools.js';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
+const repoRoot = path.resolve(here, '..', '..', '..');
+const matrixPath = path.join(repoRoot, 'docs', 'conformance', 'gate-matrix.json');
 const catalogPath = path.join(here, '..', 'lib', 'tool-catalog.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 
 const CHANNELS = ['tool', 'dispatch', 'ptc-transport', 'bridge'];
 const AVAILABILITIES = ['live', 'packaged', 'bridge'];
 const EVIDENCE = ['witness', 'source', 'unverified'];
-// runtime/vocabulary.py::MUTATING_TOOLS -- the set the completeness check exists
-// for. A row may cover a canonical directly or list it as unsupported.
+// runtime/vocabulary.py::MUTATING_TOOLS plus RunCode, the bridge's transport
+// canonical (F9). A row may cover a canonical directly or list it as unsupported.
 const MUTATING_CANONICALS = [
   'Agent', 'Edit', 'NotebookEdit', 'Write', 'Bash', 'TaskCreate', 'TaskUpdate', 'TaskStop', 'SendMessage',
+  'RunCode',
 ];
 // docs/conformance/gate-matrix.json rows plus the two P2 policy rules (§4).
 const KNOWN_GATES = new Set([
@@ -97,6 +101,22 @@ test('the runtime dispatch set is exactly the catalog channel:dispatch rows (A8)
   assert.deepEqual(declared, [...DISPATCH_CHANNELS].sort());
 });
 
+test('the runtime gate-id list is bound to the in-tree gate matrix', (t) => {
+  // MATRIX_GATE_IDS is a declared copy the P5 helper iterates; the matrix is
+  // its single source of truth. A wheel-style checkout ships no docs tree, so
+  // the binding is skipped there rather than failing on an absent file.
+  if (!fs.existsSync(matrixPath)) {
+    t.skip('docs/conformance/gate-matrix.json is absent from this checkout; binding not asserted');
+    return;
+  }
+  const matrix = JSON.parse(fs.readFileSync(matrixPath, 'utf8'));
+  const hookIds = (Array.isArray(matrix.rows) ? matrix.rows : [])
+    .filter((row) => row.kind === 'hook')
+    .map((row) => row.gate)
+    .sort();
+  assert.deepEqual([...MATRIX_GATE_IDS].sort(), hookIds);
+});
+
 test('the two policy rows are declared where the policy applies', () => {
   const runCode = rows.find((row) => row.native === 'run_code');
   assert.ok(runCode, 'run_code is rowed');
@@ -120,13 +140,70 @@ test('packaged and bridge channels are declared as such', () => {
   for (const native of ['office_render', 'office_convert', 'office_recalculate']) {
     assert.equal(rowsByNative.get(native)?.availability, 'packaged', native + ' is packaged');
   }
-  // A10: render is read-only/source; convert and recalculate keep the explicit
-  // unverified state their synthesised file_path entails.
+  // A10 as corrected by the updated §3: render is read-only/source, and the
+  // convert/recalculate rows are exempt because no bridge canonical mapping
+  // exists -- the frame carries the native name and the copy into place is a
+  // gated Bash call. Their unverified state is still declared.
   assert.equal(rowsByNative.get('office_render')?.mutating, false);
   assert.equal(rowsByNative.get('office_render')?.evidence, 'source');
   for (const native of ['office_convert', 'office_recalculate']) {
-    assert.equal(rowsByNative.get(native)?.evidence, 'unverified', native + ' carries its unverified state');
+    const row = rowsByNative.get(native);
+    assert.equal(row?.evidence, 'unverified', native + ' carries its unverified state');
+    assert.equal(row?.mutating, true, native + ' still writes a temp artifact');
+    assert.equal(row?.canonical, null, native + ' has no bridge canonical mapping');
+    assert.equal(row?.declaredOnly, true, native + ' is declarative classification only');
+    assert.equal(row?.policy, 'exempt');
+    assert.equal(row?.gate, null);
+    assert.match(row?.reason ?? '', /gated Bash call/);
+    // Runtime proof that no Write mapping exists: canonicalize passes the
+    // native name through, so office_convert never masquerades as Write.
+    assert.equal(canonicalize(native), native);
   }
-  assert.equal(rowsByNative.get('office_convert')?.canonical, 'Write');
-  assert.equal(rowsByNative.get('office_convert')?.gate, 'bootstrap_gate');
+});
+
+test('send_message is declared exempt: no PACT gate refuses it', () => {
+  const row = rowsByNative.get('send_message');
+  assert.equal(row?.policy, 'exempt');
+  assert.equal(row?.gate, null);
+  assert.equal(row?.canonical, 'SendMessage');
+  // bootstrap_gate runs matcher-less but its _BLOCKED_TOOLS excludes
+  // SendMessage, so naming it as the refusing gate would be a false claim.
+  assert.match(row?.reason ?? '', /_BLOCKED_TOOLS/);
+});
+
+test('every non-dispatch canonical row is bound to the live canonicalizer (B1)', () => {
+  // canonicalize() is the runtime translation; a row that claims a canonical in
+  // any other bucket would be a declaration the frame cannot honour. Dispatch,
+  // bridge and packaged rows are explicit exemptions because they do not travel
+  // through the tool canonicalizer (native names reach their policy/row directly).
+  const exemptions = new Set(
+    rows
+      .filter((row) => row.channel === 'dispatch' || row.channel === 'bridge' || row.availability !== 'live')
+      .map((row) => row.native),
+  );
+  const declaredOnly = new Set(rows.filter((row) => row.declaredOnly).map((row) => row.native));
+  const mismatched = [];
+  for (const row of rows) {
+    if (row.canonical === null) continue;
+    if (row.channel === 'dispatch' || declaredOnly.has(row.native) || exemptions.has(row.native)) continue;
+    if (canonicalize(row.native) !== row.canonical) {
+      mismatched.push(row.native + ': ' + canonicalize(row.native) + ' != ' + row.canonical);
+    }
+  }
+  assert.deepEqual(mismatched, []);
+});
+
+test('every snapshot name is rowed live except the documented exceptions (S2)', () => {
+  // pact_agent is registered by the bridge and is rowed as availability bridge
+  // even though the live snapshot observes it; that is the one documented
+  // exception. Anything else must be a live row.
+  const documented = new Map([['pact_agent', 'bridge']]);
+  const stray = [];
+  for (const native of snapshotNames) {
+    const row = rowsByNative.get(native);
+    assert.ok(row, native + ' has a row');
+    if (row.availability === 'live') continue;
+    if (documented.get(native) !== row.availability) stray.push(native + '=' + row.availability);
+  }
+  assert.deepEqual(stray, []);
 });

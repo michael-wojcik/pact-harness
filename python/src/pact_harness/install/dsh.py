@@ -34,6 +34,7 @@ from .modes import (
     parse_profile_table,
     render_managed_block,
     strip_managed_block,
+    validate_profile_name,
 )
 
 PACKAGE_NAME = "@pact-harness/dsh"
@@ -243,6 +244,26 @@ def _run(argv: Sequence[str], *, runner: Callable[..., subprocess.CompletedProce
     )
 
 
+def _known_gate_ids() -> frozenset[str] | None:
+    """Gate ids from the committed matrix, or None when it is unavailable.
+
+    EnforceGates is a list the installer writes into the profile patch. An id
+    that is not in the matrix is a typo that would otherwise be silently inert
+    (FIX 4), so validate it when the evidence is readable and stay quiet when it
+    is not (a wheel install has no matrix).
+    """
+    try:
+        from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
+        from ..paths import find_harness_root
+
+        root = find_harness_root()
+        if root is None:
+            return None
+        return frozenset(load_matrix(harness_matrix_path(root)).gate_ids())
+    except GateMatrixError:
+        return None
+
+
 def install_dsh(
     *,
     profile: str = "pact",
@@ -265,11 +286,22 @@ def install_dsh(
     ordering is why the flag is on this installer rather than in the docs: a
     quickstart that produces a profile which cannot start is not a quickstart.
     """
+    # The profile is one directory name under profiles/, never a path: a crafted
+    # value must not escape the DSH home (the same class as pact mode's guard).
+    validate_profile_name(profile)
     if mode not in _MODES:
         raise InstallError(f"mode must be one of {sorted(_MODES)}, got {mode!r}")
     gates = tuple(_DEFAULT_GATES if enforce_gates is None else enforce_gates)
     if mode == "off" and gates:
         gates = ()
+    known_gate_ids = _known_gate_ids()
+    if known_gate_ids is not None:
+        unknown_gates = [gate for gate in gates if gate not in known_gate_ids]
+        if unknown_gates:
+            raise InstallError(
+                f'unknown gate "{unknown_gates[0]}"; '
+                f'known: {", ".join(sorted(known_gate_ids))}'
+            )
 
     home = dsh_home if dsh_home is not None else resolve_dsh_home(env)
     adapter = adapter_dir if adapter_dir is not None else resolve_adapter_dir()

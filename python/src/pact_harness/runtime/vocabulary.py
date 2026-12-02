@@ -44,7 +44,18 @@ CANONICAL_TOOLS: frozenset[str] = frozenset(
 
 #: Tools that mutate the filesystem or launch work, for adapter completeness checks.
 MUTATING_TOOLS: frozenset[str] = frozenset(
-    {"Agent", "Edit", "NotebookEdit", "Write", "Bash", "TaskCreate", "TaskUpdate", "TaskStop", "SendMessage"}
+    {
+        "Agent",
+        "Edit",
+        "NotebookEdit",
+        "Write",
+        "Bash",
+        "RunCode",
+        "TaskCreate",
+        "TaskUpdate",
+        "TaskStop",
+        "SendMessage",
+    }
 )
 
 

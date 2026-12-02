@@ -16,6 +16,7 @@ from pact_harness.install.dsh import (
     uninstall_dsh,
 )
 from pact_harness.install.modes import (
+    ModeTableError,
     ProfileTarget,
     edit_profile_table,
     parse_profile_table,
@@ -58,8 +59,10 @@ def test_managed_block_is_a_yaml_sequence_entry() -> None:
 
 def test_managed_block_pins_the_interpreter() -> None:
     text = managed_block("shadow", ("a",), interpreter="/opt/pact/bin/python")
-    assert "    python: /opt/pact/bin/python" in text
+    assert '    python: "/opt/pact/bin/python"' in text
     assert "python:" not in managed_block("shadow", ("a",))
+    parsed = parse_profile_table(text)
+    assert parsed is not None and parsed.interpreter == "/opt/pact/bin/python"
 
 
 def test_block_replaces_an_empty_sequence() -> None:
@@ -231,7 +234,9 @@ def test_install_writes_a_playbook_and_references_it(tmp_path: Path) -> None:
     playbook = result.profile_dir / "pact-playbook.json"
     text = result.patch_path.read_text()
     if playbook.is_file():
-        assert f"playbook: {playbook}" in text
+        parsed = parse_profile_table(text)
+        assert parsed is not None
+        assert parsed.playbook == str(playbook)
     else:
         # Compilation is best-effort; when it fails the install says why.
         assert any("playbook not built" in note for note in result.notes)
@@ -333,3 +338,23 @@ def test_reinstall_preserves_an_explicit_empty_table(tmp_path: Path) -> None:
     parsed = parse_profile_table(text)
     assert parsed is not None
     assert parsed.gates == {}
+
+
+def test_an_unknown_enforce_gate_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(InstallError, match='unknown gate "not_a_gate"'):
+        install_dsh(
+            profile="pact",
+            dsh_home=tmp_path / "dsh",
+            adapter_dir=adapter(tmp_path),
+            register=False,
+            enforce_gates=["not_a_gate"],
+        )
+
+
+def test_a_traversal_profile_is_refused(tmp_path: Path) -> None:
+    # The install path must validate the profile exactly like pact mode: one
+    # directory name, never a path that escapes profiles/.
+    with pytest.raises(ModeTableError, match="single path component"):
+        install_dsh(profile="../x", dsh_home=tmp_path / "dsh", register=False)
+    with pytest.raises(ModeTableError, match="single path component"):
+        install_dsh(profile="a/b", dsh_home=tmp_path / "dsh", register=False)

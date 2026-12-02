@@ -211,3 +211,42 @@ def test_deny_and_context_together_keep_both() -> None:
     )
     assert kinds(decoded) == ["deny", "inject", "notify"]
     assert all(isinstance(directive, Directive) for directive in decoded.directives)
+
+
+def test_a_decoded_injection_carries_the_emitting_gate() -> None:
+    decoded = run(stdout={"hookSpecificOutput": {"additionalContext": "ctx"}})
+    inject = next(d for d in decoded.directives if d.kind == "inject")
+    assert inject.gate == "sample_hook"
+    assert inject.source == "sample_hook"
+    assert inject.to_dict()["gate"] == "sample_hook"
+
+
+def test_a_decoded_block_carries_the_emitting_gate() -> None:
+    decoded = run(stdout={"decision": "block", "reason": "finish the handoff"})
+    block = next(d for d in decoded.directives if d.kind == "block")
+    assert block.gate == "sample_hook"
+
+
+def test_a_decoded_notification_carries_the_emitting_gate() -> None:
+    decoded = run(stdout={"systemMessage": "heads up"})
+    notify = next(d for d in decoded.directives if d.kind == "notify")
+    assert notify.gate == "sample_hook"
+
+    deferred = run(
+        stdout={
+            "hookSpecificOutput": {
+                "permissionDecision": "defer",
+                "permissionDecisionReason": "heads up",
+            }
+        }
+    )
+    defer_notify = next(d for d in deferred.directives if d.kind == "notify")
+    assert defer_notify.gate == "sample_hook"
+
+
+def test_a_decoded_deny_keeps_rule_and_has_no_gate() -> None:
+    decoded = run(exit_code=2, stderr=b"blocked")
+    deny = next(d for d in decoded.directives if d.kind == "deny")
+    assert deny.rule == "sample_hook"
+    assert deny.gate is None
+    assert "gate" not in deny.to_dict()

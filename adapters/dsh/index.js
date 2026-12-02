@@ -250,6 +250,33 @@ export function resolveSandboxPolicy(ctx, exec) {
 }
 
 /**
+ * Build the activation-record extras (P2 §8).
+ *
+ * Exported so the caller contract is testable: the four doctor-facing fields
+ * (gates, tools, services, vendorModes) must be populated from the live context,
+ * not assumed. apply() passes the previous capture as `options.tools` so an
+ * unmounted service at plugin load cannot erase a later, richer capture.
+ */
+export function buildActivationExtras(ctx, settings = {}, options = {}) {
+  const capturedTools = captureToolCatalog(ctx);
+  return {
+    gates: { ...(settings.gates ?? {}) },
+    tools: capturedTools ?? options.tools ?? null,
+    services: {
+      agentTeams: Boolean(safeService(ctx, 'agentTeams')),
+      subagents: Boolean(safeService(ctx, 'subagents')),
+      tools: Boolean(safeService(ctx, 'tools')),
+      sandboxPolicy: Boolean(safeService(ctx, 'sandboxPolicy')),
+    },
+    vendorModes: vendorModeEnv(options.env ?? process.env),
+    pluginRoot: settings.pluginRoot ?? null,
+    python: settings.python,
+    playbook: settings.playbook ?? null,
+    registrations: options.registration,
+  };
+}
+
+/**
  * Register the orchestrator persona as a system prompt section.
  *
  * This is the closest DSH analogue of Claude Code's --agent: the persona joins
@@ -824,7 +851,10 @@ async function ask(deps, settings, event) {
   } catch (error) {
     const message = `PACT harness unavailable: ${error?.message ?? error}`;
     deps.logger?.warn?.(`pact-dsh: ${message}`);
-    if (settings.mode === 'enforce') {
+    // P5 fail direction: if any gate is effectively enforcing, an unreachable
+    // harness must deny. Testing only the global mode would silently allow a
+    // single per-gate `enforce` entry under a global shadow.
+    if (decisions.anyGateEnforced(settings)) {
       return { v: 1, directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }] };
     }
     return { v: 1, directives: [{ kind: 'notify', level: 'warning', text: message }] };
@@ -1123,7 +1153,8 @@ export function wire(ctx, settings, deps) {
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
     if (block) {
-      if (decisions.shouldEnforce(block.rule, settings)) {
+      const gate = decisions.directiveGate(block);
+      if (decisions.shouldEnforce(gate, settings)) {
         return {
           kind: 'block',
           feedback: [{ type: 'text', text: block.reason }],
@@ -1131,7 +1162,7 @@ export function wire(ctx, settings, deps) {
         };
       }
       deps.logger?.warn?.(
-        `pact-dsh: PACT would have blocked the tool result (${block.rule ?? 'unknown gate'}): ${block.reason}`,
+        `pact-dsh: PACT would have blocked the tool result (${gate ?? 'unknown gate'}): ${block.reason}`,
       );
     }
     if (messages.length) return { kind: 'accept', additionalContexts: messages };
@@ -1143,12 +1174,13 @@ export function wire(ctx, settings, deps) {
     const envelope = await ask(deps, settings, event);
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const refusal = decisions.refusalOf(directives);
-    if (refusal && decisions.shouldEnforce(refusal.rule, settings)) {
+    const refusalGate = decisions.directiveGate(refusal);
+    if (refusal && decisions.shouldEnforce(refusalGate, settings)) {
       return { kind: 'reject' };
     }
     if (refusal) {
       deps.logger?.warn?.(
-        `pact-dsh: PACT would have rejected the step (${refusal.rule ?? 'unknown gate'}): ${refusal.reason}`,
+        `pact-dsh: PACT would have rejected the step (${refusalGate ?? 'unknown gate'}): ${refusal.reason}`,
       );
     }
     const messages = decisions
@@ -1254,11 +1286,18 @@ export function wire(ctx, settings, deps) {
       source: payload?.source,
     });
     const envelope = await ask(deps, settings, event);
-    const directives = envelope.directives ?? [];
+    const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const messages = decisions
       .injectionsOf(directives)
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
+    const refusal = decisions.refusalOf(directives);
+    if (refusal && typeof refusal.reason === 'string') {
+      // P5: an unreachable harness denies at this sink too. Render the refusal
+      // as an injected message (the same visible shape the other sinks use)
+      // instead of dropping the only directive the event produced.
+      messages.unshift(deps.makeMessage(refusal.reason));
+    }
 
     // A teammate gets its specialist persona on creation. This is the DSH
     // analogue of Claude Code loading the agent file named by subagent_type:
@@ -1285,7 +1324,7 @@ export function wire(ctx, settings, deps) {
     const event = events.lifecycleEvent('turn.stop', payload?.agent, ctx);
     const envelope = await ask(deps, settings, event);
     const block = decisions.blockOf(decisions.visibleDirectives(envelope.directives ?? [], settings));
-    if (block && decisions.shouldEnforce(block.rule, settings)) {
+    if (block && decisions.shouldEnforce(decisions.directiveGate(block), settings)) {
       payload?.agent?.steer?.(deps.makeMessage(block.reason));
     } else if (block) {
       deps.logger?.warn?.(`pact-dsh: PACT would have refused the turn end: ${block.reason}`);
@@ -1393,23 +1432,13 @@ export function apply(ctx, config = {}) {
     diagnostics,
   };
   const activationExtra = () => {
-    const capturedTools = captureToolCatalog(ctx);
-    if (capturedTools) deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
-    return {
-      gates: { ...(settings.gates ?? {}) },
-      tools: deps.activation?.tools ?? null,
-      services: {
-        agentTeams: Boolean(safeService(ctx, 'agentTeams')),
-        subagents: Boolean(safeService(ctx, 'subagents')),
-        tools: Boolean(safeService(ctx, 'tools')),
-        sandboxPolicy: Boolean(safeService(ctx, 'sandboxPolicy')),
-      },
-      vendorModes: vendorModeEnv(process.env),
-      pluginRoot: settings.pluginRoot ?? null,
-      python: settings.python,
-      playbook: settings.playbook ?? null,
-      registrations: registration,
-    };
+    const extras = buildActivationExtras(ctx, settings, {
+      registration,
+      env: process.env,
+      tools: deps.activation?.tools,
+    });
+    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
+    return extras;
   };
   const record = () => {
     try {

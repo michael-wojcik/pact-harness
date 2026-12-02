@@ -197,14 +197,14 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 | `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case) |
 | `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; false-positive risk; promote last |
 | `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; low value |
-| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; G-08 native_dispatch rule lands first |
+| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness |
 | `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | blocked: P2 input parity: unproven; P3 verdict parity: no witness; UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children |
 | `pin_staleness_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; inert: the marker writer is never reached (#1651) |
 | `pin_caps_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; promote after worktree_guard |
-| `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | off | absent | blocked: never denies (control: none); not promotable |
+| `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | shadow | absent | blocked: never denies (control: none); not promotable |
 | `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
-| `stop_background_gate` | hook | Stop | — | block | shadow | absent | blocked: P3 verdict parity: no witness; turn-stop routing honours the per-gate table (JS, design §8) |
-| `validate_handoff` | hook | SubagentStop | — | block | off | blocked | blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
+| `stop_background_gate` | hook | Stop | — | block | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness |
+| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
 | `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
 | `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
 <!-- gate-matrix:end -->
@@ -221,6 +221,47 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 No gate may be `enforce` without `parity: proven`; a fixture that promotes one
 with `parity: absent` must fail `test_gate_matrix.py`. `handoff_ordering_gate`
 stays ineligible until G-39, G-40 and G-41 close.
+
+### Declared enforcement residuals
+
+No gate is a security boundary on this platform; these are the gaps the matrix
+and policy rows know about and declare rather than hide:
+
+- **PTC (`run_code`).** DSH's sandbox confines *file writes only*: the PTC worker
+  can still spawn processes and reach the network (macOS seatbelt
+  `(allow default) (deny file-write*)`; Linux bwrap has no `--unshare-net`). A
+  PTC program can run a force-push with no `tool.pre` event and no PACT verdict,
+  so no session policy makes the channel bounded. `run_code_capability`
+  therefore refuses the transport **unconditionally** in `enforce` mode; the
+  default `shadow` keeps PTC usable and logs the would-deny. Direct file I/O
+  inside PTC is sandbox-bounded; execution and network are not.
+- **`terminal_send` staging.** The bridge synthesises the gate-visible command
+  from the tool's `text` even when `submit` is false, because the text is a
+  pending execution (without that, stage-then-Enter would execute an ungated
+  command). PTY history recall and control-sequence input remain invisible to
+  the gates.
+- **Native dispatch.** `native_dispatch` is name-keyed and prompt-heuristic: a
+  renamed host dispatch tool is invisible until live drift warns, and an
+  anonymous prompt shaped like a PACT dispatch without a marker can slip. It
+  closes accidental bypass, not a hostile author; `pact_agent` is the supported
+  path and stays rostered.
+- **`cua`.** Desktop input can drive a terminal or editor that runs commands;
+  the catalog marks the row exempt with that reason. Do not treat a PACT gate as
+  a bound on desktop automation.
+
+## Tool catalog
+
+`adapters/dsh/lib/tool-catalog.json` declares every host tool the bridge sees:
+59 rows over the 52-name PTC bindings snapshot plus packaged, bridge and
+unsupported entries. Each row records `native`, the canonical Claude tool it
+maps to (or null), whether it mutates, its channel (`tool`, `dispatch`,
+`ptc-transport`, `bridge`), and its policy: **gated** (some named gate's matcher
+admits it and can refuse it) or **exempt** with a reason. `evidence` is
+`witness`, `source` or `unverified`; the two `office_*` rows that return a temp
+artifact are catalog-declared only (the copy into place is a gated Bash call)
+and are the unverified rows a fresh `pact doctor` warns about. `pact doctor`
+fails when a mutating canonical is neither mapped nor exempt, and warns on live
+drift between the catalog and the tool definitions the bridge actually saw.
 
 ## Nightly model lane
 
