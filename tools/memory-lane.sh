@@ -206,26 +206,37 @@ if ! live_state_snapshot "$ART/live-state-pre.json"; then
 fi
 echo "memory-lane: live-state pre snapshot $ART/live-state-pre.json"
 
-# G-38: the pre-run digest of this repository's CLAUDE.md. The lane pins
-# CLAUDE_PROJECT_DIR to the scratch repo, so this file must not change.
-if ! "$PYTHON" - "$ROOT/CLAUDE.md" > "$ART/claude-md-pre.sha" <<'PYCMDPRE'
+# G-38: snapshot this repository's live project memory. The contract's project
+# memory is <project>/.claude/CLAUDE.md (the vendor project_scope writer), and
+# the writer may leave a .CLAUDE.md.lock beside it. Guarding a nonexistent
+# $ROOT/CLAUDE.md would make this check vacuous (verifier finding F1).
+if ! "$PYTHON" - "$ROOT/.claude" > "$ART/project-memory-pre.json" <<'PYCMDPRE'
 import hashlib
+import json
 import os
 import sys
 
-path = sys.argv[1]
-if not os.path.isfile(path):
-    print("absent")
-else:
+directory = sys.argv[1]
+
+
+def state_of(path):
+    if not os.path.isfile(path):
+        return "absent"
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
-    print(digest.hexdigest())
+    return digest.hexdigest()
+
+
+print(json.dumps({
+    "memory": state_of(os.path.join(directory, "CLAUDE.md")),
+    "lock": state_of(os.path.join(directory, ".CLAUDE.md.lock")),
+}))
 PYCMDPRE
 then
-  echo "memory-lane: cannot digest the live CLAUDE.md" >&2
-  bad "live-claude-md-unchanged: pre-run digest failed"
+  echo "memory-lane: cannot snapshot the live project memory" >&2
+  bad "live-claude-md-unchanged: pre-run snapshot failed"
   exit 1
 fi
 
@@ -888,6 +899,7 @@ fi
 # --- G-38: project memory is pinned; the live repo CLAUDE.md is untouched ----
 "$PYTHON" - "$ART" "$ROOT" "$SCRATCH" <<'PYG38'
 import hashlib
+import json
 import os
 import sys
 
@@ -913,7 +925,9 @@ def notrun(name, detail=""):
     emit("NOT RUN " + name + ((" -- " + detail) if detail else ""))
 
 
-def sha256(path):
+def state_of(path):
+    if not os.path.isfile(path):
+        return "absent"
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -921,34 +935,39 @@ def sha256(path):
     return digest.hexdigest()
 
 
-live = os.path.join(root, "CLAUDE.md")
+project_dir = os.path.join(root, ".claude")
+project_memory = os.path.join(project_dir, "CLAUDE.md")
+project_lock = os.path.join(project_dir, ".CLAUDE.md.lock")
 scratch_md = os.path.join(scratch, ".claude", "CLAUDE.md")
 try:
-    before = open(os.path.join(art, "claude-md-pre.sha")).read().strip()
-except OSError:
-    before = ""
-if not before:
-    bad("live-claude-md-unchanged", "the pre-run digest was not recorded")
-elif before == "absent":
-    if os.path.isfile(live):
-        bad("live-claude-md-unchanged", "a live CLAUDE.md appeared at %s during the run" % live)
-    else:
-        ok("live-claude-md-unchanged", "no live CLAUDE.md before or after the run")
-elif not os.path.isfile(live):
-    bad("live-claude-md-unchanged", "the live CLAUDE.md disappeared during the run")
+    with open(os.path.join(art, "project-memory-pre.json")) as handle:
+        before = json.load(handle)
+except (OSError, ValueError):
+    before = None
+after_memory = state_of(project_memory)
+after_lock = state_of(project_lock)
+if not isinstance(before, dict):
+    bad("live-claude-md-unchanged", "the live project-memory snapshot was not recorded")
+elif before.get("memory") == "absent" and after_memory == "absent":
+    ok("live-claude-md-unchanged", "live project memory genuinely absent before and after (%s)" % project_memory)
+elif before.get("memory") == "absent":
+    bad("live-claude-md-unchanged", "a live project memory appeared at %s during the run" % project_memory)
+elif after_memory == "absent":
+    bad("live-claude-md-unchanged", "the live project memory disappeared during the run: %s" % project_memory)
+elif before.get("memory") != after_memory:
+    bad("live-claude-md-unchanged", "the live project memory changed (%s -> %s at %s); project memory is not pinned" % (str(before.get("memory"))[:16], after_memory[:16], project_memory))
+elif before.get("lock") != after_lock:
+    bad("live-claude-md-unchanged", "the live project-memory lock changed (%s -> %s at %s)" % (str(before.get("lock"))[:16], after_lock[:16], project_lock))
 else:
-    after = sha256(live)
-    if before != after:
-        bad("live-claude-md-unchanged", "the live CLAUDE.md changed (%s -> %s); project memory is not pinned" % (before[:16], after[:16]))
-    else:
-        ok("live-claude-md-unchanged", "sha256 %s unchanged across the run" % after[:16])
+    lock_detail = "lock absent" if after_lock == "absent" else "lock sha256 %s" % after_lock[:16]
+    ok("live-claude-md-unchanged", "sha256 %s unchanged across the run (%s; %s)" % (after_memory[:16], project_memory, lock_detail))
 
 if not os.path.isfile(scratch_md):
     bad("project-memory-pinned", "no %s: CLAUDE_PROJECT_DIR was not honoured" % scratch_md)
 else:
     try:
         scratch_text = open(scratch_md, errors="replace").read()
-        live_text = open(live, errors="replace").read() if os.path.isfile(live) else ""
+        live_text = open(project_memory, errors="replace").read() if os.path.isfile(project_memory) else ""
     except OSError as exc:
         bad("project-memory-pinned", "cannot read the project memory files: %s" % exc)
     else:

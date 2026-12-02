@@ -235,20 +235,25 @@ PYLIMIT
 
 # Structural snapshot of the LIVE stores, keyed off the real HOME captured above.
 live_state_snapshot() {
-  "$PYTHON" - "$REAL_HOME" "$ROOT/CLAUDE.md" > "$1" <<"PYSNAP"
+  "$PYTHON" - "$REAL_HOME" "$ROOT/.claude" > "$1" <<"PYSNAP"
 import hashlib
 import json
 import os
 import sys
 
-home, claude_md = sys.argv[1:3]
+home, project_dir = sys.argv[1:3]
 snapshot = {
     "journals": {},
     "tasks": {},
     "tasks_present": False,
     "memory_db": None,
     "backlog": None,
-    "claude_md": None,
+    # The contract's project memory is <project>/.claude/CLAUDE.md, and the
+    # vendor writer may leave a .CLAUDE.md.lock beside it. Guarding a
+    # nonexistent $ROOT/CLAUDE.md would make this check vacuous (F1).
+    "project_memory_path": os.path.join(project_dir, "CLAUDE.md"),
+    "project_memory": None,
+    "project_memory_lock": None,
 }
 
 
@@ -258,6 +263,12 @@ def digest_of(path):
         for chunk in iter(lambda: handle.read(1 << 16), b""):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def state_of(path):
+    if not os.path.isfile(path):
+        return "absent"
+    return digest_of(path)
 
 
 try:
@@ -284,8 +295,8 @@ try:
     backlog = os.path.join(home, ".claude", "pact-backlog")
     if os.path.isdir(backlog):
         snapshot["backlog"] = {"entries": len(os.listdir(backlog))}
-    if os.path.isfile(claude_md):
-        snapshot["claude_md"] = {"digest": digest_of(claude_md), "size": os.path.getsize(claude_md)}
+    snapshot["project_memory"] = state_of(os.path.join(project_dir, "CLAUDE.md"))
+    snapshot["project_memory_lock"] = state_of(os.path.join(project_dir, ".CLAUDE.md.lock"))
 except OSError as exc:
     print("state-contract-lane: cannot snapshot the live state: %s" % exc, file=sys.stderr)
     raise SystemExit(2)
@@ -340,13 +351,28 @@ if pre.get("memory_db") != post.get("memory_db"):
     problems.append("the live memory DB changed (%r -> %r)" % (pre.get("memory_db"), post.get("memory_db")))
 if pre.get("backlog") != post.get("backlog"):
     problems.append("the live backlog changed (%r -> %r)" % (pre.get("backlog"), post.get("backlog")))
-if pre.get("claude_md") != post.get("claude_md"):
-    problems.append("this repository CLAUDE.md changed during the run")
+project_memory_path = post.get("project_memory_path") or "the live project memory"
+if pre.get("project_memory") != post.get("project_memory"):
+    problems.append("the live project memory changed during the run: %s" % project_memory_path)
+if pre.get("project_memory_lock") != post.get("project_memory_lock"):
+    problems.append("the live project-memory lock changed during the run")
 
 if problems:
     bad("isolation-live-state", "; ".join(problems))
 else:
-    ok("isolation-live-state", "live journals/tasks/memory/backlog/CLAUDE.md unchanged")
+    memory_path = post.get("project_memory_path") or "the live project memory"
+    if post.get("project_memory") == "absent":
+        memory_state = "live project memory genuinely absent before and after (%s)" % memory_path
+    else:
+        memory_state = "live project memory %s unchanged" % memory_path
+    journals = len(pre.get("journals") or {})
+    if pre.get("tasks_present"):
+        task_state = "%d pre-existing task file(s) unchanged" % len(pre.get("tasks") or {})
+    else:
+        task_state = "no ~/.pact/tasks"
+    db_state = "live memory DB unchanged" if pre.get("memory_db") else "no live memory DB"
+    ok("isolation-live-state", "structural identity unchanged: %d live journal(s), %s, %s, %s"
+       % (journals, task_state, db_state, memory_state))
 PYCMP
 }
 
