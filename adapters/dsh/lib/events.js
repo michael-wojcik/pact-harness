@@ -186,8 +186,12 @@ export function toolEvent(kind, exec, ctx, result) {
   };
   if (spawn && event.kind === 'agent.spawn.pre') {
     event.payload = {
+      // The native name is exact where argument shape is ambiguous: it is what
+      // lets native_dispatch tell pact_agent from subagent/subagent_fork (A7).
+      native,
       subagent_type: args.subagent_type ?? args.type,
       name: args.name,
+      agent_preset: args.agent_preset,
       prompt: args.prompt,
       description: args.description,
       run_in_background: args.run_in_background,

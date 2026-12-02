@@ -114,3 +114,50 @@ test('a real gate refuses a real force-push through the worker', { skip: !python
   assert.equal(refusal.rule, 'merge_guard_pre');
   assert.match(refusal.reason, /approval/i);
 });
+test('a real gate refuses a staged secret through the worker', { skip: !pythonAvailable() }, async (t) => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-git-'));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-git-repo-'));
+  execSync('git init -q', { cwd: repo });
+  fs.writeFileSync(path.join(repo, '.env'), 'API_KEY=sk-live-secret\n');
+  // -f: a user-level global excludesfile commonly ignores .env; this repo must
+  // stage it deliberately so the real hook has a secret to refuse.
+  execSync('git add -f .env', { cwd: repo });
+  // G-43: an inherited PACT_* knob can change a gate's OWN mode, and this
+  // witness drives the real hook; clear them rather than inherit the shell.
+  const env = { ...process.env, PYTHONPATH: SRC };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PACT_')) delete env[key];
+  }
+  const worker = new HarnessWorker({
+    python: 'python3',
+    pluginRoot: PLUGIN,
+    stateRoot,
+    env,
+    timeoutMs: 60000,
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  const envelope = await worker.evaluate({
+    v: 1,
+    id: 'evt_node_git_commit',
+    kind: 'tool.pre',
+    at: new Date().toISOString(),
+    adapter: 'dsh',
+    session: { id: 'sess-git', cwd: repo, project_dir: repo },
+    actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
+    tool: {
+      canonical: 'Bash',
+      native: 'bash',
+      input: { command: 'git commit -m "test"' },
+    },
+  });
+
+  const refusal = envelope.directives.find((directive) => directive.kind === 'deny');
+  assert.ok(refusal, 'git_commit_check should refuse a staged .env');
+  assert.equal(refusal.rule, 'git_commit_check');
+  assert.match(refusal.reason, /\.env|secret/i);
+});

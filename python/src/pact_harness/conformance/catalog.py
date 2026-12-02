@@ -1,0 +1,390 @@
+"""Tool catalog: does every mutating host channel reach a PACT gate or declare why not?
+
+G-22's failure mode is coverage by assumption. The bridge registers a fixed set of
+tools, but the platform's catalogue moves: a new mutating tool with no gate looks
+exactly like a clean run, because nothing it refuses is refused. This module reads
+the catalog the DSH adapter ships and checks it against three truths:
+
+* the mutating canonical vocabulary the vendored gates reason about;
+* the packaged snapshot the catalog declares it was observed against (declarative
+  gaps are errors: a name in the snapshot with no row is an unmapped channel);
+* the bridge's live activation record, when the doctor has one (live drift is a
+  warning: a profile can mount a different tool set, and a warning keeps the
+  doctor useful without pretending the committed file is wrong).
+
+The catalog is conformance evidence, not runtime configuration: the bridge never
+reads this file (design A8). Malformed rows are reported as failures rather than
+raised, so one bad row cannot hide the rest of the picture; only an unreadable or
+missing file is a "could not read the evidence" condition.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from ..errors import PactHarnessError
+from ..runtime.registry import matcher_matches
+from ..runtime.vocabulary import MUTATING_TOOLS
+from .gates import GateMatrix
+
+#: Where the catalog lives inside a harness checkout.
+CATALOG_RELATIVE = Path("adapters") / "dsh" / "lib" / "tool-catalog.json"
+
+CHANNELS = frozenset({"tool", "dispatch", "ptc-transport", "bridge"})
+POLICIES = frozenset({"gated", "exempt"})
+EVIDENCE = frozenset({"witness", "source", "unverified"})
+AVAILABILITY = frozenset({"live", "packaged", "bridge"})
+
+
+class ToolCatalogError(PactHarnessError):
+    """The catalog could not be read (missing, unreadable, or not an object)."""
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogRow:
+    """One native tool and how the catalog accounts for it."""
+
+    native: str
+    canonical: str | None
+    mutating: bool
+    channel: str
+    policy: str
+    gate: str | None
+    applies_to: tuple[str, ...]
+    availability: str
+    evidence: str
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """A JSON-shaped view for the doctor."""
+        return {
+            "native": self.native,
+            "canonical": self.canonical,
+            "mutating": self.mutating,
+            "channel": self.channel,
+            "policy": self.policy,
+            "gate": self.gate,
+            "appliesTo": list(self.applies_to),
+            "availability": self.availability,
+            "evidence": self.evidence,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Catalog:
+    """The parsed catalog file."""
+
+    rows: tuple[CatalogRow, ...]
+    snapshot: tuple[str, ...] = ()
+    unsupported: tuple[dict[str, Any], ...] = ()
+    observed: dict[str, str] | None = None
+    source: Path | None = None
+    schema_version: int = 1
+
+    @property
+    def natives(self) -> frozenset[str]:
+        """Every native tool the catalog names."""
+        return frozenset(row.native for row in self.rows)
+
+    def by_native(self) -> dict[str, CatalogRow]:
+        """Rows keyed by native name."""
+        return {row.native: row for row in self.rows}
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogReport:
+    """The doctor and the tests share one report."""
+
+    rows: tuple[CatalogRow, ...]
+    failures: tuple[str, ...]
+    warnings: tuple[str, ...]
+    declared: int
+    observed: int
+    mutating: int
+    gated: int
+    exempt: int
+    unverified: int
+
+    def to_dict(self) -> dict[str, object]:
+        """The doctor JSON block."""
+        return {
+            "rows": [row.to_dict() for row in self.rows],
+            "failures": list(self.failures),
+            "warnings": list(self.warnings),
+            "summary": {
+                "declared": self.declared,
+                "observed": self.observed,
+                "mutating": self.mutating,
+                "gated": self.gated,
+                "exempt": self.exempt,
+                "unverified": self.unverified,
+            },
+        }
+
+
+def catalog_path(harness_root: Path) -> Path:
+    """The catalog path inside one harness checkout."""
+    return Path(harness_root) / CATALOG_RELATIVE
+
+
+def read_catalog(path: Path) -> Mapping[str, Any]:
+    """Read the JSON object; raise when the evidence cannot be read."""
+    path = Path(path)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ToolCatalogError(f"tool catalog missing: {path}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ToolCatalogError(f"tool catalog unreadable: {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ToolCatalogError(f"tool catalog is not a JSON object: {path}")
+    return raw
+
+
+def evaluate_catalog(
+    payload: Mapping[str, Any],
+    *,
+    matrix: GateMatrix | None = None,
+    live_tools: Iterable[str] | None = None,
+    source: Path | None = None,
+) -> CatalogReport:
+    """Validate the catalog's schema, its completeness and (optionally) live drift."""
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    schema_version = payload.get("schemaVersion")
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
+        failures.append("catalog_schema_invalid: schemaVersion must be an integer")
+        schema_version = 1
+
+    snapshot_raw = payload.get("snapshot")
+    snapshot: tuple[str, ...] = ()
+    if not isinstance(snapshot_raw, dict):
+        failures.append("catalog_schema_invalid: snapshot must be an object")
+    else:
+        tools = snapshot_raw.get("tools")
+        source_name = snapshot_raw.get("source")
+        if not isinstance(source_name, str) or not source_name.strip():
+            failures.append("catalog_schema_invalid: snapshot.source must be a non-empty string")
+        if not isinstance(tools, list) or not all(isinstance(item, str) for item in tools):
+            failures.append("catalog_schema_invalid: snapshot.tools must be an array of strings")
+        else:
+            snapshot = tuple(tools)
+
+    observed = payload.get("observed")
+    observed_payload: dict[str, str] | None = None
+    if not isinstance(observed, dict):
+        failures.append("catalog_schema_invalid: observed must be an object")
+    else:
+        observed_payload = {
+            key: str(observed.get(key) or "") for key in ("dshVersion", "profile", "at")
+        }
+        for key, value in observed_payload.items():
+            if not value:
+                failures.append(f"catalog_schema_invalid: observed.{key} must be a non-empty string")
+
+    unsupported_raw = payload.get("unsupportedCanonical", [])
+    unsupported: list[dict[str, Any]] = []
+    if not isinstance(unsupported_raw, list):
+        failures.append("catalog_schema_invalid: unsupportedCanonical must be an array")
+    else:
+        for item in unsupported_raw:
+            if not isinstance(item, dict) or not isinstance(item.get("canonical"), str):
+                failures.append("catalog_schema_invalid: unsupportedCanonical entry needs canonical")
+                continue
+            canonical = item["canonical"]
+            applies = item.get("appliesTo", [])
+            reason = item.get("reason", "")
+            if not isinstance(applies, list) or not all(isinstance(value, str) for value in applies):
+                failures.append(f"catalog_schema_invalid: unsupportedCanonical[{canonical}].appliesTo")
+                applies = []
+            if not isinstance(reason, str):
+                failures.append(f"catalog_schema_invalid: unsupportedCanonical[{canonical}].reason")
+                reason = ""
+            if not reason.strip():
+                failures.append(f"exempt_without_reason: {canonical}")
+            unsupported.append(
+                {"canonical": canonical, "appliesTo": list(applies), "reason": reason}
+            )
+
+    rows_raw = payload.get("tools")
+    rows: list[CatalogRow] = []
+    if not isinstance(rows_raw, list):
+        failures.append("catalog_schema_invalid: tools must be an array")
+        rows_raw = []
+    for index, item in enumerate(rows_raw):
+        row = _row_from_dict(item, index, failures)
+        if row is not None:
+            rows.append(row)
+
+    known_gates: set[str] | None = None
+    if matrix is not None:
+        known_gates = set(matrix.gate_ids())
+    else:
+        warnings.append("tool catalog gate checks skipped: gate matrix unavailable")
+
+    seen: set[str] = set()
+    for row in rows:
+        if row.native in seen:
+            failures.append(f"duplicate_native: {row.native}")
+        seen.add(row.native)
+        if row.mutating and row.canonical is None:
+            if row.policy != "exempt" or not row.reason.strip():
+                failures.append(f"mutating_row_without_coverage: {row.native}")
+        if row.policy == "gated":
+            if row.gate is None or not row.gate.strip():
+                failures.append(f"mutating_row_without_coverage: {row.native}")
+            elif known_gates is not None:
+                if row.gate not in known_gates:
+                    failures.append(f"declared_gate_unknown: {row.gate}")
+                else:
+                    gate_row = matrix.by_id[row.gate]  # type: ignore[union-attr]
+                    if row.canonical is not None and gate_row.kind == "hook":
+                        if not matcher_matches(gate_row.matcher, row.canonical):
+                            failures.append(
+                                f"gate_does_not_match_tool: {gate_row.gate} {row.canonical}"
+                            )
+        elif row.policy == "exempt" and not row.reason.strip():
+            failures.append(f"exempt_without_reason: {row.native}")
+        if row.evidence == "unverified":
+            warnings.append(f"catalog_row_unverified: {row.native}")
+
+    covered = {
+        row.canonical for row in rows if row.canonical is not None and "dsh" in row.applies_to
+    } | {str(item["canonical"]) for item in unsupported}
+    for canonical in sorted(MUTATING_TOOLS):
+        if canonical not in covered:
+            failures.append(f"mutating_tool_unmapped: {canonical}")
+
+    rowed = {row.native for row in rows}
+    for name in sorted(set(snapshot) - rowed):
+        failures.append(f"snapshot_tool_unmapped: {name}")
+    by_native = {row.native: row for row in rows}
+    for row in rows:
+        if row.availability == "live" and row.native not in snapshot:
+            failures.append(f"live_row_not_observed: {row.native}")
+
+    live = tuple(live_tools) if live_tools is not None else ()
+    if live_tools is not None:
+        for name in sorted(set(live) - rowed):
+            warnings.append(f"live_tool_not_in_catalog: {name}")
+        for row in rows:
+            if row.availability == "live" and row.native not in live:
+                warnings.append(f"catalog_tool_not_live: {row.native}")
+
+    mutating = sum(1 for row in rows if row.mutating)
+    gated = sum(1 for row in rows if row.policy == "gated")
+    exempt = sum(1 for row in rows if row.policy == "exempt")
+    unverified = sum(1 for row in rows if row.evidence == "unverified")
+    observed_count = len(live) if live_tools is not None else len(snapshot)
+    return CatalogReport(
+        rows=tuple(rows),
+        failures=tuple(dict.fromkeys(failures)),
+        warnings=tuple(dict.fromkeys(warnings)),
+        declared=len(rows),
+        observed=observed_count,
+        mutating=mutating,
+        gated=gated,
+        exempt=exempt,
+        unverified=unverified,
+    )
+
+
+def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | None:
+    where = f"tools[{index}]"
+    if not isinstance(item, dict):
+        failures.append(f"catalog_schema_invalid: {where} must be an object")
+        return None
+    native = item.get("native")
+    if not isinstance(native, str) or not native.strip():
+        failures.append(f"catalog_schema_invalid: {where}.native must be a non-empty string")
+        return None
+    where = f"tools[{native}]"
+    canonical = item.get("canonical")
+    if canonical is not None and not isinstance(canonical, str):
+        failures.append(f"catalog_schema_invalid: {where}.canonical must be a string or null")
+        canonical = None
+    mutating = item.get("mutating")
+    if not isinstance(mutating, bool):
+        failures.append(f"catalog_schema_invalid: {where}.mutating must be a boolean")
+        mutating = False
+    channel = item.get("channel")
+    if channel not in CHANNELS:
+        failures.append(f"catalog_schema_invalid: {where}.channel must be one of {sorted(CHANNELS)}")
+        channel = "tool"
+    policy = item.get("policy")
+    if policy not in POLICIES:
+        failures.append(f"catalog_schema_invalid: {where}.policy must be one of {sorted(POLICIES)}")
+        policy = "exempt"
+    gate = item.get("gate")
+    if gate is not None and not isinstance(gate, str):
+        failures.append(f"catalog_schema_invalid: {where}.gate must be a string or null")
+        gate = None
+    applies = item.get("appliesTo", [])
+    if not isinstance(applies, list) or not all(isinstance(value, str) for value in applies):
+        failures.append(f"catalog_schema_invalid: {where}.appliesTo must be an array of strings")
+        applies = []
+    availability = item.get("availability")
+    if availability not in AVAILABILITY:
+        failures.append(
+            f"catalog_schema_invalid: {where}.availability must be one of {sorted(AVAILABILITY)}"
+        )
+        availability = "live"
+    evidence = item.get("evidence")
+    if evidence not in EVIDENCE:
+        failures.append(f"catalog_schema_invalid: {where}.evidence must be one of {sorted(EVIDENCE)}")
+        evidence = "unverified"
+    reason = item.get("reason", "")
+    if not isinstance(reason, str):
+        failures.append(f"catalog_schema_invalid: {where}.reason must be a string")
+        reason = ""
+    return CatalogRow(
+        native=native,
+        canonical=canonical,
+        mutating=mutating,
+        channel=channel,
+        policy=policy,
+        gate=gate,
+        applies_to=tuple(applies),
+        availability=availability,
+        evidence=evidence,
+        reason=reason,
+    )
+
+
+def evaluate_catalog_path(
+    path: Path,
+    *,
+    matrix: GateMatrix | None = None,
+    live_tools: Iterable[str] | None = None,
+) -> CatalogReport:
+    """Read and evaluate one catalog file (the doctor's entry point)."""
+    payload = read_catalog(path)
+    return evaluate_catalog(payload, matrix=matrix, live_tools=live_tools, source=Path(path))
+
+
+def summarize(report: CatalogReport) -> dict[str, object]:
+    """The doctor JSON block for one report."""
+    return report.to_dict()
+
+
+__all__ = [
+    "AVAILABILITY",
+    "CATALOG_RELATIVE",
+    "CHANNELS",
+    "EVIDENCE",
+    "POLICIES",
+    "Catalog",
+    "CatalogReport",
+    "CatalogRow",
+    "ToolCatalogError",
+    "catalog_path",
+    "evaluate_catalog",
+    "evaluate_catalog_path",
+    "read_catalog",
+    "summarize",
+]

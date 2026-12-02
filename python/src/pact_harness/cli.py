@@ -45,6 +45,9 @@ from .vendor import inspect_vendor, load_pin
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
+#: A command-line usage refusal (design §5 names exit 2 for a bad --gate value
+#: and for a profile with no managed block), distinct from a failed check.
+EXIT_USAGE = 2
 
 PASSTHROUGH_AGENT = "PACT:pact-orchestrator"
 
@@ -334,6 +337,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 warnings.append(declaration.warning)
             errors.extend(report.failures)
 
+    matrix_obj: Any = None
+    matrix_error: str | None = None
+    if root is not None:
+        from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
+
+        try:
+            matrix_obj = load_matrix(harness_matrix_path(root))
+        except GateMatrixError as exc:
+            matrix_error = str(exc)
+            warnings.append(f"gate matrix unavailable: {exc}")
+
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
     activation_path = state.path / "pact-harness" / "dsh-activation.json"
@@ -343,6 +357,103 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
         except (OSError, ValueError) as exc:
             activation_error = f"cannot read {activation_path}: {exc}"
+
+    profile_settings: Mapping[str, Any] | None = None
+    from .install.dsh import resolve_dsh_home
+    from .install.modes import find_profile_targets, read_profile_table
+
+    try:
+        profile_targets = find_profile_targets(resolve_dsh_home())
+    except OSError:
+        profile_targets = ()
+    if len(profile_targets) == 1:
+        profile_table = read_profile_table(profile_targets[0])
+        if profile_table is not None:
+            profile_settings = profile_table.settings()
+    elif len(profile_targets) > 1:
+        notes.append(
+            "multiple pact-harness profiles found; gate drift is compared against "
+            "the activation record only"
+        )
+
+    gates_payload: dict[str, object] | None = None
+    if matrix_obj is not None:
+        from .conformance.gates import evaluate_matrix
+        from .conformance.gates import summarize as summarize_gates
+
+        emitted_kinds: list[str] | None = None
+        if event_coverage_payload:
+            emitted_value = event_coverage_payload.get("emitted")
+            if isinstance(emitted_value, list):
+                emitted_kinds = [
+                    str(item.get("kind"))
+                    for item in emitted_value
+                    if isinstance(item, dict)
+                ]
+        matrix_registry: HookRegistry | None = None
+        if plugin is not None:
+            try:
+                matrix_registry = HookRegistry.from_plugin_root(plugin)
+            except RegistryError:
+                matrix_registry = None
+        gate_env = dict(os.environ)
+        if isinstance(activation_payload, dict):
+            vendor_modes = activation_payload.get("vendorModes")
+            if isinstance(vendor_modes, dict):
+                gate_env.update(
+                    {
+                        str(key): str(value)
+                        for key, value in vendor_modes.items()
+                        if isinstance(key, str) and isinstance(value, str)
+                    }
+                )
+        gates_report = evaluate_matrix(
+            matrix_obj,
+            registry=matrix_registry,
+            emitted_kinds=emitted_kinds,
+            profile=profile_settings,
+            activation=activation_payload,
+            env=gate_env,
+        )
+        gates_payload = summarize_gates(gates_report)
+        errors.extend(gates_report.failures)
+        warnings.extend(gates_report.warnings)
+
+    tool_catalog_payload: dict[str, object] | None = None
+    if adapter == "dsh" and root is not None and implemented:
+        from .conformance.catalog import ToolCatalogError, evaluate_catalog_path
+        from .conformance.catalog import summarize as summarize_catalog
+
+        declaration = getattr(get_adapter(adapter), "tool_catalog", None)
+        if not isinstance(declaration, str) or not declaration.strip():
+            warnings.append("tool catalog unavailable: the adapter declares no tool catalog")
+        else:
+            catalog_file = Path(declaration)
+            if not catalog_file.is_absolute():
+                catalog_file = root / catalog_file
+            live_tools: list[str] | None = None
+            if isinstance(activation_payload, dict):
+                tools_record = activation_payload.get("tools")
+                if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
+                    live_tools = [str(name) for name in tools_record["names"]]
+            try:
+                catalog_report = evaluate_catalog_path(
+                    catalog_file, matrix=matrix_obj, live_tools=live_tools
+                )
+            except ToolCatalogError as exc:
+                warnings.append(f"tool catalog unavailable: {exc}")
+            else:
+                tool_catalog_payload = summarize_catalog(catalog_report)
+                errors.extend(catalog_report.failures)
+                warnings.extend(catalog_report.warnings)
+
+    if isinstance(activation_payload, dict):
+        services = activation_payload.get("services")
+        if isinstance(services, dict) and services.get("agentTeams") is False:
+            errors.append(
+                "task board unavailable: agentTeams is not mounted; "
+                "the G-21 amendment is void and the fallback tools are required"
+            )
 
     memory = resolve_memory_dir()
     if not memory.is_dir():
@@ -386,6 +497,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "modules": modules_payload,
         "applicability": applicability_payload,
         "event_coverage": event_coverage_payload,
+        "tool_catalog": tool_catalog_payload,
+        "gates": gates_payload,
+        "gate_matrix_error": matrix_error,
         "activation": activation_payload,
         "activation_error": activation_error,
         "transport": {"cold": True, "warm": warm_supported()},
@@ -435,6 +549,43 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"{reachable}/{registrations} registrations reachable, "
                 f"{unsupported} declared unsupported"
             )
+        if tool_catalog_payload:
+            catalog_summary = tool_catalog_payload["summary"]
+            if isinstance(catalog_summary, dict):
+                print(
+                    "tool catalog : "
+                    f"{catalog_summary['declared']} declared "
+                    f"({catalog_summary['observed']} observed), "
+                    f"{catalog_summary['mutating']} mutating, "
+                    f"{catalog_summary['gated']} gated / {catalog_summary['exempt']} exempt, "
+                    f"{catalog_summary['unverified']} unverified"
+                )
+        if gates_payload:
+            gate_rows = gates_payload["rows"]
+            enforced_rows = gates_payload["enforced"]
+            gate_count = len(matrix_obj.gates()) if matrix_obj is not None else 0
+            policy_count = len(matrix_obj.policies()) if matrix_obj is not None else 0
+            print(
+                "gate matrix : "
+                f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
+                f"({gate_count} gates + {policy_count} policies), "
+                f"{len(enforced_rows) if isinstance(enforced_rows, list) else 0} enforced, "
+                f"{gates_payload['ineligible']} ineligible"
+            )
+            if isinstance(gate_rows, list):
+                for row in gate_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    evidence = row.get("evidence")
+                    evidence_text = (
+                        "; ".join(str(item) for item in evidence)
+                        if isinstance(evidence, list)
+                        else ""
+                    )
+                    print(
+                        f"  {str(row.get('gate', '')):28} {str(row.get('mode', '')):7} "
+                        f"parity {str(row.get('parity', '')):8} {evidence_text}"
+                    )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
             if activation_payload:
@@ -600,6 +751,206 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         for note in result.notes:
             print(f"note        : {note}")
     return EXIT_OK
+
+
+def _cmd_mode(args: argparse.Namespace) -> int:
+    """Read or edit the per-gate enforcement table in the DSH profile."""
+    from .conformance.gates import (
+        GateMatrixError,
+        evaluate_matrix,
+        harness_matrix_path,
+        load_matrix,
+    )
+    from .install.dsh import resolve_dsh_home
+    from .install.modes import (
+        MODES,
+        ModeTableError,
+        edit_profile_table,
+        read_profile_table,
+        resolve_target,
+    )
+
+    adapter = args.adapter or "dsh"
+    if adapter != "dsh":
+        print(f"pact: pact mode supports only the dsh adapter, not {adapter!r}", file=sys.stderr)
+        return EXIT_USAGE
+
+    changes: dict[str, str] = {}
+    if args.gate and args.all is not None:
+        print("pact: --all cannot be combined with --gate", file=sys.stderr)
+        return EXIT_USAGE
+    for spec in args.gate or []:
+        gate, separator, value = spec.partition("=")
+        if not separator or not gate.strip() or not value.strip():
+            print(f"pact: expected --gate ID=MODE, got {spec!r}", file=sys.stderr)
+            return EXIT_USAGE
+        value = value.strip()
+        if value not in MODES:
+            print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {value!r}", file=sys.stderr)
+            return EXIT_USAGE
+        changes[gate.strip()] = value
+    all_mode = args.all
+    if all_mode is not None and all_mode not in MODES:
+        print(f"pact: mode must be one of {', '.join(sorted(MODES))}, got {all_mode!r}", file=sys.stderr)
+        return EXIT_USAGE
+
+    matrix = None
+    matrix_error: str | None = None
+    root = find_harness_root()
+    if root is not None:
+        try:
+            matrix = load_matrix(harness_matrix_path(root))
+        except GateMatrixError as exc:
+            matrix_error = str(exc)
+    else:
+        matrix_error = "harness root not found; enter a harness checkout to validate gate ids"
+    if matrix is not None:
+        known = matrix.gate_ids()
+        for gate in changes:
+            if gate not in known:
+                print(f'pact: unknown gate "{gate}"; known: {", ".join(known)}', file=sys.stderr)
+                return EXIT_USAGE
+
+    home = Path(args.dsh_home) if args.dsh_home else resolve_dsh_home()
+    try:
+        target = resolve_target(home, args.profile)
+    except ModeTableError as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    editing = bool(changes) or all_mode is not None
+    if editing:
+        if matrix is None:
+            print(
+                f"pact: note: gate matrix unavailable ({matrix_error}); gate ids are not validated",
+                file=sys.stderr,
+            )
+        try:
+            outcome = edit_profile_table(
+                target,
+                changes,
+                all_mode=all_mode,
+                matrix_ids=matrix.gate_ids() if matrix is not None else None,
+                dry_run=args.dry_run,
+            )
+        except ModeTableError as exc:
+            print(f"pact: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if args.json:
+            print(json.dumps(outcome.to_dict(), indent=2, sort_keys=True))
+        else:
+            print(f"profile     : {outcome.profile}")
+            print(f"patch       : {outcome.patch_path}")
+            for line in outcome.diff or ("(no change)",):
+                print(line)
+            print(
+                "dry run     : nothing written"
+                if outcome.dry_run
+                else "written     : gates table updated"
+            )
+        return EXIT_OK
+
+    table = read_profile_table(target)
+    if table is None:
+        print(
+            f"pact: no pact-harness block in {target.patch_path}; "
+            f"run pact install dsh --profile {target.profile}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+
+    activation: dict[str, Any] | None = None
+    state = resolve_state_root(adapter=adapter)
+    activation_path = state.path / "pact-harness" / "dsh-activation.json"
+    if activation_path.is_file():
+        try:
+            loaded = json.loads(activation_path.read_text(encoding="utf-8"))
+            activation = loaded if isinstance(loaded, dict) else None
+        except (OSError, ValueError):
+            activation = None
+
+    rows: list[Any] = []
+    failures: Sequence[str] = ()
+    warnings: Sequence[str] = ()
+    if matrix is not None:
+        gate_env = dict(os.environ)
+        if isinstance(activation, dict):
+            vendor_modes = activation.get("vendorModes")
+            if isinstance(vendor_modes, dict):
+                gate_env.update(
+                    {
+                        str(key): str(value)
+                        for key, value in vendor_modes.items()
+                        if isinstance(key, str) and isinstance(value, str)
+                    }
+                )
+        report = evaluate_matrix(
+            matrix,
+            profile=table.settings(),
+            activation=activation,
+            env=gate_env,
+        )
+        rows = list(report.rows)
+        failures = report.failures
+        warnings = report.warnings
+
+    if args.json:
+        if matrix is None:
+            gate_rows = [
+                {
+                    "gate": gate,
+                    "mode": mode,
+                    "source": "profile",
+                    "event": [],
+                    "control": None,
+                    "parity": None,
+                    "eligible": None,
+                }
+                for gate, mode in sorted(table.gates.items())
+            ]
+        else:
+            gate_rows = [row.to_dict() for row in rows]
+        payload: dict[str, object] = {
+            "adapter": adapter,
+            "profile": table.profile,
+            "patch_path": str(table.patch_path),
+            "source": "profile" if table.gates else "default",
+            "mode": table.mode,
+            "enforceGates": list(table.enforce_gates),
+            "gates": gate_rows,
+            "failures": list(failures),
+            "warnings": list(warnings),
+        }
+        if matrix is None:
+            payload["matrix"] = None
+            payload["note"] = matrix_error
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return EXIT_PROBLEM if failures else EXIT_OK
+
+    print(f"profile    : {table.profile} ({table.patch_path})")
+    enforce_text = ", ".join(table.enforce_gates) if table.enforce_gates else "(none)"
+    print(f"global     : mode {table.mode}, enforceGates: {enforce_text}")
+    if matrix is None:
+        print(f"matrix     : unavailable ({matrix_error})")
+        print(f"{'gate':28} mode      source")
+        for gate, mode in sorted(table.gates.items()):
+            print(f"  {gate:26} {mode:8} profile")
+        return EXIT_OK
+    print(
+        f"{'gate':28} {'event':22} {'control':7} {'mode':8} {'source':12} "
+        f"{'parity':8} eligible"
+    )
+    for row in rows:
+        events = " / ".join(row.events)
+        print(
+            f"  {row.gate:26} {events:22} {row.control:7} {row.mode:8} "
+            f"{row.source:12} {row.parity:8} {'yes' if row.eligible else 'no'}"
+        )
+    for failure in failures:
+        print(f"problem: {failure}", file=sys.stderr)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    return EXIT_PROBLEM if failures else EXIT_OK
 
 
 def _cmd_event(args: argparse.Namespace) -> int:
@@ -1462,6 +1813,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     uninstall.add_argument("--json", action="store_true", help="print JSON")
     uninstall.set_defaults(func=_cmd_uninstall)
+
+    mode = subparsers.add_parser(
+        "mode", help="read or edit the per-gate enforcement table (DSH)"
+    )
+    mode.add_argument("--adapter", default="dsh", metavar="ID", help="adapter (only dsh)")
+    mode.add_argument("--profile", metavar="NAME", help="DSH profile; required when several carry a block")
+    mode.add_argument("--dsh-home", metavar="DIR", help="DSH configuration root")
+    mode.add_argument(
+        "--gate",
+        action="append",
+        metavar="ID=MODE",
+        help="set one gate to off, shadow or enforce (repeatable)",
+    )
+    mode.add_argument("--all", metavar="MODE", help="set every matrix gate to this mode")
+    mode.add_argument("--json", action="store_true", help="print JSON")
+    mode.add_argument("--dry-run", action="store_true", help="print the diff without writing")
+    mode.set_defaults(func=_cmd_mode)
 
     event = subparsers.add_parser("event", help="evaluate one pact.event.v1 document from stdin")
     event.add_argument("--adapter", required=True, metavar="ID", help="adapter to evaluate for")

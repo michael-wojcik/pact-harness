@@ -25,6 +25,7 @@ CANONICAL_TOOLS: frozenset[str] = frozenset(
         "Grep",
         "NotebookEdit",
         "Read",
+        "RunCode",
         "SendMessage",
         "Skill",
         "TaskCreate",

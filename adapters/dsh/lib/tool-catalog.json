@@ -1,0 +1,895 @@
+{
+  "schemaVersion": 1,
+  "observed": {
+    "dshVersion": "0.2.2-rc.5",
+    "profile": "pact",
+    "at": "2026-12-02"
+  },
+  "snapshot": {
+    "source": "PTC SDK bindings (Object.keys(tools))",
+    "tools": [
+      "ask_user_question",
+      "bash",
+      "create_goal",
+      "create_worktree",
+      "cua",
+      "edit",
+      "get_goal",
+      "glob",
+      "grep",
+      "job_kill",
+      "job_list",
+      "job_output",
+      "list_agents",
+      "list_subagent_models",
+      "load_workspace_dependencies",
+      "pact_agent",
+      "present",
+      "ralph",
+      "read",
+      "read_image",
+      "schedule_create",
+      "schedule_edit",
+      "schedule_list",
+      "schedule_view",
+      "send_message",
+      "session_event_read",
+      "session_event_search",
+      "session_event_trace",
+      "session_search",
+      "session_trace",
+      "skill",
+      "subagent",
+      "subagent_fork",
+      "team_task_create",
+      "team_task_get",
+      "team_task_list",
+      "team_task_update",
+      "terminal_close",
+      "terminal_list",
+      "terminal_open",
+      "terminal_read",
+      "terminal_send",
+      "terminal_signal",
+      "todo_write",
+      "update_goal",
+      "user_terminal_list",
+      "user_terminal_read",
+      "wait_agent",
+      "web_fetch",
+      "web_search",
+      "working_directory",
+      "write"
+    ]
+  },
+  "unsupportedCanonical": [
+    {
+      "canonical": "NotebookEdit",
+      "appliesTo": [
+        "claude-code"
+      ],
+      "reason": "no DSH native tool"
+    },
+    {
+      "canonical": "TaskStop",
+      "appliesTo": [
+        "claude-code"
+      ],
+      "reason": "no DSH stop tool (G-09)"
+    }
+  ],
+  "tools": [
+    {
+      "native": "ask_user_question",
+      "canonical": "AskUserQuestion",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "user-interaction channel; it returns an answer and writes nothing"
+    },
+    {
+      "native": "bash",
+      "canonical": "Bash",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "merge_guard_pre",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "witness"
+    },
+    {
+      "native": "create_goal",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "persists goal state; no PACT gate models goal lifecycle"
+    },
+    {
+      "native": "create_worktree",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "creates a branch and worktree through a host service; no PACT gate models it"
+    },
+    {
+      "native": "cua",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "desktop input is approval-gated by the host; no PACT gate models it"
+    },
+    {
+      "native": "edit",
+      "canonical": "Edit",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "worktree_guard",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source"
+    },
+    {
+      "native": "get_goal",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only goal view"
+    },
+    {
+      "native": "glob",
+      "canonical": "Glob",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only search"
+    },
+    {
+      "native": "grep",
+      "canonical": "Grep",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only search"
+    },
+    {
+      "native": "job_kill",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "kills host jobs; no PACT gate models job lifecycle"
+    },
+    {
+      "native": "job_list",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only job view"
+    },
+    {
+      "native": "job_output",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only job output"
+    },
+    {
+      "native": "list_agents",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only roster view"
+    },
+    {
+      "native": "list_subagent_models",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only model discovery"
+    },
+    {
+      "native": "load_workspace_dependencies",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "returns local paths; writes nothing"
+    },
+    {
+      "native": "pact_agent",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "bridge",
+      "policy": "gated",
+      "gate": "dispatch_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "bridge",
+      "evidence": "witness"
+    },
+    {
+      "native": "present",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "declares deliverables already on disk; writes no content"
+    },
+    {
+      "native": "ralph",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "dispatch",
+      "policy": "gated",
+      "gate": "native_dispatch",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "witness"
+    },
+    {
+      "native": "run_code",
+      "canonical": "RunCode",
+      "mutating": true,
+      "channel": "ptc-transport",
+      "policy": "gated",
+      "gate": "run_code_capability",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "witness"
+    },
+    {
+      "native": "read",
+      "canonical": "Read",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only file view"
+    },
+    {
+      "native": "read_image",
+      "canonical": "Read",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only image view"
+    },
+    {
+      "native": "schedule_create",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "persists schedules; no PACT gate models the schedule store"
+    },
+    {
+      "native": "schedule_edit",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "persists schedules; no PACT gate models the schedule store"
+    },
+    {
+      "native": "schedule_list",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only schedule view"
+    },
+    {
+      "native": "schedule_view",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only schedule view"
+    },
+    {
+      "native": "send_message",
+      "canonical": "SendMessage",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "bootstrap_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source"
+    },
+    {
+      "native": "session_event_read",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only session event view"
+    },
+    {
+      "native": "session_event_search",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only session event view"
+    },
+    {
+      "native": "session_event_trace",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only session event view"
+    },
+    {
+      "native": "session_search",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only session search"
+    },
+    {
+      "native": "session_trace",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only session lineage view"
+    },
+    {
+      "native": "skill",
+      "canonical": "Skill",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "context loading only; writes nothing"
+    },
+    {
+      "native": "subagent",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "dispatch",
+      "policy": "gated",
+      "gate": "native_dispatch",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "witness"
+    },
+    {
+      "native": "subagent_fork",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "dispatch",
+      "policy": "gated",
+      "gate": "native_dispatch",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "witness"
+    },
+    {
+      "native": "team_task_create",
+      "canonical": "TaskCreate",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "no PreToolUse gate refuses board creates; the PostToolUse task_lifecycle_gate is advisory"
+    },
+    {
+      "native": "team_task_get",
+      "canonical": "TaskGet",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only task view"
+    },
+    {
+      "native": "team_task_list",
+      "canonical": "TaskList",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only task view"
+    },
+    {
+      "native": "team_task_update",
+      "canonical": "TaskUpdate",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "handoff_ordering_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source"
+    },
+    {
+      "native": "terminal_close",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "kills a PTY; terminal_send is the Bash-gated channel"
+    },
+    {
+      "native": "terminal_list",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only terminal view"
+    },
+    {
+      "native": "terminal_open",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "spawns a PTY; terminal_send is the Bash-gated channel"
+    },
+    {
+      "native": "terminal_read",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only terminal output"
+    },
+    {
+      "native": "terminal_send",
+      "canonical": "Bash",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "merge_guard_pre",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source"
+    },
+    {
+      "native": "terminal_signal",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "signals a PTY; terminal_send is the Bash-gated channel"
+    },
+    {
+      "native": "todo_write",
+      "canonical": "TodoWrite",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "session-local checklist state; writes no workspace content"
+    },
+    {
+      "native": "update_goal",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "persists goal state; no PACT gate models goal lifecycle"
+    },
+    {
+      "native": "user_terminal_list",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only user terminal view"
+    },
+    {
+      "native": "user_terminal_read",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "read-only user terminal output"
+    },
+    {
+      "native": "wait_agent",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "pure wait; writes nothing"
+    },
+    {
+      "native": "web_fetch",
+      "canonical": "WebFetch",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "outbound read"
+    },
+    {
+      "native": "web_search",
+      "canonical": "WebSearch",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "outbound read"
+    },
+    {
+      "native": "working_directory",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source",
+      "reason": "changes the session cwd; no PACT gate models it"
+    },
+    {
+      "native": "write",
+      "canonical": "Write",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "worktree_guard",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "live",
+      "evidence": "source"
+    },
+    {
+      "native": "workflow",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "dispatch",
+      "policy": "gated",
+      "gate": "native_dispatch",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source"
+    },
+    {
+      "native": "spawn_teammate",
+      "canonical": "Agent",
+      "mutating": true,
+      "channel": "dispatch",
+      "policy": "gated",
+      "gate": "native_dispatch",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source"
+    },
+    {
+      "native": "office_render",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "render-only: returns images and writes nothing"
+    },
+    {
+      "native": "office_convert",
+      "canonical": "Write",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "bootstrap_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "unverified",
+      "reason": "guards the input path only; the destination copy is a gated Bash call"
+    },
+    {
+      "native": "office_recalculate",
+      "canonical": "Write",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "bootstrap_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "unverified",
+      "reason": "guards the input path only; the destination copy is a gated Bash call"
+    },
+    {
+      "native": "pact_task_metadata",
+      "canonical": "TaskUpdate",
+      "mutating": true,
+      "channel": "bridge",
+      "policy": "gated",
+      "gate": "handoff_ordering_gate",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "bridge",
+      "evidence": "source"
+    }
+  ]
+}

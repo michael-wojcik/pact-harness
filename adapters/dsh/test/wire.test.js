@@ -5,17 +5,22 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  captureToolCatalog,
   findPersona,
   registerPactAgent,
   loadMessageFactory,
   loadPlaybook,
   normalizeConfig,
+  recordActivation,
   registerCommands,
   registerPersona,
   registerSkills,
+  resolveSandboxPolicy,
   stripFrontmatter,
+  vendorModeEnv,
   wire,
 } from '../index.js';
+import * as decisions from '../lib/decisions.js';
 import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
@@ -63,11 +68,12 @@ const envelope = (directives) => ({
 const settings = (overrides = {}) =>
   normalizeConfig({ mode: 'shadow', enforceGates: ['merge_guard_pre', 'git_commit_check'], ...overrides });
 
-function depsFor(evaluate, ctx) {
+function depsFor(evaluate, ctx, extra = {}) {
   return {
     logger: ctx.logger,
     evaluate,
     makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }),
+    ...extra,
   };
 }
 
@@ -152,7 +158,7 @@ test('post-execute attaches injected context', async () => {
 
 test('post-execute can block with corrective feedback', async () => {
   const ctx = fakeCtx();
-  wire(ctx, settings(), depsFor(async () => envelope([
+  wire(ctx, settings({ mode: 'enforce' }), depsFor(async () => envelope([
     { kind: 'block', reason: 'finish the handoff first' },
   ]), ctx));
   const [result] = await ctx.emit('tools/post-execute', execFor('bash', {}), { isError: false }, nextAllow);
@@ -1132,4 +1138,339 @@ test('lead activation backfills a mirror for pre-existing board tasks', async ()
   // in-progress task and a completion without a handoff do not.
   assert.equal(calls.filter((event) => event.kind === 'task.completed').length, 1);
   fs.rmSync(stateRoot, { recursive: true, force: true });
+});
+// ─── P2: per-gate mode table, policy rules, activation record ────────────────
+
+const PLAYBOOK = Object.freeze({
+  personas: [{ name: 'pact-architect' }, { name: 'pact-secretary' }, { name: 'pact-orchestrator' }],
+});
+
+const sandboxCtx = (mode) => fakeCtx({ sandboxPolicy: { resolve: () => ({ mode }) } });
+
+test('the per-gate table resolves over enforceGates and the global mode (A6)', () => {
+  const shadow = settings();
+  assert.equal(decisions.modeOf('worktree_guard', shadow), 'shadow');
+  assert.equal(decisions.modeOf('merge_guard_pre', shadow), 'enforce');
+  assert.equal(decisions.modeOf('worktree_guard', settings({ gates: { worktree_guard: 'enforce' } })), 'enforce');
+  assert.equal(decisions.modeOf('merge_guard_pre', settings({ gates: { merge_guard_pre: 'off' } })), 'off');
+  assert.equal(
+    decisions.modeOf('merge_guard_pre', settings({ mode: 'enforce', gates: { merge_guard_pre: 'off' } })),
+    'off',
+  );
+  assert.equal(decisions.modeOf('anything', settings({ mode: 'enforce' })), 'enforce');
+  assert.equal(decisions.modeOf('anything', settings({ mode: 'off' })), 'off');
+  assert.equal(decisions.shouldEnforce('merge_guard_pre', shadow), true);
+  assert.equal(decisions.shouldEnforce('worktree_guard', shadow), false);
+});
+
+test('the gates table is validated at boot (G-20)', () => {
+  assert.throws(() => normalizeConfig({ gates: [] }), TypeError);
+  assert.throws(() => normalizeConfig({ gates: 'shadow' }), TypeError);
+  assert.throws(() => normalizeConfig({ gates: { worktree_guard: 'sometimes' } }), TypeError);
+  assert.deepEqual(normalizeConfig({ gates: { worktree_guard: 'enforce' } }).gates, {
+    worktree_guard: 'enforce',
+  });
+  assert.deepEqual(normalizeConfig({}).gates, {});
+});
+
+test('an off gate drops its directive at the tool sink without a warning', async () => {
+  const ctx = fakeCtx();
+  wire(ctx, settings({ gates: { worktree_guard: 'off' } }), depsFor(async () => envelope([
+    { kind: 'deny', reason: 'outside the worktree', rule: 'worktree_guard' },
+  ]), ctx));
+  const [result] = await ctx.emit('tools/pre-execute', execFor('edit', { file_path: '/tmp/a.py' }), nextAllow);
+  assert.deepEqual(result, { kind: 'allow-from-next' });
+  assert.deepEqual(ctx.warnings, []);
+});
+
+test('an off gate drops its injected context at the post sink', async () => {
+  const ctx = fakeCtx();
+  wire(ctx, settings({ gates: { track_files: 'off' } }), depsFor(async () => envelope([
+    { kind: 'inject', text: 'remember the handoff', rule: 'track_files' },
+  ]), ctx));
+  const [result] = await ctx.emit('tools/post-execute', execFor('edit', {}), { isError: false }, nextAllow);
+  assert.deepEqual(result, { kind: 'allow-from-next' });
+});
+
+test('the post-execute block path honours the table (lead ruling 5)', async () => {
+  const shadowCtx = fakeCtx();
+  wire(shadowCtx, settings(), depsFor(async () => envelope([
+    { kind: 'block', reason: 'handoff missing', rule: 'handoff_ordering_gate' },
+  ]), shadowCtx));
+  const [shadowResult] = await shadowCtx.emit('tools/post-execute', execFor('bash', {}), { isError: false }, nextAllow);
+  assert.deepEqual(shadowResult, { kind: 'allow-from-next' });
+  assert.match(shadowCtx.warnings.join('\n'), /would have blocked the tool result \(handoff_ordering_gate\)/);
+
+  const enforceCtx = fakeCtx();
+  wire(enforceCtx, settings({ gates: { handoff_ordering_gate: 'enforce' } }), depsFor(async () => envelope([
+    { kind: 'block', reason: 'handoff missing', rule: 'handoff_ordering_gate' },
+  ]), enforceCtx));
+  const [enforceResult] = await enforceCtx.emit('tools/post-execute', execFor('bash', {}), { isError: false }, nextAllow);
+  assert.equal(enforceResult.kind, 'block');
+  assert.equal(enforceResult.feedback[0].text, 'handoff missing');
+});
+
+test('an off gate cannot block a tool result', async () => {
+  const ctx = fakeCtx();
+  wire(ctx, settings({ gates: { handoff_ordering_gate: 'off' } }), depsFor(async () => envelope([
+    { kind: 'block', reason: 'no', rule: 'handoff_ordering_gate' },
+  ]), ctx));
+  const [result] = await ctx.emit('tools/post-execute', execFor('bash', {}), { isError: false }, nextAllow);
+  assert.deepEqual(result, { kind: 'allow-from-next' });
+  assert.deepEqual(ctx.warnings, []);
+});
+
+test('turn-stop honours the per-gate table', async () => {
+  const shadowCtx = fakeCtx();
+  const shadowSteers = [];
+  wire(shadowCtx, settings(), depsFor(async () => envelope([
+    { kind: 'block', reason: 'jobs running', rule: 'stop_background_gate' },
+  ]), shadowCtx));
+  const shadowAgent = { session: { id: 's', header: { cwd: '/tmp' } }, steer: (m) => shadowSteers.push(m) };
+  await shadowCtx.emit('agent/turn-stopping', { agent: shadowAgent, turn: 1 });
+  assert.equal(shadowSteers.length, 0);
+  assert.match(shadowCtx.warnings.join('\n'), /would have refused the turn end/);
+
+  const enforceCtx = fakeCtx();
+  const steers = [];
+  wire(enforceCtx, settings({ gates: { stop_background_gate: 'enforce' } }), depsFor(async () => envelope([
+    { kind: 'block', reason: 'jobs running', rule: 'stop_background_gate' },
+  ]), enforceCtx));
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } }, steer: (m) => steers.push(m) };
+  await enforceCtx.emit('agent/turn-stopping', { agent, turn: 1 });
+  assert.equal(steers.length, 1);
+  assert.equal(steers[0].content[0].text, 'jobs running');
+
+  const offCtx = fakeCtx();
+  const offSteers = [];
+  wire(offCtx, settings({ gates: { stop_background_gate: 'off' } }), depsFor(async () => envelope([
+    { kind: 'block', reason: 'jobs running', rule: 'stop_background_gate' },
+  ]), offCtx));
+  const offAgent = { session: { id: 's', header: { cwd: '/tmp' } }, steer: (m) => offSteers.push(m) };
+  await offCtx.emit('agent/turn-stopping', { agent: offAgent, turn: 1 });
+  assert.equal(offSteers.length, 0);
+  assert.deepEqual(offCtx.warnings, []);
+});
+
+test('run_code_capability denies a danger-full-access session in enforce mode', async () => {
+  const ctx = sandboxCtx('danger-full-access');
+  wire(ctx, settings({ mode: 'enforce' }), depsFor(async () => envelope([]), ctx));
+  const [result] = await ctx.emit('tools/pre-execute', execFor('run_code', { code: 'x' }), nextAllow);
+  assert.equal(result.kind, 'deny');
+  assert.match(result.reason, /the DSH file policy is danger-full-access/);
+});
+
+test('run_code_capability shadows in shadow mode and allows workspace-write', async () => {
+  const shadowCtx = sandboxCtx('danger-full-access');
+  wire(shadowCtx, settings(), depsFor(async () => envelope([]), shadowCtx));
+  const [shadow] = await shadowCtx.emit('tools/pre-execute', execFor('run_code', { code: 'x' }), nextAllow);
+  assert.deepEqual(shadow, { kind: 'allow-from-next' });
+  assert.match(shadowCtx.warnings.join('\n'), /PACT would have denied \(run_code_capability\)/);
+
+  const okCtx = sandboxCtx('workspace-write');
+  wire(okCtx, settings({ mode: 'enforce' }), depsFor(async () => envelope([]), okCtx));
+  const [ok] = await okCtx.emit('tools/pre-execute', execFor('run_code', { code: 'x' }), nextAllow);
+  assert.deepEqual(ok, { kind: 'allow-from-next' });
+});
+
+test('run_code_capability denies a requested danger-full-access escalation', async () => {
+  const ctx = sandboxCtx('workspace-write');
+  wire(ctx, settings({ mode: 'enforce' }), depsFor(async () => envelope([]), ctx));
+  const [result] = await ctx.emit('tools/pre-execute',
+    execFor('run_code', { code: 'x', sandbox_permissions: 'danger-full-access' }), nextAllow);
+  assert.equal(result.kind, 'deny');
+  assert.match(result.reason, /sandbox_permissions requests danger-full-access/);
+});
+
+test('run_code_capability fails closed when the policy service is unavailable or throws', async () => {
+  const missing = fakeCtx();
+  wire(missing, settings({ mode: 'enforce' }), depsFor(async () => envelope([]), missing));
+  const [a] = await missing.emit('tools/pre-execute', execFor('run_code', {}), nextAllow);
+  assert.equal(a.kind, 'deny');
+  assert.match(a.reason, /cannot resolve the DSH sandbox policy/);
+
+  const throwing = fakeCtx({ sandboxPolicy: { resolve: () => { throw new Error('boom'); } } });
+  wire(throwing, settings({ mode: 'enforce' }), depsFor(async () => envelope([]), throwing));
+  const [b] = await throwing.emit('tools/pre-execute', execFor('run_code', {}), nextAllow);
+  assert.equal(b.kind, 'deny');
+  assert.match(b.reason, /cannot resolve the DSH sandbox policy/);
+});
+
+test('an off policy gate skips its rule entirely', async () => {
+  const ctx = sandboxCtx('danger-full-access');
+  let asked = 0;
+  wire(ctx, settings({ mode: 'enforce', gates: { run_code_capability: 'off' } }),
+    depsFor(async () => { asked += 1; return envelope([]); }, ctx));
+  const [result] = await ctx.emit('tools/pre-execute', execFor('run_code', {}), nextAllow);
+  assert.deepEqual(result, { kind: 'allow-from-next' });
+  assert.equal(asked, 1);
+  assert.deepEqual(ctx.warnings, []);
+});
+
+test('a nested execution takes the same gate denial as a direct call', async () => {
+  const seen = [];
+  const evaluate = async (event) => {
+    seen.push(event);
+    return envelope([{ kind: 'deny', reason: 'write before the marker is set', rule: 'bootstrap_gate' }]);
+  };
+  const ctx = fakeCtx();
+  wire(ctx, settings({ mode: 'enforce' }), depsFor(evaluate, ctx));
+
+  const [direct] = await ctx.emit('tools/pre-execute',
+    execFor('write', { file_path: '/tmp/a' }), nextAllow);
+  assert.equal(direct.kind, 'deny');
+
+  const nestedExec = execFor('write', { file_path: '/tmp/a' }, {
+    callId: 'call-nested',
+    parent: { rootCallId: 'call-root' },
+  });
+  const [nested] = await ctx.emit('tools/pre-execute', nestedExec, nextAllow);
+  assert.equal(nested.kind, 'deny');
+  assert.equal(nested.reason, direct.reason);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].tool.is_sub_dispatch, false);
+  assert.equal(seen[1].tool.is_sub_dispatch, true);
+  assert.equal(seen[1].kind, 'tool.pre');
+  // The transport rule is keyed on the transport call, never on a nested call.
+  assert.equal(seen[1].tool.native, 'write');
+});
+
+function playbookDeps(evaluate, ctx) {
+  return depsFor(evaluate, ctx, { playbook: PLAYBOOK });
+}
+
+test('native_dispatch denies a native spawn that carries PACT semantics', async () => {
+  const cases = [
+    ['named', { name: 'arch', prompt: 'do it' }],
+    ['preset', { agent_preset: 'pact', prompt: 'do it' }],
+    ['role token', { prompt: 'YOUR PACT ROLE: teammate' }],
+    ['playbook persona', { prompt: 'You are pact-architect; design it' }],
+  ];
+  for (const [label, args] of cases) {
+    const ctx = fakeCtx();
+    wire(ctx, settings({ mode: 'enforce' }), playbookDeps(async () => envelope([]), ctx));
+    const [result] = await ctx.emit('tools/pre-execute', execFor('subagent', args), nextAllow);
+    assert.equal(result.kind, 'deny', label + ' should be denied');
+    assert.match(result.reason, /use pact_agent\(subagent_type=<persona>, name=<short>\)/, label);
+  }
+});
+
+test('native_dispatch allows the anonymous cold-reviewer lane and pact_agent', async () => {
+  const ctx = fakeCtx();
+  const asked = [];
+  wire(ctx, settings({ mode: 'enforce' }), playbookDeps(async (event) => {
+    asked.push(event);
+    return envelope([]);
+  }, ctx));
+
+  const [anon] = await ctx.emit('tools/pre-execute',
+    execFor('subagent', { prompt: 'Review the working diff; no PACT semantics.' }), nextAllow);
+  assert.deepEqual(anon, { kind: 'allow-from-next' });
+
+  const [pact] = await ctx.emit('tools/pre-execute',
+    execFor('pact_agent', { subagent_type: 'pact-architect', name: 'arch', prompt: 'YOUR PACT ROLE: architect' }),
+    nextAllow);
+  assert.deepEqual(pact, { kind: 'allow-from-next' });
+  // pact_agent is still rostered: the spawn event keeps its native name and the
+  // hook round (dispatch_gate) still evaluates it.
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0].kind, 'agent.spawn.pre');
+  assert.equal(asked[0].payload.native, 'subagent');
+  assert.equal(asked[1].payload.native, 'pact_agent');
+});
+
+test('native_dispatch denies fork, teammate, workflow and ralph even when anonymous', async () => {
+  const cases = [
+    ['subagent_fork', { prompt: 'x' }],
+    ['spawn_teammate', { prompt: 'x' }],
+    ['workflow', { script: 'x' }],
+    ['ralph', { objective: 'x' }],
+  ];
+  for (const [native, args] of cases) {
+    const ctx = fakeCtx();
+    wire(ctx, settings({ mode: 'enforce' }), playbookDeps(async () => envelope([]), ctx));
+    const [result] = await ctx.emit('tools/pre-execute', execFor(native, args), nextAllow);
+    assert.equal(result.kind, 'deny', native + ' should be denied');
+  }
+});
+
+test('spawn events carry the native name and the agent preset (A7)', () => {
+  const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
+  const spawn = events.toolEvent('tool.pre', {
+    callId: 'c9',
+    name: 'subagent',
+    arguments: { name: 'arch', agent_preset: 'pact', prompt: 'p' },
+    agent,
+  }, {});
+  assert.equal(spawn.kind, 'agent.spawn.pre');
+  assert.equal(spawn.payload.native, 'subagent');
+  assert.equal(spawn.payload.agent_preset, 'pact');
+
+  const pact = events.toolEvent('tool.pre', {
+    callId: 'c10',
+    name: 'pact_agent',
+    arguments: { subagent_type: 'pact-secretary', name: 'secretary', prompt: 'p' },
+    agent,
+  }, {});
+  assert.equal(pact.payload.native, 'pact_agent');
+});
+
+test('tool capture, sandbox resolution and vendor modes expose the doctor inputs', () => {
+  const ctx = {
+    get: (name) => (name === 'tools'
+      ? { definitions: () => [{ name: 'edit' }, { name: 'bash' }] }
+      : undefined),
+  };
+  assert.deepEqual(captureToolCatalog(ctx), {
+    capturedAt: captureToolCatalog(ctx).capturedAt,
+    names: ['bash', 'edit'],
+  });
+  assert.equal(captureToolCatalog({}), null);
+
+  assert.deepEqual(resolveSandboxPolicy({ get: () => undefined }, {}), { error: 'sandboxPolicy unavailable' });
+  assert.deepEqual(
+    resolveSandboxPolicy({ get: () => ({ resolve: () => ({ mode: 'workspace-write' }) }) }, { agent: {} }),
+    { mode: 'workspace-write' },
+  );
+  assert.deepEqual(vendorModeEnv({ PACT_DISPATCH_VARIETY_MODE: 'warn', PATH: '/bin' }), {
+    PACT_DISPATCH_VARIETY_MODE: 'warn',
+  });
+});
+
+test('the activation record carries gates, tools, services and vendor modes', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-activation-'));
+  try {
+    recordActivation(normalizeConfig({ stateRoot }), {
+      gates: { worktree_guard: 'enforce' },
+      tools: { capturedAt: '2026-12-02T00:00:00.000Z', names: ['bash', 'edit'] },
+      services: { agentTeams: true, subagents: true, tools: true, sandboxPolicy: false },
+      vendorModes: { PACT_DISPATCH_VARIETY_MODE: 'warn' },
+    });
+    const onDisk = JSON.parse(fs.readFileSync(path.join(stateRoot, 'pact-harness', 'dsh-activation.json'), 'utf8'));
+    assert.deepEqual(onDisk.gates, { worktree_guard: 'enforce' });
+    assert.deepEqual(onDisk.tools.names, ['bash', 'edit']);
+    assert.equal(onDisk.services.agentTeams, true);
+    assert.equal(onDisk.services.sandboxPolicy, false);
+    assert.equal(onDisk.vendorModes.PACT_DISPATCH_VARIETY_MODE, 'warn');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('wire captures the live tool list on agent/created and refreshes the record', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
+  try {
+    const ctx = fakeCtx({ tools: { definitions: () => [{ name: 'edit' }, { name: 'bash' }] } });
+    let records = 0;
+    const deps = depsFor(async () => envelope([]), ctx, { recordActivation: () => { records += 1; } });
+    wire(ctx, settings({ stateRoot }), deps);
+    await ctx.emit('agent/created', {
+      agent: { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} },
+      source: 'startup',
+    });
+    assert.deepEqual(deps.activation.tools.names, ['bash', 'edit']);
+    assert.equal(records, 1);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
 });

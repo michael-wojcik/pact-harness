@@ -1,0 +1,333 @@
+"""`pact mode`: read, edit and validate the per-gate enforcement table.
+
+G-20's witness. The table lives in the profile's managed block; the matrix is the
+declared baseline and the activation record is the bridge's runtime truth. These
+tests exercise the CLI surface end to end against a throwaway DSH home.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from pact_harness import cli, paths
+from pact_harness.install.dsh import (
+    MANAGED_BEGIN,
+    install_dsh,
+    managed_block,
+    uninstall_dsh,
+)
+from pact_harness.install.modes import (
+    ModeTableError,
+    ProfileTarget,
+    edit_profile_table,
+    find_profile_targets,
+    parse_profile_table,
+    read_profile_table,
+    render_gates_section,
+    resolve_target,
+)
+
+
+def adapter_dir() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    return root / "adapters" / "dsh"
+
+
+def install_profile(tmp_path: Path, *, profile: str = "pact") -> tuple[Path, Path]:
+    home = tmp_path / "dsh"
+    install_dsh(
+        profile=profile,
+        dsh_home=home,
+        adapter_dir=adapter_dir(),
+        register=False,
+    )
+    return home, home / "profiles" / profile / "cordis.patch.yml"
+
+
+def run_cli(capsys, argv: list[str], monkeypatch: pytest.MonkeyPatch, state: Path | None = None):
+    if state is not None:
+        monkeypatch.setenv("PACT_HOME", str(state))
+    code = cli.main(argv)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_install_seeds_an_empty_gates_table() -> None:
+    text = managed_block("shadow", ("merge_guard_pre",))
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_managed_block_renders_an_explicit_table() -> None:
+    text = managed_block(
+        "shadow",
+        ("merge_guard_pre",),
+        gates={"worktree_guard": "enforce", "bootstrap_gate": "off"},
+    )
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert dict(parsed.gates) == {"bootstrap_gate": "off", "worktree_guard": "enforce"}
+    assert render_gates_section({}) == ["    gates: {}"]
+
+
+def test_read_prints_the_effective_table(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys, ["mode", "--dsh-home", str(home), "--profile", "pact"], monkeypatch, tmp_path / "state"
+    )
+    assert code == 0, err
+    assert "merge_guard_pre" in out
+    assert "enforceGates" in out
+    assert "gate matrix" not in out
+    assert MANAGED_BEGIN in patch.read_text()
+    # 14 matrix rows plus the two header lines.
+    assert out.count("PreToolUse") >= 10
+
+
+def test_read_json_is_the_documented_shape(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--json"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    payload = json.loads(out)
+    assert payload["adapter"] == "dsh"
+    assert payload["profile"] == "pact"
+    assert payload["source"] == "default"
+    assert {row["gate"] for row in payload["gates"]} >= {
+        "merge_guard_pre",
+        "git_commit_check",
+        "worktree_guard",
+        "run_code_capability",
+    }
+    rows = {row["gate"]: row for row in payload["gates"]}
+    assert rows["merge_guard_pre"]["mode"] == "enforce"
+    assert rows["merge_guard_pre"]["source"] == "enforceGates"
+    assert rows["worktree_guard"]["source"] == "global"
+
+
+def test_an_edit_updates_the_profile_and_reads_back(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=enforce"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    assert "+      worktree_guard: enforce" in out
+    table = read_profile_table(resolve_target(home, "pact"))
+    assert table is not None
+    assert table.gates["worktree_guard"] == "enforce"
+
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--json"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    payload = json.loads(out)
+    rows = {row["gate"]: row for row in payload["gates"]}
+    assert rows["worktree_guard"]["mode"] == "enforce"
+    assert rows["worktree_guard"]["source"] == "profile"
+
+
+def test_an_edit_is_idempotent(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, patch = install_profile(tmp_path)
+    argv = ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"]
+    code, out, err = run_cli(capsys, argv, monkeypatch, tmp_path / "state")
+    assert code == 0, err
+    once = patch.read_text()
+    code, out, err = run_cli(capsys, argv, monkeypatch, tmp_path / "state")
+    assert code == 0, err
+    assert "(no change)" in out
+    assert patch.read_text() == once
+
+
+def test_unknown_gate_and_bad_mode_are_usage_errors(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "not_a_gate=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert 'unknown gate "not_a_gate"' in err
+    assert "known:" in err
+
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=sometimes"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "mode must be one of" in err
+
+
+def test_gate_and_all_are_mutually_exclusive(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        [
+            "mode",
+            "--dsh-home",
+            str(home),
+            "--profile",
+            "pact",
+            "--gate",
+            "worktree_guard=shadow",
+            "--all",
+            "shadow",
+        ],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "--all cannot be combined with --gate" in err
+
+
+def test_all_sets_every_matrix_gate(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path)
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--all", "shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    table = read_profile_table(resolve_target(home, "pact"))
+    assert table is not None
+    assert len(table.gates) == 14
+    assert set(table.gates.values()) == {"shadow"}
+
+
+def test_a_missing_block_is_a_usage_error(tmp_path: Path, capsys, monkeypatch) -> None:
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    (profile / "cordis.patch.yml").write_text("[]" + chr(10), encoding="utf-8")
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--gate", "worktree_guard=shadow"],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 2
+    assert "no pact-harness block in" in err
+    assert "run pact install dsh --profile pact" in err
+
+
+def test_multiple_profiles_need_an_explicit_profile(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, _patch = install_profile(tmp_path, profile="pact")
+    install_dsh(
+        profile="other",
+        dsh_home=home,
+        adapter_dir=adapter_dir(),
+        register=False,
+    )
+    code, out, err = run_cli(
+        capsys, ["mode", "--dsh-home", str(home)], monkeypatch, tmp_path / "state"
+    )
+    assert code == 2
+    assert "multiple pact-harness profiles found" in err
+    assert "--profile" in err
+
+    code, out, err = run_cli(
+        capsys, ["mode", "--dsh-home", str(home), "--profile", "other"], monkeypatch, tmp_path / "state"
+    )
+    assert code == 0, err
+    assert "other" in out
+
+
+def test_dry_run_writes_nothing(tmp_path: Path, capsys, monkeypatch) -> None:
+    home, patch = install_profile(tmp_path)
+    before = patch.read_text()
+    code, out, err = run_cli(
+        capsys,
+        [
+            "mode",
+            "--dsh-home",
+            str(home),
+            "--profile",
+            "pact",
+            "--gate",
+            "worktree_guard=off",
+            "--dry-run",
+        ],
+        monkeypatch,
+        tmp_path / "state",
+    )
+    assert code == 0, err
+    assert "dry run" in out
+    assert patch.read_text() == before
+
+
+def test_activation_drift_and_enforced_without_parity_are_surfaced(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    home, _patch = install_profile(tmp_path)
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {"worktree_guard": "enforce"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        capsys,
+        ["mode", "--dsh-home", str(home), "--profile", "pact", "--json"],
+        monkeypatch,
+        state,
+    )
+    assert code == 1
+    payload = json.loads(out)
+    assert "gate_enforced_without_parity: worktree_guard" in payload["failures"]
+
+
+def test_find_and_resolve_helpers(tmp_path: Path) -> None:
+    home, patch = install_profile(tmp_path)
+    targets = find_profile_targets(home)
+    assert [target.profile for target in targets] == ["pact"]
+    assert resolve_target(home, None).patch_path == patch
+    with pytest.raises(ModeTableError, match="no DSH profile"):
+        resolve_target(tmp_path / "empty", None)
+
+
+def test_a_blockless_profile_is_refused_at_resolution(tmp_path: Path) -> None:
+    patch = tmp_path / "profiles" / "pact" / "cordis.patch.yml"
+    patch.parent.mkdir(parents=True)
+    patch.write_text("[]" + chr(10), encoding="utf-8")
+    with pytest.raises(ModeTableError, match="no pact-harness block"):
+        resolve_target(tmp_path, "pact")
+
+    target = ProfileTarget(
+        profile="pact", profile_dir=patch.parent, patch_path=patch
+    )
+    with pytest.raises(ModeTableError, match="no pact-harness block"):
+        edit_profile_table(target, {"worktree_guard": "shadow"})
+
+
+def test_uninstall_removes_the_block_and_the_seeded_table(tmp_path: Path) -> None:
+    home, patch = install_profile(tmp_path)
+    assert "gates: {}" in patch.read_text()
+    uninstall_dsh(profile="pact", dsh_home=home, unregister=False)
+    assert MANAGED_BEGIN not in patch.read_text()

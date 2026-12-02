@@ -15,6 +15,7 @@ from pact_harness.install.dsh import (
     managed_block,
     uninstall_dsh,
 )
+from pact_harness.install.modes import parse_profile_table
 
 
 class Completed:
@@ -267,3 +268,28 @@ def test_uninstall_calls_the_remove_command(tmp_path: Path) -> None:
             "@pact-harness/dsh",
         ]
     ]
+
+
+def test_managed_block_seeds_an_empty_gates_table() -> None:
+    text = managed_block("shadow", ("a",))
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}
+
+
+def test_managed_block_renders_an_explicit_gates_table() -> None:
+    text = managed_block("shadow", ("a",), gates={"worktree_guard": "enforce"})
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert dict(parsed.gates) == {"worktree_guard": "enforce"}
+
+
+def test_install_writes_the_seeded_gates_table(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    text = (home / "profiles" / "pact" / "cordis.patch.yml").read_text()
+    assert "    gates: {}" in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.gates == {}

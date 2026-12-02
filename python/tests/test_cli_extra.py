@@ -203,3 +203,209 @@ def test_migrate_state_rejects_nested_targets(tmp_path: Path, monkeypatch, capsy
     )
     assert code != 0
     assert "must not contain" in err
+
+
+def test_doctor_reports_the_catalog_and_the_gate_matrix(tmp_path: Path, monkeypatch, capsys) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["gate_matrix_error"] is None
+    assert payload["gates"]["enforced"] == ["merge_guard_pre", "git_commit_check"]
+    assert payload["gates"]["ineligible"] == 12
+    assert payload["gates"]["rows"][0]["parity"] == "proven"
+    catalog = payload["tool_catalog"]
+    assert catalog is not None
+    assert catalog["failures"] == []
+    assert catalog["summary"]["declared"] >= 50
+    assert catalog["summary"]["unverified"] == 2
+    assert any("catalog_row_unverified" in warning for warning in payload["warnings"])
+
+
+def test_doctor_text_prints_the_catalog_and_gate_matrix(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+    assert code == 0, err
+    assert "tool catalog : " in out
+    assert "gate matrix : 14 controls (12 gates + 2 policies), 2 enforced, 12 ineligible" in out
+    assert "  merge_guard_pre" in out
+
+
+def test_doctor_errors_when_the_task_board_is_not_mounted(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "services": {"agentTeams": False, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any("task board unavailable" in error for error in payload["errors"]), payload["errors"]
+
+
+def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {"dispatch_gate": "enforce"},
+                "vendorModes": {"PACT_DISPATCH_INLINE_MISSION_MODE": "warn"},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert any(
+        warning.startswith(
+            "gate_env_conflict: dispatch_gate bridge=enforce PACT_DISPATCH_INLINE_MISSION_MODE=warn"
+        )
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    # Enforcing a gate with absent parity is reported as the doctor's error too.
+    assert any("gate_enforced_without_parity: dispatch_gate" in error for error in payload["errors"])
+    assert code != 0
+
+
+def test_doctor_fails_for_an_incomplete_tool_catalog(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    catalog_file = tmp_path / "tool-catalog.json"
+    catalog_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "observed": {"dshVersion": "test", "profile": "pact", "at": "2026-12-02"},
+                "snapshot": {"source": "test", "tools": ["bash"]},
+                "unsupportedCanonical": [],
+                "tools": [
+                    {
+                        "native": "bash",
+                        "canonical": "Bash",
+                        "mutating": True,
+                        "channel": "tool",
+                        "policy": "gated",
+                        "gate": "merge_guard_pre",
+                        "appliesTo": ["dsh"],
+                        "availability": "live",
+                        "evidence": "witness",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.adapters.dsh.DshAdapter.tool_catalog", str(catalog_file)
+    )
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        error.startswith("mutating_tool_unmapped:") for error in payload["errors"]
+    ), payload["errors"]
+
+
+def test_doctor_reports_live_tool_drift_from_the_activation_record(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {"capturedAt": "2026-12-02T00:00:00Z", "names": ["bash", "phantom_tool"]},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert "live_tool_not_in_catalog: phantom_tool" in payload["warnings"]
+    assert any(
+        warning.startswith("catalog_tool_not_live: ") for warning in payload["warnings"]
+    )

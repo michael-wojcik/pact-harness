@@ -130,3 +130,18 @@ def test_hook_environment_points_at_the_dsh_state_root(tmp_path: Path) -> None:
     assert env.values["CLAUDE_CONFIG_DIR"] == "/tmp/state"
     assert env.values["CLAUDE_PROJECT_DIR"] == "/tmp/project"
     assert env.values["CLAUDE_CODE_SESSION_ID"] == "sess"
+
+
+def test_declares_the_tool_catalog_it_ships() -> None:
+    # G-22: the doctor resolves this declaration against the harness checkout,
+    # so it must be a checkout-relative path, not a package-relative one.
+    assert DshAdapter.tool_catalog == "adapters/dsh/lib/tool-catalog.json"
+
+
+def test_the_declared_catalog_exists_in_the_checkout() -> None:
+    from pact_harness import paths
+
+    root = paths.find_harness_root()
+    if root is None:
+        return
+    assert (root / DshAdapter.tool_catalog).is_file()

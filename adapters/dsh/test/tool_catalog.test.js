@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { DISPATCH_CHANNELS, GATE_MODES, POLICY_RULES } from '../lib/decisions.js';
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const catalogPath = path.join(here, '..', 'lib', 'tool-catalog.json');
+const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+
+const CHANNELS = ['tool', 'dispatch', 'ptc-transport', 'bridge'];
+const AVAILABILITIES = ['live', 'packaged', 'bridge'];
+const EVIDENCE = ['witness', 'source', 'unverified'];
+// runtime/vocabulary.py::MUTATING_TOOLS -- the set the completeness check exists
+// for. A row may cover a canonical directly or list it as unsupported.
+const MUTATING_CANONICALS = [
+  'Agent', 'Edit', 'NotebookEdit', 'Write', 'Bash', 'TaskCreate', 'TaskUpdate', 'TaskStop', 'SendMessage',
+];
+// docs/conformance/gate-matrix.json rows plus the two P2 policy rules (§4).
+const KNOWN_GATES = new Set([
+  'merge_guard_pre', 'git_commit_check', 'bootstrap_gate', 'wait_filler_gate',
+  'dispatch_gate', 'worktree_guard', 'pin_staleness_gate', 'pin_caps_gate',
+  'task_claim_gate', 'handoff_ordering_gate', 'stop_background_gate',
+  'validate_handoff', 'run_code_capability', 'native_dispatch',
+]);
+
+const rows = Array.isArray(catalog.tools) ? catalog.tools : [];
+const rowsByNative = new Map(rows.map((row) => [row.native, row]));
+const snapshotNames = catalog.snapshot?.tools ?? [];
+const unsupported = catalog.unsupportedCanonical ?? [];
+
+test('the catalog carries the declared schema and observation block', () => {
+  assert.equal(catalog.schemaVersion, 1);
+  assert.equal(typeof catalog.observed?.dshVersion, 'string');
+  assert.equal(typeof catalog.observed?.profile, 'string');
+  assert.match(String(catalog.observed?.at), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(typeof catalog.snapshot?.source, 'string');
+  assert.ok(catalog.snapshot.source.length > 0);
+});
+
+test('the snapshot is the observed live list and every name is rowed', () => {
+  assert.equal(snapshotNames.length, 52);
+  assert.equal(new Set(snapshotNames).size, snapshotNames.length);
+  const missing = snapshotNames.filter((native) => !rowsByNative.has(native));
+  assert.deepEqual(missing, []);
+});
+
+test('every row is well formed and classified', () => {
+  assert.ok(rows.length > snapshotNames.length, 'rows cover the packaged and bridge channels too');
+  assert.equal(rowsByNative.size, rows.length, 'native names are unique');
+  for (const row of rows) {
+    assert.equal(typeof row.native, 'string', 'native is a string');
+    assert.ok(row.native.length > 0);
+    assert.ok(row.canonical === null || typeof row.canonical === 'string');
+    assert.equal(typeof row.mutating, 'boolean');
+    assert.ok(CHANNELS.includes(row.channel), row.native + ' channel ' + row.channel);
+    assert.ok(AVAILABILITIES.includes(row.availability), row.native + ' availability');
+    assert.ok(EVIDENCE.includes(row.evidence), row.native + ' evidence');
+    assert.ok(Array.isArray(row.appliesTo) && row.appliesTo.includes('dsh'));
+    assert.ok(row.policy === 'gated' || row.policy === 'exempt');
+    if (row.policy === 'gated') {
+      assert.ok(KNOWN_GATES.has(row.gate), row.native + ' declares unknown gate ' + row.gate);
+    } else {
+      assert.equal(row.gate, null, row.native + ' exempt row carries no gate');
+      assert.equal(typeof row.reason, 'string', row.native + ' exempt row needs a reason');
+      assert.ok(row.reason.trim().length > 0, row.native + ' exempt reason is empty');
+    }
+    if (row.mutating && row.canonical === null) {
+      assert.ok(typeof row.reason === 'string' && row.reason.trim().length > 0,
+        row.native + ' mutating row needs a canonical mapping or a declared reason');
+    }
+  }
+});
+
+test('a live row is observed in the snapshot, and every mutating canonical is covered', () => {
+  const stray = rows
+    .filter((row) => row.availability === 'live' && !snapshotNames.includes(row.native))
+    .map((row) => row.native);
+  assert.deepEqual(stray, []);
+
+  const covered = new Set(rows.map((row) => row.canonical).filter(Boolean));
+  for (const entry of unsupported) covered.add(entry.canonical);
+  const unmapped = MUTATING_CANONICALS.filter((canonical) => !covered.has(canonical));
+  assert.deepEqual(unmapped, []);
+  for (const entry of unsupported) {
+    assert.ok(Array.isArray(entry.appliesTo) && entry.appliesTo.length > 0);
+    assert.ok(typeof entry.reason === 'string' && entry.reason.trim().length > 0);
+  }
+});
+
+test('the runtime dispatch set is exactly the catalog channel:dispatch rows (A8)', () => {
+  const declared = rows
+    .filter((row) => row.channel === 'dispatch')
+    .map((row) => row.native)
+    .sort();
+  assert.deepEqual(declared, [...DISPATCH_CHANNELS].sort());
+});
+
+test('the two policy rows are declared where the policy applies', () => {
+  const runCode = rows.find((row) => row.native === 'run_code');
+  assert.ok(runCode, 'run_code is rowed');
+  assert.equal(runCode.channel, 'ptc-transport');
+  assert.equal(runCode.canonical, 'RunCode');
+  assert.equal(runCode.mutating, true);
+  assert.equal(runCode.policy, 'gated');
+  assert.equal(runCode.gate, POLICY_RULES.RUN_CODE);
+  assert.ok(GATE_MODES.includes('enforce'));
+
+  const dispatchRows = rows.filter((row) => row.channel === 'dispatch');
+  for (const row of dispatchRows) {
+    assert.equal(row.gate, POLICY_RULES.NATIVE_DISPATCH, row.native + ' names native_dispatch');
+  }
+});
+
+test('packaged and bridge channels are declared as such', () => {
+  assert.equal(rowsByNative.get('pact_agent')?.availability, 'bridge');
+  assert.equal(rowsByNative.get('pact_task_metadata')?.availability, 'bridge');
+  assert.equal(rowsByNative.get('pact_task_metadata')?.canonical, 'TaskUpdate');
+  for (const native of ['office_render', 'office_convert', 'office_recalculate']) {
+    assert.equal(rowsByNative.get(native)?.availability, 'packaged', native + ' is packaged');
+  }
+  // A10: render is read-only/source; convert and recalculate keep the explicit
+  // unverified state their synthesised file_path entails.
+  assert.equal(rowsByNative.get('office_render')?.mutating, false);
+  assert.equal(rowsByNative.get('office_render')?.evidence, 'source');
+  for (const native of ['office_convert', 'office_recalculate']) {
+    assert.equal(rowsByNative.get(native)?.evidence, 'unverified', native + ' carries its unverified state');
+  }
+  assert.equal(rowsByNative.get('office_convert')?.canonical, 'Write');
+  assert.equal(rowsByNative.get('office_convert')?.gate, 'bootstrap_gate');
+});

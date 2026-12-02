@@ -7,11 +7,77 @@
  * verdict is observable without interrupting work.
  */
 
+/** The three modes a gate can be in (P2, G-20). */
+export const GATE_MODES = Object.freeze(['off', 'shadow', 'enforce']);
+
+/**
+ * Policy rule ids. Each is a matrix policy row, so each is governed
+ * independently by the per-gate mode table.
+ */
+export const POLICY_RULES = Object.freeze({
+  RUN_CODE: 'run_code_capability',
+  NATIVE_DISPATCH: 'native_dispatch',
+});
+
+/**
+ * Native tools that are a dispatch channel rather than a plain tool.
+ *
+ * This is the runtime dispatch set (A8): the catalog is conformance evidence,
+ * not runtime config, and tool_catalog.test.js binds this constant to the
+ * catalog's `channel: dispatch` rows so the two cannot drift. `pact_agent` is
+ * deliberately absent: it is the bridge's own PACT-shaped channel (catalog
+ * channel `bridge`) and the native-dispatch rule allows it.
+ */
+export const DISPATCH_CHANNELS = Object.freeze([
+  'subagent',
+  'subagent_fork',
+  'spawn_teammate',
+  'workflow',
+  'ralph',
+]);
+
+/**
+ * The mode that governs one gate (P2, G-20).
+ *
+ * Resolution order (design A6): an explicit per-gate entry wins; otherwise the
+ * global mode decides, with `enforceGates` membership promoting a single gate
+ * only while the global mode is shadow. `off` is a per-gate drop: the hook
+ * still runs, its directive is simply never rendered, and nothing is logged.
+ */
+export function modeOf(rule, settings = {}) {
+  const gates = settings?.gates;
+  if (
+    rule !== undefined &&
+    rule !== null &&
+    gates &&
+    typeof gates === 'object' &&
+    Object.prototype.hasOwnProperty.call(gates, rule)
+  ) {
+    return gates[rule];
+  }
+  const mode = settings?.mode ?? 'shadow';
+  if (mode === 'off') return 'off';
+  if (mode === 'enforce') return 'enforce';
+  const enforced = Array.isArray(settings?.enforceGates) ? settings.enforceGates : [];
+  return enforced.includes(rule) ? 'enforce' : 'shadow';
+}
+
 /** Whether a refusal should actually refuse. */
 export function shouldEnforce(rule, settings) {
-  if (settings.mode === 'enforce') return true;
-  if (settings.mode !== 'shadow') return false;
-  return settings.enforceGates.includes(rule);
+  return modeOf(rule, settings) === 'enforce';
+}
+
+/**
+ * Drop directives whose gate is off.
+ *
+ * Every render sink goes through this: an `off` gate's directives must not be
+ * rendered anywhere, while every other mode keeps its directive visible to the
+ * sink that applies the per-gate enforcement rule.
+ */
+export function visibleDirectives(directives, settings) {
+  return (Array.isArray(directives) ? directives : []).filter(
+    (directive) => modeOf(directive?.rule, settings) !== 'off',
+  );
 }
 
 /** The first refusal in a directive list, if any. */
@@ -71,4 +137,95 @@ export function decidePre(directives, settings) {
 /** Build the text blocks a turn-end steering message carries. */
 export function turnEndMessage(reason) {
   return reason;
+}
+
+// ─── P2 policy rules (G-07, G-08) ────────────────────────────────────────────
+//
+// A policy row is a declared bound whose input is the event plus a small,
+// bridge-resolved context (the sandbox policy answer and the persona playbook).
+// These are pure: index.js resolves services and renders the {kind:'deny'}
+// payload, so the rules are unit-testable without a host.
+
+const RUN_CODE_DANGER_REASON =
+  'run_code is refused in enforce mode: the DSH file policy is danger-full-access, and direct Node I/O is bounded only by that policy. Lower the session to workspace-write (or read-only) to use PTC.';
+const RUN_CODE_REQUESTED_REASON =
+  'run_code is refused in enforce mode: sandbox_permissions requests danger-full-access, and direct Node I/O is bounded only by that policy. Lower the session to workspace-write (or read-only) to use PTC.';
+const RUN_CODE_UNRESOLVED_REASON =
+  'cannot resolve the DSH sandbox policy; refusing the unbounded transport (fail-closed)';
+const NATIVE_DISPATCH_REASON =
+  'native dispatch cannot carry PACT roster/persona semantics; use pact_agent(subagent_type=<persona>, name=<short>)';
+const WORKFLOW_REASON = 'the script/objective cannot be inspected for PACT intent';
+
+/** True when a prompt carries a PACT dispatch marker (a persona token). */
+function hasPactToken(prompt, playbook) {
+  if (typeof prompt !== 'string' || prompt === '') return false;
+  if (prompt.includes('YOUR PACT ROLE:')) return true;
+  const personas = Array.isArray(playbook?.personas) ? playbook.personas : [];
+  return personas.some(
+    (persona) => typeof persona?.name === 'string' && persona.name !== '' && prompt.includes(persona.name),
+  );
+}
+
+/**
+ * run_code_capability (G-07): PTC's transport is bounded only by the DSH file
+ * sandbox, so enforce mode refuses it when that bound is wider than
+ * workspace-write. `context.sandboxPolicy` is `{mode}` when index.js resolved
+ * it, `{error}` when the service threw or was absent, or undefined when the
+ * caller could not attempt the resolution at all; all three fail closed.
+ */
+function runCodeRefusal(event, context) {
+  if (event?.tool?.native !== 'run_code') return null;
+  const resolved = context?.sandboxPolicy;
+  const requested = event?.tool?.input?.sandbox_permissions;
+  if (resolved?.mode === 'danger-full-access') return RUN_CODE_DANGER_REASON;
+  if (requested === 'danger-full-access') return RUN_CODE_REQUESTED_REASON;
+  if (resolved?.mode === 'read-only' || resolved?.mode === 'workspace-write') return null;
+  return RUN_CODE_UNRESOLVED_REASON;
+}
+
+/**
+ * native_dispatch (G-08): a spawn that carries PACT roster/persona semantics
+ * must travel through pact_agent; the anonymous native subagent lane (the
+ * cold-reviewer path) stays allowed. The dispatch channel set is the catalog's
+ * `channel: dispatch` rows, so a newly declared channel denies fail-closed.
+ */
+function nativeDispatchRefusal(event, context) {
+  const spawn = event?.kind === 'agent.spawn.pre';
+  const native = spawn ? event?.payload?.native : event?.tool?.native;
+  if (typeof native !== 'string' || native === '') return null;
+  if (native === 'pact_agent') return null;
+  if (!DISPATCH_CHANNELS.includes(native)) return null;
+  const input = event?.tool?.input ?? {};
+  if (native === 'subagent') {
+    const name = spawn ? event?.payload?.name : input.name;
+    const preset = spawn ? event?.payload?.agent_preset : input.agent_preset;
+    const prompt = spawn ? event?.payload?.prompt : input.prompt;
+    if (!name && !preset && !hasPactToken(prompt, context?.playbook)) return null;
+    return NATIVE_DISPATCH_REASON;
+  }
+  if (native === 'subagent_fork' || native === 'spawn_teammate') return NATIVE_DISPATCH_REASON;
+  if (native === 'workflow' || native === 'ralph') return WORKFLOW_REASON;
+  return `dispatch channel ${native} is not declared non-PACT; refusing fail-closed`;
+}
+
+const POLICY_EVALUATORS = Object.freeze({
+  [POLICY_RULES.RUN_CODE]: runCodeRefusal,
+  [POLICY_RULES.NATIVE_DISPATCH]: nativeDispatchRefusal,
+});
+
+/**
+ * Evaluate the declared policy rows for one pre-execute event.
+ *
+ * Returns `{rule, reason}` for the first applicable rule whose mode is not
+ * `off`, else null. The caller applies the per-gate mode: enforce denies,
+ * shadow logs the would-be denial, off is skipped here entirely.
+ */
+export function policyRefusal(event, context = {}) {
+  const settings = context?.settings ?? {};
+  for (const rule of Object.keys(POLICY_EVALUATORS)) {
+    if (modeOf(rule, settings) === 'off') continue;
+    const reason = POLICY_EVALUATORS[rule](event, context);
+    if (reason) return { rule, reason };
+  }
+  return null;
 }

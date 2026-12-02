@@ -52,7 +52,7 @@ One change set, implemented in the decided order: **(1)** tool catalog + doctor 
 
 ## 3. Interface A — adapter tool catalog (G-22, G-26)
 
-**File:** `adapters/dsh/tool-catalog.json` (ships with the bridge package; read by `conformance/catalog.py` and the doctor, never by the runtime).
+**File:** `adapters/dsh/lib/tool-catalog.json` (ships with the bridge package; read by `conformance/catalog.py` and the doctor, never by the runtime).
 
 ```json
 {

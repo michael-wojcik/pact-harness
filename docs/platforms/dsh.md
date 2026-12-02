@@ -159,12 +159,68 @@ wrap-up's consolidation emits `session_consolidated` and propagates Working Memo
     enforceGates:
       - merge_guard_pre
       - git_commit_check
+    gates:              # per-gate override; edited by `pact mode`
+      worktree_guard: enforce
+      bootstrap_gate: off
 ```
 
-In `shadow` every gate runs and journals, but only the named gates act. The two
-defaults read `tool_input.command`, which DSH supplies under the identical key,
-so no mapping sits between the gate and its input. Set `mode: enforce` to act on
-every verdict, and expect to fix mapping bugs when you do.
+In `shadow` every gate runs and journals, but only the gates that `enforceGates`
+names act. Resolution per gate: an explicit `gates[id]` wins; otherwise under a
+shadow global mode `enforceGates` membership selects enforce-or-shadow; under
+`enforce` every gate acts unless its `gates[id]` says `shadow`/`off`; under `off`
+nothing acts. `off` means the bridge drops that gate's directives at every render
+sink (the hook still runs — the contract cannot skip one registration), so such a
+gate's non-directive side effects still happen; the matrix records them. Vendor
+`PACT_*` mode knobs compose as an AND constraint with the table and are recorded
+in the activation record. The two defaults read `tool_input.command`, which DSH
+supplies under the identical key, so no mapping sits between the gate and its
+input.
+
+`pact mode` prints the effective table (`gate | event | control | mode | source |
+parity | eligible`), `pact mode --json` the machine form, and edits are written
+into the profile's managed block; an edit needs `--profile` when more than one
+`pact-dsh` block exists.
+
+## Gate matrix and promotion policy
+
+`docs/conformance/gate-matrix.json` is the single source of truth for every
+refusal-capable gate and policy row: its event, matcher, control, declared
+baseline mode, parity status and the witness that proves it. `pact doctor`
+prints the matrix (text and JSON) and fails when a gate is enforced without
+proven parity or when the profile names an unknown gate. The block below is
+rendered from that file; a stale block fails `test_gate_matrix.py`.
+
+<!-- gate-matrix:begin -->
+| gate | kind | event | matcher | control | mode | parity | witness / blockedBy |
+|---|---|---|---|---|---|---|---|
+| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js:86 (real vendored hook, real force-push denied through the DSH frame) |
+| `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case) |
+| `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; false-positive risk; promote last |
+| `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; low value |
+| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; G-08 native_dispatch rule lands first |
+| `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | blocked: P2 input parity: unproven; P3 verdict parity: no witness; UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children |
+| `pin_staleness_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; inert: the marker writer is never reached (#1651) |
+| `pin_caps_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; promote after worktree_guard |
+| `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | off | absent | blocked: never denies (control: none); not promotable |
+| `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
+| `stop_background_gate` | hook | Stop | — | block | shadow | absent | blocked: P3 verdict parity: no witness; turn-stop routing honours the per-gate table (JS, design §8) |
+| `validate_handoff` | hook | SubagentStop | — | block | off | blocked | blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
+| `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
+| `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
+<!-- gate-matrix:end -->
+
+**Promotion policy (all must hold).**
+
+- **P1 emitter witness** — the event kind is declared in `adapters/dsh/lib/events.js` and emitted by the bridge
+- **P2 input parity** — every reads key is produced by the bridge's argument normalisation (or the synthetic frame)
+- **P3 verdict parity** — the same operation through a direct Claude frame and the DSH-synthesised frame yields the same directive set; the witness names the test
+- **P4 control rendering** — a DSH sink exists for the directive kind
+- **P5 fail direction** — an unreachable harness denies in enforce mode
+- **P6 doctor visibility** — the row prints mode, parity and witness
+
+No gate may be `enforce` without `parity: proven`; a fixture that promotes one
+with `parity: absent` must fail `test_gate_matrix.py`. `handoff_ordering_gate`
+stays ineligible until G-39, G-40 and G-41 close.
 
 ## Nightly model lane
 
