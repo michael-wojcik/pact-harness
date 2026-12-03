@@ -53,4 +53,10 @@ Suggestions: S1 auditor/contract drift (fixed by the test-integrity B1 work); S2
 
 ## 8. Delta re-verification (review-fix head)
 
-Requested from review-security-p3, review-test-p3 and review-arch-p3; results are recorded here before merge.
+Product head `a7cd53b` (the final commit `8a33bef` is docs-only on top of it). Three scoped delta passes, all on the committed product:
+
+- **Security delta (task-114): 5/5 RESOLVED, no block.** D1 write-phase OSError wrapping proven with permission-denied mkdir, staging-as-directory and rollback-restore failures (stable codes, no traceback, nothing written); F3 target gate refuses a production `--to` outside the resolved state root (`TARGET_OUTSIDE_STATE_ROOT`) and allows temp targets; RESTORE_UNVERIFIED fires on a stubbed status failure and not on a healthy rollback; lane selftest 8/8 and migration 21/21 on a clean export; the state-lane header's digest-fail claim proven truthful against crafted snapshots.
+- **Test-integrity delta (task-115): 6/6 RESOLVED, no block.** The asset-link locations bind as an exact set (adding `logs` or dropping `dsh` fails the test); the D2 save/search MCP witnesses fail when the `_run` guard is removed; RESTORE_UNVERIFIED bites under mutation; the 21-code exact set matches the contract doc; lane totals 8/20/21 with the abort probe failing; all close-doc counts read true.
+- **Architecture delta (task-116): 5/5 RESOLVED, no block.** Rollback post-restore status verification and the `migration-rollback-status` lane check verified; W6/W7 rows, §3.2 and §4.5 match the implementation (move+re-point+status; harvest input only); counts 19 rows / 21 codes / 6 doctor errors / 8-20-21 / 30 min verified in code; the close-doc sweep caught the roadmap §6 capability matrix, which is corrected in `4871609`.
+
+The earlier architecture review's two blockers are resolved with receipts: the live-WAL quiescence refusal on both the pinned path and its resolved canonical, and the atomic `migrate-state` compat-link re-point with a fault-injected link restore.
