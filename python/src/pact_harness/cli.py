@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -223,6 +224,152 @@ def _schema_problems() -> list[str]:
                 f"contract schema {name} has $id {raw.get('$id')!r}, expected {schema_id!r}"
             )
     return problems
+
+
+def _agent_memory_root() -> Path:
+    """The agent-memory root declared as P3 compat #4 (no contract amendment)."""
+    return Path.home() / ".claude" / "agent-memory"
+
+
+def _agent_memory_counts(root: Path) -> dict[str, Any]:
+    """Count provisioned persona directories and their index files.
+
+    The bridge provisions PACT-<persona> directories; the doctor only counts what
+    exists and never creates or rewrites anything (R3).
+    """
+    agents = 0
+    with_index = 0
+    try:
+        entries = sorted(Path(root).iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if not entry.is_dir():
+                continue
+            if (entry / "MEMORY.md").is_file():
+                with_index += 1
+            agents += 1
+        except OSError:
+            continue
+    return {"root": str(root), "agents": agents, "with_memory_index": with_index}
+
+
+#: The stale-unconfirmed threshold (seconds). Older accepted wakes are surfaced
+#: as a warning line, never an error: delivery is a host-scheduling property.
+_WAKE_STALE_SECONDS = 900
+
+
+def _parse_ledger_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
+    """The bridge-owned wake ledger (R2), read without creating anything.
+
+    Schema (P4 design section 3, reconciled with the bridge): a send appends
+    {at, from, to, messageId} where messageId may be empty when the host result
+    carried none; a consumption appends {at, to, consumed: true}, optionally with
+    the dispatch messageId. A consumption confirms a send by messageId when both
+    carry one, otherwise sends to the same target whose time is not after it. The ledger is an observability
+    surface: a missing file or a malformed line is not an error, it is one fewer
+    confirmed send.
+    """
+    path = Path(state_root) / "pact-harness" / "wake-ledger.jsonl"
+    now = datetime.now(timezone.utc)
+    sends: list[dict[str, Any]] = []
+    consumed: list[dict[str, Any]] = []
+    entries = 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    record = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                entries += 1
+                target = record.get("to")
+                if not isinstance(target, str) or not target.strip():
+                    continue
+                at = _parse_ledger_time(record.get("at"))
+                message_id = record.get("messageId")
+                if not isinstance(message_id, str):
+                    message_id = ""
+                if record.get("consumed") is True:
+                    consumed.append(
+                        {"at": at, "to": target.strip(), "messageId": message_id}
+                    )
+                    continue
+                # The bridge records a dispatch even when the host result carried
+                # no messageId (the field is written as an empty string).
+                sends.append(
+                    {"at": at, "to": target.strip(), "messageId": message_id}
+                )
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    unconfirmed: list[dict[str, Any]] = []
+    for send in sends:
+        confirmed = False
+        for entry in consumed:
+            # The bridge's consumed row may carry the dispatch messageId (R2's
+            # design does not require it); when it does, matching is exact.
+            if send["messageId"] and entry["messageId"] and send["messageId"] == entry["messageId"]:
+                confirmed = True
+                break
+            if entry["to"] != send["to"]:
+                continue
+            if send["at"] is None or entry["at"] is None or entry["at"] >= send["at"]:
+                confirmed = True
+                break
+        if confirmed:
+            continue
+        age: int | None = None
+        if send["at"] is not None:
+            age = max(0, int((now - send["at"]).total_seconds()))
+        unconfirmed.append({"to": send["to"], "age_seconds": age})
+    stale = [
+        entry
+        for entry in unconfirmed
+        if isinstance(entry.get("age_seconds"), int)
+        and entry["age_seconds"] > _WAKE_STALE_SECONDS
+    ]
+    return {
+        "path": str(path),
+        "entries": entries,
+        "unconfirmed_count": len(unconfirmed),
+        "unconfirmed": unconfirmed[-10:],
+        "stale_unconfirmed": stale,
+    }
+
+
+def _lifecycle_report() -> dict[str, str]:
+    """The declared lifecycle reality doctor prints (P4 sections 2, 3, 5)."""
+    return {
+        "stop": "interrupt + tombstone; the subagent session persists until session end (declared residual)",
+        "wake": "bounded wait_agent; accepted-but-unconsumed sends are surfaced by the wake ledger; no --teammate-mode tmux mitigation on DSH",
+        "precompact": "unsupported: custom_instructions has no DSH rendering seam (declared in event coverage)",
+        "compact": "model-initiated compact unavailable; /compact is a human GUI step",
+    }
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -510,6 +657,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
     )
 
+    lifecycle = _lifecycle_report()
+    agent_memory_root = _agent_memory_root()
+    agent_memory = _agent_memory_counts(agent_memory_root)
+    wake_ledger = _wake_ledger_report(state.path)
+
     schema_problems = _schema_problems()
     errors.extend(schema_problems)
 
@@ -541,6 +693,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "compat_writes": contract["compat_writes"],
         "state_contract": contract["state_contract"],
         "contract_artifact": contract["contract_artifact"],
+        "lifecycle": lifecycle,
+        "wake_ledger": wake_ledger,
+        "agent_memory_root": str(agent_memory_root),
+        "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
@@ -616,6 +772,33 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"{reachable}/{registrations} registrations reachable, "
                 f"{unsupported} declared unsupported"
             )
+        print(f"lifecycle    : {lifecycle['stop']}")
+        print(f"               {lifecycle['wake']}")
+        print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
+        ledger = payload["wake_ledger"]
+        if ledger["unconfirmed_count"]:
+            latest = ledger["unconfirmed"][-1]
+            age = latest.get("age_seconds")
+            age_text = f"{age}s" if isinstance(age, int) else "unknown age"
+            print(
+                f"wake ledger  : {ledger['path']} "
+                f"({ledger['unconfirmed_count']} unconfirmed, latest to={latest['to']} age={age_text})"
+            )
+        else:
+            print(f"wake ledger  : {ledger['path']} (0 unconfirmed)")
+        stale = ledger["stale_unconfirmed"]
+        if stale:
+            oldest = max(stale, key=lambda row: row.get("age_seconds") or 0)
+            print(
+                f"wake stale   : {len(stale)} unconfirmed wake(s) older than "
+                f"{_WAKE_STALE_SECONDS}s — oldest to={oldest['to']} "
+                f"age={oldest.get('age_seconds')}s (warning, not an error)"
+            )
+        memory_counts = payload["agent_memory"]
+        print(
+            f"agent memory : {payload['agent_memory_root']} "
+            f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
+        )
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):

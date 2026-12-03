@@ -1,0 +1,68 @@
+"""The generated DSH platform note carries the P4 lifecycle corrections (R4/R5/R6)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.playbook.compile import compile_playbook
+
+
+def plugin_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    if candidate is None or not candidate.is_dir():
+        pytest.skip("vendored submodule not checked out")
+    return candidate
+
+
+@pytest.fixture(scope="module")
+def dsh_notes(pin) -> str:
+    playbook = compile_playbook(
+        plugin_root(), pact_version=pin.pact_version, commit=pin.commit
+    )
+    assert playbook.platform == "dsh"
+    return playbook.platform_notes
+
+
+def test_existing_note_contract_is_kept(dsh_notes: str) -> None:
+    assert "ToolSearch does not exist" in dsh_notes
+    assert "{arguments}" in dsh_notes
+
+
+def test_stop_means_stop_agent_and_is_cooperative(dsh_notes: str) -> None:
+    assert 'TaskStop("<name>") is stop_agent({agent: "<name>"})' in dsh_notes
+    assert "cooperative" in dsh_notes
+    assert "tombstone" in dsh_notes
+    assert "persists until the session ends" in dsh_notes
+
+
+def test_create_worktree_is_forbidden_and_skills_are_canonical(dsh_notes: str) -> None:
+    assert "Do not use the host create_worktree tool" in dsh_notes
+    assert "split the project slug" in dsh_notes
+    assert "worktree-setup" in dsh_notes
+    assert "worktree-cleanup" in dsh_notes
+
+
+def test_compact_is_a_human_step(dsh_notes: str) -> None:
+    assert "/compact is a human GUI command" in dsh_notes
+    assert "cannot call the compaction service" in dsh_notes
+    assert "/PACT:bootstrap" in dsh_notes
+
+
+def test_bounded_wake_protocol_is_spelled_out(dsh_notes: str) -> None:
+    assert "wait_agent({timeout_ms})" in dsh_notes
+    assert "600000" in dsh_notes
+    assert "list_agents" in dsh_notes
+    assert "at most one redundant confirm" in dsh_notes
+    assert "Never spin and never poll" in dsh_notes
+
+
+def test_tmux_advice_is_corrected_for_dsh(dsh_notes: str) -> None:
+    assert "--teammate-mode tmux" in dsh_notes
+    assert "does not apply" in dsh_notes
+    assert "in-process subagents" in dsh_notes

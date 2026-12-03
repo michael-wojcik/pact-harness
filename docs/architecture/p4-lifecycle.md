@@ -111,3 +111,9 @@ Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live ac
 | R6 | The tmux advice correction | **Docs + generated platform note only** (no vendor edit); doctor states the DSH reality. |
 
 **Docs edits (lead at close):** `docs/platforms/dsh.md` lifecycle section (stop residual, wake limitation + bounded protocol, worktree authority, resume guarantee table, agent-memory compat #4 + address), roadmap §4/§5 rows DONE with W-lines, CHANGELOG bullet, plan.md untouched (no state-policy change).
+## 9. Known behaviours and residuals (implementation round)
+
+- **Same-name respawn stays refused for the session.** A stopped teammate name keeps its tombstone in the mirrored team config; a same-name respawn does NOT clear it. Replacements must use a fresh name — the refusal text already says "spawn a replacement".
+- **Persona/agent-memory injection is name-matched, not origin-matched** (pre-existing channel): a native subagent whose label happens to equal a persona name receives the persona injection too. P4 does not narrow it; agent-memory provisioning is idempotent (absent-only seed) and confined to compat #4, so the behaviour is declared rather than changed.
+- **Wake-ledger consumption is name-keyed** and the lead's mirror name is `team-lead` while DSH calls it `lead`: the ledger is a visibility tool, not delivery proof (doctor/docs must say so).
+- The stop is cooperative: a teammate inside one long tool call is not interrupted mid-call; a tombstoned-but-live teammate consumes memory until session end (both declared, user-visible in doctor/docs).

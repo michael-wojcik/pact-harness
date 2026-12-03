@@ -69,13 +69,6 @@
         "claude-code"
       ],
       "reason": "no DSH native tool"
-    },
-    {
-      "canonical": "TaskStop",
-      "appliesTo": [
-        "claude-code"
-      ],
-      "reason": "no DSH stop tool (G-09)"
     }
   ],
   "tools": [
@@ -894,6 +887,20 @@
       ],
       "availability": "bridge",
       "evidence": "source"
+    },
+    {
+      "native": "stop_agent",
+      "canonical": "TaskStop",
+      "mutating": true,
+      "channel": "bridge",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "bridge",
+      "evidence": "source",
+      "reason": "no PACT gate refuses a teammate stop; the bridge's tombstoned-send refusal is a lifecycle rule (G-09), not a gate"
     }
   ]
 }

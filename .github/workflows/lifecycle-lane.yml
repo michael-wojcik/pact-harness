@@ -1,0 +1,91 @@
+name: lifecycle-lane
+
+# Keyless acceptance lane for P4 lifecycle parity (G-09, G-13, G-14).
+#
+# Proves the D5 witnesses on a throwaway environment: stop/wake (stop_agent, the
+# tombstoned-send refusal, the bridge-owned wake ledger and the doctor's
+# unconfirmed surface), pause/refresh and resume (the vendored journal writes,
+# the dsh --session-id adoption with SessionStart source=resume, the paused-state
+# prompt the real session_init surfaces, the installed playbook's /compact
+# instruction), and worktrees/agent memory (the vendored worktree git steps in a
+# throwaway repo, the P3 compat #4 memory address and its MEMORY.md append, the
+# state-contract/audit class).
+#
+# The model is scripted (tools/lifecycle_lane_provider.py); the pause/refresh
+# command bodies are prose for a model, so the lane performs their journal steps
+# with the real session_journal CLI and the real session dir (lead ruling). The
+# witnessed reactions stay real: the DSH runtime, the bridge (when its P4
+# interface exists), the vendored hooks, git, the playbook, and pact doctor.
+# An unavailable primitive is an honest NOT RUN naming the gap, never a
+# fabricated pass; the lane exits non-zero until integration.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lifecycle-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lifecycle-lane:
+    name: p4-lifecycle-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # npm 11 runs no install-time lifecycle script unless it is allowlisted.
+      # DSH's bash tool needs dsh-subprocess-local's postinstall (it builds
+      # scripts/ensure-spawn-helper.mjs); koffi, node-pty and protobufjs build
+      # native code. Without this the subprocess helper is missing and any lane
+      # that drives the bash tool fails honestly.
+      - name: Install DSH
+        run: >-
+          npm install --global
+          --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+          @deepseek-ai/dsh@0.2.2-rc.5
+
+      # DSH's plugin manager shells out to pnpm; the runner image does not ship it.
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Drive the P4 lifecycle lane
+        run: |
+          PACT_LIFECYCLE_LANE_OUT="${{ github.workspace }}/.lifecycle-lane" tools/lifecycle-lane.sh
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-lane-${{ github.run_id }}
+          path: .lifecycle-lane/
+          # .lifecycle-lane is a HIDDEN directory and upload-artifact@v4 skips
+          # hidden files by default, so a red run would upload nothing.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

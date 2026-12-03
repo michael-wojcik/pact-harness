@@ -19,6 +19,7 @@ import path from 'node:path';
 
 import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
+import * as lifecycle from './lib/lifecycle.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
 import { HarnessWorker } from './lib/worker.js';
@@ -450,6 +451,12 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
       if (!persona) throw new Error('pact_agent: subagent_type is required');
       if (!exec || !exec.agent) throw new Error('pact_agent: no calling agent to parent the child');
       const label = String((args && args.name) || persona.replace(/^pact-/, '') || 'specialist').slice(0, 32);
+      // P4/G-10 delta: record the persona under the child's label before the
+      // spawn (agent/created may fire first), then also under its session id.
+      rememberChildPersona(deps, label, persona);
+      // P4/G-14: provision the specialist's compat-#4 memory before the child
+      // starts, so the address its agent/created injection names already exists.
+      provisionMemoryFor(deps, logger, persona);
       const activation = await subagents.startActivation({
         provider,
         label,
@@ -477,6 +484,13 @@ export async function registerPactAgent(ctx, settings, logger, deps = {}) {
       } catch (error) {
         logger?.warn?.(
           'pact-dsh: could not mirror the spawned specialist: ' + (error?.message ?? error),
+        );
+      }
+      if (activation && activation.childId) {
+        rememberChildPersona(
+          deps,
+          events.sanitizeId(events.stripSessionPrefix(activation.childId)),
+          persona,
         );
       }
       return {
@@ -862,6 +876,167 @@ async function ask(deps, settings, event) {
 }
 
 /**
+ * The home whose .claude/agent-memory tree compat #4 provisions.
+ *
+ * Explicitly injected by apply() (and by tests that exercise provisioning):
+ * a bare wire() call must never write into the process's real home, so an
+ * absent home means "provisioning is not wired" and the surface is skipped.
+ */
+function memoryHome(deps) {
+  return String(deps?.home ?? '').trim() || undefined;
+}
+
+/**
+ * Remember which persona a pact_agent child was spawned as.
+ *
+ * The child's label is caller-chosen (the lifecycle lane proved the bridge
+ * cannot assume it names the persona), and the child's agent/created event may
+ * fire before startActivation resolves, so the mapping is recorded by label
+ * BEFORE the spawn and refined by session id afterwards. The address injection
+ * at agent/created then uses this mapping rather than guessing from the name.
+ */
+function rememberChildPersona(deps, key, persona) {
+  const id = String(key ?? '').trim();
+  const name = String(persona ?? '').trim();
+  if (!deps || !id || !name) return;
+  if (!(deps.childPersonas instanceof Map)) deps.childPersonas = new Map();
+  deps.childPersonas.set(id, name);
+}
+
+/** Provision one persona's agent memory; never throws into an activation. */
+function provisionMemoryFor(deps, logger, persona) {
+  const home = memoryHome(deps);
+  if (!home) return null;
+  try {
+    return lifecycle.provisionAgentMemory(home, persona);
+  } catch (error) {
+    logger?.warn?.(
+      'pact-dsh: could not provision agent memory for ' +
+        String(persona) +
+        ': ' +
+        (error?.message ?? error),
+    );
+    return null;
+  }
+}
+
+/** The team name one caller's tool call belongs to (the tree root's session). */
+function teamNameForCaller(ctx, agent) {
+  const subagents = safeService(ctx, 'subagents');
+  let root = agent;
+  if (subagents && typeof subagents.rootOf === 'function') {
+    try {
+      root = subagents.rootOf(agent) ?? agent;
+    } catch {
+      root = agent;
+    }
+  }
+  return events.teamNameForSession(events.sessionIdOf(root));
+}
+
+/**
+ * Refuse a send to a stopped teammate.
+ *
+ * DSH would wake a merely-interrupted teammate on the next send, which breaks
+ * the vendor expectation that a send to an already-stopped teammate fails hard
+ * (pause.md:125). The tombstone is the authority; the refusal is unconditional
+ * because a shadowed refusal would still wake the stopped agent. Any failure to
+ * read the mirror falls through to the normal path rather than blocking a send.
+ */
+function stoppedSendDenial({ ctx, settings, deps, event, exec }) {
+  try {
+    if (event?.tool?.canonical !== 'SendMessage') return null;
+    const input = event?.tool?.input ?? {};
+    const target = String(input.agent ?? input.to ?? '').trim();
+    if (!target) return null;
+    const config = team.readTeam(settings.stateRoot, teamNameForCaller(ctx, exec?.agent));
+    if (!lifecycle.isTombstoned(config, target)) return null;
+    return {
+      kind: 'deny',
+      reason:
+        'pact-dsh: agent ' + target + ' was stopped; its task is terminated; spawn a replacement',
+    };
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: could not check the stop tombstones: ' + (error?.message ?? error),
+    );
+    return null;
+  }
+}
+
+/**
+ * Append a wake-ledger dispatch row for a successful send to a team member.
+ *
+ * This is visibility, not delivery proof: it records that the host accepted the
+ * message. A later agent/status running entry is the consumed signal. Best
+ * effort by design — the ledger must never fail the tool call it observes.
+ */
+function recordWakeDispatch({ ctx, settings, deps, exec, result, flight, transitions }) {
+  try {
+    if (String(exec?.name ?? '') !== 'send_message') return;
+    if (result?.isError) return;
+    const target = String(exec?.arguments?.agent ?? '').trim();
+    if (!target) return;
+    const config = team.readTeam(settings.stateRoot, teamNameForCaller(ctx, exec?.agent));
+    const member = Array.isArray(config?.members)
+      ? config.members.some((entry) => entry && entry.name === target)
+      : false;
+    if (!member) return;
+    const messageId = String(result?.value?.messageId ?? '');
+    const written = lifecycle.appendWakeRecord(settings.stateRoot, {
+      at: new Date().toISOString(),
+      from: String(exec?.agent?.name ?? 'lead'),
+      to: target,
+      messageId,
+    });
+    if (!written) return;
+    // The woken teammate's running transition fires inside this tool call, so
+    // it can predate the dispatch row appended above. Pair it now: a later
+    // status event would find no unconfirmed row and be lost.
+    const startTick = Number(flight?.tick ?? 0);
+    const transitionTick = Number(transitions?.get?.(target) ?? 0);
+    if (flight?.target === target && startTick && transitionTick > startTick) {
+      lifecycle.appendWakeRecord(settings.stateRoot, {
+        at: new Date().toISOString(),
+        to: target,
+        consumed: true,
+        ...(messageId ? { messageId } : {}),
+      });
+      transitions.delete(target);
+    }
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: could not append the wake ledger: ' + (error?.message ?? error),
+    );
+  }
+}
+
+/** Mark the oldest unconfirmed dispatch to a woken agent as consumed. */
+function recordWakeConsumed({ settings, deps, name }) {
+  try {
+    const target = String(name ?? '').trim();
+    if (!target) return;
+    const pending = lifecycle.unconfirmedWakes(settings.stateRoot, target);
+    if (!pending.length) return;
+    const oldest = pending[0];
+    const messageId = String(oldest?.messageId ?? '');
+    // Carry the dispatch's messageId when it has one: the doctor's exact-match
+    // path then pairs the rows directly, and the target+time rule remains the
+    // fallback for rows that predate this format.
+    lifecycle.appendWakeRecord(settings.stateRoot, {
+      at: new Date().toISOString(),
+      to: name,
+      consumed: true,
+      ...(messageId ? { messageId } : {}),
+    });
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: could not record the wake ledger consumption: ' + (error?.message ?? error),
+    );
+  }
+}
+
+/**
  * Register pact_task_metadata: the bridge-owned metadata substrate (G-04).
  *
  * DSH's task board has no metadata field, so every PACT instruction of the form
@@ -1007,6 +1182,123 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
   return 1;
 }
 
+/**
+ * Register stop_agent: the DSH spelling of Claude's TaskStop (P4/G-09).
+ *
+ * DSH has no per-teammate permanent teardown. The faithful equivalent is:
+ * resolve the name, interrupt the live target with the caller's ancestor
+ * authority, remove the mirrored roster entry + inbox witness and record a
+ * tombstone (all in one mirrored-team write), and refuse later sends to the
+ * name. A name that is already tombstoned, or that the mirror never contained,
+ * returns the vendor's already-stopped success instead of interrupting
+ * something else. The lingering subagent session until session end is the
+ * design's declared residual, not a silent claim of teardown.
+ */
+export function registerStopAgent(ctx, settings, logger, deps = {}) {
+  const tools = safeService(ctx, 'tools');
+  const subagents = safeService(ctx, 'subagents');
+  if (
+    !tools ||
+    typeof tools.register !== 'function' ||
+    !subagents ||
+    typeof subagents.interrupt !== 'function' ||
+    typeof subagents.resolveName !== 'function'
+  ) {
+    logger?.info?.('pact-dsh: tools or subagents service unavailable; stop_agent is not registered');
+    return 0;
+  }
+  const definition = {
+    name: 'stop_agent',
+    description:
+      'Stop one PACT teammate (the DSH spelling of TaskStop). Interrupts the ' +
+      'live target, removes it from the session roster and refuses later sends ' +
+      'to its name. A name that is already stopped reports already_stopped.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        agent: {
+          type: 'string',
+          description: 'The teammate name to stop, for example architect.',
+        },
+      },
+      required: ['agent'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          stopped: { type: 'boolean' },
+          already_stopped: { type: 'boolean' },
+        },
+        required: ['stopped'],
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            (value?.already_stopped ? 'already stopped ' : 'stopped ') +
+            String(args?.agent ?? ''),
+        },
+      ],
+    },
+    isConcurrencySafe: () => false,
+    execute: async (args, exec) => {
+      const name = String(args?.agent ?? '').trim();
+      if (!name) throw new Error('stop_agent: an agent name is required');
+      const caller = exec?.agent;
+      if (!caller) throw new Error('stop_agent: no calling agent to authorize the stop');
+      let root = caller;
+      try {
+        root = subagents.rootOf(caller) ?? caller;
+      } catch {
+        root = caller;
+      }
+      const teamName = events.teamNameForSession(events.sessionIdOf(root));
+      const config = team.readTeam(settings.stateRoot, teamName);
+      if (lifecycle.isTombstoned(config, name)) {
+        return { stopped: true, already_stopped: true };
+      }
+      const known = Array.isArray(config?.members)
+        ? config.members.some((entry) => entry && entry.name === name)
+        : false;
+      if (!known) {
+        // The vendor contract treats a not-found teammate as already stopped
+        // (pause.md/refresh.md/wrap-up.md). Never tombstone a name the mirror
+        // never held: a later spawn under that name must stay addressable.
+        return { stopped: true, already_stopped: true };
+      }
+      let targetId = null;
+      let alreadyStopped = false;
+      try {
+        targetId = await subagents.resolveName(caller, name, exec?.signal);
+      } catch (error) {
+        // An unresolvable KNOWN member is the "already exited" case the vendor
+        // treats as success; a non-ancestor authority error must still surface.
+        if (error?.code === 'UNAUTHORIZED') throw error;
+        alreadyStopped = true;
+      }
+      if (targetId) {
+        // The exact-live-ancestor authority is the service's contract; an
+        // unauthorized interrupt propagates before anything is finalized.
+        subagents.interrupt(targetId, { kind: 'ancestor', agent: caller });
+      }
+      team.removeMember(settings.stateRoot, teamName, name, {
+        at: Date.now(),
+        reason: 'stop_agent',
+      });
+      return alreadyStopped ? { stopped: true, already_stopped: true } : { stopped: true };
+    },
+  };
+  const dispose = tools.register(definition);
+  if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
+    ctx.effect(() => dispose);
+  }
+  logger?.info?.('pact-dsh: registered stop_agent (interrupt + tombstone + send refusal)');
+  return 1;
+}
+
 /** Register the bridge's listeners against a cordis context. */
 export function wire(ctx, settings, deps) {
   if (!ctx || typeof ctx.on !== 'function') {
@@ -1028,6 +1320,101 @@ export function wire(ctx, settings, deps) {
     if (!session || session?.header?.origin === 'subagent') return false;
     const id = events.sanitizeId(events.stripSessionPrefix(session?.id));
     return Boolean(leadSessionId) && id === leadSessionId;
+  };
+
+  // W-L2 ordering (lifecycle-lane finding): a waking delivery enters "running"
+  // synchronously INSIDE the send that caused it, so the transition can land
+  // before post-execute appends the dispatch row. Track in-flight sends and
+  // running transitions, and pair them at post-execute. A transition arriving
+  // after the row is still handled by unconfirmedWakes on the status path.
+  const wakeTransitions = new Map();
+  const inFlightSends = new Map();
+  let sendSequence = 0;
+  // A monotonic tick orders transitions against sends deterministically (two
+  // events can share a millisecond; order, not the clock, is what pairs them).
+  let wakeTick = 0;
+
+  // The model-facing name of an agent. Status payloads carry an empty
+  // agent.name on this platform (the lane proved it); the subagents service
+  // reports the real name ("lead", "lane-teammate", ...). Fall back to the
+  // agent's own name for hosts that do populate it.
+  const agentNameOf = (agent) => {
+    const direct = String(agent?.name ?? '').trim();
+    if (direct) return direct;
+    const subagents = safeService(ctx, 'subagents');
+    if (subagents && typeof subagents.namesOf === 'function') {
+      try {
+        const names = subagents.namesOf(agent);
+        const self = names && typeof names.self === 'string' ? names.self.trim() : '';
+        if (self) return self;
+      } catch {
+        // an unnameable agent stays unnameable; the caller skips the write
+      }
+    }
+    return '';
+  };
+
+  // P4/G-14: the lead's compat-#4 memory address, registered once per process.
+  // systemPrompt.context is the DSH "in your own context" seam; a duplicate
+  // name throws, so the guard makes a second activation in one process a no-op.
+  let leadMemoryRegistered = false;
+  const provideLeadMemory = (agent) => {
+    if (leadMemoryRegistered) return;
+    const provisioned = provisionMemoryFor(deps, deps.logger, 'pact-orchestrator');
+    if (!provisioned) return;
+    const address = lifecycle.memoryAddress(provisioned.path);
+    const systemPrompt = safeService(ctx, 'systemPrompt');
+    if (systemPrompt && typeof systemPrompt.context === 'function') {
+      try {
+        const base =
+          typeof systemPrompt.getContextOrder === 'function'
+            ? Number(systemPrompt.getContextOrder('SUBAGENT_DELEGATION'))
+            : 120;
+        const order = Number.isFinite(base) ? base + 5 : 125;
+        // The context section is global to the plugin scope, so it must resolve
+        // per assembling agent. This is also the delivery seam that reaches a
+        // specialist's FIRST request: an injected message targets the next
+        // step, but a one-turn scripted specialist (lifecycle lane) never takes
+        // a second step, so the section is what makes its own address visible.
+        // The lead's address must never appear in a specialist's assembly.
+        const dispose = systemPrompt.context({
+          name: 'pact:agent-memory',
+          order,
+          text: (assembly) => {
+            const assembledAgent = assembly?.agent;
+            if (!assembledAgent) return '';
+            if (events.roleOf(ctx, assembledAgent) === 'lead') return address;
+            if (!(deps.childPersonas instanceof Map)) return '';
+            const mappedPersona =
+              deps.childPersonas.get(String(assembledAgent.name ?? '')) ??
+              deps.childPersonas.get(events.sessionIdOf(assembledAgent));
+            if (!mappedPersona) return '';
+            const own = provisionMemoryFor(deps, deps.logger, mappedPersona);
+            return own ? lifecycle.memoryAddress(own.path) : '';
+          },
+        });
+        if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
+          ctx.effect(() => dispose);
+        }
+        leadMemoryRegistered = true;
+        return;
+      } catch (error) {
+        deps.logger?.warn?.(
+          'pact-dsh: could not register the agent-memory context: ' + (error?.message ?? error),
+        );
+      }
+    }
+    // Reported fallback: the same in-context channel the teammates use.
+    try {
+      if (typeof deps.makeMessage === 'function' && typeof agent?.inject === 'function') {
+        agent.inject(deps.makeMessage(address));
+        leadMemoryRegistered = true;
+      }
+    } catch (error) {
+      deps.logger?.warn?.(
+        'pact-dsh: could not inject the agent-memory address: ' + (error?.message ?? error),
+      );
+    }
   };
 
   /**
@@ -1114,6 +1501,25 @@ export function wire(ctx, settings, deps) {
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const event = events.toolEvent('tool.pre', exec, ctx);
+    // A stopped teammate must stay stopped: DSH would wake a merely-interrupted
+    // agent on the next send, so the tombstone refusal runs before (and
+    // independently of) every gate-mode decision.
+    const stopped = stoppedSendDenial({ ctx, settings, deps, event, exec });
+    if (stopped) return stopped;
+    if (event?.tool?.canonical === 'SendMessage') {
+      const target = String(event?.tool?.input?.agent ?? event?.tool?.input?.to ?? '').trim();
+      if (target) {
+        sendSequence += 1;
+        wakeTick += 1;
+        const key = String(exec?.callId ?? '') || 'send-' + sendSequence;
+        inFlightSends.set(key, { target, tick: wakeTick, startedAt: Date.now() });
+        // A denied or failed send leaves no post-execute; bound the map so a
+        // long session cannot collect stale entries.
+        for (const [id, entry] of inFlightSends) {
+          if (Date.now() - entry.startedAt > 10 * 60 * 1000) inFlightSends.delete(id);
+        }
+      }
+    }
     // Policy rows are declared bounds rather than vendored gates. Evaluate them
     // before the hook round so a refused transport never reaches it; the same
     // per-gate mode table governs them independently of every hook.
@@ -1144,6 +1550,14 @@ export function wire(ctx, settings, deps) {
     // Mirror the board revision before asking the harness, so the post ToolUse
     // gates (handoff_ordering_gate) read the file this mutation produced.
     mirrorToolTaskResult({ ctx, settings, deps, exec, result });
+    // Wake visibility (W-L2): a successful send to a mirrored member is a
+    // dispatch; the member's next running status is the consumed signal. The
+    // waking transition may already have landed (it fires inside the send), so
+    // the in-flight entry is used to write the consumed row together.
+    const flightKey = String(exec?.callId ?? '');
+    const flight = flightKey ? inFlightSends.get(flightKey) : undefined;
+    if (flightKey) inFlightSends.delete(flightKey);
+    recordWakeDispatch({ ctx, settings, deps, exec, result, flight, transitions: wakeTransitions });
     const event = events.toolEvent(result?.isError ? 'tool.fail' : 'tool.post', exec, ctx, result);
     const envelope = await ask(deps, settings, event);
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
@@ -1245,6 +1659,8 @@ export function wire(ctx, settings, deps) {
           teamName: mirrorTeam,
           logger: deps.logger,
         });
+        // P4/G-14: the lead's compat-#4 memory address, in its own context.
+        provideLeadMemory(payload?.agent);
       } else if (!isSubagentSession && payload?.agent?.name) {
         const persona = findPersona(deps.playbook, payload.agent.name);
         team.recordMember(settings.stateRoot, {
@@ -1304,9 +1720,29 @@ export function wire(ctx, settings, deps) {
     // the child starts with the role it was spawned as, not with a generic one.
     const agent = payload?.agent;
     if (agent && events.roleOf(ctx, agent) === 'teammate') {
-      const persona = findPersona(deps.playbook, agent.name);
+      // A PACT-spawned child's label need not name its persona (callers pass
+      // names like "lane-teammate"), so the persona recorded at pact_agent
+      // spawn is the authority; a direct persona-named teammate still matches
+      // by name first.
+      const mappedPersona =
+        deps.childPersonas instanceof Map
+          ? (deps.childPersonas.get(String(agent.name ?? '')) ??
+             deps.childPersonas.get(events.sessionIdOf(agent)))
+          : undefined;
+      const persona =
+        findPersona(deps.playbook, agent.name) ??
+        (mappedPersona ? findPersona(deps.playbook, mappedPersona) : undefined);
+      const personaName = persona?.name ?? mappedPersona;
       if (persona && typeof persona.body === 'string' && persona.body) {
         messages.unshift(deps.makeMessage(`PACT ROLE (${persona.name}):\n\n${persona.body}`));
+      }
+      if (personaName) {
+        // P4/G-14: provision the specialist's OWN compat-#4 memory and hand it
+        // the absolute address in the same in-context channel as its persona.
+        const provisioned = provisionMemoryFor(deps, deps.logger, personaName);
+        if (provisioned) {
+          messages.unshift(deps.makeMessage(lifecycle.memoryAddress(provisioned.path)));
+        }
       }
     }
     if (agent && events.roleOf(ctx, agent) === 'lead') {
@@ -1332,6 +1768,17 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('agent/status', async (payload) => {
+    // "Waking delivery enters running": a running member with an unconfirmed
+    // dispatch row consumes it. Visibility only, not delivery proof.
+    if (payload?.status === 'running') {
+      const name = agentNameOf(payload?.agent);
+      if (name) {
+        wakeTick += 1;
+        wakeTransitions.set(name, wakeTick);
+      }
+      recordWakeConsumed({ settings, deps, name });
+      return;
+    }
     if (payload?.status !== 'idle') return;
     const event = events.lifecycleEvent('agent.idle', payload?.agent, ctx);
     await ask(deps, settings, event);
@@ -1400,6 +1847,13 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => worker.stop(), 'pact-dsh worker');
   }
   const deps = dependenciesFor(ctx, worker);
+  // Agent memory (P4/G-14) provisions under the operator's real home; inject it
+  // explicitly so a bare wire() call (e.g. in a unit test) never writes there.
+  try {
+    deps.home = os.homedir();
+  } catch (error) {
+    ctx.logger?.warn?.('pact-dsh: could not resolve the home directory for agent memory: ' + (error?.message ?? error));
+  }
   try {
     deps.playbook = loadPlaybook(settings.playbook);
   } catch (error) {
@@ -1429,6 +1883,7 @@ export function apply(ctx, config = {}) {
     skills: 0,
     pactAgent: 0,
     pactTaskMetadata: 0,
+    stopAgent: 0,
     diagnostics,
   };
   const activationExtra = () => {
@@ -1510,6 +1965,11 @@ export function apply(ctx, config = {}) {
   runWhenReady(['tools'], 'pact_task_metadata', () => {
     if (registration.pactTaskMetadata) return;
     registration.pactTaskMetadata = registerPactTaskMetadata(ctx, settings, logger, deps);
+    record();
+  });
+  runWhenReady(['tools', 'subagents'], 'stop_agent', () => {
+    if (registration.stopAgent) return;
+    registration.stopAgent = registerStopAgent(ctx, settings, logger, deps);
     record();
   });
 }
