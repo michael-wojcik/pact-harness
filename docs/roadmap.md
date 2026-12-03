@@ -154,10 +154,10 @@ Work may overlap, but no milestone is complete until its gaps are DONE with evid
 | Capability | Claude Code | DSH | Generic/MCP |
 |---|---|---|---|
 | Hook events | native passthrough (all) | 13 events emitted; PreCompact declared unsupported with a doctor warning | advisory tools only |
-| Tool gating | native hooks | bash + terminal gated; run_code and native subagent open | none (advisory) |
+| Tool gating | native hooks | bash + terminal gated; run_code policy-governed (unconditional enforce refusal) and native dispatch attributed (G-07/G-08 DONE) | none (advisory) |
 | Task metadata/HANDOFF | native | bridge-owned metadata (`pact_task_metadata`) written into mirrored task files | pact_task_* advisory tools |
-| Memory/harvest | native | broken memory chain (G-06) | pact_memory_* tools |
-| State neutrality | Claude-shaped by definition | split state (G-11) | harness state root for journal only |
+| Memory/harvest | native | keyless chain proven 23/23 (G-06 DONE, v0.2.0); legacy DB migration shipped (G-12, v0.4.0) | pact_memory_* tools |
+| State neutrality | Claude-shaped by definition | adapter-resolved state root with a committed 19-row contract and four declared compat writes (G-11/G-12 DONE, v0.4.0) | harness state root for journal only |
 | Lifecycle | native | partial | none |
 | Declared tier | T3 | T2 (honest: `event.compact.pre` is not available) | T0 implemented / T1 planned |
 
