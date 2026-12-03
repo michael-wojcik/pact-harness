@@ -807,14 +807,21 @@ function mirrorToolTaskResult({ ctx, settings, deps, exec, result }) {
  * dispatch that may never have landed: the mirror claim is followed by a
  * fire-and-forget evaluate, so a worker rejection or a process death before the
  * emitter appended leaves no other re-dispatch path (the tool path reads
- * prior=completed and skips). Re-dispatching here is duplicate-safe: the
- * vendored emitter's content-keyed marker suppresses an identical HANDOFF, and
- * a revised handoff is supposed to re-emit.
+ * prior=completed and skips). Re-dispatching is duplicate-safe: the vendored
+ * emitter's content-keyed marker suppresses an identical HANDOFF, and a revised
+ * handoff is supposed to re-emit.
+ *
+ * The re-dispatches are COLLECTED, not fired here. The caller fires them after
+ * the session.start evaluation: the vendored emitter's #917 writability gate
+ * suppresses (without retry) when the session context file does not exist yet,
+ * and the first adoption of a persisted session is exactly the case where
+ * session_init has not run before this point (G-34).
  */
-function backfillTaskMirror({ ctx, settings, deps, agent, teamName, logger }) {
+function backfillTaskMirror({ ctx, settings, agent, teamName, logger }) {
+  const pending = [];
   try {
     const board = safeService(ctx, 'agentTeams');
-    if (!board || typeof board.listTasks !== 'function') return;
+    if (!board || typeof board.listTasks !== 'function') return pending;
     const list = board.listTasks(agent);
     for (const task of Array.isArray(list) ? list : []) {
       if (!task || !task.id) continue;
@@ -824,9 +831,7 @@ function backfillTaskMirror({ ctx, settings, deps, agent, teamName, logger }) {
       }
       const claim = tasks.claimCompletion(settings.stateRoot, teamName, task, logger);
       if (claim?.task?.status === 'completed' && hasHandoff(claim.task.metadata)) {
-        void dispatchTaskCompleted({
-          deps,
-          settings,
+        pending.push({
           task: claim.task,
           session: agent?.session ?? null,
           teamName,
@@ -837,6 +842,7 @@ function backfillTaskMirror({ ctx, settings, deps, agent, teamName, logger }) {
   } catch (error) {
     logger?.warn?.('pact-dsh: could not backfill the task mirror: ' + (error?.message ?? error));
   }
+  return pending;
 }
 
 /** The bridge's dependency surface, injectable so it can be tested. */
@@ -1678,6 +1684,12 @@ export function wire(ctx, settings, deps) {
         );
       }
     }
+    // G-34: reconciliation dispatches are collected here and fired only after
+    // the session.start evaluation below, so the SessionStart hook has persisted
+    // pact-session-context.json before the vendored emitter's #917 writability
+    // gate is consulted. The first adoption of a persisted session is exactly
+    // the case where that file does not exist yet.
+    let activationDispatches = [];
     // Mirror the session team where PACT's unmodified hooks read it. Without
     // this file the bootstrap marker writer can never stamp (it verifies a
     // roster or inbox witness) and every dispatch gate treats the team as an
@@ -1699,11 +1711,11 @@ export function wire(ctx, settings, deps) {
           cwd: mirrorCwd,
         });
         // Tasks created before this bridge version have no mirrored file; seed
-        // them now so a later handoff has somewhere to land.
-        backfillTaskMirror({
+        // them now so a later handoff has somewhere to land. The collected
+        // re-dispatches wait for the session context (see below).
+        activationDispatches = backfillTaskMirror({
           ctx,
           settings,
-          deps,
           agent: payload?.agent,
           teamName: mirrorTeam,
           logger: deps.logger,
@@ -1751,6 +1763,15 @@ export function wire(ctx, settings, deps) {
       source: payload?.source,
     });
     const envelope = await ask(deps, settings, event);
+    // G-34: the session.start evaluation above runs the SessionStart hook, which
+    // persists pact-session-context.json (lead-gated). Only now can the
+    // activation reconciliation dispatch per surviving task: the vendored
+    // emitter's writability gate suppresses, without retry, while that file is
+    // absent, and on the first adoption of a persisted session it did not exist
+    // when the mirror was seeded.
+    for (const pending of activationDispatches) {
+      void dispatchTaskCompleted({ deps, settings, ...pending });
+    }
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const messages = decisions
       .injectionsOf(directives)

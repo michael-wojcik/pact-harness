@@ -17,6 +17,13 @@
 - **Worktrees, pause/refresh/resume (G-13).** The vendored worktree skills stay canonical and `create_worktree` is forbidden in PACT flows (it changes the session cwd); pause writes `session_consolidated` + `session_paused` with the worktree path; `dsh --session-id` adoption is proven (`SessionStart source=resume` and the vendored paused-state prompt); `/compact` remains a human GUI step and PreCompact stays declared unsupported.
 - **Agent memory (G-14).** Provisioning stays under P3 compat #4 at `~/.claude/agent-memory/PACT-<persona>/` (0700 created dir, 0600 absent-only seed, symlinked-leaf refusal, traversal allowlist, idempotent), with the address injected per assembling agent (lead → own, mapped specialist → own, native/unmapped → nothing unless the label collides with a persona name, which matches the pre-existing name channel); doctor exposes the root and counts.
 - **Acceptance lane.** A new `lifecycle-lane` workflow drives 30 checks over a throwaway DSH install: stop/wake, pause/resume/refresh, worktree create/reuse/prune/cleanup, agent-memory address/write/audit-class, doctor lifecycle lines and live isolation, with a completeness guard and an abort seam. Declared residual **G-51**: headless SessionEnd/`cleanup_summary` delivery is at-most-once; the lane declares it with the delivery ratio instead of flaking.
+## v0.4.1 — 2026-12-03
+
+### Dispatch durability (G-34)
+
+- The lead-activation reconciliation now fires its `task.completed` re-dispatches only **after** the awaited `SessionStart` evaluation, so the first adoption of a persisted session no longer drops a mirrored HANDOFF through the vendored emitter's writability gate (previously it emitted only on the next adoption). `backfillTaskMirror` still seeds mirrors before `SessionStart`, and the content-keyed marker still suppresses replays.
+- A new three-run durability lane (`tools/durability-lane.sh`, `.github/workflows/durability.yml`) proves injection → first-adoption recovery → replay suppression on one throwaway state root, and settles that a later activation does not duplicate `task_metadata_snapshot` (rows/markers/snapshot stay 1/1/1).
+- Residual: the vendored emitter still suppresses without retry when a hook evaluates with an unpersisted session context (G-50).
 
 ## v0.4.0 — 2026-12-02
 
