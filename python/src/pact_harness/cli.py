@@ -1487,6 +1487,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
                     "out": str(destination),
                     "platform": playbook.platform,
                     "counts": playbook.to_dict()["counts"],
+                    "notes": list(playbook.notes),
                     "warnings": list(playbook.warnings),
                 },
                 indent=2,
@@ -1502,6 +1503,10 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
             f"{counts['personas']} personas, {counts['commands']} commands, "
             f"{counts['skills']} skills, {counts['protocols']} protocols"
         )
+        # G-15 follow-up: informational exclusions live on the notes channel, so
+        # the build output must surface them instead of silently dropping them.
+        for note in playbook.notes:
+            print(f"note         : {note}")
         for warning in playbook.warnings:
             print(f"warning      : {warning}")
     return EXIT_OK

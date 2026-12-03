@@ -268,3 +268,48 @@ def test_event_command_works_as_a_process(tmp_path: Path) -> None:
     payload = json.loads(completed.stdout)
     assert payload["directives"]
     assert payload["meta"]["adapter"] == "dsh"
+
+
+def _playbook_plugin_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    if candidate is None or not candidate.is_dir():
+        pytest.skip("vendored submodule not checked out")
+    return candidate
+
+
+def test_playbook_build_surfaces_the_notes_channel(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # G-15 follow-up: the telegram exclusion is a note, not a warning, so the
+    # build output must carry it rather than silently dropping the information.
+    root = _playbook_plugin_root()
+    out = tmp_path / "out"
+    assert cli.main(["playbook", "build", "--plugin-root", str(root), "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert f"playbook     : {out / 'playbook.json'}" in text
+    assert "note         : excluded commands/telegram-setup.md" in text
+    assert "warning      :" not in text
+    document = json.loads((out / "playbook.json").read_text(encoding="utf-8"))
+    assert document["notes"] == [
+        "excluded commands/telegram-setup.md: not applicable off Claude Code"
+    ]
+    assert document["warnings"] == []
+
+
+def test_playbook_build_json_summary_carries_the_notes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _playbook_plugin_root()
+    out = tmp_path / "playbook.json"
+    assert cli.main(
+        ["playbook", "build", "--plugin-root", str(root), "--out", str(out), "--json"]
+    ) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["notes"] == [
+        "excluded commands/telegram-setup.md: not applicable off Claude Code"
+    ]
+    assert payload["warnings"] == []
+
