@@ -115,6 +115,11 @@
 # Usage:  tools/durability-lane.sh
 # Env:    PACT_DSH                      dsh executable (default: PATH, then the macOS app bundle)
 #         PACT_PYTHON                   interpreter for the harness (default: python3)
+#         PACT_DURABILITY_LANE_PROFILE  throwaway DSH profile name (default: pact-durability-lane)
+#         PACT_DURABILITY_LANE_WORK     workdir parent directory (default: /tmp; keep it short --
+#                                       the harness worker's unix socket lives under the state
+#                                       root in that directory and must stay under the AF_UNIX
+#                                       path limit)
 #         PACT_DURABILITY_LANE_OUT      artifact directory (default: .durability-lane)
 #         PACT_DURABILITY_LANE_KEEP=1   keep the throwaway directory and print its path
 #         PACT_DURABILITY_LANE_ABORT_STAGE=replay
@@ -644,6 +649,7 @@ def stage_recovery(art, state):
         'session_context_present': bool(context_now),
         'mirror_sha256': current['sha256'] if current else None,
         'mirror_revision': current['revision'] if current else None,
+        'mirror_mtime_ns': current['mtime_ns'] if current else None,
     }
     with open(os.path.join(art, 'facts.json'), 'w') as handle:
         json.dump(facts, handle, indent=2, sort_keys=True)
@@ -671,7 +677,32 @@ def stage_replay(art, state):
     marker_names = markers(state, team, task_id)
     mirrors = completed_mirrors(state)
     current = mirror_record(mirrors[0][0], mirrors[0][1]) if mirrors else None
+    # Positive replay witness (cold review OQ1): 1/1/1 alone cannot distinguish a
+    # SUPPRESSED re-dispatch from NO re-dispatch at all. Run 3's activation must
+    # therefore show (a) the awaited session.start row for the lead team -- the
+    # SessionStart hook ran, so the deferred dispatch was fired only after it --
+    # and (b) the backfill mirror rewrite (claimCompletion ran for the completed
+    # task, so a re-dispatch was actually attempted). Together with 1/1/1 that
+    # proves the content-keyed marker suppressed an attempted replay.
+    starts = session_start_rows(state, team)
+    starts_after_run2 = int(run2.get('resume_session_starts') or 0)
+    replay_backfill_rewrite = bool(
+        current is not None
+        and run2.get('mirror_mtime_ns') is not None
+        and current['mtime_ns'] != run2.get('mirror_mtime_ns'))
+    replay_session_start_row = len(starts) == starts_after_run2 + 1
     problems = []
+    if not replay_backfill_rewrite:
+        problems.append(
+            'the run-3 activation left no backfill mirror rewrite (mirror mtime unchanged since '
+            'run 2): the replay evidence is missing, so 1/1/1 could be an ABSENT re-dispatch '
+            'rather than a suppressed one')
+    if not replay_session_start_row:
+        problems.append(
+            'the run-3 activation did not add exactly one awaited session.start row for %s '
+            '(rows %d -> %d): the replay evidence is missing, so 1/1/1 could be an ABSENT '
+            're-dispatch rather than a suppressed one'
+            % (team, starts_after_run2, len(starts)))
     if int(run2.get('handoff_rows') or 0) == 0:
         problems.append(
             'the replay could not be exercised: run 2 emitted nothing (see '
@@ -705,6 +736,10 @@ def stage_replay(art, state):
         'snapshot_rows': len(snapshots),
         'markers': marker_names,
         'mirror_sha256': current['sha256'] if current else None,
+        'mirror_mtime_ns': current['mtime_ns'] if current else None,
+        'replay_backfill_rewrite': replay_backfill_rewrite,
+        'resume_session_starts': len(starts),
+        'replay_session_start_row': replay_session_start_row,
     }
     with open(os.path.join(art, 'facts.json'), 'w') as handle:
         json.dump(facts, handle, indent=2, sort_keys=True)
@@ -713,9 +748,11 @@ def stage_replay(art, state):
         return 1
     ok(checks, 'g34-replay-suppressed',
        'second adoption changed nothing: agent_handoff rows=1, markers=1, '
-       'task_metadata_snapshot=1 (the open question: a second activation re-dispatch does NOT '
-       'duplicate the snapshot through its own namespace), mirror sha256=%s unchanged' % (
-           current['sha256'][:16] if current else '<missing>'))
+       'task_metadata_snapshot=1; run-3 activation witnessed (session.start rows %d->%d, '
+       'backfill mirror rewrite=yes), so 1/1/1 is a SUPPRESSED replay, not an absent one '
+       '(the open question: a second activation re-dispatch does NOT duplicate the snapshot '
+       'through its own namespace); mirror sha256=%s unchanged' % (
+           starts_after_run2, len(starts), current['sha256'][:16] if current else '<missing>'))
     return 0
 
 

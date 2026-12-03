@@ -53,7 +53,7 @@ Definition of done (all eight must hold, each with evidence):
 | State | one canonical adapter-resolved state root (`PACT_HOME`, default `~/.pact`) with a committed 19-row contract and exactly four declared compat writes (memory symlink, project memory, backlog, agent memory); `pact migrate-memory` moves the legacy store behind the symlink |
 | Event coverage | 13 events emitted, including TaskCompleted and PostCompact; PreCompact declared unsupported (no rendering seam); doctor prints a per-registration coverage table |
 | Enforcement | only merge_guard_pre and git_commit_check enforce; ~30 registrations shadow |
-| CI lanes | contract-and-pin, upstream radar, model-nightly (model-turn, keyless orchestration, real-model bootstrap), memory-lane, release |
+| CI lanes | contract-and-pin, upstream radar, model-nightly (model-turn, keyless orchestration, real-model bootstrap), memory-lane, state-contract, durability, release |
 
 ---
 

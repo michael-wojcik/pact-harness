@@ -1,6 +1,6 @@
 # P3b — G-34 dispatch durability: review record
 
-Status: review round complete; merge gate on the CI-green head. Artifact: PR #11 on `p3b-durability`, base `main` `aee07c4`. The product head every lane reported on is `f773075` (the fix) with `73d2c66`/`bcd2566` docs; the lane-hardening delta is `5ce3ca3` and the final commit adds only the S3 wording fix and this record.
+Status: review round complete. CI receipt: PASS on `bcd2566`; the final head adds locally-verified lane hardening (`5ce3ca3`) and docs, and CI re-runs on the merge head. Artifact: PR #11 on `p3b-durability`, base `main` `aee07c4`. The product head every lane reported on is `f773075` (the fix) with `73d2c66`/`bcd2566` docs; the lane-hardening delta is `5ce3ca3` and the final commit adds only the S3 wording fix and this record.
 
 ## 1. The defect and the fix
 
@@ -38,7 +38,7 @@ No merge block on the product fix. Lens answers with receipts: (1) a throwing/ti
 | Gate | Result |
 |------|--------|
 | Durability lane (unmodified) | 12/12 twice; pre-fix RED 3/12 |
-| Lane hardening abort seam | exit 1 with leg-completeness FAILs; OLD lane printed OK on 11 checks |
+| Lane hardening abort seam | exit 1 with leg-completeness FAILs (the pre-fix OLD-vs-HARDENED 11-check-to-OK receipt is recorded by the test-integrity review; it is not reproducible from the hardened tree) |
 | Ordering test | passes; mutation fails exactly it |
 | Node suite | 153 passed |
 | Python suites | 594 passed + 1 skip (3.12.7 and 3.14.6) |
@@ -51,3 +51,6 @@ No merge block on the product fix. Lens answers with receipts: (1) a throwing/ti
 - The duplicate proof is sequential; concurrent dedupe is structural (vendor `O_EXCL`), not exercised by the lane.
 - The lane's live-state isolation check is NIL on an empty CI runner by design; local runs against a live session are the isolation proof.
 - `g34-injection-observed` proves no emit, not attempted dispatch (header limitation).
+## 9. Cold diff-only review (agent-6)
+
+No blocking findings on the product change: the JS deferral is correct as written, the ordering test fails under the pre-fix mutation, and both suites pass. Its two suggestions were the same two witness-integrity gaps the warm reviews found, and both were fixed in the lane hardening: S1 (the lane could print OK with its core checks missing) → the expected-count/leg-completeness guard with the abort seam; S2 (no live project-memory guard) → the `.claude/CLAUDE.md` + `.lock` sentinels in the isolation snapshot. Nitpicks: N1 the ordering test's provenance comment reworded to say the fake evaluation writes the context file; N2 the roadmap's CI-lanes summary row now names the durability lane; N3 the two lane env vars (`PACT_DURABILITY_LANE_PROFILE`, `PACT_DURABILITY_LANE_WORK`) documented. Open questions: OQ1 (no positive witness that run 3 re-dispatched) → run 3 now asserts the awaited `session.start` row plus the backfill mirror rewrite so 1/1/1 proves a suppressed replay; OQ2 (the injection evidence does not prove the dispatch was attempted) → covered by the header limitation, as with the warm security S3.

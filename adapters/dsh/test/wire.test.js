@@ -1253,8 +1253,9 @@ test('lead activation defers the reconciliation dispatch until the session conte
     depsFor(async (event) => {
       order.push(event.kind);
       if (event.kind === 'session.start') {
-        // What session_init does in the SessionStart evaluation: persist the
-        // session context. The dispatch must not ask the emitter before this.
+        // The file the fake SessionStart evaluation writes (this test does not
+        // run the real vendored hook; the durability lane exercises that end to
+        // end). The dispatch must not ask the emitter before this write.
         fs.mkdirSync(path.dirname(contextFile), { recursive: true });
         fs.writeFileSync(contextFile, JSON.stringify({ team_name: teamName, session_id: sessionId }));
       }
