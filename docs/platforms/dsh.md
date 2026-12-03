@@ -43,26 +43,28 @@ dsh --profile pact --dump-config | grep -A8 'id: pact-dsh'
 
 ### The GUI (desktop) profile
 
-The Electron-managed `desktop` profile is a **supported target** through the same
-block-only installer path (P5 G-19 target state):
+The Electron-managed `desktop` profile is supported (P5 G-19, landed):
 
 ```sh
 pact install dsh --profile desktop --no-base-profile
 ```
 
-`--no-base-profile` matters: the profile already exists, and the installer must
-never boot or re-template an Electron-managed profile. The installer writes the
-managed patch block and the compiled playbook, then the app is **restarted** so
-the profile reloads. Every other row and file in the desktop profile is left
-byte-for-byte unchanged — the install/uninstall test asserts a byte-identical
-restore.
+The installer recognizes app-owned profiles (`GUI_PROFILES = {"desktop"}`). It
+refuses to create a missing one — start the DeepSeek Harness app once, then
+re-run — never materialises a template for it, never boots or dumps it from the
+CLI, and writes only the managed patch block plus the compiled playbook. If the
+`dsh plugin add` registration cannot target the Electron profile, the refusal is
+reported as a note pointing at the app's plugin manager instead of failing the
+install. It finishes with a **restart DeepSeek Harness** note; every other row
+and file in the profile is left byte-for-byte unchanged (the install/uninstall
+test asserts a byte-identical restore).
 
 ```sh
 pact uninstall dsh --profile desktop
 ```
 
-removes only PACT's block and playbook; the app's own plugin registration is
-reported as a note rather than guessed at.
+removes only PACT's block and playbook and returns the same app-managed
+registration guidance; restart the app to pick up the removal.
 
 ## Prove it without a model key
 
@@ -453,12 +455,13 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   every session to the same team. The bridge strips the prefix before
   synthesising the Claude frame, which restores uniqueness.
 
-**Known Claude-only prose is declared, not silently rewritten (P5, G-15).** The
-compiled playbook currently carries 15 ToolSearch mentions and 129 direct
-`python3` invocations. The target is zero install warnings; the P5 target state
-is a pinned-count declaration registry in the compiler — declared occurrences are
-absorbed silently, undeclared ones still warn, and a count change fails the
-build. Until it lands, the two install warnings are the honest current state.
+**Known Claude-only prose is declared, not silently rewritten (P5, G-15,
+landed).** The compiled playbook carries 15 ToolSearch mentions and 131 direct
+`python3` invocations at PACT 4.8.41. The compiler pins both counts in a
+declaration registry (`playbook/prose_declarations.py`): declared occurrences are
+absorbed with a rationale, undeclared ones still warn, and a count change fails
+the build. A dsh build now emits **zero warnings** and one note (the excluded
+`telegram-setup` command), so the install warnings are zero.
 
 The live end-to-end ritual is proven. A real model, given PACT's persona in a
 fresh DSH profile, invokes the bootstrap skill, creates and updates the shared

@@ -44,12 +44,10 @@ following advice; a platform that ignores it is not violating a contract,
 because none was offered here. `pact_status` reports tier `T0` for the same
 reason.
 
-**Adapter identity (P5 G-17 target state).** The shipped adapter id is `mcp`.
-`detect_adapter()` currently returns `generic` when no platform marker is
-present, and `get_adapter("generic")` refuses that id, so the declared adapter
-is unreachable by detection; reconciling the two ids is required (P5
-implementation dependency). Until then select the adapter explicitly
-(`--adapter mcp`) or set `PACT_ADAPTER=mcp`.
+**Adapter identity (P5 G-17, landed).** The shipped adapter id is `mcp`.
+`detect_adapter()` returns `mcp` when no platform marker is present, and
+`generic` is accepted as an alias for the same adapter, so the declared adapter
+is reached by detection; `pact doctor --adapter mcp` reports the honest T0.
 
 ## Journal
 
