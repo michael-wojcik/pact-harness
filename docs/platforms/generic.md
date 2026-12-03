@@ -37,3 +37,7 @@ pact uninstall generic --target .
 Removes the section and only the links this installer made — it checks where
 each link points before deleting it, so a skill you replaced with your own
 directory survives.
+
+Surfaces PACT does not claim on this path are declared canonically in
+[unsupported.md](unsupported.md), each with its declaring code or document
+reference.

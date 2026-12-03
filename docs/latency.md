@@ -87,3 +87,17 @@ Both were single-regime measurements presented as the cost. The table above is
 the honest answer: the number depends on whether bytecode is cached, and a
 transport choice should be justified on all three regimes rather than the most
 dramatic one.
+
+## Scope and declarations (2026-12-03)
+
+- These measurements were taken against PACT v4.8.36 and have not been
+  re-measured on later pins; the three regimes are a property of the transport,
+  not of a release.
+- The **optional POSIX pre-warm daemon** named in the plan's Phase E (pre-warm
+  the interpreter in a daemon and fork per hook) is **not committed and not
+  enabled**. The shipped warm worker (`runtime/warm.py`) is the supported
+  transport; the daemon is an optional future optimization that is additive and
+  changes no contract.
+- **L4 upstream changes remain manual by policy**: the harness classifies L0–L4,
+  but L2/L3/L4 handling is a human review path (radar issue → assessment → sync
+  plan → review), never an automatic absorb.

@@ -1,0 +1,44 @@
+# Surfaces PACT does not claim
+
+PACT runs on more than one host, and every host has surfaces the others do not.
+This file is the canonical declaration of what PACT does **not** provide on each
+host, so a reader never has to infer parity from silence.
+
+**Enumeration basis (not a claim of exhaustiveness).** The rows below are derived
+from three sources: the capability enum in `python/src/pact_harness/capabilities.py` (30 values)
+minus the capabilities each adapter claims; the bridge's declared-unsupported
+event list in `adapters/dsh/lib/events.js` (`UNSUPPORTED_EVENTS`); and the product-scope exclusions recorded in
+`docs/plan.md` and `docs/roadmap.md` (gap G-25). Three declaration kinds are used:
+
+- **capability** — the surface is a value in the capability enum; the row states which
+  adapters claim it. A row typed capability binds to that enum member.
+- **event-coverage** — the row binds to a bridge declaration that names the event it
+  cannot emit, plus the capability it would require.
+- **product-scope** — the surface is product scope, not a capability: it is declared in
+  the plan/roadmap or a platform document, and the row cites the file and the literal
+  text it depends on. **No code binding is fabricated for these rows.**
+
+`python/tests/test_docs_unsupported.py` parses this file and asserts each row's
+declaration kind and binding, and fails if a capability row names a capability that
+does not exist, or a product-scope row loses its citation.
+
+| Surface | Kind | Declared where | Availability | Consequence |
+|---|---|---|---|---|
+| Statusline | product-scope | `docs/roadmap.md::statusline` | Claude Code only | No PACT statusline off Claude Code; session state is available from `pact doctor`, `pact paths` and the host UI instead. |
+| Notifications via Claude channels | product-scope | `docs/roadmap.md::notifications via Claude channels` | Claude Code only | No PACT-driven OS notifications off Claude Code; the host UI and session log are the surface. |
+| Telegram | product-scope | `docs/plan.md::Telegram` + `python/src/pact_harness/playbook/compile.py::telegram-setup.md` | Not shipped on any host | `telegram-setup` is excluded from every non-Claude playbook; there is no Telegram bridge and no `pact-telegram` MCP entry. |
+| Plan-tool integration | product-scope | `docs/roadmap.md::plan-tool integration` | Claude Code only | PACT's plan mode is prose plus the CLI; there is no host plan-tool bridge. |
+| PreCompact (`event.compact.pre`) | event-coverage | `Capability.EVENT_COMPACT_PRE` + `adapters/dsh/lib/events.js::event.compact.pre` | Claude Code only; DSH declared unsupported | `precompact_state_reminder.py` is disabled on DSH and `pact doctor` prints the declaration; recovery is journal-based (P4), not pre-compaction instruction injection. |
+| custom_instructions rendering (`ui.compact.instructions`) | capability | `Capability.UI_COMPACT_INSTRUCTIONS` | Claude Code only; unclaimed on DSH | No compaction-instruction channel on DSH; the same limitation as PreCompact, declared once here. |
+| GUI compact on DSH | product-scope | `docs/platforms/dsh.md::human GUI step` | Human step on DSH | The model cannot trigger compaction; the user runs `/compact` and then `/PACT:bootstrap`. Host auto-compaction may still run on overflow. |
+| Native transcript (`native.transcript`) | capability | `Capability.NATIVE_TRANSCRIPT` | Claude Code only | DSH does not claim it; hooks that read a transcript path see the synthesised field or its absence, and must degrade. |
+| Native instruction file (`native.instruction_file`) | capability | `Capability.NATIVE_INSTRUCTION_FILE` | Claude Code only | DSH delivers instructions through the persona/system prompt (and AGENTS.md where the host reads it); the Claude instruction-file channel is unused. |
+| Cancel a running tool call (`control.tool.cancel`) | capability | `Capability.CONTROL_TOOL_CANCEL` | No adapter claims it | A refused call is prevented before dispatch; no host cancels one after it starts. |
+| Mid-turn steering (`control.turn.steer`) | capability | `Capability.CONTROL_TURN_STEER` | No adapter claims it | Turn-end refusals are delivered as block feedback / best-effort steering; no host exposes true mid-turn steering. |
+| Spawn-time context injection (`control.spawn.inject`) | capability | `Capability.CONTROL_SPAWN_INJECT` | No adapter claims it | No host injects content into a child at spawn; the DSH bridge injects the persona at `agent/created` instead. |
+
+**Related declarations.** PreCompact's unsupported declaration is also printed by
+`pact doctor` (the event-coverage table), and the per-adapter tier is derived from
+`capabilities.py`, never configured — see `docs/platforms/dsh.md` and
+`docs/platforms/mcp.md`. A new unsupported surface must be added here and to the
+declaration it binds to; the docs test fails either way if it is not.
