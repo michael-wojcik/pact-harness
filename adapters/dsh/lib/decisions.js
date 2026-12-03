@@ -172,17 +172,19 @@ export function noticesOf(directives) {
 export function decidePre(directives, settings) {
   const refusal = refusalOf(directives);
   const gate = directiveGate(refusal);
-  if (refusal) {
-    if (shouldEnforce(gate, settings)) {
-      return { decision: { kind: 'deny', reason: refusal.reason }, shadowed: null };
-    }
-    return {
-      decision: null,
-      shadowed: `PACT would have denied (${gate ?? 'unknown gate'}): ${refusal.reason}`,
-    };
+  const shadowed = refusal
+    ? `PACT would have denied (${gate ?? 'unknown gate'}): ${refusal.reason}`
+    : null;
+  // An ENFORCED refusal is authoritative and outranks everything else.
+  if (refusal && shouldEnforce(gate, settings)) {
+    return { decision: { kind: 'deny', reason: refusal.reason }, shadowed: null };
   }
+  // A shadowed refusal must NOT downgrade an approval request to an allow
+  // (G-16: an ask is never downgraded): render the ask and keep the would-deny
+  // visible beside it.
   const ask = askOf(directives);
-  if (ask) return { decision: { kind: 'ask', reason: ask.reason }, shadowed: null };
+  if (ask) return { decision: { kind: 'ask', reason: ask.reason }, shadowed };
+  if (refusal) return { decision: null, shadowed };
   const cancel = cancelOf(directives);
   if (cancel) return { decision: { kind: 'cancel' }, shadowed: null };
   return { decision: null, shadowed: null };
