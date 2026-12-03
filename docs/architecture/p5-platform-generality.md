@@ -1,6 +1,6 @@
 # P5 — platform generality and honest docs: implementation design
 
-Status: design for review, 2026-12-03, branch `p5-platform-generality` cut from main `c8f3c98`. Design only: no product code, no vendor edits; this branch carries this doc only. PR #13 is vendor/docs-only and merges afterwards without conflict.
+Status: **implemented** on branch `p5-platform-generality` (cut from main `c8f3c98`), 2026-12-03. Design → code map: this doc `428bb82`; G-16 approval mapping `bc05f0c`; G-18 ABI spec + spec-only host + `hook_env` wiring `39b12c6`; G-15/G-17/G-19 `ebfacaf` plus the playbook-notes follow-up `30ef876`; the docs reconciliation `e55456f`; the PACT 4.8.41 sync merge `f37111e` (pin `683212d4`); and the landed-wording flip `ecfc6aa`. Rulings R1–R5 (§11) were accepted as recommended; no design deviation is recorded. The sections below are the decision record, not a pending plan.
 Inputs: `docs/roadmap.md` D6 and rows G-15..G-19/G-23..G-25 + §11 decision 2; `docs/plan.md` (tiers, install, M4, Phase-E); `docs/progress.md` M2/M5/M6; `docs/latency.md`; `python/src/pact_harness/` (engine, contract, runtime, adapters, playbook, install, capabilities); `adapters/dsh/` (bridge + lib); `python/tests/`; extracted DSH 0.2.2-rc.5 sources (`dsh-tools` contracts/pipeline); `docs/conformance/gate-matrix.json`.
 
 ## 0. Decision summary
