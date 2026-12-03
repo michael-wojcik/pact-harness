@@ -62,6 +62,21 @@ def test_bounded_wake_protocol_is_spelled_out(dsh_notes: str) -> None:
     assert "Never spin and never poll" in dsh_notes
 
 
+def test_long_external_jobs_block_in_turn_or_pause_the_goal(dsh_notes: str) -> None:
+    # The goal loop re-opens a round right after every turn and DSH has no idle
+    # state, so "wait in silence" is not available here: the note must name the
+    # cause, the blocking wait, and the pause-the-goal escape whose resume
+    # signal is the completion notification.
+    assert "Long external jobs under the goal loop" in dsh_notes
+    assert "no idle state" in dsh_notes
+    assert "no-op rounds" in dsh_notes
+    assert "do not poll on a timer" in dsh_notes
+    assert "job_output({job_id, wait: true})" in dsh_notes
+    assert "bounded foreground watcher" in dsh_notes
+    assert "ask the user to pause the goal" in dsh_notes
+    assert "resume on the completion notification" in dsh_notes
+
+
 def test_tmux_advice_is_corrected_for_dsh(dsh_notes: str) -> None:
     assert "--teammate-mode tmux" in dsh_notes
     assert "does not apply" in dsh_notes
