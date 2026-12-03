@@ -27,6 +27,10 @@
 # and a change fails. NOT checked: ~/.dsh, the DSH application, or any installed
 # plugin directory.
 #
+# D2 CONSTRAINT: PACT_TEST_MEMORY_DIR is test-only and honoured only with a
+# throwaway PACT_HOME under a temp root; never point this lane at a durable
+# state root.
+#
 # Usage:  tools/memory-lane.sh
 # Env:    PACT_DSH                 dsh executable (default: PATH, then the macOS app bundle)
 #         PACT_PYTHON              interpreter for the harness (default: python3)

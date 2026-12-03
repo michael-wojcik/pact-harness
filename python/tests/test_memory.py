@@ -339,3 +339,21 @@ def test_the_cli_migrate_memory_enforces_the_d2_guard(
     ])
     assert code == 1
     assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in capsys.readouterr().err
+
+def test_mcp_memory_save_enforces_the_d2_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Final hardening: the save/search surfaces go through CliMemoryBackend._run;
+    # removing that guard call makes the tool execute the vendor CLI instead of
+    # refusing, so the specific-code assertion fails.
+    monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
+    options = ToolOptions(plugin_root=plugin_root(), state_root=Path("/pact-harness-durable-state"))
+    result = call_tool("pact_memory_save", {"memory": {"context": "x"}}, options)
+    assert result["isError"] is True
+    assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in result["content"][0]["text"]
+
+
+def test_mcp_memory_search_enforces_the_d2_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
+    options = ToolOptions(plugin_root=plugin_root(), state_root=Path("/pact-harness-durable-state"))
+    result = call_tool("pact_memory_search", {"query": "x"}, options)
+    assert result["isError"] is True
+    assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in result["content"][0]["text"]

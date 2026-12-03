@@ -287,15 +287,20 @@ the only writes allowed outside `PACT_HOME` for the unmodified plugin:
 - `~/.claude/agent-memory/` — the platform-given agent-memory root.
 
 `pact paths` and `pact doctor` print the canonical root, the compat root
-(`PACT_HOME/claude-compat`) and the resolved compat writes; doctor fails when
-the memory symlink is missing behind an existing canonical store or when
-`PACT_TEST_MEMORY_DIR` points outside a temp root. `pact migrate-memory` moves
+(`PACT_HOME/claude-compat`) and the resolved compat writes. Doctor owns six
+state-contract errors: a memory symlink missing behind an existing canonical
+store, a dangling compat link, a compat target outside `PACT_HOME`, a symlinked
+canonical file or `PACT_HOME/memory` directory, a canonical store outside
+`PACT_HOME`, and `PACT_TEST_MEMORY_DIR` pointing outside a temp root. `pact migrate-memory` moves
 the legacy store (dry-run by default; `--apply` copies, verifies byte identity
 and the vendored integrity check through a declared read-only shim, then
 switches the pinned path atomically; `--rollback BACKUP_DIR` restores it).
 The `state-contract` CI lane audits a fresh-HOME run with a self-test and
 fails any durable write outside `PACT_HOME` except the four classes; it also
-drives the migration leg on a 100 MB-shaped store.
+drives the migration leg on a 100 MB-shaped store. In production the bridge
+exports only `CLAUDE_CONFIG_DIR=PACT_HOME`; the user's `HOME` is untouched. The
+full `HOME` redirect is a test-only device (D-G), used by that lane to sandbox
+every home-derived writer.
 
 ## Nightly model lane
 

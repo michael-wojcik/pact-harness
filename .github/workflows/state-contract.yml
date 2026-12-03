@@ -1,6 +1,6 @@
 name: state-contract
 
-# Keyless acceptance lane for P3 G-11 (state neutrality, D4: no durable write
+# Keyless acceptance lane for P3 G-11 (state neutrality, roadmap section 7: no durable write
 # outside PACT_HOME except the four declared compat classes) and G-12 (the
 # legacy memory-DB migration). Design: docs/architecture/p3-state-contract.md.
 #

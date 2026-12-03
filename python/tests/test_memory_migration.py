@@ -114,6 +114,8 @@ def test_refusal_codes_are_stable_and_unique() -> None:
         "BACKUP_WRITE_FAILED",
         "STAGING_WRITE_FAILED",
         "RESTORE_WRITE_FAILED",
+        "RESTORE_UNVERIFIED",
+        "TARGET_OUTSIDE_STATE_ROOT",
     } == set(REFUSAL_CODES)
 
 
@@ -426,6 +428,72 @@ def test_a_rollback_write_failure_is_a_stable_code(tmp_path: Path, monkeypatch: 
         )
     assert caught.value.code == "RESTORE_WRITE_FAILED"
     assert not (pinned_dir / "memory.db.restore.tmp").exists()
+
+
+def test_rollback_verifies_the_store_resolution(tmp_path: Path) -> None:
+    # Final hardening: restoring the bytes is not enough; the vendor must still
+    # resolve the pinned path. A stubbed status that reports nothing must fail.
+    _home, pinned_dir, _source = fixture_paths(tmp_path)
+    backend = FakeBackend(pinned_dir)
+    applied = apply_migration(
+        target=tmp_path / "state" / "memory", backend=backend, state_root=tmp_path / "state"
+    )
+
+    class UnresolvedBackend(FakeBackend):
+        def status(self) -> MemoryStatus:
+            return MemoryStatus(backend="fake", location=str(self.location), exists=False)
+
+    with pytest.raises(MemoryMigrationError) as caught:
+        rollback_migration(
+            backup_dir=Path(applied.backup_dir or ""),
+            backend=UnresolvedBackend(pinned_dir),
+            apply=True,
+        )
+    assert caught.value.code == "RESTORE_UNVERIFIED"
+
+
+def test_a_directory_creation_failure_is_a_stable_code(tmp_path: Path) -> None:
+    # D1: the target directory mkdir is a write; a PermissionError must not
+    # escape as a traceback.
+    _home, pinned_dir, _source = fixture_paths(tmp_path)
+    backend = FakeBackend(pinned_dir)
+    parent = tmp_path / "readonly-parent"
+    parent.mkdir()
+    parent.chmod(0o500)
+    target = parent / "memory"
+    try:
+        code = refusal(tmp_path, target=target, backend=backend, state_root=tmp_path / "state")
+    finally:
+        parent.chmod(0o700)
+    assert code == "STAGING_WRITE_FAILED"
+    assert not (parent / "memory").exists()
+
+
+def test_a_production_target_outside_the_state_root_is_refused(tmp_path: Path) -> None:
+    # D2: a --to outside the resolved state root would produce a store the
+    # doctor rejects; refuse it up front. Temp-root lanes stay allowed.
+    _home, pinned_dir, _source = fixture_paths(tmp_path)
+    backend = FakeBackend(pinned_dir)
+    with pytest.raises(MemoryMigrationError) as caught:
+        apply_migration(
+            target=Path("/pact-harness-outside-store/memory"),
+            backend=backend,
+            state_root=tmp_path / "state",
+        )
+    assert caught.value.code == "TARGET_OUTSIDE_STATE_ROOT"
+    assert not Path("/pact-harness-outside-store").exists()
+
+
+def test_a_temp_target_outside_a_durable_state_root_is_allowed(tmp_path: Path) -> None:
+    _home, pinned_dir, _source = fixture_paths(tmp_path)
+    backend = FakeBackend(pinned_dir)
+    facts = memory_migration.preflight(
+        target=tmp_path / "elsewhere" / "memory",
+        source_file=None,
+        backend=backend,
+        state_root=Path("/pact-harness-durable-state"),
+    )
+    assert facts.target_dir == tmp_path / "elsewhere" / "memory"
 
 
 def test_a_pre_existing_probe_named_file_is_never_deleted(

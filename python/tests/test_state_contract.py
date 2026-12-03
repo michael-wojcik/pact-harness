@@ -301,11 +301,31 @@ def test_the_auditor_project_allowance_is_bound_to_the_contract() -> None:
     assert state_contract.AUDITOR_LANE_SCAFFOLDING == (".git",)
 
 
-def test_the_auditor_asset_link_locations_are_named_in_the_contract() -> None:
-    text = " ".join((row.resolved_under + " " + row.mechanism).lower() for row in state_contract.CONTRACT)
-    for top in state_contract.AUDITOR_ASSET_LINK_TOP:
-        assert top in text, top
-    assert state_contract.AUDITOR_ASSET_LINK_COMPAT_PART in text
+def test_the_auditor_asset_link_locations_are_an_exact_contract_set() -> None:
+    # Final hardening: exact-set binding, not prose containment. A row that
+    # declares an "asset link" contributes its resolved top; the auditor list
+    # must equal exactly that set (adding "logs" or dropping "dsh" fails).
+    state = Path("/pact-state-probe")
+    env = {"DSH_HOME": str(state / "dsh")}
+    declared: set[str] = set()
+    compat_rows: list[str] = []
+    for row in state_contract.CONTRACT:
+        text = (row.resolved_under + " " + row.mechanism).lower()
+        if "asset link" not in text:
+            continue
+        compat_rows.append(row.resolved_under)
+        for path in state_contract.resolve_row(
+            row.path, state_root=state, env=env, home=Path("/home/probe"), cwd=Path("/work/probe")
+        ):
+            rel = os.path.relpath(path, state)
+            if rel.startswith(".."):
+                continue
+            declared.add(Path(rel).parts[0])
+    assert declared == set(state_contract.AUDITOR_ASSET_LINK_TOP)
+    assert any(
+        state_contract.AUDITOR_ASSET_LINK_COMPAT_PART in text and "claude-compat" in text
+        for text in compat_rows
+    )
 
 
 def test_doctor_reports_the_contract_payload(

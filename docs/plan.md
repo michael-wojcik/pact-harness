@@ -250,10 +250,13 @@ def run_event(event_kind: str, native: Mapping[str, Any], adapter: PlatformAdapt
 
 **Interpreter policy**: `PACT_PYTHON` → `python3` when it is ≥3.12 → DSH's bundled 3.12 when `DSH_HOME` is present. Refuse <3.12; warn on >3.12, because upstream CI certifies only 3.12. `doctor` detects a PEP 668 externally-managed interpreter and an app-bundle interpreter and says so; `pact install --venv` builds `$PACT_HOME/venv` on 3.12 for the memory CLI. The hooks are stdlib-only, so the venv is never required for them.
 
-**State-root policy**: `PACT_HOME` → (`claude-code` adapter only) `CLAUDE_CONFIG_DIR` → `~/.claude` for the Claude adapter, `~/.pact` for every other adapter. `pact migrate-state --to DIR
+**State-root policy**: `PACT_HOME` → (`claude-code` adapter only) `CLAUDE_CONFIG_DIR` → `~/.claude` for the Claude adapter, `~/.pact` for every other adapter. `pact migrate-state --to DIR` relocates a root (carrying a canonical memory store with it and re-pointing the compat link); `PACT_HOME=~/.claude` shares one state across platforms. **Zero upstream edits** — the shim sets `CLAUDE_CONFIG_DIR`, which `paths.py` already honors. Documented quirk: `get_backlog_dir()` is deliberately home-pinned to `~/.claude/pact-backlog`. **Memory migration (P3)**: `pact migrate-memory --to DIR` moves the legacy home-pinned DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback`); the home-pinned DB is never moved by `migrate-state` alone before that migration.
+
+```
 pact memory status --json                      # backend identity, location, schema, model, counts
 pact persona show --platform ID                # exactly what the platform receives
-pact mode [--gate ID=shadow|enforce|off] [--adapter ID]` relocates; `PACT_HOME=~/.claude` shares one state across platforms. **Zero upstream edits** — the shim sets `CLAUDE_CONFIG_DIR`, which `paths.py` already honors. Documented quirk: `get_backlog_dir()` is deliberately home-pinned to `~/.claude/pact-backlog`.
+pact mode [--gate ID=shadow|enforce|off] [--adapter ID]
+```
 
 **Memory access.** The harness never opens `memory.db`, never computes a store path, and keeps no cache. It calls a `MemoryBackend` protocol (save, search, get, list, update, delete) whose only v1 implementation shells out to the `pact-memory` CLI — honouring that skill's own rule that the CLI, not the caller, resolves the store. `pact memory status --json` reports backend identity, location, schema version, embedding model and dimension, and counts. This is the seam a future external or synced memory layer replaces, without changes to adapters, playbooks or the state-root policy.
 
@@ -424,6 +427,8 @@ pact install <claude-code|dsh|generic> [--mode native|bridged] [--profile NAME] 
 pact uninstall <platform>
 pact paths                                     # resolved state root, project dir, plugin root
 pact migrate-state --to DIR
+pact migrate-memory --to DIR [--apply|--dry-run|--json]
+pact migrate-memory --rollback BACKUP_DIR [--apply]
 pact hook <hook-id> --adapter ID [--raw]        # single hook, JSON in/out
 pact event <kind> --adapter ID                  # all hooks for one event
 pact playbook build --platform ID --out DIR

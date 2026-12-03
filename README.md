@@ -111,7 +111,8 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
 | `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 48-cell corpus. |
 | `pact hook HOOK` | Run one hook against one frame and print what it did (add `--raw` for the process result). |
-| `pact migrate-state --to DIR` | Move a state root, refusing a partial move. |
+| `pact migrate-state --to DIR` | Move a state root, refusing a partial move; a canonical memory store moves with the root and the compat link is re-pointed atomically. |
+| `pact migrate-memory --to DIR` | Move the legacy home-pinned memory DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback BACKUP_DIR` restores the original bytes and verifies resolution). |
 | `pact capabilities` | The adapter's declared capability set and derived tier. |
 | `pact paths` | Every resolved path, including the upstream-pinned memory location. |
 | `pact memory status` | The memory backend's location and whether a store exists (never opens it). |

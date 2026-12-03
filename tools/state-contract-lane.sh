@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# state-contract-lane.sh -- HOME-sandboxed acceptance lane for P3 G-11 (D4).
+# state-contract-lane.sh -- HOME-sandboxed acceptance lane for P3 G-11
+# (state neutrality, roadmap section 7).
 #
 # WHAT THIS PROVES (docs/architecture/p3-state-contract.md sections 3-4):
 #   W2  pact paths/doctor report the canonical root, compat root and compat writes
@@ -15,7 +16,9 @@
 # directory. The whole process tree gets HOME, CLAUDE_CONFIG_DIR, DSH_HOME and
 # the XDG caches pointed inside the throwaway PACT_HOME (design 2.3). XDG and
 # HF_HOME are cache classes (PACT_HOME/cache), not new compat writes. The live
-# stores are snapshotted before and after and must not move.
+# stores are snapshotted before and after and must not move. The live journal
+# and task DIGESTS are compared too: a concurrent writer makes the isolation
+# check FAIL by design (a live writer falsifies the claim); CI runs quiet.
 #
 # WHAT IS SCRIPTED: the model (tools/memory_lane_provider.py, reused as the
 # design says). Everything the calls touch is real: the DSH runtime, the
@@ -82,7 +85,7 @@ PROVIDER_PID=""
 # failure (the whole-run totals are selftest 8, --state 19, --migration 19).
 EXPECTED_SELFTEST_CHECKS=7
 EXPECTED_STATE_CHECKS=11
-EXPECTED_MIGRATION_CHECKS=12
+EXPECTED_MIGRATION_CHECKS=13
 
 say() { printf "%s\n" "$*" | tee -a "$ART/checks.txt"; }
 ok() { say "ok   $*"; }
@@ -1123,6 +1126,30 @@ PYROLLBACK
     fi
   else
     bad "migration-rollback: pact migrate-memory --rollback failed (see migration-rollback.err)"
+  fi
+
+  # Final hardening: the rollback must leave the store RESOLVABLE, not only
+  # byte-identical. Re-run the vendor resolution through the harness status.
+  if "$PYTHON" -m pact_harness memory status --json > "$ART/migration-rollback-status.json" 2> "$ART/migration-rollback-status.err" \
+      && "$PYTHON" - "$ART/migration-rollback-status.json" "$HOME/.claude/pact-memory" <<"PYRSTATUS"
+import json
+import os
+import sys
+
+status_path, pinned_dir = sys.argv[1:3]
+with open(status_path) as handle:
+    data = json.load(handle)
+if data.get("exists") is not True:
+    print("status exists=%r" % (data.get("exists"),))
+    raise SystemExit(1)
+if os.path.realpath(data.get("location") or "") != os.path.realpath(pinned_dir):
+    print("status location=%r, expected %r" % (data.get("location"), pinned_dir))
+    raise SystemExit(1)
+PYRSTATUS
+  then
+    ok "migration-rollback-status: memory status still resolves the restored store after rollback"
+  else
+    bad "migration-rollback-status: status did not resolve the restored store (see migration-rollback-status.err)"
   fi
 )
 

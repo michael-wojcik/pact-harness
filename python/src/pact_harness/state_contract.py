@@ -164,7 +164,7 @@ CONTRACT: tuple[ContractRow, ...] = (
         path="agent definitions",
         resolved_under="`PACT_HOME/agents/` (symlinks into the vendored plugin tree)",
         owner=PACT_HOME,
-        mechanism="the unmodified session_init hook links them under the resolved config root",
+        mechanism="the unmodified session_init hook links them under the resolved config root (asset links)",
         evidence="state-contract lane audit (discovered by W3)",
     ),
     ContractRow(

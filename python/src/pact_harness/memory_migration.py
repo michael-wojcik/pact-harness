@@ -50,6 +50,12 @@ REFUSAL_CODES: tuple[str, ...] = (
     "BACKUP_WRITE_FAILED",
     "STAGING_WRITE_FAILED",
     "RESTORE_WRITE_FAILED",
+    # Final hardening: restoring the bytes is not enough; the vendor must still
+    # resolve the pinned path to the restored store.
+    "RESTORE_UNVERIFIED",
+    # Cold re-check: a production --to outside the resolved state root would be
+    # rejected by the doctor later; refuse it up front (temp-root lanes allowed).
+    "TARGET_OUTSIDE_STATE_ROOT",
 )
 
 #: Free space is checked against 2.2x the source: one backup plus one staging copy.
@@ -261,6 +267,18 @@ def preflight(
             f"with a throwaway state root under a temp root (resolved: {state})",
         )
     target_dir = _resolve_target(target, state_root=state_root, environ=environ)
+    # D2 (cold re-check): a production target outside the resolved state root
+    # would produce a store the doctor rejects; refuse it up front. A temp-root
+    # target stays allowed (the throwaway lanes).
+    target_resolved = Path(target_dir).resolve()
+    state_resolved = Path(state).resolve()
+    inside_state = target_resolved == state_resolved or state_resolved in target_resolved.parents
+    if not inside_state and not is_temp_root(target_resolved):
+        raise MemoryMigrationError(
+            "TARGET_OUTSIDE_STATE_ROOT",
+            f"refusing --to outside the resolved state root: {target_dir} is not "
+            f"under {state} and is not a temp root",
+        )
     source = _source_file(backend, source_file)
     if not source.is_file():
         raise MemoryMigrationError("SOURCE_MISSING", f"no memory database at {source}")
@@ -294,7 +312,13 @@ def preflight(
         raise MemoryMigrationError("TARGET_EXISTS", f"target already exists: {canonical}")
     pinned = _pinned_file(backend)
     if create_pinned_parent:
-        pinned.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            pinned.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise MemoryMigrationError(
+                "STAGING_WRITE_FAILED",
+                f"cannot create the pinned store directory {pinned.parent}: {exc}",
+            ) from exc
 
     # B1 (security): --from is fixture/ops-only and must not silently replace a
     # live pinned store it did not come from. The default path (source is the
@@ -462,8 +486,14 @@ def apply_migration(
         create_pinned_parent=True,
     )
     target_dir = Path(facts.target_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    facts.pinned.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        facts.pinned.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "STAGING_WRITE_FAILED",
+            f"cannot create the migration directories under {target_dir}: {exc}",
+        ) from exc
     # N1: the symlink feasibility probe is an apply-time write, never a dry-run one.
     _probe_symlinks(facts.pinned.parent)
     backup_dir = _unique_dir(target_dir / "backups" / _stamp())
@@ -507,6 +537,11 @@ def apply_migration(
             leftover.unlink()
         except FileNotFoundError:
             pass
+        except OSError as exc:
+            raise MemoryMigrationError(
+                "STAGING_WRITE_FAILED",
+                f"cannot clear the staging path {leftover}: {exc}",
+            ) from exc
     try:
         shutil.copy2(facts.resolved_source, staging)
     except OSError as exc:
@@ -642,7 +677,13 @@ def rollback_migration(
     if not apply:
         return report
     _require_not_symlink(pinned.parent, "pinned store directory")
-    pinned.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        pinned.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "RESTORE_WRITE_FAILED",
+            f"cannot create the pinned store directory {pinned.parent}: {exc}",
+        ) from exc
     _probe_symlinks(pinned.parent)
     staging = pinned.with_name(pinned.name + ".restore.tmp")
     _require_not_symlink(staging, "restore staging path")
@@ -650,6 +691,11 @@ def rollback_migration(
         staging.unlink()
     except FileNotFoundError:
         pass
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "RESTORE_WRITE_FAILED",
+            f"cannot clear the restore staging path {staging}: {exc}",
+        ) from exc
     try:
         shutil.copy2(backup_db, staging)
         os.chmod(staging, 0o600)
@@ -679,5 +725,20 @@ def rollback_migration(
         raise MemoryMigrationError(
             "BACKUP_UNVERIFIED",
             f"restored file does not match the backup: {pinned}",
+        )
+    # S4 (final hardening): bytes are not enough -- the vendor must still resolve
+    # the pinned path to the restored store, or the rollback is not a rollback.
+    try:
+        status = backend.status()
+    except MemoryBackendError as exc:
+        raise MemoryMigrationError(
+            "RESTORE_UNVERIFIED",
+            f"cannot verify the restored store: {exc}",
+        ) from exc
+    if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
+        raise MemoryMigrationError(
+            "RESTORE_UNVERIFIED",
+            "the backend does not resolve the restored store "
+            f"(location={status.location}, exists={status.exists})",
         )
     return replace(report, applied=True, notes=notes)

@@ -24,7 +24,7 @@ Suggestions fixed: SWITCH_UNVERIFIED and COPY_SIDECARS_LEFT now have biting witn
 
 ## 4. Cold diff-only review (agent-5)
 
-No blocking findings. S1 (HIGH, fixed): the lane could print OK with checks silently missing — phases were run as `|| true` and only FAIL/NOT RUN lines were counted; fixed with per-phase completeness assertions (selftest 7 / state 11 / migration 12; totals 8/20/20) plus an `--abort-probe` that must fail. S2 write-phase `OSError`s now raise stable codes; S3 inspect URI; S4 read-only plan no longer mutates the pinned directory. Nitpicks fixed: the unused `state_root`, the duplicated DSH-home resolver and a tautological test, the dangling-pinned-symlink doctor gap, live digest comparison, and per-step lane artifact directories.
+No blocking findings. S1 (HIGH, fixed): the lane could print OK with checks silently missing — phases were run as `|| true` and only FAIL/NOT RUN lines were counted; fixed with per-phase completeness assertions (totals 8/20/21 at the final head) plus an `--abort-probe` that must fail. S2 write-phase `OSError`s now raise stable codes; S3 inspect URI; S4 read-only plan no longer mutates the pinned directory. Nitpicks fixed: the unused `state_root`, the duplicated DSH-home resolver and a tautological test, the dangling-pinned-symlink doctor gap, live digest comparison, and per-step lane artifact directories.
 
 ## 5. Architecture review (review-arch-p3, task-106)
 
@@ -32,16 +32,16 @@ No blocking findings. S1 (HIGH, fixed): the lane could print OK with checks sile
 
 **B2 (blocking, fixed)** — after a migration, `migrate-state` moved `PACT_HOME/memory` and dangled the absolute compat link; the documented `migrate-memory` remedy then refused `SOURCE_MISSING` and a vendored save failed. Fixed by atomically re-pointing the compat link after the move, verifying `pact memory status`, and restoring the link + failing `MIGRATE_STATE_LINK_FAILED` when verification does not hold; W6 now asserts the moved store + re-pointed link + resolvable status.
 
-Suggestions: S1 auditor/contract drift (fixed by the test-integrity B1 work); S2 W7 harvest (narrowed — input proven in the state lane, save proven in G-06); S3 the ratified D2 lane-header sentence (added); S4 rollback now verifies store resolution; S5 dry-run read-only (fixed). Nitpicks: contract traceability/evidence coda corrected at close (19 rows, 19 codes, 6 doctor contract errors, `session_init` link mechanism, evidence citations), `plan.md:35` accepted as a faithful superset, and the D-cell payload's extra `target` key adopted.
+Suggestions: S1 auditor/contract drift (fixed by the test-integrity B1 work); S2 W7 harvest (narrowed — input proven in the state lane, save proven in G-06); S3 the ratified D2 lane-header sentence (added); S4 rollback now verifies store resolution; S5 dry-run read-only (fixed). Nitpicks: contract traceability/evidence coda corrected at close (19 rows, 21 codes, 6 doctor contract errors, `session_init` link mechanism, evidence citations), `plan.md:35` accepted as a faithful superset, and the D-cell payload's extra `target` key adopted.
 
 ## 6. Release-gate evidence (fix head)
 
 | Gate | Result |
 |------|--------|
-| Python suite (3.12.7 CI interpreter) | 588 passed + 1 skip |
-| Python suite (3.14.6) | 588 passed + 1 skip |
+| Python suite (3.12.7 CI interpreter) | 594 passed + 1 skip |
+| Python suite (3.14.6) | 594 passed + 1 skip |
 | Node suite | 152 passed |
-| state-contract lane | `--selftest` 8/8, `--state` 20/20, `--migration` 20/20 |
+| state-contract lane | `--selftest` 8/8, `--state` 20/20, `--migration` 21/21 |
 | memory lane (G-38) | 23/23 |
 | CI (`cc463d0`, superseded by the fix head) | contract-and-pin pass (35m30s), g06 pass, g11 pass |
 
