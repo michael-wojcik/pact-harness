@@ -157,6 +157,38 @@ def test_explicit_flags_still_apply_on_reinstall(tmp_path: Path) -> None:
     assert result.mode == "off"
 
 
+def test_a_corrupt_preserved_enforce_gate_names_the_reset(tmp_path: Path) -> None:
+    # Amendment: preservation is not auto-repair, but the failure must name the
+    # escape hatch a user can run to recover.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    _edit_block(patch, mode="shadow", enforce=("not_a_gate",))
+
+    with pytest.raises(InstallError) as caught:
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    message = str(caught.value)
+    assert 'unknown gate "not_a_gate"' in message
+    assert "--reset" in message, "the refusal does not name the recovery flag"
+    assert "--profile pact" in message
+
+
+def test_a_corrupt_preserved_mode_names_the_reset(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    corrupted = patch.read_text(encoding="utf-8").replace(
+        "    mode: shadow", "    mode: sometimes", 1
+    )
+    patch.write_text(corrupted, encoding="utf-8")
+
+    with pytest.raises(InstallError) as caught:
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    message = str(caught.value)
+    assert "sometimes" in message
+    assert "--reset" in message, "the refusal does not name the recovery flag"
+
+
 def _profile_dir(home: Path) -> Path:
     profile = home / "profiles" / "pact"
     profile.mkdir(parents=True)

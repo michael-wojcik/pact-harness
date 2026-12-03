@@ -452,7 +452,8 @@ def install_dsh(
     existing_gates = dict(existing_table.gates) if existing_table is not None else None
     # G-44: preserve on reinstall, unless the caller asked for a reset or gave an
     # explicit value for that field. A fresh profile takes the defaults.
-    if existing_table is not None and not reset:
+    preserved = existing_table is not None and not reset
+    if preserved:
         effective_mode = mode if mode is not None else existing_table.mode
         if enforce_gates is not None:
             effective_gates = tuple(enforce_gates)
@@ -465,15 +466,29 @@ def install_dsh(
         effective_gates = tuple(
             _default_enforce_gates() if enforce_gates is None else enforce_gates
         )
+    if effective_mode not in _MODES:
+        # A corrupt preserved value is NOT auto-repaired (lead ruling), but the
+        # failure has to name the escape hatch that restores the defaults.
+        raise InstallError(
+            f"preserved mode {effective_mode!r} in {patch_path.name} is not one of "
+            f"{sorted(_MODES)}; run `pact install dsh --reset --profile {profile}` "
+            "to restore the defaults"
+        )
     if effective_mode == "off":
         effective_gates = ()
     known_gate_ids = _known_gate_ids()
     if known_gate_ids is not None:
         unknown_gates = [gate for gate in effective_gates if gate not in known_gate_ids]
         if unknown_gates:
+            hint = (
+                "; run `pact install dsh --reset --profile "
+                f"{profile}` to restore the defaults"
+                if preserved and enforce_gates is None
+                else ""
+            )
             raise InstallError(
                 f'unknown gate "{unknown_gates[0]}"; '
-                f'known: {", ".join(sorted(known_gate_ids))}'
+                f'known: {", ".join(sorted(known_gate_ids))}{hint}'
             )
     write_profile_text(
         patch_path,
