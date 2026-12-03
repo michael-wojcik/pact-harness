@@ -58,6 +58,229 @@ def test_managed_block_is_a_yaml_sequence_entry() -> None:
     assert "      - merge_guard_pre" in text
 
 
+def test_an_empty_enforce_list_renders_as_an_explicit_yaml_list() -> None:
+    # G-45: a bare `enforceGates:` key is YAML null, and the bridge's loader
+    # requires an array. The empty render must be the explicit `[]`.
+    text = managed_block("off", ())
+    assert "    enforceGates: []" in text
+    assert "    enforceGates:\n" not in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None
+    assert parsed.enforce_gates == ()
+
+
+def test_an_off_mode_install_writes_a_list_not_a_null(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    result = install_dsh(
+        profile="pact",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        mode="off",
+        register=False,
+    )
+    text = result.patch_path.read_text(encoding="utf-8")
+    assert "    enforceGates: []" in text
+    assert "    enforceGates:\n" not in text
+    parsed = parse_profile_table(text)
+    assert parsed is not None and parsed.enforce_gates == ()
+
+
+def _edit_block(patch: Path, *, mode: str, enforce: tuple[str, ...]) -> None:
+    """Simulate a user edit of the block's install-owned settings (G-44)."""
+    existing = patch.read_text(encoding="utf-8")
+    patch.write_text(
+        apply_managed_block(existing, managed_block(mode, enforce, gates={})),
+        encoding="utf-8",
+    )
+
+
+def test_reinstall_preserves_mode_and_enforce_gates(tmp_path: Path) -> None:
+    # G-44: a plain reinstall must not recompute mode/enforceGates from the
+    # install flags. The F1 fix preserved only the per-gate table.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    _edit_block(patch, mode="enforce", enforce=("worktree_guard",))
+
+    result = install_dsh(
+        profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False
+    )
+
+    parsed = parse_profile_table(patch.read_text(encoding="utf-8"))
+    assert parsed is not None
+    assert parsed.mode == "enforce", "the reinstall reverted the block's mode"
+    assert parsed.enforce_gates == ("worktree_guard",)
+    assert (result.mode, result.enforce_gates) == ("enforce", ("worktree_guard",))
+
+
+def test_a_reset_restores_the_flag_values(tmp_path: Path) -> None:
+    # G-44: the escape hatch still resets mode/enforceGates to the defaults.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    _edit_block(patch, mode="enforce", enforce=("worktree_guard",))
+
+    install_dsh(
+        profile="pact",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        register=False,
+        reset=True,
+    )
+
+    parsed = parse_profile_table(patch.read_text(encoding="utf-8"))
+    assert parsed is not None
+    assert parsed.mode == "shadow"
+    assert parsed.enforce_gates == _DEFAULT_GATES
+
+
+def test_explicit_flags_still_apply_on_reinstall(tmp_path: Path) -> None:
+    # G-44: an explicit --mode/--enforce-gate is not preservation state; it wins.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    _edit_block(patch, mode="enforce", enforce=("worktree_guard",))
+
+    result = install_dsh(
+        profile="pact",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        mode="off",
+        register=False,
+    )
+
+    parsed = parse_profile_table(patch.read_text(encoding="utf-8"))
+    assert parsed is not None
+    assert parsed.mode == "off"
+    assert parsed.enforce_gates == ()
+    assert "    enforceGates: []" in patch.read_text(encoding="utf-8")
+    assert result.mode == "off"
+
+
+def test_a_corrupt_preserved_enforce_gate_names_the_reset(tmp_path: Path) -> None:
+    # Amendment: preservation is not auto-repair, but the failure must name the
+    # escape hatch a user can run to recover.
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    _edit_block(patch, mode="shadow", enforce=("not_a_gate",))
+
+    with pytest.raises(InstallError) as caught:
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    message = str(caught.value)
+    assert 'unknown gate "not_a_gate"' in message
+    assert "--reset" in message, "the refusal does not name the recovery flag"
+    assert "--profile pact" in message
+
+
+def test_a_corrupt_preserved_mode_names_the_reset(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    patch = home / "profiles" / "pact" / "cordis.patch.yml"
+    corrupted = patch.read_text(encoding="utf-8").replace(
+        "    mode: shadow", "    mode: sometimes", 1
+    )
+    patch.write_text(corrupted, encoding="utf-8")
+
+    with pytest.raises(InstallError) as caught:
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    message = str(caught.value)
+    assert "sometimes" in message
+    assert "--reset" in message, "the refusal does not name the recovery flag"
+
+
+def _profile_dir(home: Path) -> Path:
+    profile = home / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    return profile
+
+
+def test_install_follows_a_symlinked_profile(tmp_path: Path) -> None:
+    # G-46: a dotfiles-managed profile patch is a symlink; the install must
+    # update the target and leave the link in place, exactly like pact mode.
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    real = tmp_path / "dotfiles" / "cordis.patch.yml"
+    real.parent.mkdir()
+    real.write_text("[]\n", encoding="utf-8")
+    patch = profile / "cordis.patch.yml"
+    patch.symlink_to(real)
+
+    install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+
+    assert patch.is_symlink(), "the install must not replace the dotfiles link"
+    assert MANAGED_BEGIN in real.read_text(encoding="utf-8")
+
+
+def test_install_refuses_a_symlink_cycle_cleanly(tmp_path: Path) -> None:
+    # G-46: a cycle used to surface as a raw OSError traceback; it must be the
+    # clean ModeTableError class pact mode uses.
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    first = tmp_path / "a.yml"
+    second = tmp_path / "b.yml"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    (profile / "cordis.patch.yml").symlink_to(first)
+
+    with pytest.raises(ModeTableError, match="symlink cycle"):
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+
+
+def test_install_refuses_a_dangling_profile_symlink(tmp_path: Path) -> None:
+    # G-46: a dangling link must be refused, not materialised as a new file.
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    missing = tmp_path / "missing.yml"
+    (profile / "cordis.patch.yml").symlink_to(missing)
+
+    with pytest.raises(ModeTableError, match="symlink target does not exist"):
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    assert not missing.exists(), "a dangling link must not be materialised"
+
+
+def test_install_refuses_a_read_only_patch_naming_the_resolved_target(
+    tmp_path: Path,
+) -> None:
+    # G-46: the refusal names the link AND the target whose mode forbids it.
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    real = tmp_path / "dotfiles" / "cordis.patch.yml"
+    real.parent.mkdir()
+    real.write_text("[]\n", encoding="utf-8")
+    real.chmod(0o444)
+    (profile / "cordis.patch.yml").symlink_to(real)
+
+    with pytest.raises(ModeTableError) as caught:
+        install_dsh(profile="pact", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    message = str(caught.value)
+    assert "read-only" in message
+    assert "0444" in message
+    assert str(real) in message, "the refusal no longer names the resolved target"
+
+
+def test_uninstall_refuses_a_symlink_cycle_cleanly(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    first = tmp_path / "a.yml"
+    second = tmp_path / "b.yml"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    (profile / "cordis.patch.yml").symlink_to(first)
+
+    with pytest.raises(ModeTableError, match="symlink cycle"):
+        uninstall_dsh(profile="pact", dsh_home=home, unregister=False)
+
+
+def test_uninstall_refuses_a_dangling_symlink(tmp_path: Path) -> None:
+    home = tmp_path / "dsh"
+    profile = _profile_dir(home)
+    (profile / "cordis.patch.yml").symlink_to(tmp_path / "missing.yml")
+
+    with pytest.raises(ModeTableError, match="symlink target does not exist"):
+        uninstall_dsh(profile="pact", dsh_home=home, unregister=False)
+
+
 def test_managed_block_pins_the_interpreter() -> None:
     text = managed_block("shadow", ("a",), interpreter="/opt/pact/bin/python")
     assert '    python: "/opt/pact/bin/python"' in text

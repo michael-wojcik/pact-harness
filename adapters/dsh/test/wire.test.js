@@ -105,6 +105,21 @@ function engineAvailable() {
   });
   return probe.status === 0;
 }
+
+/**
+ * Worker env for the engine tests (G-43): inherited PACT_* overrides are
+ * dropped (the worker gets its paths explicitly) and the dispatch-variety mode
+ * is pinned to `deny`. An inherited `shadow` would hide the liveness
+ * control's deny and false-red the parity probe.
+ */
+function workerEnv(root) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('PACT_')),
+  );
+  env.PYTHONPATH = root;
+  env.PACT_DISPATCH_VARIETY_MODE = 'deny';
+  return env;
+}
 test('an enforced refusal denies the call', async () => {
   const ctx = fakeCtx();
   wire(ctx, settings(), depsFor(async () => envelope([
@@ -1746,7 +1761,7 @@ test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-
     python: process.env.PACT_TEST_PYTHON ?? 'python3',
     pluginRoot,
     stateRoot,
-    env: { ...process.env, PYTHONPATH: pythonRoot },
+    env: workerEnv(pythonRoot),
     timeoutMs: 60000,
   });
   const exec = execFor(

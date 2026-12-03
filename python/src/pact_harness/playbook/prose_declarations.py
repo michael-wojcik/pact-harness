@@ -92,10 +92,11 @@ class ProseDeclaration:
 #: The declarations in force. Pinned counts are measured over every emitted body
 #: (personas + non-excluded commands); see measure_prose().
 #:
-#: The python3 pin is 131, not the 129 the pre-P5 compiler reported: that counter
-#: measured commands only and skipped the one excluded command, so the two
-#: persona occurrences (pact-orchestrator, pact-secretary) were invisible. The
-#: declaration covers every emitted body, which is the scope that can drift.
+#: The python3 pin is 135 at PACT 4.8.42 (131 at 4.8.41), not the 129 the pre-P5
+#: compiler reported: that counter measured commands only and skipped the one
+#: excluded command, so the two persona occurrences (pact-orchestrator,
+#: pact-secretary) were invisible. The declaration covers every emitted body,
+#: which is the scope that can drift.
 DECLARATIONS: tuple[ProseDeclaration, ...] = (
     ProseDeclaration(
         platform="dsh",
@@ -111,14 +112,15 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
     ProseDeclaration(
         platform="dsh",
         pattern="python3",
-        expected_count=131,
+        expected_count=135,
         disposition="declare",
         rationale=(
             "Plugin-relative paths are rewritten absolute, so every call runs unchanged; the "
             "harness verbs are preferable where one exists and the rewrite ledger starts with "
-            "the highest-value sites. The count covers every emitted body (131 = 2 persona "
-            "occurrences + 129 command occurrences); the pre-P5 counter measured commands only "
-            "and reported 129, leaving the persona occurrences uncounted."
+            "the highest-value sites. The count covers every emitted body (135 = 2 persona "
+            "occurrences + 133 command occurrences; PACT 4.8.42 adds four command invocations "
+            "to the 131 = 2 + 129 measured at 4.8.41); the pre-P5 counter measured commands "
+            "only and reported 129, leaving the persona occurrences uncounted."
         ),
     ),
 )

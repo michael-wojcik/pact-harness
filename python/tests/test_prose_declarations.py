@@ -92,7 +92,7 @@ def test_the_pin_covers_personas_not_only_commands() -> None:
     assert measure_prose(personas, "python3") == 2
     declaration = declaration_for("dsh", "python3")
     assert declaration is not None
-    assert declaration.expected_count == 131
+    assert declaration.expected_count == 135
     assert "129" in declaration.rationale
 
 
