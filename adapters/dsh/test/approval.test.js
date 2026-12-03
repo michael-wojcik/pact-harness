@@ -19,6 +19,7 @@ import { test } from 'node:test';
 
 import {
   decidePre,
+  directiveGate,
   modeOf,
   policyRefusal,
   POLICY_RULES,
@@ -391,17 +392,23 @@ test('W-APR-1: task_claim_gate is a no-deny row and renders nothing by itself', 
   assert.equal(outcome.shadowed, null);
 });
 
-test('W-APR-2: bootstrap_gate ask round-trips as ask and is never downgraded', async () => {
+test('W-APR-2: the decoded gate-less ask round-trips as ask and is never downgraded', async () => {
+  // The decoded ask carries NO gate: python/src/pact_harness/runtime/decode.py
+  // builds Directive.ask(reason) and contract/directives.py's ask() has no gate
+  // parameter. decisions.js therefore resolves it against the GLOBAL mode, and
+  // a per-gate entry cannot target it. (An earlier fixture tagged the ask with
+  // gate:'bootstrap_gate' and asserted a per-gate drop -- a shape the decoder
+  // never emits, so it passed while the real path still asked.)
   const reason = 'degraded mode: outbound tool needs approval';
-  const directives = [{ kind: 'ask', reason, gate: 'bootstrap_gate' }];
+  const directives = [{ kind: 'ask', reason }];
+  assert.equal(directiveGate(directives[0]), undefined, 'a decoded ask is gate-less');
 
-  // decidePre keeps the ask under the default shadow configuration.
+  // The default (global shadow) configuration keeps the ask...
   assert.deepEqual(decidePre(visibleDirectives(directives, defaults), defaults).decision, {
     kind: 'ask',
     reason,
   });
-
-  // The real pre-execute sink renders DSH's ask surface.
+  // ...and the real pre-execute sink renders DSH's ask surface.
   const ctx = fakeCtx();
   wire(ctx, settings(), depsFor(async () => envelope(directives), ctx));
   const [askDecision] = await ctx.emit(
@@ -411,23 +418,46 @@ test('W-APR-2: bootstrap_gate ask round-trips as ask and is never downgraded', a
   );
   assert.deepEqual(askDecision, { kind: 'ask', reason }, 'the sink returns DSH ask');
 
-  // An enforced gate still asks (an approval request is never a denial)…
-  const enforced = settings({ gates: { bootstrap_gate: 'enforce' } });
-  assert.deepEqual(
-    decidePre(visibleDirectives(directives, enforced), enforced).decision,
-    { kind: 'ask', reason },
-  );
-  // …and an off gate drops the directive entirely (no ask, no denial).
-  const off = settings({ gates: { bootstrap_gate: 'off' } });
-  const offOutcome = decidePre(visibleDirectives(directives, off), off);
+  // Per-gate entries cannot control a gate-less ask: neither off nor enforce
+  // changes the rendered decision -- only the GLOBAL mode governs it.
+  for (const perGateMode of ['off', 'enforce']) {
+    const perGate = settings({ gates: { bootstrap_gate: perGateMode } });
+    assert.deepEqual(
+      decidePre(visibleDirectives(directives, perGate), perGate).decision,
+      { kind: 'ask', reason },
+      'a per-gate ' + perGateMode + ' entry does not target the decoded ask',
+    );
+  }
+
+  // The GLOBAL off mode is the only switch that drops it (no ask, no denial)...
+  const globalOff = settings({ mode: 'off' });
+  const offOutcome = decidePre(visibleDirectives(directives, globalOff), globalOff);
   assert.equal(offOutcome.decision, null);
   assert.equal(offOutcome.shadowed, null);
+  // ...and at the sink level the GLOBAL off mode disables the bridge entirely:
+  // wire() returns before registering any listener, so no bridge decision is
+  // produced and the host's own pipeline continues (not an allow-from-next
+  // render -- there is no listener at all).
+  const offCtx = fakeCtx();
+  wire(offCtx, settings({ mode: 'off' }), depsFor(async () => envelope(directives), offCtx));
+  assert.equal(
+    offCtx.listenersFor('tools/pre-execute').length,
+    0,
+    'global off wires no pre-execute listener',
+  );
+  const offResults = await offCtx.emit(
+    'tools/pre-execute',
+    execFor('web_fetch', { url: 'https://example.invalid' }),
+    nextAllow,
+  );
+  assert.deepEqual(offResults, [], 'global off produces no bridge decision');
 });
 
 test('W-APR-2: a shadowed deny does not swallow a later ask (never downgraded to allow)', () => {
   const directives = [
     { kind: 'deny', reason: 'would deny', rule: 'bootstrap_gate' },
-    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+    // The decoded ask is gate-less; the deny keeps its real hook attribution.
+    { kind: 'ask', reason: 'approval needed' },
   ];
   const { decision, shadowed } = decidePre(visibleDirectives(directives, defaults), defaults);
   assert.deepEqual(
@@ -441,7 +471,7 @@ test('W-APR-2: a shadowed deny does not swallow a later ask (never downgraded to
   const enforced = settings({ gates: { merge_guard_pre: 'enforce' } });
   const enforcedDirectives = [
     { kind: 'deny', reason: 'hard deny', rule: 'merge_guard_pre' },
-    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+    { kind: 'ask', reason: 'approval needed' },
   ];
   assert.deepEqual(
     decidePre(visibleDirectives(enforcedDirectives, enforced), enforced).decision,
