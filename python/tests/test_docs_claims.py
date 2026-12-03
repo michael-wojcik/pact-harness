@@ -129,12 +129,12 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
         "P3 state neutrality (v0.4.0)",
         "P3b dispatch durability (v0.4.1)",
         "P4 lifecycle parity (v0.5.0)",
-        f"The PACT {pin.pact_version} absorption is released as v0.5.1 "
-        "(PR #13 → `433deac`)",
+        f"The PACT {pin.pact_version} absorption is prepared as v0.6.2 (PR #19)",
+        "v0.6.2 (PR #19)",
         "v0.5.1 (PR #13 → `433deac`)",
-        # The P5 release head the page now states; the previous forward-looking
-        # "prepared (PR #13, tag pending)" wording was replaced when v0.5.1 and
-        # v0.6.1 were released.
+        # v0.5.1 and v0.6.1 are released history; the 4.8.42 absorption is
+        # prepared as v0.6.2 (PR #19) until the tag lands, and the release-close
+        # docs flip the wording from prepared to released.
         "is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the "
         "`0.5.1`→`0.6.1` manifest bump)",
         "the release line has since reached v0.5.0",

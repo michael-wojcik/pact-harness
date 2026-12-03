@@ -465,8 +465,8 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   synthesising the Claude frame, which restores uniqueness.
 
 **Known Claude-only prose is declared, not silently rewritten (P5, G-15,
-landed).** The compiled playbook carries 15 ToolSearch mentions and 131 direct
-`python3` invocations at PACT 4.8.41 — 15 in the compiled bodies, while
+landed).** The compiled playbook carries 15 ToolSearch mentions and 135 direct
+`python3` invocations at PACT 4.8.42 (131 at 4.8.41) — 15 in the compiled bodies, while
 `playbook.json` shows 16 because the generated platform note adds one. The
 compiler pins both counts in a declaration registry
 (`playbook/prose_declarations.py`): declared occurrences are absorbed with a
