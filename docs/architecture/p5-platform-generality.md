@@ -65,9 +65,9 @@ Inputs: `docs/roadmap.md` D6 and rows G-15..G-19/G-23..G-25 + §11 decision 2; `
 
 | PACT directive | DSH rendering | Test |
 |---|---|---|
-| deny | `{kind:'deny', reason}` | W-APR-1: one fixture per denying gate asserting `permissionDecision:"deny"` decodes to a deny directive and the bridge returns `{kind:'deny'}` |
+| deny | `{kind:'deny', reason}` | W-APR-1: `approval.test.js` drives per-gate synthetic deny directives through `decidePre` and the sinks and asserts the bridge returns `{kind:'deny'}`; the generic `permissionDecision:"deny"` decode is covered by `python/tests/test_decode.py`, not a per-gate round-trip |
 | ask | `{kind:'ask', reason}` | W-APR-2: `approval.test.js` drives synthetic tagged directives and proves the ask renders and is never downgraded to allow/deny. The Python decode path emits a gate-less ask (`runtime/decode.py:151-152`) and the fold drops asks when a refusal is present, so no per-gate decode→`decidePre` round-trip is claimed; the evidence is the render/never-downgrade behavior, backed by the bridge tests. |
-| defer | `{kind:'allow'}` (DSH's own approval policy runs after pre-execute) | W-APR-2's synthetic-directive arm covers the read-only `defer→allow` mapping |
+| defer | `{kind:'allow'}` (DSH's own approval policy runs after pre-execute) | W-APR-2: the read-only `defer→allow` mapping is covered by `python/tests/test_decode.py:86-99` (`test_defer_allows_and_surfaces_the_reason`) |
 | block | `{kind:'block', feedback}` (turn/stop sinks, already implemented) | existing conformance; add one fixture per block gate |
 | inject/notify | additive contexts/notices (already implemented) | existing conformance |
 
@@ -150,7 +150,7 @@ No vendor edits. `docs/roadmap.md` and `CHANGELOG.md` stay lead-owned at close.
 
 | # | Question | Recommended |
 |---|---|---|
-| R1 | Is the `engine.evaluate` → `adapter.hook_env` wiring in scope (the one product-code change) so all four ABI calls are load-bearing? | **Yes** — otherwise the ABI spec would misdescribe the engine's own path; it is behavior-identical for both shipped adapters. |
+| R1 | Is the `engine.evaluate` → `adapter.hook_env` wiring in scope (the one product-code change) so all four ABI calls are load-bearing? | **Yes** — otherwise the ABI spec would misdescribe the engine's own path; it is behavior-identical on the engine path after the Claude adapter normalization. |
 | R2 | G-17: amend generic/MCP to **T0** and reconcile the `generic`/`mcp` id (recommended) vs attempt a T1 implementation? | **Amend** — MCP cannot observe the tool loop, so T1 would require a new platform channel, outside P5. |
 | R3 | G-19: support the desktop/GUI profile via the block-only path + restart instruction (recommended) vs declare it unsupported and remove the conflicting claim? | **Support** — the installer is already reversible; the docs are the defect. |
 | R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 131 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
