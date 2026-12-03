@@ -1561,6 +1561,12 @@ test('apply wires the activation-record refresh on agent/created (B2 residual)',
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-apply-'));
   const activationFile = path.join(stateRoot, 'pact-harness', 'dsh-activation.json');
   const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  const previousHome = process.env.HOME;
+  // S4 (cold review): apply() provisions compat-#4 agent memory under the
+  // operator's home. Redirect HOME so the suite never writes the developer's
+  // real ~/.claude/agent-memory (two seed dirs leaked from this path before).
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-home-'));
+  process.env.HOME = tempHome;
   try {
     const ctx = fakeCtx({ tools: { definitions: () => [{ name: 'bash' }, { name: 'edit' }] } });
     apply(ctx, {
@@ -1589,9 +1595,21 @@ test('apply wires the activation-record refresh on agent/created (B2 residual)',
     assert.equal(fs.existsSync(activationFile), true, 'agent/created refreshes the record');
     const onDisk = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
     assert.deepEqual(onDisk.tools.names, ['bash', 'edit']);
+    // S4: provisioning followed the redirected HOME; nothing escaped to the real
+    // home's agent-memory tree.
+    assert.equal(
+      fs.existsSync(
+        path.join(tempHome, '.claude', 'agent-memory', 'PACT-pact-orchestrator', 'MEMORY.md'),
+      ),
+      true,
+      'the lead memory is provisioned under the test HOME',
+    );
   } finally {
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });

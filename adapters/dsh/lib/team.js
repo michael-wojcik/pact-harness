@@ -123,6 +123,15 @@ export function recordMember(stateRoot, { teamName, sessionId, cwd, name, agentT
       subscriptions: [],
       backendType: 'in-process',
     });
+    // B1 (cold review): a re-recorded member is LIVE again. The vendor's
+    // refresh->bootstrap flow respawns the secretary under the same name, so a
+    // stale tombstone must not keep the respawn unreachable; the tombstone is
+    // cleared together with the roster write.
+    if (Array.isArray(config.stopped)) {
+      const remaining = config.stopped.filter((entry) => !entry || entry.name !== memberName);
+      if (remaining.length) config.stopped = remaining;
+      else delete config.stopped;
+    }
     writeJson(configPath(stateRoot, teamName), config);
   }
   const directory = teamDirectory(stateRoot, teamName);

@@ -1,6 +1,6 @@
 # P4 — lifecycle parity: implementation design (G-09, G-13, G-14)
 
-Status: design for review, 2026-12-03, branch `p4-lifecycle` (cut from main `aee07c4`; P3 merged, P3b's G-34 lane/fix in review — its activation ordering is given and not redesigned here). Design only: no application code, tests or vendor edits.
+Status: ACCEPTED by the lead 2026-12-03; implemented on p4-lifecycle with the review round's findings folded in., branch `p4-lifecycle` (cut from main `aee07c4`; P3 merged, P3b's G-34 lane/fix in review — its activation ordering is given and not redesigned here). Design only: no application code, tests or vendor edits.
 Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live activation record (`~/.pact/pact-harness/dsh-activation.json`), `adapters/dsh`, the vendored commands/skills, `docs/architecture/p3-state-contract.md`, `docs/platforms/dsh.md`, roadmap §4/§5. Rulings needed are listed in §8 with recommended defaults.
 
 ## 1. Audit — the real DSH lifecycle surface
@@ -74,7 +74,7 @@ Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live ac
 - **Bridge contract.** `provisionAgentMemory(home, persona)` → `{path, created: bool}`: `<home>/.claude/agent-memory/PACT-<persona>/` (mode 0700), `MEMORY.md` seeded (0600) **only when absent** with a title and the satellite-naming preamble the skill fixes ("MEMORY-*.md and INDEX_*.md roll up a topic; ARCHIVE_*.md holds retired entries.", `pact-agent-teams/SKILL.md:638`); idempotent; persona name sanitised against path traversal; never rewrites an existing index. Called for the lead at activation, and for every specialist at `pact_agent` spawn (`index.js:386-470`) and at teammate `agent/created` when the name matches a persona.
 - **Address injection.** The agent must be told the absolute path and the format contract "in your own context" (`SKILL.md:49,636`): the bridge injects one message at creation ("AGENT MEMORY (compat #4): <path>. Maintain `MEMORY.md` per pact-agent-teams index upkeep; use the reachability script it names.") — teammates through the existing persona injection (`index.js:1296-1315`), the lead through a `ctx.systemPrompt.context` section. Native non-PACT subagents (`subagent`/`subagent_fork`) get nothing.
 - **User-visible.** `pact doctor` adds `agent_memory_root` plus counts (agents with a directory / with `MEMORY.md`), and the state-contract compat-writes report already includes class #4 (P3).
-- **Tests.** Node: creates/does-not-overwrite/idempotent/perms/traversal-refusal/name mapping. Lane: a specialist's context shows the address; it appends one line to its `MEMORY.md`; the file lands under compat #4 and the state-contract audit still passes (the write is inside the declared class).
+- **Tests.** Node: creates/does-not-overwrite/idempotent/perms/traversal-refusal/name mapping plus the symlinked-persona-leaf refusal. Lane: a specialist's context shows its OWN address; it appends one line to its `MEMORY.md`; the path lands under the compat #4 class (the lane asserts the class, not the state-contract auditor).
 
 ## 7. D5 witness map, work split, lane, risks
 
@@ -83,7 +83,7 @@ Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live ac
 | W | Gap | Witness |
 |---|---|---|
 | W-L1 | G-09 stop | Node: `stop_agent` resolves, interrupts with ancestor authority (service double), removes roster entry, writes tombstone, refuses a later send, treats not-found as success; catalog binding test. Lane: stop a scripted teammate, assert roster + refusal. |
-| W-L2 | G-09 wake | Lane: dispatch → wake → reply; wake ledger dispatch+consumed; doctor unconfirmed line on a deliberately idle target; tombstoned-send refusal. |
+| W-L2 | G-09 wake | Lane: dispatch → the teammate wakes and answers its own turn; wake ledger dispatch+consumed (status-transition evidence); doctor unconfirmed line on a deliberately idle target; tombstoned-send refusal. |
 | W-L3 | G-13 worktrees | Lane in a throwaway repo: create, reuse, prune, cleanup; project slug unchanged; session_paused.worktree_path + cleanup_summary. |
 | W-L4 | G-13 pause/resume | Lane: consolidation → session_consolidated + session_paused; stop loop; adopt with `--session-id`; assert SessionStart source=resume and the paused state surfaced. |
 | W-L5 | G-13 refresh | Lane: refresh's journal writes + the user-run `/compact` instruction present; no model-initiated compact. |
@@ -99,7 +99,7 @@ Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live ac
 
 **Risks.** Cooperative stop is invisible to a teammate inside one long tool call (declared; flows continue). A tombstoned-but-live teammate still consumes memory until session end (declared). Wake-ledger "consumed" can be inferred from a status transition even if the message is read later in an unrelated turn — it is a visibility tool, not a delivery proof (state this in doctor/docs). Agent-memory directory naming must match the Claude convention or cross-host continuity is lost (W-L7 pins it). The lane must never run worktree commands in this checkout (goal-prompt policy; lane uses a throwaway repo). The GUI `clear`/`compact` SessionStart sources are unverified; the design works without them (probe-in-lane, do not depend).
 
-## 8. Rulings needed (with recommended defaults)
+## 8. Rulings (ratified by the lead 2026-12-03)
 
 | # | Ruling | Recommended default |
 |---|---|---|
@@ -113,7 +113,13 @@ Evidence base: extracted DSH 0.2.2-rc.5 sources (`/tmp/dsh-p4-src`), the live ac
 **Docs edits (lead at close):** `docs/platforms/dsh.md` lifecycle section (stop residual, wake limitation + bounded protocol, worktree authority, resume guarantee table, agent-memory compat #4 + address), roadmap §4/§5 rows DONE with W-lines, CHANGELOG bullet, plan.md untouched (no state-policy change).
 ## 9. Known behaviours and residuals (implementation round)
 
-- **Same-name respawn stays refused for the session.** A stopped teammate name keeps its tombstone in the mirrored team config; a same-name respawn does NOT clear it. Replacements must use a fresh name — the refusal text already says "spawn a replacement".
+- **Same-name respawn is addressable and stoppable (cold-review correction).** A live, re-recorded member is NOT stopped: `recordMember` clears its tombstone, the send denial requires `tombstoned && !member`, and `stop_agent` classifies membership first (a live member is interrupted even with a stale tombstone; a non-member with a tombstone is `already_stopped`). The vendor's mandatory refresh→bootstrap secretary respawn under the same name depends on this; the earlier fresh-name-only ruling was reversed on that evidence.
+- **Resolve errors are not "already stopped".** Only the vendor's not-found/already-exited signal maps to `already_stopped`; an abort, transport or unexpected error is surfaced as a stable error and never removes or tombstones a live teammate.
+- **One consumption confirms one dispatch.** A consumed row confirms at most one send: exact `messageId` when both rows carry one, else the oldest unconfirmed dispatch to that target; the doctor mirrors the rule. (Ledger growth/compaction is a deferred residual — N2.)
 - **Persona/agent-memory injection is name-matched, not origin-matched** (pre-existing channel): a native subagent whose label happens to equal a persona name receives the persona injection too. P4 does not narrow it; agent-memory provisioning is idempotent (absent-only seed) and confined to compat #4, so the behaviour is declared rather than changed.
 - **Wake-ledger consumption is name-keyed** and the lead's mirror name is `team-lead` while DSH calls it `lead`: the ledger is a visibility tool, not delivery proof (doctor/docs must say so).
 - The stop is cooperative: a teammate inside one long tool call is not interrupted mid-call; a tombstoned-but-live teammate consumes memory until session end (both declared, user-visible in doctor/docs).
+- **G-51 (declared product residual):** headless SessionEnd/`cleanup_summary` delivery is at-most-once; the lifecycle lane settles bounded and then reports the single `cleanup-summary` check either from the real event or with the explicit declaration and the observed delivery ratio — never a silent pass. A follow-up shutdown drain is registered as G-51 in the roadmap.
+- **Wake ordering refinement:** the waking transition can fire INSIDE the send, so the bridge pairs it with an in-flight send + monotonic tick (three ordering tests) rather than relying on row order.
+- **Resolve-failure refinement:** the DSH service conflates not-found, root-unavailable and unreadable-catalog under `AGENT_NAME_NOT_FOUND`, so the bridge treats a resolve failure as already-stopped/finalised (after the tombstone/roster classification); the roster+tombstone write is one atomic config write and the inbox witness removal is best-effort after it.
+- **Agent-memory permissions policy:** the bridge never chmods a directory it did not create — a pre-existing `PACT-<persona>/` directory keeps the operator's mode (the seeded index is still 0600, absent-only); the freshly created path is 0700. A symlinked leaf is refused; a symlinked agent-memory root is allowed (it is the operator's mount).

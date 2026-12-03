@@ -50,14 +50,16 @@
 # ISOLATION: throwaway PACT_HOME / DSH_HOME / git repo under one mktemp dir
 # (/tmp, never TMPDIR: the worker socket must stay under the AF_UNIX limit);
 # live stores are snapshotted pre/post (journals, task files, memory DB, project
-# memory pair) and must not change. The worktree phase runs ONLY in the
-# throwaway repo; never in this checkout (goal-prompt policy).
+# memory pair and the live agent-memory root) and must not change. The worktree
+# phase runs ONLY in the throwaway repo; never in this checkout (goal-prompt
+# policy).
 #
-# COMPLETENESS (mirrored from the durability/state-contract lanes): each leg
-# declares its check count (install 2, each dsh run 1, final semantic block 25,
-# total 30); a stage that aborts before emitting becomes a leg-completeness
-# FAIL, never a short green run. Each named check must appear exactly once, and
-# the honest-NOT-RUN count must match the interfaces actually present.
+# COMPLETENESS (mirrored from the durability/state-contract lanes): the 30
+# checks fall into three run legs -- install/preflight (2) + the dsh run-leg
+# checks (3) + the final semantic block (25) = 30. Each leg declares its count;
+# a stage that aborts before emitting becomes a leg-completeness FAIL, never a
+# short green run. Each named check must appear exactly once, and the
+# honest-NOT-RUN count must match the interfaces actually present.
 #
 # Usage:  tools/lifecycle-lane.sh
 # Env:    PACT_DSH                         dsh executable (default: PATH, then the macOS app bundle)
@@ -149,7 +151,8 @@ import sys
 
 home, project_memory_dir = sys.argv[1:3]
 snapshot = {'journals': {}, 'tasks': {}, 'tasks_present': False, 'memory_db': None,
-            'project_memory': {'memory': 'absent', 'lock': 'absent'}}
+            'project_memory': {'memory': 'absent', 'lock': 'absent'},
+            'agent_memory': {'present': False, 'files': [], 'digest': ''}}
 
 
 def digest_of(path):
@@ -195,6 +198,21 @@ try:
         'memory': state_of(os.path.join(project_memory_dir, 'CLAUDE.md')),
         'lock': state_of(os.path.join(project_memory_dir, '.CLAUDE.md.lock')),
     }
+    agent_root = os.path.join(home, '.claude', 'agent-memory')
+    if os.path.isdir(agent_root):
+        files = []
+        for dirpath, dirnames, filenames in os.walk(agent_root):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                files.append([os.path.relpath(path, agent_root), digest_of(path)])
+        snapshot['agent_memory'] = {
+            'present': True,
+            'files': files,
+            'digest': hashlib.sha256(json.dumps(files).encode()).hexdigest(),
+        }
+    else:
+        snapshot['agent_memory'] = {'present': False, 'files': [], 'digest': ''}
 except OSError as exc:
     print('lifecycle-lane: cannot snapshot the live state: %s' % exc, file=sys.stderr)
     raise SystemExit(2)
@@ -224,7 +242,9 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
+import time
 
 
 def emit(checks, line):
@@ -560,23 +580,47 @@ def stage_stop(facts, checks):
             if event.get('type') == 'session' and event.get('sessionId'):
                 session_id = str(event['sessionId'])
                 break
+        pre = read_json(facts.get('roster_pre_path') or '')
+        pre_source = facts.get('roster_pre_source') or ''
+        pre_names = ([entry.get('name') for entry in (pre or {}).get('members', [])
+                      if isinstance(entry, dict)] if isinstance(pre, dict) else [])
         if not session_id:
             roster_problem = 'could not resolve the stop run session from run-stop.jsonl'
         else:
             bare = session_id[8:] if session_id.startswith('session-') else session_id
             team_name = 'session-' + bare[:8]
-            config = read_json(os.path.join(facts.get('state_dir') or '', 'teams', team_name, 'config.json'))
-            names = [entry.get('name') for entry in (config or {}).get('members', [])
-                     if isinstance(entry, dict)]
-            still = [name for name in names if name in ('lane-teammate', 'lane-idle')]
-            if still:
-                roster_problem = ('the team config for %s still lists %r after the completed '
-                                  'stop_agent calls (roster/inbox removal not persisted)'
-                                  % (team_name, still))
+            post_path = os.path.join(facts.get('state_dir') or '', 'teams', team_name, 'config.json')
+            post = read_json(post_path)
+            post_names = ([entry.get('name') for entry in (post or {}).get('members', [])
+                           if isinstance(entry, dict)] if isinstance(post, dict) else [])
+            if not isinstance(pre, dict) or not pre_names:
+                roster_problem = ('the pre-stop persisted roster was not captured (%r); removal '
+                                  'cannot be distinguished from nothing recorded'
+                                  % facts.get('roster_pre_path'))
+            else:
+                if pre_source != post_path:
+                    roster_problem = ('the pre-stop roster file %r is not the post-run roster '
+                                      'file %r (not the same persisted record)'
+                                      % (pre_source, post_path))
+                missing = [name for name in ('lane-teammate', 'lane-idle')
+                           if name not in pre_names]
+                if missing:
+                    roster_problem = ('the pre-stop roster did not list %r (recorded %r)'
+                                      % (missing, pre_names))
+            if not roster_problem and not isinstance(post, dict):
+                roster_problem = ('the post-run team config %r is missing/unreadable; the roster '
+                                  'removal cannot be verified' % post_path)
+            if not roster_problem:
+                still = [name for name in ('lane-teammate', 'lane-idle')
+                         if name in post_names]
+                if still:
+                    roster_problem = ('the post-run roster still lists %r after the completed '
+                                      'stop_agent calls (roster/inbox removal not persisted)'
+                                      % still)
         if completed and not roster_problem:
             ok(checks, 'stop-roster-removal',
-               'stop_agent completed %d time(s) and the persisted roster no longer lists the '
-               'stopped member(s)' % len(completed))
+               'the PRE-STOP persisted roster listed lane-teammate/lane-idle; the post-run '
+               'roster no longer lists the stopped member(s)')
         elif completed and roster_problem:
             bad(checks, 'stop-roster-removal', roster_problem)
         elif stop_calls:
@@ -590,30 +634,61 @@ def stage_stop(facts, checks):
         send_results = [event for event in events_list
                         if event.get('type') == 'tool_result'
                         and str(event.get('callId')) in send_ids]
+        stable_reason = ('agent lane-teammate was stopped; its task is terminated; spawn a '
+                        'replacement')
         refused = [event for event in send_results
-                   if event.get('status') != 'completed'
-                   or 'stopped' in json.dumps(event).lower()
-                   or 'not reachable' in json.dumps(event).lower()]
+                   if stable_reason in json.dumps(event)]
         if refused:
             ok(checks, 'stop-send-refusal',
-               'a send to the stopped name was refused (the tombstoned-send refusal is the '
-               'load-bearing stop signal; run-stop.jsonl)')
+               'a send to the stopped lane-teammate was refused with the stable bridge reason: '
+               '%r (run-stop.jsonl)' % stable_reason)
         else:
             bad(checks, 'stop-send-refusal',
-                'no refused send is visible in run-stop.jsonl (a stop that a later send can wake '
-                'is not a stop)')
-    if not wake_present:
+                'no send result carries the stable refusal reason %r (a stop that a later send '
+                'can wake is not a stop; run-stop.jsonl)' % stable_reason)
+    ledger_path = facts.get('wake_ledger_path') or ''
+    if not wake_present or not ledger_path:
         notrun(checks, 'wake-ledger-dispatch-consumed',
                'the bridge-owned wake ledger is absent in this build (no '
-               'PACT_HOME/pact-harness/wake-ledger.jsonl; interface gap). Rerun after integration')
+               'pact-harness/wake-ledger-<team>.jsonl and no legacy wake-ledger.jsonl; '
+               'interface gap). Rerun after integration')
     else:
-        ledger = read_text(os.path.join(facts.get('state_dir') or '', 'pact-harness', 'wake-ledger.jsonl'))
-        if 'lane-teammate' in ledger and 'consumed' in ledger:
+        rows = []
+        try:
+            with open(ledger_path, errors='replace') as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        continue
+        except OSError:
+            rows = []
+        dispatches = [row for row in rows
+                      if str(row.get('to') or '') == 'lane-teammate'
+                      and row.get('consumed') is not True]
+        consumed = [row for row in rows
+                    if str(row.get('to') or '') == 'lane-teammate'
+                    and row.get('consumed') is True]
+        matched = []
+        for row in consumed:
+            message_id = str(row.get('messageId') or '')
+            if message_id:
+                matched.extend(entry for entry in dispatches
+                               if str(entry.get('messageId') or '') == message_id)
+            else:
+                matched.extend(dispatches)
+        if dispatches and consumed and matched:
             ok(checks, 'wake-ledger-dispatch-consumed',
-               'the wake ledger carries the dispatch and a consumed line for lane-teammate')
+               'the wake ledger %s has a dispatch row and a consumed row for lane-teammate '
+               '(messageId-matched when present)' % ledger_path)
         else:
             bad(checks, 'wake-ledger-dispatch-consumed',
-                'the wake ledger lacks a dispatch+consumed pair for lane-teammate')
+                'the wake ledger %s lacks a dispatch+consumed pair for lane-teammate '
+                '(dispatch=%d consumed=%d matched=%d)'
+                % (ledger_path, len(dispatches), len(consumed), len(matched)))
     if facts.get('doctor_wake') != 1:
         notrun(checks, 'doctor-unconfirmed-wake',
                'pact doctor does not surface the wake/unconfirmed line on this branch (Python '
@@ -623,18 +698,40 @@ def stage_stop(facts, checks):
                'no stop/wake run and wake ledger were available to leave a deliberately idle '
                'target unconfirmed on this build (interface gap)')
     else:
-        doctor = read_json(facts.get('doctor_path') or '')
-        wake_surface = (doctor or {}).get('wake_ledger') if isinstance(doctor, dict) else None
-        count = int((wake_surface or {}).get('unconfirmed_count') or 0)
-        if isinstance(wake_surface, dict) and count >= 1:
+        def unconfirmed_rows(doctor):
+            surface = (doctor or {}).get('wake_ledger') if isinstance(doctor, dict) else None
+            rows = (surface or {}).get('unconfirmed') if isinstance(surface, dict) else None
+            return [row for row in (rows or []) if isinstance(row, dict)]
+
+        def bound_to_idle(rows):
+            targets = [str(row.get('to') or '') for row in rows]
+            return 'lane-idle' in targets and 'lane-teammate' not in targets
+
+        chosen = None
+        mid_path = facts.get('doctor_mid_path') or ''
+        if mid_path:
+            mid_rows = unconfirmed_rows(read_json(mid_path))
+            if bound_to_idle(mid_rows):
+                chosen = ('mid-run doctor snapshot (captured when the lane-idle dispatch '
+                          'landed, before the stop)', mid_rows)
+        if chosen is None:
+            post_rows = unconfirmed_rows(read_json(facts.get('doctor_path') or ''))
+            if bound_to_idle(post_rows):
+                chosen = ('post-run doctor', post_rows)
+        if chosen is not None:
+            label, rows = chosen
+            entries = [{'to': str(row.get('to') or ''),
+                        'age_seconds': row.get('age_seconds')} for row in rows]
             ok(checks, 'doctor-unconfirmed-wake',
-               'pact doctor reports %d deliberately-unconsumed wake(s): %s'
-               % (count, json.dumps(wake_surface.get('unconfirmed'))[:200]))
+               'the %s reports the deliberately-unconsumed lane-idle wake and no lane-teammate '
+               'entry: %s' % (label, json.dumps(entries)[:240]))
         else:
+            post = read_json(facts.get('doctor_path') or '')
+            mid = read_json(mid_path) if mid_path else None
             bad(checks, 'doctor-unconfirmed-wake',
-                'the post-run doctor reports no unconfirmed wake entry (wake_ledger=%r); the '
-                'deliberately-idle dispatch did not stay unconsumed in this run'
-                % (wake_surface,))
+                'no doctor capture reports lane-idle unconfirmed without lane-teammate '
+                '(mid=%r post=%r); the deliberately-idle target must stay unconsumed until its '
+                'stop' % ((mid or {}).get('wake_ledger'), (post or {}).get('wake_ledger')))
 
 
 def stage_memory(facts, checks):
@@ -700,10 +797,21 @@ def stage_doctor(facts, checks):
         notrun(checks, 'doctor-lifecycle-line',
                'pact doctor does not surface the lifecycle line on this branch (Python half '
                'interface gap; doctor.json has no lifecycle key). Rerun after integration')
-    elif 'lifecycle' in doctor_text(facts).lower():
-        ok(checks, 'doctor-lifecycle-line', 'pact doctor surfaces the lifecycle line')
+        return
+    printed = read_text(facts.get('doctor_text_path') or '')
+    lifecycle_line = ''
+    for candidate in printed.splitlines():
+        if re.match(r'^\s*lifecycle\s*:', candidate):
+            lifecycle_line = candidate.strip()
+            break
+    if lifecycle_line:
+        ok(checks, 'doctor-lifecycle-line',
+           'the PRINTED doctor output carries the lifecycle line: %r' % lifecycle_line)
     else:
-        bad(checks, 'doctor-lifecycle-line', 'doctor asserted the key but the text lacks it (see doctor.json)')
+        bad(checks, 'doctor-lifecycle-line',
+            'pact doctor printed no lifecycle line (expected a line matching '
+            '"lifecycle    :"; printed output at %r, %d bytes)'
+            % (facts.get('doctor_text_path'), len(printed)))
 
 
 def stage_isolation(facts, checks):
@@ -736,15 +844,21 @@ def stage_isolation(facts, checks):
     if pre.get('project_memory') != post.get('project_memory'):
         problems.append('the live project memory changed during the run (%r -> %r)'
                         % (pre.get('project_memory'), post.get('project_memory')))
+    if pre.get('agent_memory') != post.get('agent_memory'):
+        problems.append('the live agent-memory root changed during the run (%r -> %r)'
+                        % (pre.get('agent_memory'), post.get('agent_memory')))
     if problems:
         bad(checks, 'isolation-live-state', '; '.join(problems))
     else:
         projects = pre.get('project_memory') or {}
         memory_state = 'present' if projects.get('memory') != 'absent' else 'absent'
+        agent_memory = pre.get('agent_memory') or {}
+        agent_state = ('present (%d file(s))' % len(agent_memory.get('files') or [])
+                       if agent_memory.get('present') else 'absent')
         ok(checks, 'isolation-live-state',
-           'live stores unchanged (%d live journal(s), %s project memory); live content-only '
-           'journal changes stay informational'
-           % (len(pre.get('journals') or {}), memory_state))
+           'live stores unchanged (%d live journal(s), %s project memory, live agent-memory %s); '
+           'live content-only journal changes stay informational'
+           % (len(pre.get('journals') or {}), memory_state, agent_state))
     for entry in content:
         label, path = entry.split(' ', 1)
         emit(checks, 'info live %s content changed during the run (informational)' % label)
@@ -1082,6 +1196,9 @@ fi
 # --- Conditional phases: stop/wake and memory (need the parallel bridge/Python
 # halves; honest NOT RUN with the exact gap otherwise) -------------------------
 STOP_RUN_RC=""
+ROSTER_PRE_SOURCE=""
+WAKE_LEDGER_MID=""
+DOCTOR_MID=""
 if [ "$STOP_AGENT_PRESENT" = "1" ]; then
   echo "lifecycle-lane: phase stop/wake"
   set +e
@@ -1089,12 +1206,101 @@ if [ "$STOP_AGENT_PRESENT" = "1" ]; then
       DEEPSEEK_API_KEY=mock-key DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
       run_limited 420 "$DSH" --profile "$PROFILE" --json \
       "PACT-LIFECYCLE-LANE:stop Run the stop/wake phase now." \
-      >"$ART/run-stop.jsonl" 2>"$ART/run-stop.err" )
+      >"$ART/run-stop.jsonl" 2>"$ART/run-stop.err" ) &
+  STOP_PID=$!
+  set -e
+  # S2: capture the persisted PRE-STOP roster as soon as BOTH spawned members are
+  # recorded, so "removal persisted" is distinguishable from "nothing recorded".
+  # The copy is of the very file the post-run check reads.
+  for _ in $(seq 1 150); do
+    ROSTER_PRE_SOURCE="$("$PYTHON" - "$PACT_HOME" "$ART/roster-pre.json" <<'PYROSTER'
+import glob, json, os, shutil, sys
+state, out = sys.argv[1:3]
+for path in sorted(glob.glob(os.path.join(state, 'teams', '*', 'config.json'))):
+    try:
+        with open(path) as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        continue
+    names = [entry.get('name') for entry in (config.get('members') or [])
+             if isinstance(entry, dict)]
+    if 'lane-teammate' in names and 'lane-idle' in names:
+        shutil.copyfile(path, out)
+        print(path)
+        raise SystemExit(0)
+print('')
+PYROSTER
+    )" || true
+    if [ -n "$ROSTER_PRE_SOURCE" ]; then break; fi
+    sleep 0.1
+  done
+  # N4: the deliberately-unconsumed witness must not race the scripted sleep.
+  # As soon as the lane-idle dispatch row lands, snapshot the ledger and ask the
+  # REAL doctor for its unconfirmed surface, before the stop can win the race.
+  for _ in $(seq 1 100); do
+    WAKE_LEDGER_MID="$("$PYTHON" - "$PACT_HOME" "$ART/wake-ledger-mid.jsonl" <<'PYMID'
+import glob, json, os, shutil, sys
+state, out = sys.argv[1:3]
+for path in sorted(glob.glob(os.path.join(state, 'pact-harness', 'wake-ledger*.jsonl'))):
+    try:
+        rows = [json.loads(line) for line in open(path, errors='replace') if line.strip()]
+    except (OSError, ValueError):
+        continue
+    if any(str(row.get('to') or '') == 'lane-idle' for row in rows):
+        shutil.copyfile(path, out)
+        print(path)
+        raise SystemExit(0)
+print('')
+PYMID
+    )" || true
+    if [ -n "$WAKE_LEDGER_MID" ]; then
+      HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --json \
+        > "$ART/doctor-mid.json" 2>/dev/null || true
+      DOCTOR_MID="$ART/doctor-mid.json"
+      break
+    fi
+    sleep 0.1
+  done
+  set +e
+  wait "$STOP_PID"
   STOP_RUN_RC=$?
   set -e
 fi
-if [ -f "$PACT_HOME/pact-harness/wake-ledger.jsonl" ]; then WAKE_LEDGER_PRESENT=1; fi
-echo "lifecycle-lane: wake ledger present: $WAKE_LEDGER_PRESENT"
+if [ -n "$ROSTER_PRE_SOURCE" ]; then
+  echo "lifecycle-lane: pre-stop roster captured from $ROSTER_PRE_SOURCE"
+else
+  echo "lifecycle-lane: pre-stop roster NOT captured"
+fi
+if [ -n "$DOCTOR_MID" ]; then echo "lifecycle-lane: mid-run doctor captured"; else echo "lifecycle-lane: mid-run doctor NOT captured"; fi
+WAKE_LEDGER_PATH=""
+STOP_TEAM="$("$PYTHON" - "$ART/run-stop.jsonl" <<'PYTEAM'
+import json, sys
+sid = ''
+try:
+    for line in open(sys.argv[1], errors='replace'):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get('type') == 'session' and event.get('sessionId'):
+            sid = str(event['sessionId'])
+            break
+except OSError:
+    pass
+bare = sid[8:] if sid.startswith('session-') else sid
+print('session-' + bare[:8] if bare else '')
+PYTEAM
+)"
+if [ -n "$STOP_TEAM" ] && [ -f "$PACT_HOME/pact-harness/wake-ledger-$STOP_TEAM.jsonl" ]; then
+  WAKE_LEDGER_PATH="$PACT_HOME/pact-harness/wake-ledger-$STOP_TEAM.jsonl"
+elif [ -f "$PACT_HOME/pact-harness/wake-ledger.jsonl" ]; then
+  WAKE_LEDGER_PATH="$PACT_HOME/pact-harness/wake-ledger.jsonl"
+fi
+if [ -n "$WAKE_LEDGER_PATH" ]; then WAKE_LEDGER_PRESENT=1; fi
+echo "lifecycle-lane: wake ledger: team=$STOP_TEAM path=$WAKE_LEDGER_PATH"
 
 MEMORY_RUN_RC=""
 echo "lifecycle-lane: phase memory (probe + witness)"
@@ -1151,6 +1357,7 @@ echo "lifecycle-lane: cleanup_summary delivery: $CLEANUP_DELIVERED/$CLEANUP_JOUR
 
 # --- Post-run doctor (the wake/unconfirmed surface must be read after the runs) --
 HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --json > "$ART/doctor-post.json" 2>/dev/null || true
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor > "$ART/doctor.txt" 2>/dev/null || true
 
 # --- Post snapshot + facts for the final semantic checker ---------------------
 if ! live_state_snapshot "$ART/live-state-post.json" "$ROOT/.claude"; then
@@ -1193,6 +1400,13 @@ facts = {
     'worktree_cleanup_ok': $WORKTREE_CLEANUP_OK,
     'stop_agent_present': $STOP_AGENT_PRESENT,
     'wake_ledger_present': $WAKE_LEDGER_PRESENT,
+    'wake_ledger_path': '$WAKE_LEDGER_PATH',
+    'stop_team': '$STOP_TEAM',
+    'roster_pre_path': '$ART/roster-pre.json',
+    'roster_pre_source': '$ROSTER_PRE_SOURCE',
+    'wake_ledger_mid': '$WAKE_LEDGER_MID',
+    'doctor_mid_path': '$DOCTOR_MID',
+    'doctor_text_path': '$ART/doctor.txt',
     'agent_memory_present': $AGENT_MEMORY_PRESENT,
     'doctor_lifecycle': $DOCTOR_LIFECYCLE,
     'doctor_wake': $DOCTOR_WAKE,

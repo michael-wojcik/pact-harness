@@ -213,6 +213,192 @@ test('stop_agent requires a target name', async () => {
   }
 });
 
+
+test('a branded unresolved token is treated as already stopped and finalises the roster (S3)', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot);
+    const subagents = stopDouble({ resolve: () => 'architect' }); // targetId === name
+    const definition = stopDefinition(subagents, stateRoot);
+    const result = await definition.execute({ agent: 'architect' }, { agent: leadAgent() });
+    assert.deepEqual(result, { stopped: true, already_stopped: true });
+    assert.equal(subagents.interrupts.length, 1, 'the accepted no-op interrupt is still issued');
+    const config = team.readTeam(stateRoot, TEAM);
+    assert.deepEqual(config.members.map((member) => member.name), ['team-lead']);
+    assert.deepEqual((config.stopped ?? []).map((entry) => entry.name), ['architect']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a non-lead caller cannot finalise a non-resident teammate (S2)', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot);
+    const lead = leadAgent();
+    const interrupts = [];
+    const subagents = {
+      rootOf: () => lead,
+      resolveName: async () => 'architect', // branded token: no live activation
+      interrupt: (targetId, authority) => interrupts.push({ targetId, authority }),
+    };
+    const definition = stopDefinition(subagents, stateRoot);
+    const teammate = {
+      name: 'reviewer',
+      session: {
+        id: 'session-child-9',
+        header: { origin: 'subagent', cwd: '/tmp/project' },
+      },
+      parentSessionId: 'session-9e8b24c7-lead',
+    };
+    await assert.rejects(
+      definition.execute({ agent: 'architect' }, { agent: teammate }),
+      (error) => error?.code === 'UNAUTHORIZED',
+      'a non-resident target needs explicit lead authority',
+    );
+    assert.equal(interrupts.length, 0);
+    const config = team.readTeam(stateRoot, TEAM);
+    assert.deepEqual(config.members.map((member) => member.name), ['team-lead', 'architect']);
+    assert.equal(config.stopped, undefined, 'nothing is tombstoned without authority');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a re-recorded live member is stopped again, not called already-stopped (B1 membership-first)', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot);
+    const subagents = stopDouble();
+    const definition = stopDefinition(subagents, stateRoot);
+    const lead = leadAgent();
+    await definition.execute({ agent: 'architect' }, { agent: lead });
+    assert.equal(subagents.interrupts.length, 1);
+
+    // The cold review reversed the earlier same-name rule: a re-recorded member
+    // is LIVE, and the vendor respawns the secretary under the same name, so the
+    // live copy must be interrupted rather than reported already-stopped.
+    team.recordMember(stateRoot, {
+      teamName: TEAM,
+      sessionId: 'lead-1',
+      cwd: '/tmp/project',
+      name: 'architect',
+      agentType: 'pact-architect',
+    });
+    const again = await definition.execute({ agent: 'architect' }, { agent: lead });
+    assert.deepEqual(again, { stopped: true }, 'membership, not the stale tombstone, decides');
+    assert.equal(subagents.interrupts.length, 2, 'the live respawn is interrupted');
+    const config = team.readTeam(stateRoot, TEAM);
+    const tombstones = (config.stopped ?? []).filter((entry) => entry.name === 'architect');
+    assert.equal(tombstones.length, 1, 'the re-record cleared it and the stop re-added one');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a resolveName authorization refusal propagates instead of reading as already exited', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot);
+    const unauthorized = Object.assign(new Error('resolution refused'), { code: 'UNAUTHORIZED' });
+    const subagents = stopDouble({
+      resolve: () => {
+        throw unauthorized;
+      },
+    });
+    const definition = stopDefinition(subagents, stateRoot);
+    await assert.rejects(
+      definition.execute({ agent: 'architect' }, { agent: leadAgent() }),
+      (error) => error?.code === 'UNAUTHORIZED',
+      'an authority refusal must not be swallowed as already-exited',
+    );
+    const config = team.readTeam(stateRoot, TEAM);
+    assert.deepEqual(config.members.map((member) => member.name), ['team-lead', 'architect']);
+    assert.equal(config.stopped, undefined);
+    assert.equal(subagents.interrupts.length, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+
+test('a same-name respawn is addressable: the refresh->bootstrap secretary stays live and stoppable (B1)', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot, ['secretary']);
+    const subagents = stopDouble();
+    const definition = stopDefinition(subagents, stateRoot);
+    const lead = leadAgent();
+
+    // The refresh -> bootstrap flow stops the old secretary, then respawns one
+    // under the same name. The respawn MUST be addressable (the vendor's
+    // mandatory flow), which the earlier permanent-tombstone rule broke.
+    const first = await definition.execute({ agent: 'secretary' }, { agent: lead });
+    assert.deepEqual(first, { stopped: true });
+    assert.equal(subagents.interrupts.length, 1);
+    team.recordMember(stateRoot, {
+      teamName: TEAM,
+      sessionId: 'lead-1',
+      cwd: '/tmp/project',
+      name: 'secretary',
+      agentType: 'pact-secretary',
+    });
+    // B1: the re-record clears the stale tombstone in the same atomic write.
+    let config = team.readTeam(stateRoot, TEAM);
+    assert.equal(config.stopped, undefined, 're-recording a live member clears the tombstone');
+    // A legacy config can still carry BOTH; a live member must win over it.
+    const configFile = path.join(stateRoot, 'teams', TEAM, 'config.json');
+    const stored = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    stored.stopped = [{ name: 'secretary', at: Date.now(), reason: 'stop_agent' }];
+    fs.writeFileSync(configFile, JSON.stringify(stored, null, 2) + '\n');
+
+    const ctx = fakeCtx({ subagents: { rootOf: () => lead } });
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    const send = {
+      callId: 'send-live-secretary',
+      name: 'send_message',
+      arguments: { agent: 'secretary', message: 'bootstrap' },
+      agent: lead,
+    };
+    const [decision] = await ctx.emit('tools/pre-execute', send, nextAllow);
+    assert.deepEqual(decision, { kind: 'allow-from-next' }, 'a live member is addressable after a respawn');
+
+    const second = await definition.execute({ agent: 'secretary' }, { agent: lead });
+    assert.deepEqual(second, { stopped: true }, 'the live respawn is stopped, not called already-stopped');
+    assert.equal(subagents.interrupts.length, 2, 'the live copy is interrupted');
+    config = team.readTeam(stateRoot, TEAM);
+    assert.deepEqual(config.members.map((member) => member.name), ['team-lead']);
+    assert.deepEqual((config.stopped ?? []).map((entry) => entry.name), ['secretary']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a transient resolve error is surfaced and never tombstones a live teammate (B2)', async () => {
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot);
+    const transient = Object.assign(new Error('catalog unavailable'), { code: 'EIO' });
+    const subagents = stopDouble({
+      resolve: () => {
+        throw transient;
+      },
+    });
+    const definition = stopDefinition(subagents, stateRoot);
+    await assert.rejects(
+      definition.execute({ agent: 'architect' }, { agent: leadAgent() }),
+      (error) => error?.code === 'STOP_AGENT_RESOLVE_FAILED',
+      'only the vendor not-found signal may fabricate already_stopped',
+    );
+    const config = team.readTeam(stateRoot, TEAM);
+    assert.deepEqual(config.members.map((member) => member.name), ['team-lead', 'architect']);
+    assert.equal(config.stopped, undefined, 'a failed resolve never tombstones');
+    assert.equal(subagents.interrupts.length, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 // ─── W-L2 bridge half: tombstoned-send refusal + wake ledger ─────────────────
 
 test('the bridge refuses a send to a tombstoned teammate with a stable reason', async () => {
@@ -251,17 +437,24 @@ test('a successful send to a team member lands a dispatch row, and a running sta
   const stateRoot = fixture();
   try {
     seedTeam(stateRoot, ['architect']);
-    const ctx = fakeCtx({ subagents: { rootOf: (agent) => agent } });
+    // The real service roots a child in the lead's tree (team attribution) and
+    // reports the model-facing name; the status payload's agent.name is empty.
+    const lead = leadAgent();
+    const subagents = {
+      rootOf: () => lead,
+      namesOf: (agent) => ({ self: agent?.__memberName ?? 'architect' }),
+    };
+    const ctx = fakeCtx({ subagents });
     wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
 
     const exec = {
       callId: 'c3',
       name: 'send_message',
       arguments: { agent: 'architect', message: 'wake up' },
-      agent: leadAgent(),
+      agent: lead,
     };
     await ctx.emit('tools/post-execute', exec, { isError: false, value: { messageId: 'msg-1' } }, nextAllow);
-    let rows = lifecycle.readWakeLedger(stateRoot);
+    let rows = lifecycle.readWakeLedger(stateRoot, TEAM);
     assert.equal(rows.length, 1, 'one dispatch row');
     assert.equal(rows[0].to, 'architect');
     assert.equal(rows[0].messageId, 'msg-1');
@@ -270,15 +463,19 @@ test('a successful send to a team member lands a dispatch row, and a running sta
 
     await ctx.emit('agent/status', {
       status: 'running',
-      agent: { name: 'architect', session: { id: 'session-child-1', header: { cwd: '/tmp/project' } } },
+      agent: {
+        name: '',
+        __memberName: 'architect',
+        session: { id: 'session-child-1', header: { cwd: '/tmp/project' } },
+      },
     });
-    rows = lifecycle.readWakeLedger(stateRoot);
+    rows = lifecycle.readWakeLedger(stateRoot, TEAM);
     assert.equal(rows.length, 2, 'one consumed row');
     assert.deepEqual(rows[1].to, 'architect');
     assert.equal(rows[1].consumed, true);
     assert.equal(rows[1].messageId, 'msg-1', 'the consumed row carries the dispatch id');
     assert.deepEqual(
-      lifecycle.unconfirmedWakes(stateRoot, 'architect'),
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM),
       [],
       'a dispatch with a real messageId is consumed, not unconfirmed forever',
     );
@@ -291,7 +488,7 @@ test('a successful send to a team member lands a dispatch row, and a running sta
       { isError: false, value: { messageId: 'msg-2' } },
       nextAllow,
     );
-    assert.equal(lifecycle.readWakeLedger(stateRoot).length, 2, 'neither a failure nor a non-member is ledgered');
+    assert.equal(lifecycle.readWakeLedger(stateRoot, TEAM).length, 2, 'neither a failure nor a non-member is ledgered');
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -304,67 +501,70 @@ test('unconfirmedWakes matches consumption like the doctor: exact messageId or t
   try {
     // A dispatch with a real id confirmed by a legacy consumed row that omits
     // the id but is later for the same target.
-    lifecycle.appendWakeRecord(stateRoot, {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
       at: '2026-01-01T00:00:00Z',
       from: 'lead',
       to: 'architect',
       messageId: 'msg-1',
     });
-    lifecycle.appendWakeRecord(stateRoot, { at: '2026-01-01T00:00:05Z', to: 'architect', consumed: true });
-    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect'), []);
+    lifecycle.appendWakeRecord(stateRoot, TEAM, { at: '2026-01-01T00:00:05Z', to: 'architect', consumed: true });
+    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM), []);
 
     // A consumed row that predates the send does not confirm it.
-    lifecycle.appendWakeRecord(stateRoot, {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
       at: '2026-01-01T00:01:00Z',
       from: 'lead',
       to: 'architect',
       messageId: 'msg-2',
     });
     assert.deepEqual(
-      lifecycle.unconfirmedWakes(stateRoot, 'architect').map((row) => row.messageId),
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM).map((row) => row.messageId),
       ['msg-2'],
     );
 
     // Exact id match confirms even when the timestamps are unusable.
-    lifecycle.appendWakeRecord(stateRoot, {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
       at: 'not-a-date',
       to: 'architect',
       consumed: true,
       messageId: 'msg-2',
     });
-    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect'), []);
+    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM), []);
 
-    // Doctor parity: the rules are OR-ed, so a different id on the same target
-    // with a later time still confirms.
-    lifecycle.appendWakeRecord(stateRoot, {
+    // Ids are authoritative when BOTH rows carry one: a different id on the
+    // same target does not confirm, however the timestamps relate (S1).
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
       at: '2026-01-01T00:02:00Z',
       from: 'lead',
       to: 'architect',
       messageId: 'msg-3',
     });
-    lifecycle.appendWakeRecord(stateRoot, {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
       at: '2026-01-01T00:03:00Z',
       to: 'architect',
       consumed: true,
       messageId: 'msg-9',
     });
-    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect'), []);
+    assert.deepEqual(
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM).map((row) => row.messageId),
+      ['msg-3'],
+    );
 
     // Another target's consumption never confirms this target's send.
-    lifecycle.appendWakeRecord(other, {
+    lifecycle.appendWakeRecord(other, TEAM, {
       at: '2026-01-01T00:04:00Z',
       from: 'lead',
       to: 'architect',
       messageId: 'msg-4',
     });
-    lifecycle.appendWakeRecord(other, {
+    lifecycle.appendWakeRecord(other, TEAM, {
       at: '2026-01-01T00:05:00Z',
       to: 'reviewer',
       consumed: true,
       messageId: 'msg-4',
     });
     assert.deepEqual(
-      lifecycle.unconfirmedWakes(other, 'architect').map((row) => row.messageId),
+      lifecycle.unconfirmedWakes(other, 'architect', TEAM).map((row) => row.messageId),
       ['msg-4'],
     );
   } finally {
@@ -373,6 +573,87 @@ test('unconfirmedWakes matches consumption like the doctor: exact messageId or t
   }
 });
 
+
+
+test('wake ledgers are per-team: another session cannot clear this one (S1)', () => {
+  const stateRoot = fixture();
+  const otherTeam = 'session-ffffffff';
+  try {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
+      at: '2026-01-01T00:00:00Z',
+      from: 'lead',
+      to: 'architect',
+      messageId: 'msg-1',
+    });
+    // The same agent name in another session consumes its OWN dispatch only.
+    lifecycle.appendWakeRecord(stateRoot, otherTeam, {
+      at: '2026-01-01T00:00:05Z',
+      to: 'architect',
+      consumed: true,
+      messageId: 'msg-1',
+    });
+    assert.equal(
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM).length,
+      1,
+      'team A keeps its unconfirmed wake',
+    );
+    assert.equal(
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', otherTeam).length,
+      0,
+      'team B sees its own consumption only',
+    );
+    assert.equal(
+      fs.existsSync(path.join(stateRoot, 'pact-harness', 'wake-ledger-' + TEAM + '.jsonl')),
+      true,
+    );
+    assert.equal(
+      fs.existsSync(path.join(stateRoot, 'pact-harness', 'wake-ledger-' + otherTeam + '.jsonl')),
+      true,
+    );
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+
+test('one consumption confirms at most one dispatch (S1)', () => {
+  const stateRoot = fixture();
+  try {
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
+      at: '2026-01-01T00:00:00Z',
+      from: 'lead',
+      to: 'architect',
+      messageId: 'msg-1',
+    });
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
+      at: '2026-01-01T00:00:01Z',
+      from: 'lead',
+      to: 'architect',
+      messageId: 'msg-2',
+    });
+    // A legacy consumption without an id pairs only the OLDEST dispatch.
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
+      at: '2026-01-01T00:00:05Z',
+      to: 'architect',
+      consumed: true,
+    });
+    assert.deepEqual(
+      lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM).map((row) => row.messageId),
+      ['msg-2'],
+      'the single consumption confirmed only the oldest dispatch',
+    );
+    // An exact messageId pairs its own dispatch.
+    lifecycle.appendWakeRecord(stateRoot, TEAM, {
+      at: '2026-01-01T00:00:06Z',
+      to: 'architect',
+      consumed: true,
+      messageId: 'msg-2',
+    });
+    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM), []);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
 
 // ─── Wake-consumed ordering (lifecycle-lane finding) ────────────────────────
 
@@ -402,14 +683,14 @@ test('a waking transition that lands before the dispatch row is still recorded a
     });
     await ctx.emit('tools/post-execute', send, { isError: false, value: { messageId: 'msg-1' } }, nextAllow);
 
-    const rows = lifecycle.readWakeLedger(stateRoot);
+    const rows = lifecycle.readWakeLedger(stateRoot, TEAM);
     assert.equal(rows.length, 2, 'a dispatch and a consumed row');
     assert.equal(rows[0].to, 'architect');
     assert.equal(rows[0].messageId, 'msg-1');
     assert.equal(rows[1].to, 'architect');
     assert.equal(rows[1].consumed, true);
     assert.equal(rows[1].messageId, 'msg-1', 'the consumed row pairs by the dispatch id');
-    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect'), []);
+    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM), []);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -440,10 +721,10 @@ test('a running transition that predates the send does not confirm it', async ()
     await ctx.emit('tools/pre-execute', send, nextAllow);
     await ctx.emit('tools/post-execute', send, { isError: false, value: { messageId: 'msg-2' } }, nextAllow);
 
-    const rows = lifecycle.readWakeLedger(stateRoot);
+    const rows = lifecycle.readWakeLedger(stateRoot, TEAM);
     assert.equal(rows.length, 1, 'only the dispatch row');
     assert.equal(rows[0].messageId, 'msg-2');
-    assert.equal(lifecycle.unconfirmedWakes(stateRoot, 'architect').length, 1, 'it stays unconfirmed');
+    assert.equal(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM).length, 1, 'it stays unconfirmed');
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -453,8 +734,10 @@ test('a running transition that lands after the dispatch row is consumed by the 
   const stateRoot = fixture();
   try {
     seedTeam(stateRoot, ['architect']);
+    // The status path resolves the agent's team through the tree root.
+    const lead = leadAgent();
     const subagents = {
-      rootOf: (agent) => agent,
+      rootOf: () => lead,
       namesOf: (agent) => ({ self: agent?.__memberName ?? 'architect' }),
     };
     const ctx = fakeCtx({ subagents });
@@ -473,11 +756,11 @@ test('a running transition that lands after the dispatch row is consumed by the 
       agent: { name: '', __memberName: 'architect', session: { id: 'session-child-1', header: { cwd: '/tmp/project' } } },
     });
 
-    const rows = lifecycle.readWakeLedger(stateRoot);
+    const rows = lifecycle.readWakeLedger(stateRoot, TEAM);
     assert.equal(rows.length, 2);
     assert.equal(rows[1].consumed, true);
     assert.equal(rows[1].messageId, 'msg-3');
-    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect'), []);
+    assert.deepEqual(lifecycle.unconfirmedWakes(stateRoot, 'architect', TEAM), []);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -599,6 +882,64 @@ test('the injected memory address names the compat-#4 path and the index convent
   assert.match(address, /AGENT MEMORY \(compat #4\)/);
   assert.match(address, /\/agent-memory\/PACT-pact-architect\/MEMORY\.md/);
   assert.match(address, /MEMORY-\*\.md and INDEX_\*\.md roll up a topic; ARCHIVE_\*\.md holds retired entries\./);
+});
+
+
+test('provisionAgentMemory refuses a symlinked persona leaf and never touches the victim (B1)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-memory-home-'));
+  try {
+    const root = path.join(home, '.claude', 'agent-memory');
+    fs.mkdirSync(root, { recursive: true });
+    const victim = path.join(home, 'victim-dir');
+    fs.mkdirSync(victim, { mode: 0o755 });
+    fs.chmodSync(victim, 0o755);
+    fs.symlinkSync(victim, path.join(root, 'PACT-evil'));
+    assert.throws(
+      () => lifecycle.provisionAgentMemory(home, 'evil'),
+      (error) => error instanceof TypeError && /symlinked agent-memory/.test(error.message),
+      'a symlinked persona leaf must be refused',
+    );
+    assert.equal(fs.statSync(victim).mode & 0o777, 0o755, 'the victim directory mode is untouched');
+    assert.equal(fs.existsSync(path.join(victim, 'MEMORY.md')), false, 'no index is written through it');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('provisionAgentMemory chmods only a directory it created (B1)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-memory-home-'));
+  try {
+    const existing = path.join(home, '.claude', 'agent-memory', 'PACT-pact-architect');
+    fs.mkdirSync(existing, { recursive: true, mode: 0o755 });
+    fs.chmodSync(existing, 0o755);
+    const result = lifecycle.provisionAgentMemory(home, 'pact-architect');
+    assert.equal(result.created, true);
+    assert.equal(
+      fs.statSync(existing).mode & 0o777,
+      0o755,
+      'an existing directory keeps its operator-managed mode',
+    );
+    assert.equal(fs.statSync(result.path).mode & 0o777, 0o600);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a legitimately symlinked agent-memory root still provisions (B1)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-memory-home-'));
+  try {
+    const shared = path.join(home, 'shared-memory');
+    fs.mkdirSync(shared);
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.symlinkSync(shared, path.join(home, '.claude', 'agent-memory'));
+    const result = lifecycle.provisionAgentMemory(home, 'pact-architect');
+    assert.equal(result.created, true);
+    const directory = path.join(shared, 'PACT-pact-architect');
+    assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+    assert.equal(fs.existsSync(path.join(directory, 'MEMORY.md')), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // ─── W-L7 wire-level seams: address injection ───────────────────────────────

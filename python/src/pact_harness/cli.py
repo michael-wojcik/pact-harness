@@ -244,10 +244,14 @@ def _agent_memory_counts(root: Path) -> dict[str, Any]:
     except OSError:
         entries = []
     for entry in entries:
+        # Only the provisioned PACT-<persona> directories count, and a symlink is
+        # never followed or counted (compat #4 is read-only observation here).
+        if not entry.name.startswith("PACT-"):
+            continue
         try:
-            if not entry.is_dir():
+            if entry.is_symlink() or not entry.is_dir():
                 continue
-            if (entry / "MEMORY.md").is_file():
+            if (entry / "MEMORY.md").is_file() and not (entry / "MEMORY.md").is_symlink():
                 with_index += 1
             agents += 1
         except OSError:
@@ -277,19 +281,38 @@ def _parse_ledger_time(value: Any) -> datetime | None:
     return parsed
 
 
-def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
-    """The bridge-owned wake ledger (R2), read without creating anything.
+def _consumption_pairs(send: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """The bridge's consumptionPairs rule (one-consumption-per-dispatch, S1).
+
+    When both rows carry a messageId the ids are authoritative and must match.
+    Otherwise the rows must name the same target and the consumption must not
+    predate the send (an unparseable timestamp is treated as compatible).
+    """
+    send_id = send.get("messageId") or ""
+    entry_id = entry.get("messageId") or ""
+    if send_id and entry_id:
+        return send_id == entry_id
+    if entry.get("to") != send.get("to"):
+        return False
+    sent_at = send.get("at")
+    consumed_at = entry.get("at")
+    if sent_at is None or consumed_at is None:
+        return True
+    return consumed_at >= sent_at
+
+
+def _read_wake_ledger_file(path: Path, now: datetime, team: str) -> dict[str, Any]:
+    """Read one bridge-owned wake-ledger file; never creates anything.
 
     Schema (P4 design section 3, reconciled with the bridge): a send appends
     {at, from, to, messageId} where messageId may be empty when the host result
     carried none; a consumption appends {at, to, consumed: true}, optionally with
-    the dispatch messageId. A consumption confirms a send by messageId when both
-    carry one, otherwise sends to the same target whose time is not after it. The ledger is an observability
+    the dispatch messageId. Each consumption pairs with at most ONE dispatch: the
+    exact messageId when both rows carry one (ids are authoritative), otherwise
+    the oldest unused compatible consumption for the same target. The ledger is an observability
     surface: a missing file or a malformed line is not an error, it is one fewer
     confirmed send.
     """
-    path = Path(state_root) / "pact-harness" / "wake-ledger.jsonl"
-    now = datetime.now(timezone.utc)
     sends: list[dict[str, Any]] = []
     consumed: list[dict[str, Any]] = []
     entries = 0
@@ -328,25 +351,40 @@ def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
     except OSError:
         pass
     unconfirmed: list[dict[str, Any]] = []
+    # One consumption confirms at most one dispatch (the bridge's rule): a send
+    # with an id prefers its exact consumed row; otherwise it pairs the oldest
+    # unused compatible consumption for the same target.
+    used: set[int] = set()
     for send in sends:
-        confirmed = False
-        for entry in consumed:
-            # The bridge's consumed row may carry the dispatch messageId (R2's
-            # design does not require it); when it does, matching is exact.
-            if send["messageId"] and entry["messageId"] and send["messageId"] == entry["messageId"]:
-                confirmed = True
-                break
-            if entry["to"] != send["to"]:
-                continue
-            if send["at"] is None or entry["at"] is None or entry["at"] >= send["at"]:
-                confirmed = True
-                break
-        if confirmed:
+        matched: int | None = None
+        if send["messageId"]:
+            for index, entry in enumerate(consumed):
+                if index in used or entry["to"] != send["to"]:
+                    continue
+                if entry["messageId"] == send["messageId"]:
+                    matched = index
+                    break
+        if matched is None:
+            for index, entry in enumerate(consumed):
+                if index in used or entry["to"] != send["to"]:
+                    continue
+                if _consumption_pairs(send, entry):
+                    matched = index
+                    break
+        if matched is not None:
+            used.add(matched)
             continue
         age: int | None = None
         if send["at"] is not None:
             age = max(0, int((now - send["at"]).total_seconds()))
-        unconfirmed.append({"to": send["to"], "age_seconds": age})
+        unconfirmed.append(
+            {
+                "to": send["to"],
+                "age_seconds": age,
+                "team": team,
+                "messageId": send["messageId"],
+            }
+        )
     stale = [
         entry
         for entry in unconfirmed
@@ -355,7 +393,52 @@ def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
     ]
     return {
         "path": str(path),
+        "team": team,
         "entries": entries,
+        "unconfirmed_count": len(unconfirmed),
+        "unconfirmed": unconfirmed,
+        "stale_unconfirmed": stale,
+    }
+
+
+def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
+    """All bridge-owned wake ledgers (R2), aggregated and per-file attributed.
+
+    The bridge writes one file per team (wake-ledger-<team>.jsonl) plus the
+    legacy global wake-ledger.jsonl. Doctor reads every one under
+    PACT_HOME/pact-harness and reports the aggregate keys (kept stable) and a
+    per-file 'ledgers' list with the team attribution. A missing directory or a
+    malformed line is one fewer confirmed send, never an error.
+    """
+    directory = Path(state_root) / "pact-harness"
+    now = datetime.now(timezone.utc)
+    ledgers: list[dict[str, Any]] = []
+    try:
+        paths = sorted(directory.glob("wake-ledger*.jsonl"))
+    except OSError:
+        paths = []
+    for path in paths:
+        stem = path.name[len("wake-ledger"):-len(".jsonl")]
+        if stem and not stem.startswith("-"):
+            continue
+        team = stem[1:] if stem.startswith("-") else ""
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        ledgers.append(_read_wake_ledger_file(path, now, team))
+    unconfirmed = [entry for ledger in ledgers for entry in ledger["unconfirmed"]]
+    stale = [
+        entry
+        for entry in unconfirmed
+        if isinstance(entry.get("age_seconds"), int)
+        and entry["age_seconds"] > _WAKE_STALE_SECONDS
+    ]
+    return {
+        "path": str(directory),
+        "ledgers": ledgers,
+        "entries": sum(ledger["entries"] for ledger in ledgers),
         "unconfirmed_count": len(unconfirmed),
         "unconfirmed": unconfirmed[-10:],
         "stale_unconfirmed": stale,
@@ -366,7 +449,7 @@ def _lifecycle_report() -> dict[str, str]:
     """The declared lifecycle reality doctor prints (P4 sections 2, 3, 5)."""
     return {
         "stop": "interrupt + tombstone; the subagent session persists until session end (declared residual)",
-        "wake": "bounded wait_agent; accepted-but-unconsumed sends are surfaced by the wake ledger; no --teammate-mode tmux mitigation on DSH",
+        "wake": "bounded wait_agent; accepted-but-unconsumed sends are surfaced by the wake ledger (visibility, not delivery proof); no --teammate-mode tmux mitigation on DSH",
         "precompact": "unsupported: custom_instructions has no DSH rendering seam (declared in event coverage)",
         "compact": "model-initiated compact unavailable; /compact is a human GUI step",
     }
@@ -657,10 +740,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
     )
 
-    lifecycle = _lifecycle_report()
-    agent_memory_root = _agent_memory_root()
-    agent_memory = _agent_memory_counts(agent_memory_root)
-    wake_ledger = _wake_ledger_report(state.path)
+    # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
+    # describe DSH's platform reality); other adapters report null there.
+    if adapter == "dsh":
+        lifecycle = _lifecycle_report()
+        agent_memory_root = _agent_memory_root()
+        agent_memory = _agent_memory_counts(agent_memory_root)
+        wake_ledger = _wake_ledger_report(state.path)
+    else:
+        lifecycle = None
+        agent_memory_root = None
+        agent_memory = None
+        wake_ledger = None
 
     schema_problems = _schema_problems()
     errors.extend(schema_problems)
@@ -695,7 +786,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
         "wake_ledger": wake_ledger,
-        "agent_memory_root": str(agent_memory_root),
+        "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,
         "plugin_source": source,
@@ -772,33 +863,46 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"{reachable}/{registrations} registrations reachable, "
                 f"{unsupported} declared unsupported"
             )
-        print(f"lifecycle    : {lifecycle['stop']}")
-        print(f"               {lifecycle['wake']}")
-        print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
-        ledger = payload["wake_ledger"]
-        if ledger["unconfirmed_count"]:
-            latest = ledger["unconfirmed"][-1]
-            age = latest.get("age_seconds")
-            age_text = f"{age}s" if isinstance(age, int) else "unknown age"
-            print(
-                f"wake ledger  : {ledger['path']} "
-                f"({ledger['unconfirmed_count']} unconfirmed, latest to={latest['to']} age={age_text})"
+        if adapter == "dsh" and lifecycle is not None:
+            print(f"lifecycle    : {lifecycle['stop']}")
+            print(f"               {lifecycle['wake']}")
+            print(f"               {lifecycle['precompact']}; {lifecycle['compact']}")
+            ledger = payload["wake_ledger"]
+            teams_text = ", ".join(
+                f"{entry['team'] or 'legacy'}={entry['unconfirmed_count']}"
+                for entry in ledger["ledgers"]
+                if entry["unconfirmed_count"]
             )
-        else:
-            print(f"wake ledger  : {ledger['path']} (0 unconfirmed)")
-        stale = ledger["stale_unconfirmed"]
-        if stale:
-            oldest = max(stale, key=lambda row: row.get("age_seconds") or 0)
+            if ledger["unconfirmed_count"]:
+                latest = ledger["unconfirmed"][-1]
+                age = latest.get("age_seconds")
+                age_text = f"{age}s" if isinstance(age, int) else "unknown age"
+                per_team = f"; teams: {teams_text}" if teams_text else ""
+                print(
+                    f"wake ledger  : {ledger['path']} "
+                    f"({len(ledger['ledgers'])} ledger(s), "
+                    f"{ledger['unconfirmed_count']} unconfirmed, latest to={latest['to']} "
+                    f"age={age_text}{per_team})"
+                )
+            else:
+                print(
+                    f"wake ledger  : {ledger['path']} "
+                    f"({len(ledger['ledgers'])} ledger(s), 0 unconfirmed)"
+                )
+            stale = ledger["stale_unconfirmed"]
+            if stale:
+                oldest = max(stale, key=lambda row: row.get("age_seconds") or 0)
+                print(
+                    f"wake stale   : {len(stale)} unconfirmed wake(s) older than "
+                    f"{_WAKE_STALE_SECONDS}s — oldest to={oldest['to']} "
+                    f"team={oldest.get('team') or 'legacy'} "
+                    f"age={oldest.get('age_seconds')}s (warning, not an error)"
+                )
+            memory_counts = payload["agent_memory"]
             print(
-                f"wake stale   : {len(stale)} unconfirmed wake(s) older than "
-                f"{_WAKE_STALE_SECONDS}s — oldest to={oldest['to']} "
-                f"age={oldest.get('age_seconds')}s (warning, not an error)"
+                f"agent memory : {payload['agent_memory_root']} "
+                f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
             )
-        memory_counts = payload["agent_memory"]
-        print(
-            f"agent memory : {payload['agent_memory_root']} "
-            f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
-        )
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):

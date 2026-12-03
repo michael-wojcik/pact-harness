@@ -950,6 +950,13 @@ function stoppedSendDenial({ ctx, settings, deps, event, exec }) {
     const target = String(input.agent ?? input.to ?? '').trim();
     if (!target) return null;
     const config = team.readTeam(settings.stateRoot, teamNameForCaller(ctx, exec?.agent));
+    // B1: a live, re-recorded member is addressable. The vendor respawns the
+    // secretary under the same name after refresh->bootstrap, so a stale
+    // tombstone alone must not refuse the send.
+    const liveMember = Array.isArray(config?.members)
+      ? config.members.some((entry) => entry && entry.name === target)
+      : false;
+    if (liveMember) return null;
     if (!lifecycle.isTombstoned(config, target)) return null;
     return {
       kind: 'deny',
@@ -977,13 +984,14 @@ function recordWakeDispatch({ ctx, settings, deps, exec, result, flight, transit
     if (result?.isError) return;
     const target = String(exec?.arguments?.agent ?? '').trim();
     if (!target) return;
-    const config = team.readTeam(settings.stateRoot, teamNameForCaller(ctx, exec?.agent));
+    const teamName = teamNameForCaller(ctx, exec?.agent);
+    const config = team.readTeam(settings.stateRoot, teamName);
     const member = Array.isArray(config?.members)
       ? config.members.some((entry) => entry && entry.name === target)
       : false;
     if (!member) return;
     const messageId = String(result?.value?.messageId ?? '');
-    const written = lifecycle.appendWakeRecord(settings.stateRoot, {
+    const written = lifecycle.appendWakeRecord(settings.stateRoot, teamName, {
       at: new Date().toISOString(),
       from: String(exec?.agent?.name ?? 'lead'),
       to: target,
@@ -996,7 +1004,7 @@ function recordWakeDispatch({ ctx, settings, deps, exec, result, flight, transit
     const startTick = Number(flight?.tick ?? 0);
     const transitionTick = Number(transitions?.get?.(target) ?? 0);
     if (flight?.target === target && startTick && transitionTick > startTick) {
-      lifecycle.appendWakeRecord(settings.stateRoot, {
+      lifecycle.appendWakeRecord(settings.stateRoot, teamName, {
         at: new Date().toISOString(),
         to: target,
         consumed: true,
@@ -1012,20 +1020,21 @@ function recordWakeDispatch({ ctx, settings, deps, exec, result, flight, transit
 }
 
 /** Mark the oldest unconfirmed dispatch to a woken agent as consumed. */
-function recordWakeConsumed({ settings, deps, name }) {
+function recordWakeConsumed({ ctx, settings, deps, name, agent }) {
   try {
     const target = String(name ?? '').trim();
     if (!target) return;
-    const pending = lifecycle.unconfirmedWakes(settings.stateRoot, target);
+    const teamName = teamNameForCaller(ctx, agent);
+    const pending = lifecycle.unconfirmedWakes(settings.stateRoot, target, teamName);
     if (!pending.length) return;
     const oldest = pending[0];
     const messageId = String(oldest?.messageId ?? '');
     // Carry the dispatch's messageId when it has one: the doctor's exact-match
     // path then pairs the rows directly, and the target+time rule remains the
     // fallback for rows that predate this format.
-    lifecycle.appendWakeRecord(settings.stateRoot, {
+    lifecycle.appendWakeRecord(settings.stateRoot, teamName, {
       at: new Date().toISOString(),
-      to: name,
+      to: target,
       consumed: true,
       ...(messageId ? { messageId } : {}),
     });
@@ -1257,9 +1266,6 @@ export function registerStopAgent(ctx, settings, logger, deps = {}) {
       }
       const teamName = events.teamNameForSession(events.sessionIdOf(root));
       const config = team.readTeam(settings.stateRoot, teamName);
-      if (lifecycle.isTombstoned(config, name)) {
-        return { stopped: true, already_stopped: true };
-      }
       const known = Array.isArray(config?.members)
         ? config.members.some((entry) => entry && entry.name === name)
         : false;
@@ -1269,15 +1275,48 @@ export function registerStopAgent(ctx, settings, logger, deps = {}) {
         // never held: a later spawn under that name must stay addressable.
         return { stopped: true, already_stopped: true };
       }
+      // B1: MEMBERSHIP decides. A live, re-recorded member (the vendor's
+      // refresh->bootstrap secretary respawn) is stopped normally even when a
+      // stale tombstone remains; a non-member above is the already-gone path.
       let targetId = null;
       let alreadyStopped = false;
+      let nonResident = false;
       try {
         targetId = await subagents.resolveName(caller, name, exec?.signal);
       } catch (error) {
-        // An unresolvable KNOWN member is the "already exited" case the vendor
-        // treats as success; a non-ancestor authority error must still surface.
+        // B2 (cold review): only the vendor's not-found / already-exited signal
+        // may fabricate already_stopped. An abort, transport or unexpected
+        // error surfaces as a stable failure and never removes or tombstones a
+        // live teammate.
         if (error?.code === 'UNAUTHORIZED') throw error;
+        if (error?.code !== 'AGENT_NAME_NOT_FOUND') {
+          const failure = new Error(
+            'stop_agent: could not resolve ' + name + ': ' + (error?.message ?? error),
+          );
+          failure.code = 'STOP_AGENT_RESOLVE_FAILED';
+          failure.cause = error;
+          throw failure;
+        }
         alreadyStopped = true;
+        nonResident = true;
+      }
+      // S3: resolveName hands back the branded token itself for an unresolved
+      // simple name, and interrupt on that absent target is an accepted no-op,
+      // so this is the already-gone path, not a live stop.
+      if (targetId && String(targetId) === name) {
+        alreadyStopped = true;
+        nonResident = true;
+      }
+      // S2: interrupt's ancestor check never runs for an absent activation, so
+      // finalising a non-resident target needs explicit authority: only the
+      // tree root (the lead) may remove/tombstone a teammate the service
+      // cannot resolve.
+      if (nonResident && events.roleOf(ctx, caller) !== 'lead') {
+        const error = new Error(
+          'stop_agent: only the team lead may finalise a non-resident teammate',
+        );
+        error.code = 'UNAUTHORIZED';
+        throw error;
       }
       if (targetId) {
         // The exact-live-ancestor authority is the service's contract; an
@@ -1776,7 +1815,7 @@ export function wire(ctx, settings, deps) {
         wakeTick += 1;
         wakeTransitions.set(name, wakeTick);
       }
-      recordWakeConsumed({ settings, deps, name });
+      recordWakeConsumed({ ctx, settings, deps, name, agent: payload?.agent });
       return;
     }
     if (payload?.status !== 'idle') return;

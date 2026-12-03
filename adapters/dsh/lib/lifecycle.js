@@ -14,7 +14,15 @@
  * no schema for it and doctor must be able to read it.
  */
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 const DIR_MODE = 0o700;
@@ -75,17 +83,36 @@ function memorySeed(persona) {
 export function provisionAgentMemory(home, persona) {
   const directory = memoryDirectory(home, persona);
   const file = path.join(directory, 'MEMORY.md');
+  // B1 (security): the persona leaf is plantable, so lstat it BEFORE mkdir /
+  // chmod / write. Following a symlinked leaf would chmod the victim directory
+  // and write the index inside it. The agent-memory ROOT above the leaf may
+  // legitimately be a symlink (a shared store), so only the leaf is checked.
+  let leaf;
+  try {
+    leaf = lstatSync(directory);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    leaf = undefined;
+  }
+  if (leaf?.isSymbolicLink()) {
+    throw new TypeError('pact-dsh: refusing a symlinked agent-memory directory: ' + directory);
+  }
+  if (leaf && !leaf.isDirectory()) {
+    throw new TypeError('pact-dsh: refusing a non-directory agent-memory path: ' + directory);
+  }
+  let createdDirectory = false;
+  if (!leaf) {
+    // recursive mkdir returns the first directory it created (undefined when
+    // nothing was created): only a directory THIS call created is chmod'ed, so
+    // an operator-managed pre-existing directory keeps its mode.
+    const made = mkdirSync(directory, { recursive: true, mode: DIR_MODE });
+    createdDirectory = Boolean(made);
+  }
+  if (createdDirectory) chmodSync(directory, DIR_MODE);
   if (existsSync(file)) {
-    // Tighten a pre-existing directory we own; never touch the index itself.
-    try {
-      chmodSync(directory, DIR_MODE);
-    } catch {
-      // A chmod failure on an existing directory must not fail provisioning.
-    }
+    // Never rewrite an index another instance owns.
     return { path: file, created: false };
   }
-  mkdirSync(directory, { recursive: true, mode: DIR_MODE });
-  chmodSync(directory, DIR_MODE);
   try {
     writeFileSync(file, memorySeed(persona), { mode: FILE_MODE, flag: 'wx' });
     return { path: file, created: true };
@@ -113,19 +140,31 @@ export function isTombstoned(config, name) {
   return stopped.some((entry) => entry && String(entry.name ?? '') === wanted);
 }
 
-/** The wake-ledger file for one state root, or undefined without one. */
-export function wakeLedgerPath(stateRoot) {
+/** A team name is a path segment, so it is allowlisted rather than escaped. */
+const TEAM_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The wake-ledger file for one state root AND team, or undefined.
+ *
+ * S1 (security): the ledger is per-team. A single name-keyed file shared across
+ * sessions lets a consumption row for "architect" in session B clear session A's
+ * unconfirmed wake for its own "architect". The team name comes from the
+ * bridge's own session derivation and is allowlisted so it cannot escape the
+ * pact-harness directory.
+ */
+export function wakeLedgerPath(stateRoot, teamName) {
   const root = String(stateRoot ?? '').trim();
-  if (!root) return undefined;
-  return path.join(root, 'pact-harness', 'wake-ledger.jsonl');
+  const team = String(teamName ?? '').trim();
+  if (!root || !TEAM_PATTERN.test(team)) return undefined;
+  return path.join(root, 'pact-harness', 'wake-ledger-' + team + '.jsonl');
 }
 
 /**
  * Append one wake-ledger record. Best-effort by design: the ledger makes wake
  * delivery inspectable, it must never fail a tool call or a status event.
  */
-export function appendWakeRecord(stateRoot, record) {
-  const file = wakeLedgerPath(stateRoot);
+export function appendWakeRecord(stateRoot, teamName, record) {
+  const file = wakeLedgerPath(stateRoot, teamName);
   if (!file || !record || typeof record !== 'object') return false;
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
@@ -136,9 +175,9 @@ export function appendWakeRecord(stateRoot, record) {
   }
 }
 
-/** Read the wake ledger (oldest first); malformed lines are skipped. */
-export function readWakeLedger(stateRoot) {
-  const file = wakeLedgerPath(stateRoot);
+/** Read one team's wake ledger (oldest first); malformed lines are skipped. */
+export function readWakeLedger(stateRoot, teamName) {
+  const file = wakeLedgerPath(stateRoot, teamName);
   if (!file) return [];
   let text;
   try {
@@ -166,18 +205,18 @@ function ledgerTime(value) {
 }
 
 /**
- * True when one consumption row confirms one send.
+ * True when a legacy (id-less) consumption may pair with a send.
  *
- * Identical to the doctor's rules (P4 §3): a same-messageId pair confirms
- * exactly; otherwise a consumption of the SAME target whose time is not earlier
- * confirms, and an undatable row confirms rather than hiding a real dispatch.
- * The rules are OR-ed, exactly as the Python parser implements them — a
- * different id on the same target still confirms when it is not earlier.
+ * S1 (cold review): a consumption confirms AT MOST ONE dispatch. Ids are
+ * authoritative when BOTH rows carry one (a different id never pairs, however
+ * the times relate); otherwise the pair is same-target and not-earlier, with an
+ * undatable row confirming rather than hiding a real dispatch. The caller pairs
+ * greedily so one row cannot silently confirm many earlier dispatches.
  */
-function consumptionConfirms(send, entry) {
+function consumptionPairs(send, entry) {
   const sendId = String(send?.messageId ?? '');
   const entryId = String(entry?.messageId ?? '');
-  if (sendId && entryId && sendId === entryId) return true;
+  if (sendId && entryId) return sendId === entryId;
   if (String(entry?.to ?? '').trim() !== String(send?.to ?? '').trim()) return false;
   const sentAt = ledgerTime(send?.at);
   const consumedAt = ledgerTime(entry?.at);
@@ -190,19 +229,39 @@ function consumptionConfirms(send, entry) {
  *
  * Consumed rows written by this bridge carry the dispatch messageId, but the
  * documented format does not require it and older rows omit it — so the
- * target+time path is load-bearing, not a fallback for malformed input. A
- * messageId-only match would leave every real dispatch unconfirmed forever,
- * which is the bug this helper must not regress into.
+ * target+time path is load-bearing, not a fallback for malformed input. Each
+ * consumption is consumed by exactly one dispatch (oldest first), so a single
+ * consumption can no longer confirm several earlier dispatches (S1).
  */
-export function unconfirmedWakes(stateRoot, name) {
+export function unconfirmedWakes(stateRoot, name, teamName) {
   const wanted = String(name ?? '').trim();
   if (!wanted) return [];
   const sends = [];
-  const consumed = [];
-  for (const row of readWakeLedger(stateRoot)) {
+  const consumptions = [];
+  for (const row of readWakeLedger(stateRoot, teamName)) {
     if (String(row.to ?? '').trim() !== wanted) continue;
-    if (row.consumed === true) consumed.push(row);
+    if (row.consumed === true) consumptions.push(row);
     else sends.push(row);
   }
-  return sends.filter((send) => !consumed.some((entry) => consumptionConfirms(send, entry)));
+  const used = new Set();
+  const unconfirmed = [];
+  for (const send of sends) {
+    const sendId = String(send.messageId ?? '');
+    let matched = -1;
+    if (sendId) {
+      // Exact messageId prefers its own dispatch, wherever it sits in the file.
+      matched = consumptions.findIndex(
+        (entry, index) => !used.has(index) && String(entry.messageId ?? '') === sendId,
+      );
+    }
+    if (matched === -1) {
+      // Otherwise pair the OLDEST unconfirmed dispatch this row can confirm.
+      matched = consumptions.findIndex(
+        (entry, index) => !used.has(index) && consumptionPairs(send, entry),
+      );
+    }
+    if (matched === -1) unconfirmed.push(send);
+    else used.add(matched);
+  }
+  return unconfirmed;
 }

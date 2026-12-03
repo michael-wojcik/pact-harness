@@ -32,7 +32,11 @@ def doctor_json(capsys: pytest.CaptureFixture[str]) -> dict:
 
 
 def write_ledger(state: Path, lines: list[str]) -> Path:
-    path = state / "pact-harness" / "wake-ledger.jsonl"
+    return write_named_ledger(state, "wake-ledger.jsonl", lines)
+
+
+def write_named_ledger(state: Path, name: str, lines: list[str]) -> Path:
+    path = state / "pact-harness" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -54,7 +58,8 @@ def test_missing_wake_ledger_is_zero_not_an_error(
 ) -> None:
     _home, state = prepare(tmp_path, monkeypatch)
     ledger = doctor_json(capsys)["wake_ledger"]
-    assert ledger["path"] == str(state / "pact-harness" / "wake-ledger.jsonl")
+    assert ledger["path"] == str(state / "pact-harness")
+    assert ledger["ledgers"] == []
     assert ledger["unconfirmed_count"] == 0
     assert ledger["unconfirmed"] == []
 
@@ -122,11 +127,51 @@ def test_stale_unconfirmed_threshold_boundary(
     write_ledger(state, rows)
     ledger = doctor_json(capsys)["wake_ledger"]
     # Existing keys stay stable.
-    assert ledger["path"] == str(state / "pact-harness" / "wake-ledger.jsonl")
+    assert ledger["path"] == str(state / "pact-harness")
     assert ledger["unconfirmed_count"] == 3
     assert len(ledger["unconfirmed"]) == 3
     assert [entry["to"] for entry in ledger["stale_unconfirmed"]] == ["edge-901"]
     assert ledger["stale_unconfirmed"][0]["age_seconds"] == 901
+
+
+def test_per_team_ledgers_are_attributed_per_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    write_named_ledger(
+        state,
+        "wake-ledger-acme.jsonl",
+        [json.dumps({"at": now, "from": "lead", "to": "acme-agent", "messageId": "a1"})],
+    )
+    write_named_ledger(
+        state,
+        "wake-ledger-beta.jsonl",
+        [json.dumps({"at": now, "from": "lead", "to": "beta-agent", "messageId": "b1"})],
+    )
+    ledger = doctor_json(capsys)["wake_ledger"]
+    assert ledger["unconfirmed_count"] == 2
+    by_team = {entry["team"]: entry for entry in ledger["ledgers"]}
+    assert sorted(by_team) == ["acme", "beta"]
+    assert by_team["acme"]["unconfirmed_count"] == 1
+    assert by_team["acme"]["unconfirmed"][0]["to"] == "acme-agent"
+    assert by_team["beta"]["unconfirmed"][0]["to"] == "beta-agent"
+    assert {entry["team"] for entry in ledger["unconfirmed"]} == {"acme", "beta"}
+
+
+def test_agent_memory_counts_only_pact_dirs_and_never_follows_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, _state = prepare(tmp_path, monkeypatch)
+    memory = home / ".claude" / "agent-memory"
+    (memory / "not-a-persona").mkdir()  # ignored: no PACT- prefix
+    (memory / "PACT-linked").symlink_to(memory / "PACT-pact-architect")  # ignored: a symlink
+    linked_index = memory / "PACT-index-link"
+    linked_index.mkdir()
+    (linked_index / "MEMORY.md").symlink_to(memory / "PACT-pact-architect" / "MEMORY.md")
+    counts = doctor_json(capsys)["agent_memory"]
+    assert counts["agents"] == 3  # architect, coder, index-link; linked is not followed
+    assert counts["with_memory_index"] == 1  # index-link MEMORY.md is a symlink, not counted
 
 
 def test_stale_unconfirmed_warning_is_non_failing(
@@ -158,6 +203,7 @@ def test_lifecycle_declares_the_honest_limits(
     lifecycle = doctor_json(capsys)["lifecycle"]
     assert "interrupt" in lifecycle["stop"] and "persists" in lifecycle["stop"]
     assert "wait_agent" in lifecycle["wake"] and "tmux" in lifecycle["wake"]
+    assert "visibility, not delivery proof" in lifecycle["wake"]
     assert "unsupported" in lifecycle["precompact"]
     assert "/compact" in lifecycle["compact"] and "human" in lifecycle["compact"]
 
@@ -170,5 +216,78 @@ def test_text_lines_name_lifecycle_ledger_and_memory(
     assert code == 0
     output = capsys.readouterr().out
     assert "lifecycle    :" in output
+    assert "visibility, not delivery proof" in output
     assert "wake ledger  :" in output
     assert "agent memory :" in output
+
+
+def test_lifecycle_surface_is_dsh_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S3: the lifecycle/wake/agent-memory block describes DSH reality; other
+    # adapters must report null and print nothing for it.
+    prepare(tmp_path, monkeypatch)
+    code = cli.main(["doctor", "--json", "--adapter", "claude-code"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["lifecycle"] is None
+    assert payload["wake_ledger"] is None
+    assert payload["agent_memory"] is None
+    assert payload["agent_memory_root"] is None
+    code = cli.main(["doctor", "--adapter", "claude-code"])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "lifecycle    :" not in output
+    assert "wake ledger  :" not in output
+    assert "agent memory :" not in output
+    code = cli.main(["doctor", "--json", "--adapter", "dsh"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["lifecycle"] is not None
+    assert payload["wake_ledger"] is not None
+    assert payload["agent_memory"] is not None
+
+
+def _unconfirmed_message_ids(ledger_path: Path, rows: list[dict]) -> list[str]:
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+    )
+    report = cli._read_wake_ledger_file(
+        ledger_path, datetime.now(timezone.utc), "acme"
+    )
+    return [entry["messageId"] for entry in report["unconfirmed"]]
+
+
+def test_wake_ledger_pairing_matches_the_bridge_lifecycle_test(tmp_path: Path) -> None:
+    # Cross-language parity: this mirrors the scenarios in
+    # adapters/dsh/test/lifecycle.test.js::test("unconfirmedWakes matches
+    # consumption like the doctor: exact messageId or target+time").
+    ledger = tmp_path / "wake-ledger-acme.jsonl"
+    rows: list[dict] = []
+    rows.append({"at": "2026-01-01T00:00:00Z", "from": "lead", "to": "architect", "messageId": "msg-1"})
+    rows.append({"at": "2026-01-01T00:00:05Z", "to": "architect", "consumed": True})
+    assert _unconfirmed_message_ids(ledger, rows) == []
+    rows.append({"at": "2026-01-01T00:01:00Z", "from": "lead", "to": "architect", "messageId": "msg-2"})
+    assert _unconfirmed_message_ids(ledger, rows) == ["msg-2"]
+    rows.append({"at": "not-a-date", "to": "architect", "consumed": True, "messageId": "msg-2"})
+    assert _unconfirmed_message_ids(ledger, rows) == []
+    rows.append({"at": "2026-01-01T00:02:00Z", "from": "lead", "to": "architect", "messageId": "msg-3"})
+    rows.append({"at": "2026-01-01T00:03:00Z", "to": "architect", "consumed": True, "messageId": "msg-9"})
+    assert _unconfirmed_message_ids(ledger, rows) == ["msg-3"]
+    rows.append({"at": "2026-01-01T00:04:00Z", "from": "lead", "to": "architect", "messageId": "msg-4"})
+    rows.append({"at": "2026-01-01T00:05:00Z", "to": "reviewer", "consumed": True, "messageId": "msg-4"})
+    assert _unconfirmed_message_ids(ledger, rows) == ["msg-3", "msg-4"]
+
+
+def test_one_consumption_confirms_at_most_one_dispatch(tmp_path: Path) -> None:
+    # Cross-language parity with the bridge test of the same name (S1).
+    ledger = tmp_path / "wake-ledger-acme.jsonl"
+    rows: list[dict] = [
+        {"at": "2026-01-01T00:00:00Z", "from": "lead", "to": "architect", "messageId": "msg-1"},
+        {"at": "2026-01-01T00:00:01Z", "from": "lead", "to": "architect", "messageId": "msg-2"},
+        {"at": "2026-01-01T00:00:05Z", "to": "architect", "consumed": True},
+    ]
+    assert _unconfirmed_message_ids(ledger, rows) == ["msg-2"]
+    rows.append({"at": "2026-01-01T00:00:06Z", "to": "architect", "consumed": True, "messageId": "msg-2"})
+    assert _unconfirmed_message_ids(ledger, rows) == []
