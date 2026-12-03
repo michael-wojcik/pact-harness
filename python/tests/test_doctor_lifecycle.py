@@ -328,3 +328,72 @@ def test_one_consumption_confirms_at_most_one_dispatch(tmp_path: Path) -> None:
     assert _unconfirmed_message_ids(ledger, rows) == ["msg-2"]
     rows.append({"at": "2026-01-01T00:00:06Z", "to": "architect", "consumed": True, "messageId": "msg-2"})
     assert _unconfirmed_message_ids(ledger, rows) == []
+
+# --- G-49: the doctor reports the task mirror's real directories ---
+
+
+def test_task_mirror_reports_real_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    (state / "tasks" / "session-abc").mkdir(parents=True)
+    payload = doctor_json(capsys)
+    mirror = payload["task_mirror"]
+    assert mirror["path"] == str(state / "tasks")
+    assert mirror["root"] == "directory"
+    assert mirror["teams"] == [{"name": "session-abc", "state": "directory"}]
+    assert mirror["errors"] == []
+
+
+def test_task_mirror_absent_root_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    payload = doctor_json(capsys)
+    assert payload["task_mirror"]["path"] == str(state / "tasks")
+    assert payload["task_mirror"]["root"] == "absent"
+    assert payload["task_mirror"]["teams"] == []
+    assert payload["errors"] == []
+
+
+def test_task_mirror_symlinked_root_fails_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    state.mkdir(parents=True, exist_ok=True)
+    victim = tmp_path / "victim-tasks"
+    victim.mkdir()
+    (state / "tasks").symlink_to(victim, target_is_directory=True)
+    code = cli.main(["doctor", "--json", "--adapter", "dsh"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_PROBLEM
+    assert payload["task_mirror"]["root"] == "symlink"
+    assert any("task mirror root is a symlink" in error for error in payload["errors"])
+
+
+def test_task_mirror_symlinked_team_dir_fails_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "tasks").mkdir()
+    victim = tmp_path / "victim-team"
+    victim.mkdir()
+    (state / "tasks" / "team-a").symlink_to(victim, target_is_directory=True)
+    code = cli.main(["doctor", "--json", "--adapter", "dsh"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_PROBLEM
+    assert payload["task_mirror"]["teams"] == [{"name": "team-a", "state": "symlink"}]
+    assert any("task mirror team team-a is a symlink" in error for error in payload["errors"])
+
+
+def test_task_mirror_line_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    (state / "tasks" / "team-a").mkdir(parents=True)
+    code = cli.main(["doctor", "--adapter", "dsh"])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "task mirror  :" in output
+    assert str(state / "tasks") in output
