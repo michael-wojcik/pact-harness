@@ -1165,7 +1165,9 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
         throw new Error('pact_task_metadata: merged metadata exceeds the 1 MiB serialized limit');
       }
       const next = { ...current, id: taskId, metadata };
-      tasks.writeTaskFile(settings.stateRoot, teamName, next);
+      // G-33: pass the snapshot this call read so writeTaskFile can tell a
+      // concurrent vendor back-write's keys from a deliberate metadata delete.
+      tasks.writeTaskFile(settings.stateRoot, teamName, next, { priorMetadata });
       // A completed task re-dispatches when its handoff CONTENT changes, not
       // merely when the prior handoff was absent: a revised handoff is supposed
       // to re-emit, while an identical re-write stays silent (the vendor marker

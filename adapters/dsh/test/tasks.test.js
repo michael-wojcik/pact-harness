@@ -360,3 +360,243 @@ test('metadata exactly at the depth cap is accepted and one level deeper is refu
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+// --- G-49: the read path refuses a symlinked component (empty read, logged) ---
+
+test('readTaskFile refuses a symlinked tasks component instead of reading the victim (G-49)', () => {
+  const stateRoot = fixture();
+  try {
+    const victim = path.join(stateRoot, 'victim-tasks-read');
+    const victimTeam = path.join(victim, TEAM);
+    fs.mkdirSync(victimTeam, { recursive: true });
+    fs.writeFileSync(
+      path.join(victimTeam, 'task-1.json'),
+      JSON.stringify({ id: 'task-1', subject: 'VICTIM DATA' }),
+    );
+    fs.symlinkSync(victim, path.join(stateRoot, 'tasks'));
+    const warnings = [];
+    const logger = { warn: (message) => warnings.push(String(message)) };
+
+    const read = tasks.readTaskFile(stateRoot, TEAM, 'task-1', logger);
+
+    assert.deepEqual(read, {}, 'a read through a symlinked tasks component must empty-read');
+    assert.ok(
+      warnings.some((line) => /MIRROR_SYMLINKED_COMPONENT/.test(line)),
+      'the refusal must log the stable code',
+    );
+    assert.ok(
+      warnings.some((line) => line.includes(path.join(stateRoot, 'tasks'))),
+      'the refusal must name the symlinked component',
+    );
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('readTaskFile refuses a symlinked team-directory component (G-49)', () => {
+  const stateRoot = fixture();
+  try {
+    fs.mkdirSync(path.join(stateRoot, 'tasks'));
+    const victim = path.join(stateRoot, 'victim-team-read');
+    fs.mkdirSync(victim);
+    fs.writeFileSync(
+      path.join(victim, 'task-2.json'),
+      JSON.stringify({ id: 'task-2', subject: 'VICTIM TEAM DATA' }),
+    );
+    fs.symlinkSync(victim, path.join(stateRoot, 'tasks', TEAM));
+    const warnings = [];
+    const logger = { warn: (message) => warnings.push(String(message)) };
+
+    const read = tasks.readTaskFile(stateRoot, TEAM, 'task-2', logger);
+
+    assert.deepEqual(read, {}, 'a read through a symlinked team directory must empty-read');
+    assert.ok(warnings.some((line) => /MIRROR_SYMLINKED_COMPONENT/.test(line)));
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('readTaskFile still reads a real mirror file (G-49 regression)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(
+      path.join(directory, 'task-3.json'),
+      JSON.stringify({ id: 'task-3', status: 'pending', metadata: { variety: { total: 4 } } }),
+    );
+    const read = tasks.readTaskFile(stateRoot, TEAM, 'task-3');
+    assert.equal(read.id, 'task-3');
+    assert.equal(read.status, 'pending');
+    assert.equal(read.metadata.variety.total, 4);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+// --- G-33: board-SSOT merge-on-write (ruling A) ---
+
+function boardTask(overrides = {}) {
+  return {
+    id: 'task-1',
+    subject: 'Subject',
+    description: 'Desc',
+    status: 'completed',
+    owner: 'lead',
+    blockedBy: [],
+    writeScopes: [],
+    revision: 7,
+    metadata: { handoff: { produced: 'x' } },
+    ...overrides,
+  };
+}
+
+test('writeTaskFile merges a hook back-write: board fields win and hook metadata survives (G-33)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    // The caller read this snapshot before composing the board revision.
+    const priorMetadata = { handoff: { produced: 'x' } };
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...boardTask({ status: 'pending', owner: '', revision: 3 }), metadata: priorMetadata }),
+    );
+    // A vendored hook back-write lands between the caller's read and this
+    // write: the same task plus the hook's own metadata keys.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...boardTask({ status: 'pending', owner: '', revision: 3 }),
+        metadata: { ...priorMetadata, gate_writeback: true, completion_disputed: true },
+      }),
+    );
+
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask(), { priorMetadata });
+
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(written.status, 'completed', 'the board revision must win the board fields');
+    assert.equal(written.owner, 'lead');
+    assert.equal(written.revision, 7);
+    assert.deepEqual(written.metadata.handoff, { produced: 'x' });
+    assert.equal(written.metadata.gate_writeback, true, 'the hook back-write metadata must survive');
+    assert.equal(written.metadata.completion_disputed, true);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('merge-on-write does not resurrect a metadata key the caller deleted (G-33)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    const priorMetadata = { handoff: { produced: 'x' }, retired: 'delete me' };
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...boardTask({ status: 'pending' }), metadata: priorMetadata }),
+    );
+
+    // The caller read that snapshot, then deleted `retired` (mergeMetadata null).
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask(), { priorMetadata });
+
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal('retired' in written.metadata, false, 'a deliberately deleted key must not come back');
+    assert.deepEqual(written.metadata.handoff, { produced: 'x' });
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a stale hook back-write is repaired by the next board mirror write (G-33)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    // The bridge mirrored the board's completed revision...
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask());
+    // ...then a hook whole-file rewrite from an older read lands late,
+    // reverting the board fields but adding its metadata marker.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...boardTask({ status: 'pending', owner: '', revision: 3 }),
+        metadata: { handoff: { produced: 'x' }, gate_writeback: true },
+      }),
+    );
+    // The next board mirror write re-reads and restores the board revision.
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask(), {
+      priorMetadata: { handoff: { produced: 'x' } },
+    });
+
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(written.status, 'completed', 'the mirror must converge on the board revision');
+    assert.equal(written.owner, 'lead');
+    assert.equal(written.metadata.gate_writeback, true, 'the merge keeps the hook marker across the repair');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('the mirror write restores 0600 after a 0644 hook rewrite and keeps the team dir 0700 (G-33)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    fs.writeFileSync(file, JSON.stringify(boardTask()));
+    fs.chmodSync(file, 0o644);
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask());
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the mirror file must be 0600 after the write');
+    assert.equal(fs.statSync(directory).mode & 0o777, 0o700, 'the team directory must stay 0700');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+// --- G-33 follow-up: omitted snapshot => the caller's metadata is authoritative ---
+
+test('a handoff-less write with no options clears a stale metadata key (PR-3 contract fix)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    // Mirrors python/tests/test_task_mirror_emit.py: its fixture writer drives
+    // the production writer with NO prior snapshot -- a task with a handoff,
+    // then the same completed board task with empty metadata.
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask());
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask({ metadata: {} }));
+    const written = JSON.parse(fs.readFileSync(path.join(directory, 'task-1.json'), 'utf8'));
+    assert.deepEqual(written.metadata, {}, 'an omitted snapshot makes the caller authoritative');
+    assert.equal(written.status, 'completed');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an explicit prior snapshot preserves hook keys when the prior had no metadata', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    // The caller read a file with NO metadata, then a vendor back-write added
+    // its marker; the caller passes { priorMetadata: undefined } explicitly.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...boardTask({ status: 'pending' }), metadata: { gate_writeback: true } }),
+    );
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask({ metadata: {} }), { priorMetadata: undefined });
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(
+      written.metadata,
+      { gate_writeback: true },
+      'the own-property prior snapshot preserves hook keys',
+    );
+    assert.equal(written.status, 'completed');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
