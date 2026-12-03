@@ -226,3 +226,36 @@ test('every snapshot name is rowed live except any bridge or declaredOnly row (S
   }
   assert.deepEqual(stray, []);
 });
+
+test('the plugin market and manager host tools are rowed and classified (F1)', () => {
+  // The two installed host tools that had no row before F1. The snapshot stays
+  // 52: it is an observation of the pact profile's PTC bindings, not a wish
+  // list, so these rows are packaged/source rather than live.
+  assert.equal(rows.length, 62, 'the declared catalog has 62 unique rows');
+  assert.equal(rowsByNative.size, rows.length, 'native names stay unique');
+  assert.equal(snapshotNames.length, 52, 'the observed snapshot is unchanged');
+  assert.equal(snapshotNames.includes('plugin_market'), false);
+  assert.equal(snapshotNames.includes('plugin_manager'), false);
+
+  const market = rowsByNative.get('plugin_market');
+  assert.ok(market, 'plugin_market is rowed');
+  assert.equal(market.channel, 'tool');
+  assert.equal(market.canonical, null);
+  assert.equal(market.mutating, false, 'listing is read-only');
+  assert.equal(market.policy, 'exempt');
+  assert.equal(market.gate, null);
+  assert.equal(market.availability, 'packaged');
+  assert.equal(market.evidence, 'source');
+  assert.match(market.reason ?? '', /read-only/);
+
+  const manager = rowsByNative.get('plugin_manager');
+  assert.ok(manager, 'plugin_manager is rowed');
+  assert.equal(manager.channel, 'tool');
+  assert.equal(manager.canonical, null);
+  assert.equal(manager.mutating, true, 'profile changes are mutations');
+  assert.equal(manager.policy, 'exempt', 'no PACT gate models plugin management');
+  assert.equal(manager.gate, null);
+  assert.equal(manager.availability, 'packaged');
+  assert.equal(manager.evidence, 'source');
+  assert.match(manager.reason ?? '', /no PACT gate model/);
+});

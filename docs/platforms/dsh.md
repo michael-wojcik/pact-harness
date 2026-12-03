@@ -298,8 +298,9 @@ and policy rows know about and declare rather than hide:
 ## Tool catalog
 
 `adapters/dsh/lib/tool-catalog.json` declares every host tool the bridge sees:
-59 rows over the 52-name PTC bindings snapshot plus packaged, bridge and
-unsupported entries. Each row records `native`, the canonical Claude tool it
+60 rows at the P5 close (62 once the tracked F1 rows for `plugin_market` and
+`plugin_manager` land), over the 52-name PTC bindings snapshot plus packaged,
+bridge and unsupported entries. Each row records `native`, the canonical Claude tool it
 maps to (or null), whether it mutates, its channel (`tool`, `dispatch`,
 `ptc-transport`, `bridge`), and its policy: **gated** (some named gate's matcher
 admits it and can refuse it) or **exempt** with a reason. `evidence` is
