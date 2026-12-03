@@ -109,16 +109,16 @@
       "sha256": "c57c82bd403b38f5bea06ca638d7feb408f7d71cd8d2f0002b4f3a9513df854d"
     },
     {
-      "bytes": 7994,
+      "bytes": 8543,
       "kind": "commands",
       "path": "commands/pause.md",
-      "sha256": "bccc6a423695c01eaa9e0e5ed2f896843eb47a54a053b612937f7f969ce4cc41"
+      "sha256": "0b89ad18474e7bae319960baeab8011c4641ed2744f8847203bd35c0facb0192"
     },
     {
-      "bytes": 73456,
+      "bytes": 81185,
       "kind": "commands",
       "path": "commands/peer-review.md",
-      "sha256": "3f80dbfa148f0b84c9f7fbe7fe995f115dc7a46fdd4eba6d09d6dd573f76c27a"
+      "sha256": "2945f6b7608ee8d32d8839727fa75f4121c2437ed781b9c077c13b049ab7006e"
     },
     {
       "bytes": 8601,
@@ -145,10 +145,10 @@
       "sha256": "c18a68eeab76328526331d52e837f384eeb6a354adfa76a66242c0f6915b7520"
     },
     {
-      "bytes": 11064,
+      "bytes": 11615,
       "kind": "commands",
       "path": "commands/refresh.md",
-      "sha256": "f004bd93424f1681ee92d7b1479d730e77a8550ca487db5d803d6d42f5730b8b"
+      "sha256": "30153ad0dd40dd7f4906f1f9076fee7ae09b31c63dd48883d378e6eeec2495bb"
     },
     {
       "bytes": 7153,
@@ -157,10 +157,10 @@
       "sha256": "261ad402c7715d83fd096e8833baa7406de5058c5020aa411053098c88a201cd"
     },
     {
-      "bytes": 65061,
+      "bytes": 65792,
       "kind": "commands",
       "path": "commands/wrap-up.md",
-      "sha256": "10f9332d89ee1442da19ce606b1708d7b3f27407171ffdb38d3fcda6bca5b9d5"
+      "sha256": "0be7a671983f20dac966a7fad41a9933dd4a35cf17a8912b612573a7305b2b96"
     },
     {
       "bytes": 15342,
@@ -355,10 +355,10 @@
       "sha256": "e4d16a16db4723b35f81f8e4146b0310b87961ad9fe4f1bdef619a19604670d5"
     },
     {
-      "bytes": 62559,
+      "bytes": 62716,
       "kind": "skills",
       "path": "skills/pact-agent-teams/SKILL.md",
-      "sha256": "9eb9a15f5e0b64e5b8ee40346604f45b7f3b6b2fdf8dfceeafb173de9bca712d"
+      "sha256": "8327b8645ece009bdc7f629e392bdb3f265b732f23f37d8fbb337f06c4278364"
     },
     {
       "bytes": 11915,
@@ -889,9 +889,9 @@
     }
   ],
   "pact": {
-    "commit": "683212d49c21d6f2cd7afd18d9f459afca1f22cd",
-    "tag": "v4.8.41",
-    "version": "4.8.41"
+    "commit": "c9aebec0fc55f0f705230f383aae8ea0af914f57",
+    "tag": "v4.8.42",
+    "version": "4.8.42"
   },
   "plugin_root": "<plugin>",
   "registry": {

@@ -391,3 +391,45 @@ def test_declared_only_only_serialises_when_true() -> None:
         if item.native == "bash"
     )
     assert declared.to_dict()["declaredOnly"] is True
+
+@pytest.mark.parametrize("field", ["channel", "policy", "availability", "evidence"])
+@pytest.mark.parametrize("bad_value", [[], {}, 7, None], ids=["list", "dict", "int", "none"])
+def test_enum_fields_report_schema_errors_instead_of_raising(
+    field: str, bad_value: object
+) -> None:
+    """G-48: an unhashable or non-string enum value is a reported row error.
+
+    Before the guard, ``[] not in CHANNELS`` (and a dict) raised TypeError out
+    of the validator, so a malformed row escaped as a traceback instead of a
+    ``catalog_schema_invalid`` failure; the failure must name the row, field,
+    offending type and the allowed set.
+    """
+    payload = deepcopy(complete_catalog())
+    row = payload["tools"][0]  # type: ignore[index]
+    native = row["native"]
+    row[field] = bad_value
+    report = evaluate(payload)  # must return a report, not raise
+    expected_type = type(bad_value).__name__
+    assert any(
+        "catalog_schema_invalid" in failure
+        and f"tools[{native}].{field}" in failure
+        and expected_type in failure
+        and "allowed" in failure
+        for failure in report.failures
+    ), report.failures
+
+
+@pytest.mark.parametrize("field", ["channel", "policy", "availability", "evidence"])
+def test_enum_fields_keep_the_allowed_set_and_value_in_the_error(field: str) -> None:
+    payload = deepcopy(complete_catalog())
+    row = payload["tools"][0]  # type: ignore[index]
+    native = row["native"]
+    row[field] = "not-a-valid-enum"
+    report = evaluate(payload)
+    assert any(
+        "catalog_schema_invalid" in failure
+        and f"tools[{native}].{field}" in failure
+        and "not-a-valid-enum" in failure
+        and "one of" in failure
+        for failure in report.failures
+    ), report.failures

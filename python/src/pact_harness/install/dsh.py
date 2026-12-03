@@ -32,9 +32,11 @@ from .modes import (
     apply_managed_block,
     is_empty_sequence,
     parse_profile_table,
+    read_profile_text,
     render_managed_block,
     strip_managed_block,
     validate_profile_name,
+    write_profile_text,
 )
 
 PACKAGE_NAME = "@pact-harness/dsh"
@@ -314,8 +316,9 @@ def install_dsh(
     profile: str = "pact",
     dsh_home: Path | None = None,
     adapter_dir: Path | None = None,
-    mode: str = "shadow",
+    mode: str | None = None,
     enforce_gates: Sequence[str] | None = None,
+    reset: bool = False,
     cli: str | None = None,
     register: bool = True,
     base_profile: str | None = "headless",
@@ -336,23 +339,20 @@ def install_dsh(
     exist yet (start the app once), appends only its managed block plus the
     playbook, and leaves bundle registration to the app's plugin manager when
     the CLI cannot target an Electron profile (G-19).
+
+    A reinstall is a redeploy, not a reset (G-44): the block's mode and
+    enforceGates are user state and are preserved unless the caller passes an
+    explicit value or `reset=True`; a fresh profile takes the defaults.
     """
     # The profile is one directory name under profiles/, never a path: a crafted
     # value must not escape the DSH home (the same class as pact mode's guard).
     validate_profile_name(profile)
-    if mode not in _MODES:
+    if mode is not None and mode not in _MODES:
         raise InstallError(f"mode must be one of {sorted(_MODES)}, got {mode!r}")
-    gates = tuple(_default_enforce_gates() if enforce_gates is None else enforce_gates)
-    if mode == "off" and gates:
-        gates = ()
-    known_gate_ids = _known_gate_ids()
-    if known_gate_ids is not None:
-        unknown_gates = [gate for gate in gates if gate not in known_gate_ids]
-        if unknown_gates:
-            raise InstallError(
-                f'unknown gate "{unknown_gates[0]}"; '
-                f'known: {", ".join(sorted(known_gate_ids))}'
-            )
+    # G-44: a plain reinstall preserves the block's mode/enforceGates instead of
+    # recomputing them from the install arguments; only an explicit flag (or
+    # --reset) changes them. The effective values are derived below, after the
+    # existing block has been read.
 
     home = dsh_home if dsh_home is not None else resolve_dsh_home(env)
     adapter = adapter_dir if adapter_dir is not None else resolve_adapter_dir()
@@ -440,18 +440,64 @@ def install_dsh(
         or sys.executable
     )
     patch_path = profile_dir / "cordis.patch.yml"
-    existing = patch_path.read_text(encoding="utf-8") if patch_path.is_file() else "[]\n"
+    # G-46: read through the same resolver `pact mode` uses, so a symlinked
+    # profile reads its target and a cycle/dangling link is refused cleanly
+    # instead of being treated as absent or replaced by a regular file.
+    existing = read_profile_text(patch_path)
+    existing_text = existing if existing is not None else "[]\n"
     # A reinstall is a redeploy, not a reset. The per-gate table is user state
     # edited by `pact mode`, so it survives the block rewrite; only a profile
     # with no managed block at all seeds the empty table (F1: silent loss).
-    existing_table = parse_profile_table(existing)
+    existing_table = parse_profile_table(existing_text)
     existing_gates = dict(existing_table.gates) if existing_table is not None else None
-    patch_path.write_text(
+    # G-44: preserve on reinstall, unless the caller asked for a reset or gave an
+    # explicit value for that field. A fresh profile takes the defaults.
+    preserved = existing_table is not None and not reset
+    if preserved:
+        effective_mode = mode if mode is not None else existing_table.mode
+        if enforce_gates is not None:
+            effective_gates = tuple(enforce_gates)
+        elif effective_mode == "off":
+            effective_gates = ()
+        else:
+            effective_gates = existing_table.enforce_gates
+    else:
+        effective_mode = mode if mode is not None else "shadow"
+        effective_gates = tuple(
+            _default_enforce_gates() if enforce_gates is None else enforce_gates
+        )
+    if effective_mode not in _MODES:
+        # A corrupt preserved value is NOT auto-repaired (lead ruling), but the
+        # failure has to name the escape hatch that restores the defaults.
+        raise InstallError(
+            f"preserved mode {effective_mode!r} in {patch_path.name} is not one of "
+            f"{sorted(_MODES)}; run `pact install dsh --reset --profile {profile}` "
+            "to restore the defaults"
+        )
+    if effective_mode == "off":
+        effective_gates = ()
+    known_gate_ids = _known_gate_ids()
+    if known_gate_ids is not None:
+        unknown_gates = [gate for gate in effective_gates if gate not in known_gate_ids]
+        if unknown_gates:
+            hint = (
+                "; run `pact install dsh --reset --profile "
+                f"{profile}` to restore the defaults"
+                if preserved and enforce_gates is None
+                else ""
+            )
+            raise InstallError(
+                f'unknown gate "{unknown_gates[0]}"; '
+                f'known: {", ".join(sorted(known_gate_ids))}{hint}'
+            )
+    write_profile_text(
+        patch_path,
         apply_managed_block(
-            existing,
-            managed_block(mode, gates, playbook_path, pinned, gates=existing_gates),
+            existing_text,
+            managed_block(
+                effective_mode, effective_gates, playbook_path, pinned, gates=existing_gates
+            ),
         ),
-        encoding="utf-8",
     )
 
     if gui:
@@ -464,8 +510,8 @@ def install_dsh(
         profile=profile,
         profile_dir=profile_dir,
         patch_path=patch_path,
-        mode=mode,
-        enforce_gates=gates,
+        mode=effective_mode,
+        enforce_gates=effective_gates,
         commands=tuple(commands),
         notes=tuple(notes),
     )
@@ -488,11 +534,15 @@ def uninstall_dsh(
     notes: list[str] = []
     removed = False
 
-    if patch_path.is_file():
-        existing = patch_path.read_text(encoding="utf-8")
+    # G-46: uninstall reads and writes through the same resolver as install, so a
+    # cycle or dangling link is refused instead of being silently skipped.
+    existing = read_profile_text(patch_path)
+    if existing is not None:
         stripped = strip_managed_block(existing)
         removed = stripped != existing
-        patch_path.write_text(stripped if not is_empty_sequence(stripped) else "[]\n", encoding="utf-8")
+        write_profile_text(
+            patch_path, stripped if not is_empty_sequence(stripped) else "[]\n"
+        )
 
     # The compiled playbook is generated by this installer, so uninstall removes
     # it too. Leaving a 600 KB artifact behind would make "uninstalled" a lie.

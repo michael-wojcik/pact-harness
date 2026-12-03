@@ -320,6 +320,36 @@ def evaluate_catalog(
     )
 
 
+def _enum_field(
+    item: dict[str, Any],
+    field: str,
+    allowed: frozenset[str],
+    default: str,
+    where: str,
+    failures: list[str],
+) -> str:
+    """Validate one enum row field without hashing a non-string value.
+
+    A raw ``value not in frozenset(...)`` raises TypeError for a list or dict and
+    reports nothing about which row failed; the guard reports the row, field,
+    offending value and allowed set instead, and falls back to the field default.
+    """
+    value = item.get(field)
+    if not isinstance(value, str):
+        failures.append(
+            f"catalog_schema_invalid: {where}.{field} must be a string, got "
+            f"{type(value).__name__} ({value!r}); allowed: {sorted(allowed)}"
+        )
+        return default
+    if value not in allowed:
+        failures.append(
+            f"catalog_schema_invalid: {where}.{field} must be one of {sorted(allowed)} "
+            f"(got {value!r})"
+        )
+        return default
+    return value
+
+
 def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | None:
     where = f"tools[{index}]"
     if not isinstance(item, dict):
@@ -344,14 +374,8 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
     if not isinstance(mutating, bool):
         failures.append(f"catalog_schema_invalid: {where}.mutating must be a boolean")
         mutating = False
-    channel = item.get("channel")
-    if channel not in CHANNELS:
-        failures.append(f"catalog_schema_invalid: {where}.channel must be one of {sorted(CHANNELS)}")
-        channel = "tool"
-    policy = item.get("policy")
-    if policy not in POLICIES:
-        failures.append(f"catalog_schema_invalid: {where}.policy must be one of {sorted(POLICIES)}")
-        policy = "exempt"
+    channel = _enum_field(item, "channel", CHANNELS, "tool", where, failures)
+    policy = _enum_field(item, "policy", POLICIES, "exempt", where, failures)
     gate = item.get("gate")
     if gate is not None and not isinstance(gate, str):
         failures.append(f"catalog_schema_invalid: {where}.gate must be a string or null")
@@ -360,16 +384,8 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
     if not isinstance(applies, list) or not all(isinstance(value, str) for value in applies):
         failures.append(f"catalog_schema_invalid: {where}.appliesTo must be an array of strings")
         applies = []
-    availability = item.get("availability")
-    if availability not in AVAILABILITY:
-        failures.append(
-            f"catalog_schema_invalid: {where}.availability must be one of {sorted(AVAILABILITY)}"
-        )
-        availability = "live"
-    evidence = item.get("evidence")
-    if evidence not in EVIDENCE:
-        failures.append(f"catalog_schema_invalid: {where}.evidence must be one of {sorted(EVIDENCE)}")
-        evidence = "unverified"
+    availability = _enum_field(item, "availability", AVAILABILITY, "live", where, failures)
+    evidence = _enum_field(item, "evidence", EVIDENCE, "unverified", where, failures)
     reason = item.get("reason", "")
     if not isinstance(reason, str):
         failures.append(f"catalog_schema_invalid: {where}.reason must be a string")

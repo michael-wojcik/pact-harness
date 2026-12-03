@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.2: upstream PACT v4.8.42
+
+- Absorbs upstream PACT 4.8.42 (c9aebec0). The surface diff is L1, and this
+  release also carries the semantic harness delta the absorb exposed: the 4.8.42
+  command prose adds four direct `python3` invocations, so the pinned prose count
+  moves 131 → 135 and the declaration, its tests, `docs/plan.md`, the P5 design
+  record and `docs/progress.md` follow. The pin, surface manifest, corpus baseline
+  and version bump are already in this commit.
+- Pre-qualification: `pact upstream verify` and the conformance suite are clean;
+  the parity run needs the installed DSH profile, so a bare environment proves
+  conformance, not parity.
+- The verdict corpus baseline is `harness/corpus/pact-4.8.42.json` (48 cells); the
+  upstream parity corpus remains a CI/recorder artifact not committed for this
+  pin, with G-53 covering the sync pipeline's corpus-harvest gap.
+- L1 artifact-changed: commands/pause.md
+- L1 artifact-changed: commands/peer-review.md
+- L1 artifact-changed: commands/refresh.md
+- L1 artifact-changed: commands/wrap-up.md
+- L1 artifact-changed: skills/pact-agent-teams/SKILL.md
+
 - The release lane splits publishing into two jobs with their own environments:
   PyPI under the pypi environment and npm under the npm environment. Both use
   trusted publishing (OIDC); no registry token is stored. This is the path npm

@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.8.41.json` (48 cells, 28 hooks) and a test fails if the
+  `harness/corpus/pact-4.8.42.json` (48 cells, 28 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 34
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.8.41).
+  (the pin now follows upstream's latest, 4.8.42).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -110,14 +110,15 @@ reads this and [plan.md](plan.md) before touching code.
   refuses a tag which disagrees with any manifest.
   The first tagged release published through that lane: v0.1.6 first, then
   v0.1.7 and onward from a tagged remote under trusted publishing; the release
-  the release line has since reached v0.5.0, then v0.5.1 (PR #13 → `433deac`)
-  with the PACT 4.8.41 absorption, and the P5 release is `v0.6.1` (PR #14 →
-  `ed84298` plus the `0.5.1`→`0.6.1` manifest bump).
+  line has since reached v0.5.0, then v0.5.1 (PR #13 → `433deac`) with the PACT
+  4.8.41 absorption, the P5 release is `v0.6.1` (PR #14 → `ed84298` plus the
+  `0.5.1`→`0.6.1` manifest bump). The PACT 4.8.42 absorption is prepared as
+  v0.6.2 (PR #19).
 
 - **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
   coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
   durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
-  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`). **P5 platform generality** is the last milestone before the D1–D8 close, and it
+  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`), and the PACT 4.8.42 absorption is prepared as v0.6.2 (PR #19). **P5 platform generality** is the last milestone before the D1–D8 close, and it
   is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1`
   manifest bump): G-16 approvals, G-18's ABI contract suite and spec,
   G-15/G-17/G-19, plus the G-47 close among the review fixes.
@@ -206,10 +207,11 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.5.0 with both
-artifacts (PyPI and npm), preceded by v0.4.0/v0.3.0/v0.2.0/v0.1.x; the PACT 4.8.41 absorption is
-released as v0.5.1 (PR #13 → `433deac`), and the P5 release is v0.6.1 (PR #14 →
-`ed84298` plus the `0.5.1`→`0.6.1` manifest bump).
+license is in the repository; the current release line is v0.6.1 with both
+artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
+the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
+release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), and
+the PACT 4.8.42 absorption is prepared as v0.6.2 (PR #19).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -226,7 +228,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.8.41 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.8.42 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -242,13 +244,16 @@ DSH has.
 v4.8.40 and v4.8.41 were absorbed as one L2 release: v4.8.40 adds the Track B
 PTY outcome baseline (bench fixtures and tests only), and v4.8.41 retires the
 `memory_saved` flag (a comment-only module change plus two L1 artifact-text
-changes). The surface manifest is re-inspected after the pin rewrite because its
-`pact` block is filled from the pin. The 4.8.41 **verdict** corpus is harvested and
-committed (`harness/corpus/pact-4.8.41.json`, 48 cells); the **upstream parity
-corpus is a CI/recorder artifact not committed for this pin**
-(`harness/corpus/upstream/` has no `pact-4.8.41.json`), with G-53 covering the
-sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors and
-replay is unchanged.
+changes). v4.8.42 is an L1 surface change with a semantic harness delta: the
+command prose adds four direct `python3` invocations, so the pinned prose count
+moves 131 → 135 and the declaration, its tests, `docs/plan.md`, the P5 design
+record and this page follow. The surface manifest is re-inspected after the pin
+rewrite because its `pact` block is filled from the pin. The 4.8.42 **verdict**
+corpus is harvested and committed (`harness/corpus/pact-4.8.42.json`, 48 cells);
+the **upstream parity corpus is a CI/recorder artifact not committed for this
+pin** (`harness/corpus/upstream/` has no `pact-4.8.42.json`), with G-53 covering
+the sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors
+and replay is unchanged.
 
 Pin-dependent tests and the corpus baseline filename now follow the pin of
 record, so the next upstream bump needs no test edits.
@@ -297,7 +302,8 @@ Everything in plan.md is implemented and published; the universalization roadmap
 (v0.2.0–v0.5.0), the PACT 4.8.41 absorption is released as v0.5.1 (PR #13 →
 `433deac`), and **P5 — platform generality and honest docs** (G-15..G-19,
 G-23..G-25) is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
-`0.5.1`→`0.6.1` manifest bump), completing the universalization roadmap before
+`0.5.1`→`0.6.1` manifest bump), the PACT 4.8.42 absorption is prepared as
+v0.6.2 (PR #19), completing the universalization roadmap before
 the D1–D8 close.
 
 Releases now publish to three places from one tag: GitHub release, PyPI

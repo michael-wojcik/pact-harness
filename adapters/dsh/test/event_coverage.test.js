@@ -107,6 +107,21 @@ function engineAvailable() {
 }
 
 /**
+ * Worker env for the engine tests: inherited PACT_* overrides are dropped (the
+ * worker gets its paths explicitly) and the dispatch-variety mode is pinned to
+ * `deny`. An inherited `shadow` -- the gate's own recommended mode -- would hide
+ * the B1 liveness control's deny and false-red the test (G-43).
+ */
+function workerEnv(root) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('PACT_')),
+  );
+  env.PYTHONPATH = root;
+  env.PACT_DISPATCH_VARIETY_MODE = 'deny';
+  return env;
+}
+
+/**
  * Translate one emitted event through the REAL Python adapter, the same way the
  * worker does. Asserting on the synthesized frame is what makes the
  * post-compaction assertions about the vendored hook's actual input rather than
@@ -1072,6 +1087,15 @@ test('team_task_update blockers and team_task_create subject reach the gates', a
 });
 
 test('a write whose store discards blocked_by cannot reach the dispatch-variety deny', { skip: !engineAvailable() }, async (t) => {
+  // A parent shell that exports the gate's recommended `shadow` must not leak
+  // into the hook child; workerEnv() pins deny explicitly (G-43).
+  const previousVarietyMode = process.env.PACT_DISPATCH_VARIETY_MODE;
+  process.env.PACT_DISPATCH_VARIETY_MODE = 'shadow';
+  t.after(() => {
+    if (previousVarietyMode === undefined) delete process.env.PACT_DISPATCH_VARIETY_MODE;
+    else process.env.PACT_DISPATCH_VARIETY_MODE = previousVarietyMode;
+  });
+
   // B1 end to end. The bridge's frame for an edit carrying owner + blocked_by
   // must not present the owner+addBlockedBy composite: DSH discards that list,
   // and the composite is what handoff_ordering_gate.py's dispatch-variety
@@ -1136,7 +1160,7 @@ test('a write whose store discards blocked_by cannot reach the dispatch-variety 
     python: process.env.PACT_TEST_PYTHON ?? 'python3',
     pluginRoot,
     stateRoot,
-    env: { ...process.env, PYTHONPATH: pythonRoot },
+    env: workerEnv(pythonRoot),
     timeoutMs: 60000,
   });
   t.after(() => worker.stop());
@@ -1161,4 +1185,24 @@ test('a write whose store discards blocked_by cannot reach the dispatch-variety 
     ),
     'the dispatch-variety deny must still fire when a composite frame is presented',
   );
+});
+
+test('the B1 worker env pins the dispatch-variety deny against inherited PACT_*', () => {
+  const previousVarietyMode = process.env.PACT_DISPATCH_VARIETY_MODE;
+  const previousHome = process.env.PACT_HOME;
+  process.env.PACT_DISPATCH_VARIETY_MODE = 'shadow';
+  process.env.PACT_HOME = '/tmp/pact-b1-leak';
+  try {
+    const env = workerEnv(pythonRoot);
+    assert.equal(env.PACT_DISPATCH_VARIETY_MODE, 'deny');
+    assert.deepEqual(
+      Object.keys(env).filter((key) => key.startsWith('PACT_')).sort(),
+      ['PACT_DISPATCH_VARIETY_MODE'],
+    );
+  } finally {
+    if (previousVarietyMode === undefined) delete process.env.PACT_DISPATCH_VARIETY_MODE;
+    else process.env.PACT_DISPATCH_VARIETY_MODE = previousVarietyMode;
+    if (previousHome === undefined) delete process.env.PACT_HOME;
+    else process.env.PACT_HOME = previousHome;
+  }
 });

@@ -81,11 +81,11 @@ The matrix gains witness references for the approval rows (`docs/conformance/gat
 
 ## 5. G-15 — playbook prose declarations (install warnings → 0)
 
-**Facts.** `playbook/compile.py` rewrites paths/placeholders and **deliberately does not rewrite** ToolSearch prose; it counts `ToolSearch` (`compile.py:149`) and direct `python3` calls, then emits two warnings (`compile.py:244-250`). The installer prints each as a `playbook warning:` note (`install/dsh.py:231-233`). Current counts at the delivered pin: **15 ToolSearch mentions, 131 direct python3 invocations** across personas and commands (the design's earlier 129 was the legacy command-only scope).
+**Facts.** `playbook/compile.py` rewrites paths/placeholders and **deliberately does not rewrite** ToolSearch prose; it counts `ToolSearch` (`compile.py:149`) and direct `python3` calls, then emits two warnings (`compile.py:244-250`). The installer prints each as a `playbook warning:` note (`install/dsh.py:231-233`). Current counts: **15 ToolSearch mentions, 135 direct python3 invocations** across personas and commands (131 at PACT 4.8.41; the design's earlier 129 was the legacy command-only scope; 4.8.42 adds four command invocations).
 
 **Design: a declaration registry with pinned counts.** New table (in `compile.py` or a sibling `playbook/prose_declarations.py`) keyed by (platform, pattern, expected_count, disposition, rationale):
 - `ToolSearch` (DSH, 15): disposition **declare** with the platform-note override (all tools are loaded here) — no sentence surgery that could break meaning.
-- `python3` (DSH, 131; 129 was the legacy command-only scope): disposition **declare** ("absolute paths resolve; harness verbs are preferable") with a follow-up ledger for the highest-value rewrites; not a P5 sentence-rewrite project.
+- `python3` (DSH, 135 at 4.8.42; 131 at 4.8.41; 129 was the legacy command-only scope): disposition **declare** ("absolute paths resolve; harness verbs are preferable") with a follow-up ledger for the highest-value rewrites; not a P5 sentence-rewrite project.
 - Any occurrence not matching a declaration → the existing warning fires; a declaration whose count drifts → the build fails (so new prose cannot hide).
 **W-PROSE-1:** `compile_playbook(platform="dsh")` returns **zero warnings** and the declared counts match the artifacts; **W-PROSE-2:** the install path emits no `playbook warning:` note for dsh (`test_install_dsh` extension). The warnings mechanism stays for undeclared prose.
 
@@ -153,5 +153,5 @@ No vendor edits. `docs/roadmap.md` and `CHANGELOG.md` stay lead-owned at close.
 | R1 | Is the `engine.evaluate` → `adapter.hook_env` wiring in scope (the one product-code change) so all four ABI calls are load-bearing? | **Yes** — otherwise the ABI spec would misdescribe the engine's own path; it is behavior-identical on the engine path after the Claude adapter normalization. |
 | R2 | G-17: amend generic/MCP to **T0** and reconcile the `generic`/`mcp` id (recommended) vs attempt a T1 implementation? | **Amend** — MCP cannot observe the tool loop, so T1 would require a new platform channel, outside P5. |
 | R3 | G-19: support the desktop/GUI profile via the block-only path + restart instruction (recommended) vs declare it unsupported and remove the conflicting claim? | **Support** — the installer is already reversible; the docs are the defect. |
-| R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 131 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
+| R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 135 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
 | R5 | A true second host adapter as a **P6 candidate** (recommended) with the suite as its precondition? | **Yes** — D6's contract route is satisfied; the suite tells a future adapter exactly what to implement. |
