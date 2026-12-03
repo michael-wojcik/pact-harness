@@ -342,7 +342,9 @@ refused unconditionally with a stable reason; a **re-recorded (respawned) member
 clears the tombstone** and is addressable again — the vendor's refresh →
 `/PACT:bootstrap` secretary respawn depends on it. Only the vendor's not-found
 signal maps to `already_stopped`; any other resolve error surfaces as
-`STOP_AGENT_RESOLVE_FAILED` and never tombstones a live teammate. The stopped
+`STOP_AGENT_RESOLVE_FAILED` and never tombstones a live teammate. Stopping a
+**non-resident** target (already gone or unresolvable) is **lead-only**: a non-lead
+caller gets `UNAUTHORIZED` and the roster/tombstone are untouched. The stopped
 subagent session lingers until session end (declared; `pact doctor` says so).
 
 **Wake visibility.** Sends to mirrored members and their consumption are appended
@@ -372,7 +374,9 @@ journal and durable state, **not** in-context survival.
 (0700 when created, `MEMORY.md` 0600 and seeded only when absent, symlinked leaf
 refused, traversal allowlisted, idempotent). The absolute address is injected per
 assembling agent — the lead sees its own, a mapped specialist its own, native or
-unmapped assemblies nothing. `pact doctor` reports `agent_memory_root` and counts.
+unmapped assemblies nothing (a label colliding with a persona name still matches the
+pre-existing name channel; the address itself is origin-gated). `pact doctor` reports
+`agent_memory_root` and counts.
 
 The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`):
 30 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,

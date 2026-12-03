@@ -18,7 +18,7 @@ Findings fixed in the same round: the wake ledger was one name-keyed file shared
 
 ## 4. Test-integrity review (review-test-p3, task-151)
 
-Suites RESOLVED (181 Node; 613 Python + 1 skip on both interpreters). Witnesses bite for stop/refusal/authority, wake ordering (empty-name and running-inside-send cases), lead-vs-specialist address, memory perms/absent-only/traversal, the lane program (30/30 twice), the G-51 declared branch and the abort seam. Two gaps closed in the fix round: a tombstone re-recorded-member test (the tombstone guard, not the roster path, must prevent a second interrupt) and a resolveName-UNAUTHORIZED propagation test. Header arithmetic corrected.
+Suites RESOLVED (181 Node; 613 Python + 1 skip on both interpreters). Witnesses bite for stop/refusal/authority, wake ordering (empty-name and running-inside-send cases), lead-vs-specialist address, memory perms/absent-only/traversal, the lane program (30/30 twice), the G-51 declared branch and the abort seam. Two gaps closed in the fix round: a tombstone re-recorded-member test (under the corrected membership-first rule a re-recorded LIVE member is stopped again — it is the non-member tombstone that must not be interrupted; the cold review reversed the earlier fresh-name-only rule) and a resolveName-UNAUTHORIZED propagation test. Header arithmetic corrected.
 
 ## 5. Cold diff-only review (agent-7)
 
@@ -39,9 +39,14 @@ Suggestions fixed: one consumption now confirms one dispatch (id-authoritative, 
 | Bridge mutation battery | 6 receipts (three B1 mutations bite only after the test was hardened) |
 | CI | `g34`/`g11`/`g06`/`contract-and-pin` + the new `lifecycle-lane` on the final head (§7) |
 
-## 7. Scoped delta verification (final head)
+## 7. Scoped delta verification (fix head `853cfec`)
 
-Requested from the security, test-integrity, architecture and cold reviewers on the fix head; results recorded before merge.
+- **Security (task-158):** B1 (symlink leaf/chmod), S1 (per-team ledger isolation), S2 (lead gate), S4 (temp-HOME + real-home canary) and the 20-row parity RESOLVED. **S3 NOT RESOLVED** — the per-assembly address was still name-keyed, and because `roleOf` maps `origin:'subagent'` to `teammate`, the ruled predicate admitted a nested native subagent with a colliding label. Fixed on the next head by gating on the origin, with a colliding-label test.
+- **Test-integrity (task-159):** every scoped witness bit under its own mutation (tombstone re-recorded-member, resolveName-UNAUTHORIZED, one-consumption JS+Python parity, symlink-leaf refusal, per-team isolation, temp-HOME apply, lane roster/printed-line/lane-idle witness). Two doc nitpicks fixed.
+- **Architecture (task-160):** design corrections, the 20-row contract (historical 19 refs only), the roadmap rows, dsh.md and the CHANGELOG RESOLVED in substance; doc-level items corrected on the next head (per-team ledger path in the design, roster+tombstone atomic vs inbox best-effort, the native/unmapped name-channel caveat, the non-resident lead-only rule, and the G-51 receipt wording).
+- **Cold re-check (resume):** both blockers B1/B2 RESOLVED; S1/S2/S3/S4 and the contract RESOLVED with probes; the only residual is the lane's `lane-idle` timing assumption (see §8) and the conservative legacy-pairing edge (surfaces the unconfirmed dispatch rather than hiding it).
+
+**CI note:** the first final-head CI run failed for real reasons — the doctor auto-detected `generic` on the CI runner (the DSH lifecycle block is adapter-gated by design) and the lane's memory-phase append was absent there. The tests and the lane were made explicit/hermetic on the next head; the corrected head's CI is the merge receipt.
 
 ## 8. Residuals
 

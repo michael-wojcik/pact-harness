@@ -775,10 +775,24 @@ test('a pact_agent specialist with a caller-chosen label gets its own address, n
     const injected = [];
     const captured = {};
     const lead = leadAgent();
+    const child = {
+      name: 'lane-teammate',
+      session: {
+        id: 'session-child-1',
+        header: { origin: 'subagent', parentSession: lead.session.id, cwd: '/tmp/project' },
+      },
+      inject: (message) => injected.push(message),
+    };
     const subagents = {
       rootOf: () => lead,
       startActivation: async (spec) => {
         captured.spec = spec;
+        // The REAL ordering: agent/created fires while startActivation is in
+        // flight, before the child id is returned to the bridge. The persona is
+        // promoted to the session id there so the first assembly can resolve it.
+        await ctx.emit('agent/created', { agent: child, source: 'startup' });
+        captured.mapDuringSpawn =
+          deps.childPersonas instanceof Map ? deps.childPersonas.get('child-1') : undefined;
         return { name: spec.name ?? 'child', childId: 'session-child-1' };
       },
     };
@@ -796,18 +810,23 @@ test('a pact_agent specialist with a caller-chosen label gets its own address, n
     const config = settings({ stateRoot });
     wire(ctx, config, deps);
     await registerPactAgent(ctx, config, ctx.logger, deps);
+    // The lead activation establishes leadSessionId, the authority for the
+    // pre-spawn label mapping (S3 fails closed without it).
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
     await captured.definition.execute(
       { subagent_type: 'pact-test-engineer', name: 'lane-teammate', prompt: 'do the work' },
       { agent: lead },
     );
-
-    const child = {
-      name: 'lane-teammate',
-      session: { id: 'session-child-1', header: { origin: 'subagent', cwd: '/tmp/project' } },
-      parentSessionId: 'session-9e8b24c7-lead',
-      inject: (message) => injected.push(message),
-    };
-    await ctx.emit('agent/created', { agent: child, source: 'startup' });
+    assert.equal(
+      captured.mapDuringSpawn,
+      'pact-test-engineer',
+      'agent/created promotes the spawn mapping to the session id BEFORE startActivation returns',
+    );
+    assert.equal(
+      deps.childPersonas.get('child-1'),
+      'pact-test-engineer',
+      'the session-id key is in place for the first assembly',
+    );
 
     const texts = injected.map((message) => message.content[0].text);
     assert.ok(
@@ -823,6 +842,63 @@ test('a pact_agent specialist with a caller-chosen label gets its own address, n
         path.join(home, '.claude', 'agent-memory', 'PACT-pact-test-engineer', 'MEMORY.md'),
       ),
       true,
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a nested native subagent labelled like a PACT child gets no sibling address (S3)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-memory-home-'));
+  const stateRoot = fixture();
+  try {
+    const contexts = [];
+    const ctx = fakeCtx({
+      systemPrompt: {
+        context: (section) => {
+          contexts.push(section);
+          return () => {};
+        },
+        getContextOrder: () => 120,
+      },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, { home });
+    // The pre-spawn label evidence a pact_agent call leaves while startActivation
+    // is in flight; a non-direct agent must not be able to spend it.
+    deps.childPersonas = new Map([['lane-teammate', 'pact-test-engineer']]);
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = leadAgent();
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    const section = contexts[0];
+    assert.ok(section, 'the context section registers at lead activation');
+
+    const nestedInjected = [];
+    const nested = {
+      name: 'lane-teammate',
+      session: {
+        id: 'session-native-9',
+        header: { origin: 'subagent', parentSession: 'session-child-1', cwd: '/tmp/project' },
+      },
+      parentSessionId: 'session-child-1',
+      inject: (message) => nestedInjected.push(message),
+    };
+    assert.equal(
+      section.text({ agent: nested }),
+      '',
+      'a nested native subagent never carries the sibling address in its system prompt',
+    );
+    await ctx.emit('agent/created', { agent: nested, source: 'startup' });
+    assert.equal(
+      nestedInjected.filter((message) => /AGENT MEMORY \(compat #4\)/.test(message.content[0].text))
+        .length,
+      0,
+      'and no address message is injected into it',
+    );
+    assert.equal(
+      deps.childPersonas.get('lane-teammate'),
+      'pact-test-engineer',
+      'the non-direct agent did not consume the pre-spawn label evidence',
     );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -962,8 +1038,9 @@ test('lead activation registers the compat-#4 memory address once through system
       },
     });
     const deps = depsFor(async () => envelope([]), ctx, { home });
-    // The persona map a pact_agent spawn records; a native subagent is unmapped.
-    deps.childPersonas = new Map([['lane-teammate', 'pact-test-engineer']]);
+    // The session-id mapping a PACT spawn promotes at agent/created; a native
+    // subagent is unmapped (and may carry a colliding label — S3).
+    deps.childPersonas = new Map([['child-1', 'pact-test-engineer']]);
     wire(ctx, settings({ stateRoot }), deps);
     const injected = [];
     const agent = {
@@ -991,6 +1068,16 @@ test('lead activation registers the compat-#4 memory address once through system
         parentSessionId: 'session-9e8b24c7-lead',
       },
     };
+    const collidingNative = {
+      agent: {
+        name: 'lane-teammate',
+        session: {
+          id: 'session-native-9',
+          header: { origin: 'subagent', parentSession: 'session-child-1', cwd: '/tmp/project' },
+        },
+        parentSessionId: 'session-child-1',
+      },
+    };
     assert.match(contexts[0].text(leadAssembly), /AGENT MEMORY \(compat #4\)/);
     assert.match(contexts[0].text(leadAssembly), /PACT-pact-orchestrator\/MEMORY\.md/);
     assert.equal(
@@ -1006,6 +1093,11 @@ test('lead activation registers the compat-#4 memory address once through system
     assert.ok(
       !contexts[0].text(mappedSpecialist).includes('PACT-pact-orchestrator'),
       'and never the lead\'s address',
+    );
+    assert.equal(
+      contexts[0].text(collidingNative),
+      '',
+      'a nested native subagent with a colliding label never receives the sibling address (S3)',
     );
     assert.equal(contexts[0].text({}), '', 'a diagnostic assembly carries nothing');
     assert.equal(

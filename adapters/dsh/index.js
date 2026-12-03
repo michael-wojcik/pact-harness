@@ -920,6 +920,12 @@ function provisionMemoryFor(deps, logger, persona) {
   }
 }
 
+/** The sanitized session id of an agent's direct creator, when known. */
+function parentSessionOf(agent) {
+  const raw = agent?.session?.header?.parentSession ?? agent?.parentSessionId ?? '';
+  return raw ? events.sanitizeId(events.stripSessionPrefix(String(raw))) : '';
+}
+
 /** The team name one caller's tool call belongs to (the tree root's session). */
 function teamNameForCaller(ctx, agent) {
   const subagents = safeService(ctx, 'subagents');
@@ -1424,9 +1430,13 @@ export function wire(ctx, settings, deps) {
             if (!assembledAgent) return '';
             if (events.roleOf(ctx, assembledAgent) === 'lead') return address;
             if (!(deps.childPersonas instanceof Map)) return '';
-            const mappedPersona =
-              deps.childPersonas.get(String(assembledAgent.name ?? '')) ??
-              deps.childPersonas.get(events.sessionIdOf(assembledAgent));
+            // S3 (security): key by the child's SESSION id, never by its label.
+            // roleOf maps every subagent to 'teammate', so a label lookup would
+            // hand a nested native subagent labelled like a PACT child its
+            // sibling's address. The session id is recorded for PACT children
+            // only (the pre-spawn label mapping is promoted to it at
+            // agent/created before the child's first assembly).
+            const mappedPersona = deps.childPersonas.get(events.sessionIdOf(assembledAgent));
             if (!mappedPersona) return '';
             const own = provisionMemoryFor(deps, deps.logger, mappedPersona);
             return own ? lifecycle.memoryAddress(own.path) : '';
@@ -1759,15 +1769,35 @@ export function wire(ctx, settings, deps) {
     // the child starts with the role it was spawned as, not with a generic one.
     const agent = payload?.agent;
     if (agent && events.roleOf(ctx, agent) === 'teammate') {
-      // A PACT-spawned child's label need not name its persona (callers pass
-      // names like "lane-teammate"), so the persona recorded at pact_agent
-      // spawn is the authority; a direct persona-named teammate still matches
-      // by name first.
-      const mappedPersona =
-        deps.childPersonas instanceof Map
-          ? (deps.childPersonas.get(String(agent.name ?? '')) ??
-             deps.childPersonas.get(events.sessionIdOf(agent)))
+      // S3 (security): the session id is the authoritative persona key for a
+      // PACT child. The pre-spawn label mapping is the only evidence available
+      // while agent/created fires inside startActivation, so it is accepted
+      // ONLY for a direct child of the lead and is consumed here: a nested
+      // native subagent (or any later agent reusing the label) finds nothing.
+      const childSession = events.sessionIdOf(agent);
+      const mappedBySession =
+        deps.childPersonas instanceof Map ? deps.childPersonas.get(childSession) : undefined;
+      const labelPersona =
+        !mappedBySession && deps.childPersonas instanceof Map
+          ? deps.childPersonas.get(String(agent.name ?? ''))
           : undefined;
+      let mappedPersona = mappedBySession;
+      if (
+        !mappedPersona &&
+        labelPersona &&
+        leadSessionId &&
+        parentSessionOf(agent) === leadSessionId
+      ) {
+        mappedPersona = labelPersona;
+        deps.childPersonas.delete(String(agent.name ?? ''));
+      }
+      if (mappedPersona) {
+        // Promote the persona to the session-id key BEFORE the child's first
+        // assembly, so the per-assembly provider never has to trust the label.
+        rememberChildPersona(deps, childSession, mappedPersona);
+      }
+      // A direct persona-named teammate still matches the playbook by name
+      // (pre-existing, unchanged behaviour); only the SPAWN mapping is fenced.
       const persona =
         findPersona(deps.playbook, agent.name) ??
         (mappedPersona ? findPersona(deps.playbook, mappedPersona) : undefined);

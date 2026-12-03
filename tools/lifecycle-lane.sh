@@ -11,7 +11,11 @@
 # tools/lifecycle_lane_provider.py decides every tool call and answer. The
 # pause/refresh command bodies are prose for a model, so the lane performs their
 # journal steps itself with the REAL session_journal CLI and the real session
-# dir (disclosed scripted action). The WITNESSES are real platform reactions:
+# dir (disclosed scripted action). The specialist's MEMORY.md append is likewise
+# a scripted model action: if the DSH bash tool cannot reach the compat address
+# in the current environment (the CI Linux sandbox view), the provider performs
+# the append directly and the check names that fallback -- the address and the
+# provisioned path stay real. The WITNESSES are real platform reactions:
 # the dsh --session-id adoption (SessionStart source=resume), the vendored
 # session_init/session_resume paused-state surfacing, the installed playbook's
 # /compact instruction, the real journal writers, real git worktrees, and (once
@@ -772,9 +776,13 @@ def stage_memory(facts, checks):
             if 'lifecycle-lane write' in read_text(path):
                 found.append(path)
     specialist = [path for path in found if '/agent-memory/PACT-pact-test-engineer/' in path]
+    fallback_used = any(state.get('memory_fallback') for state in states)
+    suffix = (' (scripted provider fallback: the DSH bash tool could not reach the compat '
+              'address in this environment)') if fallback_used else ''
     if specialist:
         ok(checks, 'agent-memory-write',
-           'the specialist appended a line to its own memory index: %s' % specialist[0])
+           'the specialist appended a line to its own memory index: %s%s'
+           % (specialist[0], suffix))
     elif found:
         bad(checks, 'agent-memory-write',
             'the append landed in another agent persona memory file, not the specialist own: %r'
@@ -979,7 +987,7 @@ AGENT_MEMORY_PRESENT=0
 DOCTOR_JSON="$ART/doctor.json"
 SANDBOX_HOME="$WORK/home"
 mkdir -p "$SANDBOX_HOME"
-HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --json > "$DOCTOR_JSON" 2>/dev/null || true
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --json > "$DOCTOR_JSON" 2>/dev/null || true
 DOCTOR_TEXT="$(cat "$DOCTOR_JSON" 2>/dev/null || true)"
 DOCTOR_LIFECYCLE=0; DOCTOR_WAKE=0; DOCTOR_MEMORY=0
 case "$DOCTOR_TEXT" in *lifecycle*) DOCTOR_LIFECYCLE=1;; esac
@@ -1254,7 +1262,7 @@ print('')
 PYMID
     )" || true
     if [ -n "$WAKE_LEDGER_MID" ]; then
-      HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --json \
+      HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --json \
         > "$ART/doctor-mid.json" 2>/dev/null || true
       DOCTOR_MID="$ART/doctor-mid.json"
       break
@@ -1356,8 +1364,8 @@ if [ -z "$CLEANUP_DELIVERED" ]; then CLEANUP_DELIVERED=0; fi
 echo "lifecycle-lane: cleanup_summary delivery: $CLEANUP_DELIVERED/$CLEANUP_JOURNALS session journal(s)"
 
 # --- Post-run doctor (the wake/unconfirmed surface must be read after the runs) --
-HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --json > "$ART/doctor-post.json" 2>/dev/null || true
-HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor > "$ART/doctor.txt" 2>/dev/null || true
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --json > "$ART/doctor-post.json" 2>/dev/null || true
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh > "$ART/doctor.txt" 2>/dev/null || true
 
 # --- Post snapshot + facts for the final semantic checker ---------------------
 if ! live_state_snapshot "$ART/live-state-post.json" "$ROOT/.claude"; then

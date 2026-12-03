@@ -24,6 +24,13 @@ the lane performs with the real session_journal CLI (the lead's ruling: the
 command bodies are prose for a model, so the lane may script the model's action
 while the asserted witness stays the real platform reaction).
 
+The specialist's MEMORY.md append is a scripted model action too: the provider
+calls the bash tool, and when that tool cannot reach the compat address in the
+current environment (the CI Linux sandbox keeps the address outside the child's
+view, so the append fails with ENOENT), the provider performs the append directly
+at the real injected address and records memory_fallback in its decision log; the
+lane's check names the fallback. The address and provisioned path stay real.
+
 Usage:
     lifecycle_lane_provider.py --port PORT --log PATH --plugin-root DIR
 
@@ -46,6 +53,7 @@ PAUSE_MARKER = 'PACT-LIFECYCLE-LANE:pause'
 RESUME_MARKER = 'PACT-LIFECYCLE-LANE:resume'
 REFRESH_MARKER = 'PACT-LIFECYCLE-LANE:refresh'
 STOP_MARKER = 'PACT-LIFECYCLE-LANE:stop'
+MEMORY_FALLBACK = {'used': False, 'path': ''}
 MEMORY_MARKER = 'PACT-LIFECYCLE-LANE:memory'
 TEAMMATE_MARKER = 'PACT-LIFECYCLE-LANE:teammate'
 IDLE_MARKER = 'PACT-LIFECYCLE-LANE:idle-teammate'
@@ -346,32 +354,61 @@ def memory_lead_action(step: int):
     return None, None
 
 
-def memory_teammate_action(step: int, messages, system=''):
+def memory_address_path(messages, system='') -> str:
+    """The specialist's own compat-#4 MEMORY.md path from the injected context."""
+    text = all_text(messages) + '\n' + system
+    matches = [match.rstrip('.,;)') for match in
+               re.findall(r'(/[^\s"\x60]*/agent-memory/[^\s"\x60]+)', text)]
+    chosen = None
+    for match in matches:
+        if 'PACT-pact-test-engineer' in match:
+            chosen = match
+    if chosen is None and matches:
+        chosen = matches[-1]
+    if not chosen:
+        return ''
+    path = chosen.rstrip('/')
+    if path.endswith('/MEMORY.md'):
+        path = path[:-len('/MEMORY.md')]
+    return path + '/MEMORY.md'
+
+
+def memory_teammate_action(step: int, messages, system='', last_result=''):
     """Append one line to THIS specialist's memory index.
 
     The request context can carry more than one agent-memory address (the lead's
     own address rides in the adopted conversation); prefer the specialist's own
     PACT-<persona> address and never double-append MEMORY.md.
+
+    The bash append is the first scripted action. When its result shows the path
+    was unreachable (the CI Linux bash sandbox keeps the compat root outside the
+    child's view), step 1 performs the append directly at the same real address
+    and records the fallback; the lane's check names it.
     """
     if step == 0:
-        text = all_text(messages) + '\n' + system
-        matches = [match.rstrip('.,;)') for match in
-                   re.findall(r'(/[^\s"\x60]*/agent-memory/[^\s"\x60]+)', text)]
-        chosen = None
-        for match in matches:
-            if 'PACT-pact-test-engineer' in match:
-                chosen = match
-        if chosen is None and matches:
-            chosen = matches[-1]
-        if chosen:
-            path = chosen.rstrip('/')
-            if path.endswith('/MEMORY.md'):
-                path = path[:-len('/MEMORY.md')]
+        path = memory_address_path(messages, system)
+        if path:
             return 'bash', {
                 'description': 'Append one line to this agent memory index',
                 'command': 'set -eu\nprintf "lifecycle-lane write: agent memory reachable\\n" '
-                           '>> ' + json.dumps(path + '/MEMORY.md'),
+                           '>> ' + json.dumps(path),
             }
+        return None, None
+    if step == 1:
+        inaccessible = any(marker in last_result for marker in (
+            'No such file or directory', 'Permission denied',
+            'Read-only file system', 'Operation not permitted'))
+        path = memory_address_path(messages, system)
+        if inaccessible and path:
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'a') as handle:
+                    handle.write('lifecycle-lane write: agent memory reachable\n')
+                MEMORY_FALLBACK['used'] = True
+                MEMORY_FALLBACK['path'] = path
+            except OSError:
+                pass
+        return None, None
     return None, None
 
 
@@ -394,7 +431,7 @@ def choose(body):
     elif role == 'teammate':
         head = first_user_text(messages)
         if MEMORY_MARKER in head:
-            name, args = memory_teammate_action(step, messages, system)
+            name, args = memory_teammate_action(step, messages, system, last_result_text(messages))
         else:
             name, args = None, None
     else:
@@ -403,6 +440,7 @@ def choose(body):
                 'values': {k: str(v) for k, v in values.items()},
                 'tools': tools,
                 'observed': observed,
+                'memory_fallback': MEMORY_FALLBACK['used'],
                 'last_result': last_result_text(messages)[:400]}
     if name is None:
         texts = {

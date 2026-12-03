@@ -20,13 +20,25 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     (memory / "PACT-pact-coder").mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PACT_HOME", str(state))
-    monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    for marker in (
+        "PACT_TEST_MEMORY_DIR",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_PLUGIN_ROOT",
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+    ):
+        monkeypatch.delenv(marker, raising=False)
     return home, state
 
 
-def doctor_json(capsys: pytest.CaptureFixture[str]) -> dict:
-    code = cli.main(["doctor", "--json"])
+def doctor_json(
+    capsys: pytest.CaptureFixture[str], adapter: str = "dsh"
+) -> dict:
+    # Always force the adapter: CI auto-detects generic (no DSH markers), which
+    # correctly nulls the DSH lifecycle block, so auto-detection is not a fixture.
+    code = cli.main(["doctor", "--json", "--adapter", adapter])
     assert code == 0
     return json.loads(capsys.readouterr().out)
 
@@ -185,7 +197,7 @@ def test_stale_unconfirmed_warning_is_non_failing(
         state,
         [json.dumps({"at": old, "from": "lead", "to": "teammate-a", "messageId": "m1"})],
     )
-    code = cli.main(["doctor"])
+    code = cli.main(["doctor", "--adapter", "dsh"])
     assert code == 0  # warning, never an error
     output = capsys.readouterr().out
     assert "wake stale   :" in output
@@ -212,7 +224,7 @@ def test_text_lines_name_lifecycle_ledger_and_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     prepare(tmp_path, monkeypatch)
-    code = cli.main(["doctor"])
+    code = cli.main(["doctor", "--adapter", "dsh"])
     assert code == 0
     output = capsys.readouterr().out
     assert "lifecycle    :" in output
@@ -246,6 +258,28 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["lifecycle"] is not None
     assert payload["wake_ledger"] is not None
     assert payload["agent_memory"] is not None
+
+
+def test_doctor_adapter_auto_detection_is_controlled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # CI has no DSH markers, so auto-detection yields generic and the DSH
+    # lifecycle block must be null. The explicit paths must still populate it.
+    prepare(tmp_path, monkeypatch)
+    code = cli.main(["doctor", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["adapter"] == "generic"
+    assert payload["lifecycle"] is None
+    assert payload["wake_ledger"] is None
+    assert payload["agent_memory"] is None
+    monkeypatch.setenv("PACT_ADAPTER", "dsh")
+    code = cli.main(["doctor", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["adapter"] == "dsh"
+    assert payload["lifecycle"] is not None
+    assert payload["wake_ledger"] is not None
 
 
 def _unconfirmed_message_ids(ledger_path: Path, rows: list[dict]) -> list[str]:
