@@ -55,7 +55,7 @@
       "mode": "enforce",
       "parity": "proven",
       "witness": [
-        "adapters/dsh/test/worker.test.js:86 (real vendored hook, real force-push denied through the DSH frame)",
+        "adapters/dsh/test/worker.test.js (real vendored hook, real force-push denied through the DSH frame)",
         "adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced)"
       ],
       "sideEffects": [
@@ -434,7 +434,7 @@
       "mode": "shadow",
       "parity": "absent",
       "witness": [
-        "adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; shadow logs, enforce denies)"
+        "adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; sink evidence: wire.test.js)"
       ],
       "sideEffects": [],
       "promotion": {
@@ -475,7 +475,7 @@
       "mode": "shadow",
       "parity": "absent",
       "witness": [
-        "adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; shadow logs, enforce denies)"
+        "adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; sink evidence: wire.test.js)"
       ],
       "sideEffects": [],
       "promotion": {

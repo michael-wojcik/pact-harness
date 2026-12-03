@@ -170,22 +170,33 @@ export function noticesOf(directives) {
  * Shadowed refusals are reported through `shadowed` so the caller can log them.
  */
 export function decidePre(directives, settings) {
-  const refusal = refusalOf(directives);
+  const list = Array.isArray(directives) ? directives : [];
+  const refusal = refusalOf(list);
   const gate = directiveGate(refusal);
   const shadowed = refusal
     ? `PACT would have denied (${gate ?? 'unknown gate'}): ${refusal.reason}`
     : null;
-  // An ENFORCED refusal is authoritative and outranks everything else.
-  if (refusal && shouldEnforce(gate, settings)) {
-    return { decision: { kind: 'deny', reason: refusal.reason }, shadowed: null };
+  // G-47 (P5 review NB-1): ANY enforced deny in the list is authoritative,
+  // not just the first one. A null-matcher gate (bootstrap_gate's degraded
+  // deny) can precede a tool gate's enforced deny; first-only logic turned
+  // the enforced deny into allow+log. The first enforced denial in list order
+  // provides the reason, and it outranks an ask.
+  const enforcedRefusal = list.find(
+    (directive) =>
+      directive?.kind === 'deny' && shouldEnforce(directiveGate(directive), settings),
+  );
+  if (enforcedRefusal) {
+    return { decision: { kind: 'deny', reason: enforcedRefusal.reason }, shadowed: null };
   }
-  // A shadowed refusal must NOT downgrade an approval request to an allow
-  // (G-16: an ask is never downgraded): render the ask and keep the would-deny
-  // visible beside it.
-  const ask = askOf(directives);
+  // NB-2: DEFENSIVE INVARIANT GUARD, not a host-reachable path. The Python
+  // fold drops an ask whenever a refusal is present, so an envelope carries
+  // either an ask or a refusal today, never both. This branch keeps the G-16
+  // rule's promise anyway -- an ask is never downgraded to allow -- so a
+  // future fold change cannot silently allow a gated call.
+  const ask = askOf(list);
   if (ask) return { decision: { kind: 'ask', reason: ask.reason }, shadowed };
   if (refusal) return { decision: null, shadowed };
-  const cancel = cancelOf(directives);
+  const cancel = cancelOf(list);
   if (cancel) return { decision: { kind: 'cancel' }, shadowed: null };
   return { decision: null, shadowed: null };
 }

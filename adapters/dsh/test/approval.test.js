@@ -26,7 +26,7 @@ import {
   visibleDirectives,
 } from '../lib/decisions.js';
 import * as events from '../lib/events.js';
-import { normalizeConfig, wire } from '../index.js';
+import { DEFAULT_ENFORCE_GATES, normalizeConfig, wire } from '../index.js';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const repoRoot = path.resolve(here, '..', '..', '..');
@@ -37,7 +37,7 @@ const rows = Array.isArray(matrix.rows) ? matrix.rows : [];
 const settings = (overrides = {}) =>
   normalizeConfig({
     mode: 'shadow',
-    enforceGates: ['merge_guard_pre', 'git_commit_check'],
+    enforceGates: [...DEFAULT_ENFORCE_GATES],
     ...overrides,
   });
 const defaults = settings();
@@ -191,6 +191,37 @@ test('W-APR-1: every deny-control hook row denies only when its gate is enforced
     assert.equal(offOutcome.decision, null, row.gate + ': off renders no deny');
     assert.equal(offOutcome.shadowed, null, row.gate + ': off renders no log');
   }
+});
+
+test('W-APR-1/G-47: a shadowed deny cannot neutralise an enforced deny in any order', () => {
+  const base = settings();
+  // Reachable: bootstrap_gate has a null matcher and its degraded/load-failure
+  // path denies every non-read-only tool, so its SHADOW deny can sit next to a
+  // tool gate's ENFORCED deny in one folded envelope.
+  const bootstrapDeny = { kind: 'deny', reason: 'bootstrap degraded deny', rule: 'bootstrap_gate' };
+  const enforcedDeny = { kind: 'deny', reason: 'staged secret', rule: 'git_commit_check' };
+  for (const order of [
+    [bootstrapDeny, enforcedDeny],
+    [enforcedDeny, bootstrapDeny],
+  ]) {
+    const outcome = decidePre(visibleDirectives(order, base), base);
+    assert.deepEqual(
+      outcome.decision,
+      { kind: 'deny', reason: 'staged secret' },
+      'the enforced deny is authoritative in either order',
+    );
+    assert.equal(outcome.shadowed, null, 'no would-deny log when an enforced deny renders');
+  }
+  // All-shadow: the FIRST refusal still drives the would-deny text.
+  const allShadow = decidePre(
+    visibleDirectives(
+      [bootstrapDeny, { kind: 'deny', reason: 'other shadow deny', rule: 'wait_filler_gate' }],
+      base,
+    ),
+    base,
+  );
+  assert.equal(allShadow.decision, null);
+  assert.match(String(allShadow.shadowed), /bootstrap degraded deny/);
 });
 
 test('W-APR-1: the policy rows render through policyRefusal and their own mode', () => {
