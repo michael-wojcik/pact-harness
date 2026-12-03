@@ -81,6 +81,10 @@ class Playbook:
     protocols: tuple[str, ...] = ()
     references: tuple[str, ...] = ()
     platform_notes: str = ""
+    #: Non-warning information about the compiled document (e.g. a command
+    #: excluded from this platform). Kept apart from warnings so that "warning"
+    #: means exactly "undeclared or count-drifted prose" (G-15).
+    notes: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     v: int = 1
 
@@ -97,6 +101,7 @@ class Playbook:
             "protocols": list(self.protocols),
             "references": list(self.references),
             "platform_notes": self.platform_notes,
+            "notes": list(self.notes),
             "warnings": list(self.warnings),
             "counts": {
                 "personas": len(self.personas),

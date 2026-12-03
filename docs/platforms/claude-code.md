@@ -81,3 +81,7 @@ pact capabilities --adapter claude-code   # T3, the reference tier
 pact conformance                          # 34/34 registrations, 0 failures
 pact doctor --adapter claude-code
 ```
+
+This adapter is the reference tier and claims the most surfaces, not all of
+them. Everything PACT does not claim on any host is declared canonically in
+[unsupported.md](unsupported.md), with its declaring code or document reference.

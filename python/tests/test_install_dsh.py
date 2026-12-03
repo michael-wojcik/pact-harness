@@ -478,3 +478,228 @@ def test_a_wheel_install_keeps_format_only_validation(
             register=False,
             enforce_gates=["Bad-ID"],
         )
+
+
+GUI_PROFILE_PATCH = """# Your patch layer for this dsh profile, applied after every bundle layer:
+# a top-level YAML array of loader patch entries (id-targeted config overrides,
+# disables, and insert lists).
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-08-13.1
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-account
+    model: deepseek-flash
+    reasoningEffort: max
+"""
+
+
+def gui_profile(tmp_path: Path) -> Path:
+    """A representative app-managed desktop profile: rows plus unrelated files."""
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text('{"name": "dsh-desktop"}\n', encoding="utf-8")
+    (profile / "cordis.patch.yml").write_text(GUI_PROFILE_PATCH, encoding="utf-8")
+    (profile / "cordis.yml").write_text("entries: []\n", encoding="utf-8")
+    (profile / "settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+    (profile / ".plugin-manager").mkdir()
+    (profile / ".plugin-manager" / "state.json").write_text("{}\n", encoding="utf-8")
+    return home
+
+
+def profile_files(profile_dir: Path) -> dict[str, bytes]:
+    """Every file in a profile, keyed by relative path."""
+    return {
+        str(path.relative_to(profile_dir)): path.read_bytes()
+        for path in sorted(profile_dir.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_w_gui_1_install_appends_only_the_block_and_uninstall_restores_bytes(
+    tmp_path: Path,
+) -> None:
+    # W-GUI-1 (G-19): a supported desktop install touches only its managed block
+    # and the playbook it generates; uninstall restores the patch byte for byte.
+    home = gui_profile(tmp_path)
+    profile_dir = home / "profiles" / "desktop"
+    patch = profile_dir / "cordis.patch.yml"
+    before = patch.read_bytes()
+    installed_files = {
+        name: content
+        for name, content in profile_files(profile_dir).items()
+        if name != "cordis.patch.yml"
+    }
+
+    result = install_dsh(
+        profile="desktop",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+
+    after = patch.read_bytes()
+    assert after.startswith(before), "install rewrote bytes it does not own"
+    appended = after[len(before) :].decode()
+    assert appended.count(MANAGED_BEGIN) == 1
+    assert appended.startswith(MANAGED_BEGIN)
+    assert "gates: {}" in appended
+    assert result.patch_path == patch
+    assert (profile_dir / "pact-playbook.json").is_file()
+    still_installed = {
+        name: content
+        for name, content in profile_files(profile_dir).items()
+        if name != "cordis.patch.yml" and name != "pact-playbook.json"
+    }
+    assert still_installed == installed_files
+
+    uninstall = uninstall_dsh(profile="desktop", dsh_home=home, unregister=False)
+    assert uninstall.block_removed is True
+    assert patch.read_bytes() == before, "uninstall did not restore the patch byte for byte"
+    assert not (profile_dir / "pact-playbook.json").exists()
+    assert {
+        name: content
+        for name, content in profile_files(profile_dir).items()
+        if name != "cordis.patch.yml"
+    } == installed_files
+
+
+def test_w_gui_1_a_patch_without_a_trailing_newline_gains_one(tmp_path: Path) -> None:
+    # Declared residual: appending a YAML entry to a file that does not end with
+    # a newline requires adding one, and uninstall cannot know it was not there.
+    # The representative profile (above) ends with a newline and restores exactly.
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text("{}", encoding="utf-8")
+    before = b"- id: example\n  config:\n    x: 1"
+    (profile / "cordis.patch.yml").write_bytes(before)
+
+    install_dsh(profile="desktop", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    uninstall_dsh(profile="desktop", dsh_home=home, unregister=False)
+    assert (profile / "cordis.patch.yml").read_bytes() == before + b"\n"
+
+
+def test_w_gui_1_an_empty_patch_restores_the_canonical_empty_sequence(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text("{}\n", encoding="utf-8")
+    (profile / "cordis.patch.yml").write_text("[]\n", encoding="utf-8")
+
+    install_dsh(profile="desktop", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    uninstall_dsh(profile="desktop", dsh_home=home, unregister=False)
+    assert (profile / "cordis.patch.yml").read_text() == "[]\n"
+
+
+def test_a_desktop_profile_is_never_created_from_a_template(tmp_path: Path) -> None:
+    # G-19: the app owns the profile's shape and its boot. An install that
+    # materialises a CLI template would contest that ownership, so it refuses a
+    # profile that does not exist yet instead of fabricating one.
+    calls, runner = recorder()
+    with pytest.raises(InstallError, match="belongs to the DeepSeek Harness app"):
+        install_dsh(
+            profile="desktop",
+            dsh_home=tmp_path / "fresh-dsh",
+            adapter_dir=adapter(tmp_path),
+            cli="/usr/local/bin/dsh",
+            runner=runner,
+            register=True,
+        )
+    assert calls == []
+
+
+def test_an_existing_desktop_profile_is_never_template_materialised(tmp_path: Path) -> None:
+    home = gui_profile(tmp_path)
+    calls, runner = recorder()
+    install_dsh(
+        profile="desktop",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        cli="/usr/local/bin/dsh",
+        runner=runner,
+        register=True,
+        base_profile="headless",
+    )
+    assert len(calls) == 1
+    assert calls[0][1] == "plugin"
+    assert "--from-default-profile" not in calls[0]
+
+
+def test_a_failed_cli_registration_for_the_desktop_profile_is_a_note(tmp_path: Path) -> None:
+    home = gui_profile(tmp_path)
+    _calls, runner = recorder(returncode=1)
+    result = install_dsh(
+        profile="desktop",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        cli="/usr/local/bin/dsh",
+        runner=runner,
+        register=True,
+    )
+    assert any("plugin manager" in note for note in result.notes)
+    assert (home / "profiles" / "desktop" / "cordis.patch.yml").read_text().count(MANAGED_BEGIN) == 1
+
+
+def test_a_desktop_profile_installs_without_a_cli(tmp_path: Path, monkeypatch) -> None:
+    home = gui_profile(tmp_path)
+    monkeypatch.setattr("pact_harness.install.dsh.resolve_dsh_cli", lambda env=None: None)
+    result = install_dsh(
+        profile="desktop",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        register=True,
+    )
+    assert any("plugin manager" in note for note in result.notes)
+    assert result.commands == ()
+    assert (home / "profiles" / "desktop" / "cordis.patch.yml").read_text().count(MANAGED_BEGIN) == 1
+
+
+def test_w_gui_2_desktop_install_notes_restart_and_never_a_playbook_warning(
+    tmp_path: Path,
+) -> None:
+    # W-GUI-2 (G-19 + G-15): the app-managed profile says "restart the app", and
+    # a declared-prose platform installs without a warning note.
+    home = gui_profile(tmp_path)
+    result = install_dsh(
+        profile="desktop",
+        dsh_home=home,
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    assert any("restart" in note.lower() for note in result.notes)
+    assert not any("playbook warning:" in note for note in result.notes)
+
+
+def test_uninstall_of_a_desktop_profile_without_a_cli_points_at_the_app(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = gui_profile(tmp_path)
+    install_dsh(profile="desktop", dsh_home=home, adapter_dir=adapter(tmp_path), register=False)
+    monkeypatch.setattr("pact_harness.install.dsh.resolve_dsh_cli", lambda env=None: None)
+    result = uninstall_dsh(profile="desktop", dsh_home=home, unregister=True)
+    assert any("plugin manager" in note for note in result.notes)
+    assert any("restart" in note.lower() for note in result.notes)
+
+
+def test_w_prose_2_the_install_path_emits_no_playbook_warning(tmp_path: Path) -> None:
+    # W-PROSE-2 (G-15): the declared prose installs silently; the exclusion is
+    # informational and travels on the note channel.
+    result = install_dsh(
+        profile="pact",
+        dsh_home=tmp_path / "dsh",
+        adapter_dir=adapter(tmp_path),
+        register=False,
+    )
+    if any("playbook not built" in note for note in result.notes):
+        pytest.skip("the playbook could not be compiled in this environment")
+    assert not any("playbook warning:" in note for note in result.notes)
+    assert any(
+        "playbook note: excluded commands/telegram-setup.md" in note for note in result.notes
+    )
+

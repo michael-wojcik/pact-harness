@@ -81,9 +81,12 @@ def test_the_compiled_counts(playbook) -> None:
 
 
 def test_telegram_is_excluded(playbook) -> None:
+    # G-15: the exclusion is displayed information, not a degradation, so it
+    # travels on the notes channel and never inflates the warning count.
     sources = {command.source for command in playbook.commands}
     assert not any("telegram-setup" in source for source in sources)
-    assert any("telegram" in warning for warning in playbook.warnings)
+    assert any("telegram" in note for note in playbook.notes)
+    assert not any("telegram" in warning for warning in playbook.warnings)
     assert EXCLUDED_COMMANDS == {"telegram-setup.md"}
 
 

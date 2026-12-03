@@ -384,9 +384,9 @@ A cordis bundle: `export function apply(ctx, config)`, `package.json` with `"dsh
 
 **Sub-dispatch safety**: DSH's `run_code` can sub-dispatch tools. `tools/pre-execute` sees those calls (`parent` / `rootCallId`), so the bridge gates them too and marks `is_sub_dispatch`. A conformance test proves a mutating sub-call is denied exactly as a direct call is. The PTC transport itself is refused in `enforce` mode: its direct command execution and network are neither gateable nor sandbox-bounded, so `shadow` is the mode in which PTC workflows run and the refusal is logged (G-07's amended criterion).
 
-**Install** (`install/dsh.py`): writes a profile (default `pact`) from the shipped headless template plus model and permission rows, adds the bundle to `dsh.profile.bundles`, and links `adapters/dsh` into it. Fully reversible with `pact uninstall dsh`. The harness never touches the `desktop` profile — it is Electron-managed and cannot be CLI-booted.
+**Install** (`install/dsh.py`): writes a profile (default `pact`) from the shipped headless template plus model and permission rows, adds the bundle to `dsh.profile.bundles`, and links `adapters/dsh` into it. Fully reversible with `pact uninstall dsh`. The GUI/`desktop` profile is supported (P5 G-19, landed): the installer recognizes app-owned profiles (`GUI_PROFILES = {"desktop"}`), refuses to create one that does not exist yet (start the app once), never materialises a template for it and never boots or dumps it from the CLI, appends only its managed block plus the playbook, reports a CLI registration refusal as a note for the app's plugin manager instead of failing, and finishes with a restart-DeepSeek-Harness note; `pact uninstall dsh --profile desktop` strips only the block and playbook and gives the same app-managed guidance.
 
-### 5c. Generic / MCP (`adapters/generic_mcp.py`) — the long tail
+### 5c. Generic / MCP (`adapters/portable.py`, adapter id `mcp`) — the long tail
 
 `pact mcp serve` speaks MCP over stdio:
 - tools: `pact_event`, `pact_gate`, `pact_memory_{save,search,get,list}`, `pact_task_{create,update,list,get}`, `pact_journal_{append,read}`, `pact_handoff`, `pact_pin_{add,prune}`, `pact_state`
@@ -394,7 +394,7 @@ A cordis bundle: `export function apply(ctx, config)`, `package.json` with `"dsh
 
 Plus `pact install generic`, which writes a managed PACT section into `AGENTS.md` and skills into `~/.agents/skills` (a root both DSH and other AGENTS.md tools read).
 
-**Declared tier: T1.** It has no veto, and `pact doctor` says so in its first line. Enforcement claims are refused.
+**Declared tier: T0 (amended in P5, G-17).** It has no veto, and `pact doctor` says so in its first line; enforcement claims are refused. The original T1 claim was wrong: T1 requires the platform to report tool pre/post events, and MCP is a client the model calls — it cannot see the tool loop, so T1 has no implementation path without a new platform channel. The shipped adapter id is `mcp`, `detect_adapter()` returns `mcp` for an unmarked host, and `generic` is accepted as an alias for the same adapter (P5 G-17, landed), so the declared adapter is reachable by detection. `docs/platforms/unsupported.md` carries the canonical unsupported-surface table.
 
 ---
 
@@ -412,6 +412,8 @@ Source of truth = vendored `agents/`, `commands/`, `skills/`, `protocols/`, `ref
 | `user_invokable` in two SKILL.md files | non-standard | emit `user-invocable` |
 | `Agent(name=, team_name=, subagent_type=, ...)` prose | DSH's `subagent` has no type | keep the prose; the bridge's `pact_agent` accepts exactly that shape |
 | `pact-protocols.md` (187 KB index) | prompt budget | never auto-inlined; always a lazily-read resource |
+
+**Known Claude-only prose is declared, not silently rewritten (P5, G-15, landed).** The measured residue at PACT 4.8.41 is 15 `ToolSearch` mentions and 131 direct `python3` invocations in the compiled prose. The compiler carries a **pinned-count declaration registry** (`playbook/prose_declarations.py`): each declared occurrence is absorbed silently with a rationale, an undeclared occurrence still warns, and a count change fails the build so new prose must be classified. A dsh build now emits **zero warnings** and one note (the excluded `telegram-setup` command); the counts are pinned, so drift fails the build.
 
 Outputs: `claude-code` (pass-through — upstream artifacts are already correct), `dsh` (prompt sections, commands, skill-provider metadata), `generic` (`AGENTS.md` section + skill files + MCP instructions). The compiler is deterministic and golden-tested.
 
@@ -487,7 +489,7 @@ Assertions: exit 0; no `did not activate` on stderr; `final.reason.kind === "com
 | Two platforms sharing a state root | Upstream locking applies; doctor warns on unsupported cross-version sharing. |
 | Python 3.13 / 3.14 | Runs, but doctor marks it unverified (upstream certifies 3.12 only). |
 | DSH API drift (rc build) | `engines.dsh` range + conformance suite + a bridge kept thin (about 600–900 lines) enough to repair in a day. |
-| `desktop` profile | Never touched; Electron-managed and not CLI-bootable. |
+| `desktop` profile | Recognized as app-owned (`GUI_PROFILES`); the installer refuses a missing profile, never templates or CLI-boots it, appends only its block + playbook, reports app-managed registration as a note, and the tests assert a byte-identical restore (P5 G-19, landed). |
 | Upstream adds a hook registration | it appears in the registry automatically and runs; if it needs an unmapped tool, env var or applicability row, the build fails naming that exact item |
 | Upstream renames or deletes a hook module | an applicability row references a missing module — build fails; the row is updated or retired |
 | Upstream adds a tool name to a gate's blocked set | the vocabulary requirement grows from the AST extract; `doctor` fails until the platform maps it |
@@ -507,7 +509,7 @@ Assertions: exit 0; no `did not activate` on stderr; `final.reason.kind === "com
 | **M1 — ABI + Claude parity** (3–5 d) | `runtime/`, `adapters/{base,registry,claude_code}`, conformance corpus from captured frames | 34/34 registrations raw-byte-identical; upstream pytest suite green unmodified against the recorded baseline; bridged mode installs and uninstalls cleanly |
 | **M2 — DSH enforcement** (5–8 d) | `adapters/dsh` bridge (events, tool mapping, decisions, persona injection), `install/dsh`, E2E harness | DSH headless E2E passes every assertion including a proven deny; no `did not activate`; exactly `merge_guard_pre` and `git_commit_check` enforce, the rest shadow |
 | **M3 — playbook** (3–5 d) | compiler + DSH emitters (commands, skills provider, personas) | `/pact-orchestrate` runs from DSH; all 21 skills catalogued; golden output tests |
-| **M4 — generic** (3–5 d) | MCP server, `AGENTS.md` / skills installer, `pact mcp serve` | a scripted MCP client writes memory + journal; doctor reports T1 and refuses enforce |
+| **M4 — generic** (3–5 d) | MCP server, `AGENTS.md` / skills installer, `pact mcp serve` | a scripted MCP client writes memory + journal; doctor reports T0 and refuses enforce |
 | **M5 — upstream sync** (3–4 d) | surface inspector, manifest diff and classification, corpus harvester, `upstream.yml` nightly lane, `pact dev link` | a deliberately breaking change made in a scratch checkout is caught by `pact upstream verify` with a correct L2/L3 classification; an artifact-only change is absorbed with zero code edits |
 | **M6 — release** (2–3 d) | docs, install UX, release notes | a fresh machine can follow the DSH quickstart to a running PACT session; upstream and model nightly lanes are green; the first harness release follows an upstream release end to end |
 

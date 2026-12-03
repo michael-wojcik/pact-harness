@@ -15,10 +15,12 @@ $ARGUMENTS becomes {arguments}. Claude Code substitutes the former; the harness
 substitutes the latter when a command body is delivered, so the platform kit
 never has to reimplement Claude's templating.
 
-What is deliberately not rewritten: the prose that mentions ToolSearch. Pulling
-a sentence out of a paragraph is how a compiler silently changes meaning, so
-the platform notes say plainly that ToolSearch does not exist and that all
-tools are already loaded, and the occurrences are counted as warnings.
+What is deliberately not rewritten: the prose that is written for Claude Code
+(ToolSearch, direct python3 invocations). Pulling a sentence out of a paragraph
+is how a compiler silently changes meaning, so the platform notes say plainly
+what differs here, and every platform-only token is classified in
+prose_declarations.py with a PINNED count and a rationale. A token whose count
+drifts, or that no declaration covers, is a warning; a declared token is not.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from typing import Any
 
 from ..errors import PactHarnessError
 from .model import Command, Persona, Playbook, SkillSummary
+from .prose_declarations import check_prose
 
 #: Commands excluded from every non-Claude platform.
 EXCLUDED_COMMANDS = frozenset({"telegram-setup.md"})
@@ -182,15 +185,17 @@ def compile_playbook(
     """Compile the vendored tree for one platform."""
     root = plugin_root.resolve()
     warnings: list[str] = []
-    totals = {"arguments": 0, "relative_refs": 0, "plugin_root_tokens": 0, "toolsearch": 0, "python_calls": 0}
+    notes: list[str] = []
+    #: Every body the kit emits. The prose declarations are counted over these
+    #: (personas + non-excluded commands), not over the raw tree.
+    prose_texts: list[str] = []
 
     personas: list[Persona] = []
     for path in sorted((root / "agents").glob("*.md")):
         front, body = split_frontmatter(_read(path))
         name = str(front.get("name") or path.stem)
-        rewritten, stats = rewrite_text(body, root)
-        for key, value in stats.items():
-            totals[key] += value
+        rewritten, _stats = rewrite_text(body, root)
+        prose_texts.append(rewritten)
         metadata = {key: value for key, value in front.items() if key not in ("name", "description")}
         personas.append(
             Persona(
@@ -207,13 +212,11 @@ def compile_playbook(
     commands: list[Command] = []
     for path in sorted((root / "commands").glob("*.md")):
         if path.name in EXCLUDED_COMMANDS:
-            warnings.append(f"excluded commands/{path.name}: not applicable off Claude Code")
+            notes.append(f"excluded commands/{path.name}: not applicable off Claude Code")
             continue
         front, body = split_frontmatter(_read(path))
-        rewritten, stats = rewrite_text(body, root)
-        for key, value in stats.items():
-            totals[key] += value
-        totals["python_calls"] += rewritten.count("python3 ")
+        rewritten, _stats = rewrite_text(body, root)
+        prose_texts.append(rewritten)
         commands.append(
             Command(
                 name=_command_name(path.stem),
@@ -240,16 +243,10 @@ def compile_playbook(
     protocols = tuple(sorted(path.stem for path in (root / "protocols").glob("*.md")))
     references = tuple(sorted(path.stem for path in (root / "reference").glob("*.md")))
 
-    if totals["toolsearch"]:
-        warnings.append(
-            f"{totals['toolsearch']} ToolSearch mention(s) left in prose; the platform notes "
-            "state that ToolSearch does not exist here"
-        )
-    if totals["python_calls"]:
-        warnings.append(
-            f"{totals['python_calls']} direct python3 invocation(s) remain; their paths are "
-            "absolute, so they run, but harness verbs are preferable"
-        )
+    # G-15: platform-only prose is classified, not rewritten. A declared token
+    # with its pinned count is silent; a drifted count or an undeclared token is
+    # a warning, so new prose cannot hide behind the registry.
+    warnings.extend(finding.message for finding in check_prose(platform, prose_texts))
 
     return Playbook(
         platform=platform,
@@ -262,5 +259,6 @@ def compile_playbook(
         protocols=protocols,
         references=references,
         platform_notes=_PLATFORM_NOTES.get(platform, ""),
+        notes=tuple(notes),
         warnings=tuple(warnings),
     )

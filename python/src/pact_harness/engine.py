@@ -25,7 +25,6 @@ from .contract import Directive, EnvelopeMeta, EnvelopeV1, EventV1
 from .errors import PactHarnessError
 from .paths import resolve_plugin_root, resolve_state_root
 from .runtime.abi import HookRun, run_event
-from .runtime.env import build_hook_env
 from .runtime.manifest import MANIFEST_BY_KIND
 from .runtime.registry import HookRegistry
 from .runtime.transport import DEFAULT_TRANSPORT, HookTransport
@@ -72,6 +71,13 @@ def config_for(
     interpreter here would add a subprocess to the hot path to re-derive a fact
     already established at launch.
     """
+    from .adapters.registry import normalize_adapter_id
+
+    # Normalise once, here: the state-root lookup and the envelope meta both
+    # report the shipped id, so a legacy alias never leaks into either. The
+    # alias targets resolve to the same state root branch today ('claude-code'
+    # is the only adapter-specific branch), so ordering is behaviour-neutral.
+    adapter_id = normalize_adapter_id(adapter_id)
     resolved_plugin = plugin_root or resolve_plugin_root(harness_root=harness_root)
     if resolved_plugin is None:
         raise EngineError("plugin root unresolved: set PACT_PLUGIN_ROOT or vendor the tree")
@@ -185,21 +191,27 @@ def evaluate(
     adapter: Any = None,
 ) -> EnvelopeV1:
     """Run every hook for one event and fold the result."""
-    from .adapters.registry import get_adapter
+    from .adapters.base import AdapterContext
+    from .adapters.registry import normalize_adapter_id
 
-    resolved_adapter = adapter if adapter is not None else get_adapter(config.adapter_id)
+    if adapter is None:
+        from .adapters.registry import get_adapter
+
+        resolved_adapter = get_adapter(config.adapter_id)
+    else:
+        resolved_adapter = adapter
 
     registry = registry_for(config.plugin_root)
     started = time.monotonic()
 
     legacy = resolved_adapter.legacy_stdin(event)
-    env = build_hook_env(
-        state_root=config.state_root,
+    context = AdapterContext(
         plugin_root=config.plugin_root,
-        session_id=event.session.id,
-        project_dir=event.session.project_dir or event.session.cwd,
-        base_env=config.base_env or None,
+        state_root=config.state_root,
+        python=config.python,
+        base_env=config.base_env,
     )
+    env = resolved_adapter.hook_env(event, context)
     runs = run_event(
         registry,
         manifest_event_for(event.kind),
@@ -222,7 +234,7 @@ def evaluate(
     meta = EnvelopeMeta(
         hook=",".join(run.registration.hook for run in runs) or "none",
         event=event.kind,
-        adapter=config.adapter_id,
+        adapter=normalize_adapter_id(config.adapter_id),
         tier=config.tier,
         elapsed_ms=elapsed_ms,
         gate_skips=skips,

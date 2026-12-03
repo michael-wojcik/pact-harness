@@ -263,13 +263,16 @@ def test_lifecycle_surface_is_dsh_only(
 def test_doctor_adapter_auto_detection_is_controlled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # CI has no DSH markers, so auto-detection yields generic and the DSH
-    # lifecycle block must be null. The explicit paths must still populate it.
+    # CI has no DSH markers, so auto-detection yields the shipped portable
+    # adapter (mcp since G-17; the old `generic` id was never resolvable) and the
+    # DSH lifecycle block must be null. The explicit paths must still populate it.
     prepare(tmp_path, monkeypatch)
     code = cli.main(["doctor", "--json"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["adapter"] == "generic"
+    assert payload["adapter"] == "mcp"
+    assert payload["adapter_implemented"] is True
+    assert payload["tier"] == "T0"
     assert payload["lifecycle"] is None
     assert payload["wake_ledger"] is None
     assert payload["agent_memory"] is None

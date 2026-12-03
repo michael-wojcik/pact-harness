@@ -125,6 +125,46 @@ def test_handoff_ordering_gate_names_its_open_gaps() -> None:
     assert row.parity == "blocked"
 
 
+def test_the_rendered_table_shows_the_witness_and_the_blockers() -> None:
+    # N3: after the G-16 witness edits every shadow row has a witness, and the
+    # blocker reason vanished from the table because the renderer preferred the
+    # witness. Both must be visible: the evidence AND why the row is not promoted.
+    loaded = matrix()
+    row = loaded.by_id["worktree_guard"]
+    assert row.witness and row.promotion.blocked_by
+    witness = "; ".join(row.witness)
+    blocked = "; ".join(row.promotion.blocked_by)
+    assert f"{witness}; blocked: {blocked}" in gates.render_markdown(loaded)
+
+
+def test_the_renderer_keeps_the_blocker_only_form_without_a_witness() -> None:
+    payload = matrix().to_dict()
+    for row in payload["rows"]:  # type: ignore[index]
+        if row["gate"] == "worktree_guard":
+            row["witness"] = []
+    loaded = gates.matrix_from_dict(payload)
+    row = loaded.by_id["worktree_guard"]
+    blocked = "; ".join(row.promotion.blocked_by)
+    rendered = gates.render_markdown(loaded)
+    assert f"blocked: {blocked}" in rendered
+    line = next(line for line in rendered.splitlines() if line.startswith("| `worktree_guard`"))
+    assert "blocked: " in line
+
+    # Neither evidence nor a blocker stays the explicit empty cell, never a
+    # blank one.
+    for row in payload["rows"]:  # type: ignore[index]
+        if row["gate"] == "worktree_guard":
+            row["promotion"] = {"eligible": True, "blockedBy": []}
+    empty = gates.matrix_from_dict(payload)
+    assert empty.by_id["worktree_guard"].promotion.blocked_by == ()
+    line = next(
+        line
+        for line in gates.render_markdown(empty).splitlines()
+        if line.startswith("| `worktree_guard`")
+    )
+    assert line.endswith("| — |")
+
+
 def test_the_docs_block_equals_the_rendered_matrix() -> None:
     root = harness_root()
     docs = (root / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")

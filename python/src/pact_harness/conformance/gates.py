@@ -429,13 +429,19 @@ def render_markdown(matrix: GateMatrix) -> str:
     for row in matrix.rows:
         events = " / ".join(row.events)
         matcher = f"`{row.matcher}`" if row.matcher else "—"
-        evidence = "; ".join(row.witness)
-        if not evidence:
-            evidence = (
-                "blocked: " + "; ".join(row.promotion.blocked_by)
-                if row.promotion.blocked_by
-                else "—"
-            )
+        # N3: the witness is the evidence and the blockers are the reason the row
+        # is not promoted, so a row that has both must show both. Only a row with
+        # no witness falls back to the blocker-only form (the pre-G-16 shape).
+        witness = "; ".join(row.witness)
+        blocked_by = "; ".join(row.promotion.blocked_by)
+        if witness and blocked_by:
+            evidence = f"{witness}; blocked: {blocked_by}"
+        elif witness:
+            evidence = witness
+        elif blocked_by:
+            evidence = "blocked: " + blocked_by
+        else:
+            evidence = "—"
         cells = (
             f"`{row.gate}`",
             row.kind,

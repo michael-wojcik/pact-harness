@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.8.39.json` (48 cells, 28 hooks) and a test fails if the
+  `harness/corpus/pact-4.8.41.json` (48 cells, 28 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 34
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.8.39).
+  (the pin now follows upstream's latest, 4.8.41).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -109,8 +109,18 @@ reads this and [plan.md](plan.md) before touching code.
   package and schemas to one number, and a tag-triggered release lane that
   refuses a tag which disagrees with any manifest.
   The first tagged release published through that lane: v0.1.6 first, then
-  v0.1.7 with the v4.8.39 pin, both from a tagged remote under trusted
-  publishing.
+  v0.1.7 and onward from a tagged remote under trusted publishing; the release
+  line has since reached v0.5.0, and the PACT 4.8.41 absorption is prepared as
+  v0.5.1 (PR #13, tag pending).
+
+- **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
+  coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
+  durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
+  The PACT 4.8.41 absorption is prepared as v0.5.1 (PR #13, tag pending). **P5 platform generality** — the last milestone
+  before the D1–D8 close — has its implementation wave landed on branch
+  `p5-platform-generality` and is in review: G-16 approvals, G-18's ABI
+  contract suite and spec, G-15/G-17/G-19, plus the G-47 close among the review
+  fixes.
 ### DSH end-to-end evidence (current)
 
 - The session-start ritual is proven twice: the keyless orchestration lane
@@ -129,7 +139,14 @@ reads this and [plan.md](plan.md) before touching code.
   cannot carry. `g06-memory-lane` proves the result end to end on the runner:
   HANDOFF -> one `agent_handoff` in the lead journal -> harvest -> pact-memory
   row -> Working Memory -> `session_consolidated`, 21/21 checks, with the
-  in-child bash leg certifying `CLAUDE_CONFIG_DIR` on Linux.
+  in-child bash leg certifying `CLAUDE_CONFIG_DIR` on Linux; the memory lane runs
+  23/23 checks after P3's project-memory pin.
+- P3, P3b and P4 added their own end-to-end lanes on the runner: `state-contract`
+  (HOME-sandboxed write audit with a biting selftest; the committed 19-row state
+  contract and the memory-DB migration, 20+21 checks), `durability` (the three-run
+  dispatch-recovery lane, 12 checks) and `lifecycle` (30 checks over stop/wake,
+  pause/resume/refresh, worktrees, agent memory and doctor). At the P5 review head
+  (`d9bcafd`+) the suites stand at 710 Python passed and 191 Node.
 - The DSH adapter declares tier **T2** honestly: every `hooks.json`
   registration is emitted or declared unsupported, and `pact doctor` prints the
   per-registration coverage table (33/34 reachable, PreCompact unsupported).
@@ -189,8 +206,9 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.2.0 with both artifacts
-(PyPI and npm), preceded by v0.1.9.
+license is in the repository; the current release line is v0.5.0 with both
+artifacts (PyPI and npm), preceded by v0.4.0/v0.3.0/v0.2.0/v0.1.x; the PACT 4.8.41 absorption is
+prepared as v0.5.1 (PR #13, tag pending).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -201,12 +219,13 @@ housekeeping collects them, so a guaranteed purge would mean recreating the
 repository.
 
 Every lane is green: contract (including upstream's unmodified suite), release,
-model-nightly, and the keyless `memory-lane` acceptance lane. A live model-backed
+model-nightly, and the keyless `memory-lane`, `state-contract`, `lifecycle` and
+`durability` acceptance lanes. A live model-backed
 PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.8.39 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.8.41 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -218,6 +237,17 @@ v4.8.38 is honestly L2: two new modules and six changed gate modules, plus seven
 artifacts. Nothing new is registered (still 34), so no decoder work was needed;
 the structural-wait feature rides the host's Bash background-task contract, which
 DSH has.
+
+v4.8.40 and v4.8.41 were absorbed as one L2 release: v4.8.40 adds the Track B
+PTY outcome baseline (bench fixtures and tests only), and v4.8.41 retires the
+`memory_saved` flag (a comment-only module change plus two L1 artifact-text
+changes). The surface manifest is re-inspected after the pin rewrite because its
+`pact` block is filled from the pin. The 4.8.41 **verdict** corpus is harvested and
+committed (`harness/corpus/pact-4.8.41.json`, 48 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for this pin**
+(`harness/corpus/upstream/` has no `pact-4.8.41.json`), with G-53 covering the
+sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors and
+replay is unchanged.
 
 Pin-dependent tests and the corpus baseline filename now follow the pin of
 record, so the next upstream bump needs no test edits.
@@ -262,11 +292,11 @@ instead of going unnoticed.
 ## Next
 
 Everything in plan.md is implemented and published; the universalization roadmap
-(docs/roadmap.md) is the live plan from here. P1 is closed and v0.2.0 is cut; the
-next milestone is **P2 — tool/agent coverage and enforcement** (G-07 run_code
-gating, G-08 native subagent routing, G-10 per-gate conformance matrix, G-20 pact
-mode CLI, G-21 fallback task tools, G-22 doctor vocabulary check, G-26 tool
-catalog), then P3 state neutrality, P4 lifecycle parity, P5 platform generality.
+(docs/roadmap.md) is the live plan from here. P1–P4 are closed and released
+(v0.2.0–v0.5.0), and the PACT 4.8.41 absorption is prepared as v0.5.1 (PR #13,
+tag pending). **P5 — platform generality and
+honest docs** (G-15..G-19, G-23..G-25) is the last milestone before the D1–D8
+close and the v0.6.0 release.
 
 Releases now publish to three places from one tag: GitHub release, PyPI
 (trusted publishing) and npm (trusted publishing). No registry token is stored;

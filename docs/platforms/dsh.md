@@ -41,6 +41,35 @@ Verify the composition without mounting anything:
 dsh --profile pact --dump-config | grep -A8 'id: pact-dsh'
 ```
 
+### The GUI (desktop) profile
+
+The Electron-managed `desktop` profile is supported (P5 G-19, landed):
+
+```sh
+pact install dsh --profile desktop --no-base-profile
+```
+
+The installer recognizes app-owned profiles (`GUI_PROFILES = {"desktop"}`). It
+refuses to create a missing one — start the DeepSeek Harness app once, then
+re-run — never materialises a template for it, never boots or dumps it from the
+CLI, and writes only the managed patch block plus the compiled playbook. If the
+`dsh plugin add` registration cannot target the Electron profile, the refusal is
+reported as a note pointing at the app's plugin manager instead of failing the
+install. It finishes with a **restart DeepSeek Harness** note; every other row
+and file in the profile is left unchanged, and the representative profile test
+asserts a byte-identical restore. Two restore residuals are declared rather than
+hidden: a patch file that did not end with a trailing newline gains one when the
+managed block is appended (uninstall cannot know it was absent), and an empty
+patch restores as the canonical empty sequence (`[]` plus a newline);
+`test_install_dsh.py:570-597` names both.
+
+```sh
+pact uninstall dsh --profile desktop
+```
+
+removes only PACT's block and playbook and returns the same app-managed
+registration guidance; restart the app to pick up the removal.
+
 ## Prove it without a model key
 
 Boot the profile and read the activation record the plugin writes during
@@ -107,6 +136,12 @@ event coverage: 33/34 registrations reachable, 1 declared unsupported
 The doctor payload carries the whole per-registration table under
 `event_coverage`, and any registration that loses its emitter becomes a failing
 doctor check rather than a silently dead hook.
+
+Surfaces PACT does not claim on this host — statusline, notifications via
+Claude channels, plan-tool integration, PreCompact, custom_instructions
+rendering, native transcript/instruction files, and the control capabilities no
+adapter claims — are declared canonically in [unsupported.md](unsupported.md),
+each with its declaring code or document reference.
 
 ## Memory chain
 
@@ -193,20 +228,20 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 <!-- gate-matrix:begin -->
 | gate | kind | event | matcher | control | mode | parity | witness / blockedBy |
 |---|---|---|---|---|---|---|---|
-| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js:86 (real vendored hook, real force-push denied through the DSH frame) |
-| `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case) |
-| `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; false-positive risk; promote last |
-| `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; low value |
-| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness |
-| `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | blocked: P2 input parity: unproven; P3 verdict parity: no witness; UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children |
-| `pin_staleness_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; inert: the marker writer is never reached (#1651) |
-| `pin_caps_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness; promote after worktree_guard |
-| `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | shadow | absent | blocked: never denies (control: none); not promotable |
-| `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
-| `stop_background_gate` | hook | Stop | — | block | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: no witness |
-| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
-| `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
-| `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
+| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, real force-push denied through the DSH frame); adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced) |
+| `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case); adapters/dsh/test/approval.test.js (W-APR-1 git_commit_check: deny rendered only when enforced) |
+| `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 bootstrap_gate: deny rendered only when enforced); adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate: ask round-trip; never downgraded to allow/deny); blocked: P2 input parity: unproven; P3 verdict parity: no witness; false-positive risk; promote last |
+| `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 wait_filler_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; low value |
+| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 dispatch_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness |
+| `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 worktree_guard: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children |
+| `pin_staleness_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 pin_staleness_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; inert: the marker writer is never reached (#1651) |
+| `pin_caps_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 pin_caps_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; promote after worktree_guard |
+| `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 task_claim_gate: no-deny row; additive directives render nothing); blocked: never denies (control: none); not promotable |
+| `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate: deny rendered only when enforced); blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
+| `stop_background_gate` | hook | Stop | — | block | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate: block rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness |
+| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 validate_handoff: block rendered only when enforced); blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
+| `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
+| `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
 <!-- gate-matrix:end -->
 
 **Promotion policy (all must hold).**
@@ -329,6 +364,9 @@ pact uninstall dsh --profile pact
 
 That removes the managed block, the compiled playbook and the bundle. The
 profile directory itself is left in place because it may contain more than PACT.
+For the GUI/desktop profile the same command applies
+(`pact uninstall dsh --profile desktop`); only PACT's block and playbook are
+removed.
 
 ## Lifecycle
 
@@ -420,6 +458,16 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   only [a-f0-9-] from the first eight characters, so the prefix used to collapse
   every session to the same team. The bridge strips the prefix before
   synthesising the Claude frame, which restores uniqueness.
+
+**Known Claude-only prose is declared, not silently rewritten (P5, G-15,
+landed).** The compiled playbook carries 15 ToolSearch mentions and 131 direct
+`python3` invocations at PACT 4.8.41 — 15 in the compiled bodies, while
+`playbook.json` shows 16 because the generated platform note adds one. The
+compiler pins both counts in a declaration registry
+(`playbook/prose_declarations.py`): declared occurrences are absorbed with a
+rationale and undeclared ones still warn; a count change fails the test suite,
+not `pact playbook build` (which still exits successfully). A dsh build now emits **zero warnings** and one note (the excluded
+`telegram-setup` command), so the install warnings are zero.
 
 The live end-to-end ritual is proven. A real model, given PACT's persona in a
 fresh DSH profile, invokes the bootstrap skill, creates and updates the shared

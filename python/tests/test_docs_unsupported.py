@@ -1,0 +1,170 @@
+"""The unsupported-surfaces table is bound to its declarations.
+
+`docs/platforms/unsupported.md` is the canonical statement of what PACT does not
+claim on a host. This test parses the table and checks each row against the
+declaration it names, so the table cannot drift into fiction:
+
+- a `capability` row must name an existing `Capability` member, and its
+  availability claims must match what the adapters actually claim;
+- an `event-coverage` row must name an existing capability, be absent from
+  DSH's claims, and appear in the bridge's declared-unsupported file;
+- a `product-scope` row must cite a real file that contains the literal text
+  the row depends on. No code binding is fabricated for product scope.
+
+The enumeration basis is deliberately not asserted as exhaustive: the file's
+prose states it, and a future surface must be added to both the table and its
+declaration (this test fails if a capability row names a member that does not
+exist, or a product-scope row loses its citation).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from pact_harness.adapters.registry import available_adapters, get_adapter
+from pact_harness.capabilities import Capability
+from pact_harness.paths import find_harness_root
+
+COLUMNS = ("Surface", "Kind", "Declared where", "Availability", "Consequence")
+KINDS = {"capability", "event-coverage", "product-scope"}
+
+#: The rows the P5 scope names. Removal is a docs decision, not an accident.
+REQUIRED_SURFACES = (
+    "Statusline",
+    "Notifications via Claude channels",
+    "Telegram",
+    "Plan-tool integration",
+    "PreCompact",
+    "custom_instructions rendering",
+    "GUI compact on DSH",
+)
+
+
+def _repo_root() -> Path:
+    root = find_harness_root()
+    if root is not None:
+        return root
+    return Path(__file__).resolve().parents[2]
+
+
+def _table_rows() -> list[dict[str, str]]:
+    path = _repo_root() / "docs" / "platforms" / "unsupported.md"
+    assert path.is_file(), f"missing {path}"
+    rows: list[dict[str, str]] = []
+    header: list[str] | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip().strip("`") for cell in line.strip("|").split("|")]
+        if header is None:
+            header = cells
+            assert tuple(header) == COLUMNS, f"unexpected header: {header}"
+            continue
+        if all(set(cell) <= {"-", ":", " "} and cell for cell in cells):
+            continue
+        if len(cells) != len(COLUMNS):
+            raise AssertionError(f"row has {len(cells)} cells: {cells}")
+        rows.append(dict(zip(COLUMNS, cells)))
+    assert rows, "no rows parsed from the unsupported-surfaces table"
+    return rows
+
+
+def _capability(declared: str) -> Capability:
+    marker = "Capability."
+    start = declared.find(marker)
+    assert start != -1, f"capability row does not name a Capability member: {declared!r}"
+    tail = declared[start + len(marker):]
+    name = ""
+    for char in tail:
+        if char.isalnum() or char == "_":
+            name += char
+        else:
+            break
+    assert name, f"empty capability member in {declared!r}"
+    member = getattr(Capability, name, None)
+    assert member is not None, f"unknown Capability member {name!r}"
+    return member
+
+
+def _claims(adapter_id: str) -> set[Capability]:
+    return set(get_adapter(adapter_id).capabilities.capabilities)
+
+
+def _assert_availability(capability: Capability, availability: str) -> None:
+    claude = _claims("claude-code")
+    dsh = _claims("dsh")
+    if "No adapter claims it" in availability:
+        for adapter_id in available_adapters():
+            assert capability not in _claims(adapter_id), (
+                f"{capability.value} is declared unclaimed but {adapter_id} claims it"
+            )
+        return
+    assert capability in claude, (
+        f"{capability.value} is declared Claude-only but the Claude adapter does not claim it"
+    )
+    assert capability not in dsh, (
+        f"{capability.value} is declared absent on DSH but the DSH adapter claims it"
+    )
+
+
+def test_every_row_has_a_known_kind() -> None:
+    for row in _table_rows():
+        assert row["Kind"] in KINDS, f"unknown kind for {row['Surface']!r}: {row['Kind']!r}"
+
+
+def test_required_surfaces_are_declared() -> None:
+    surfaces = [row["Surface"] for row in _table_rows()]
+    for required in REQUIRED_SURFACES:
+        assert any(required in surface for surface in surfaces), (
+            f"required unsupported surface {required!r} is missing from the table"
+        )
+
+
+def test_capability_rows_bind_to_the_enum_and_to_adapter_claims() -> None:
+    for row in _table_rows():
+        if row["Kind"] != "capability":
+            continue
+        capability = _capability(row["Declared where"])
+        _assert_availability(capability, row["Availability"])
+
+
+def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:
+    for row in _table_rows():
+        if row["Kind"] != "event-coverage":
+            continue
+        capability = _capability(row["Declared where"])
+        assert capability not in _claims("dsh"), (
+            f"{capability.value} is declared unsupported on DSH but the DSH adapter claims it"
+        )
+        for part in row["Declared where"].split(" + "):
+            if "::" not in part:
+                continue
+            source, _, literal = part.strip().strip("`").partition("::")
+            source = source.strip().strip("`")
+            literal = literal.strip().strip("`")
+            target = _repo_root() / source
+            assert target.is_file(), f"missing bridge declaration file {source!r}"
+            assert literal in target.read_text(encoding="utf-8"), (
+                f"{source!r} does not contain {literal!r}"
+            )
+
+
+def test_product_scope_rows_cite_a_file_that_states_them() -> None:
+    for row in _table_rows():
+        if row["Kind"] != "product-scope":
+            continue
+        citations = [part.strip() for part in row["Declared where"].split(" + ")]
+        assert citations, f"product-scope row {row['Surface']!r} has no citation"
+        for citation in citations:
+            source, separator, literal = citation.partition("::")
+            assert separator, f"citation {citation!r} must be 'path::literal'"
+            source = source.strip().strip("`")
+            literal = literal.strip().strip("`")
+            target = _repo_root() / source
+            assert target.is_file(), f"citation file does not exist: {source!r}"
+            assert literal in target.read_text(encoding="utf-8"), (
+                f"{source!r} does not contain {literal!r}"
+            )

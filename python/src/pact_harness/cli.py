@@ -27,6 +27,7 @@ from .adapters.registry import (
     available_adapters,
     detect_adapter,
     get_adapter,
+    normalize_adapter_id,
 )
 from .capabilities import CapabilitySet, Tier
 from .errors import PactHarnessError, VendorError
@@ -133,7 +134,9 @@ def _cmd_version(args: argparse.Namespace) -> int:
 def _cmd_paths(args: argparse.Namespace) -> int:
     from .state_contract import contract_payload
 
-    adapter = args.adapter or detect_adapter()
+    # Normalise before the state-root lookup and before printing: a legacy alias
+    # must report the same shipped id that doctor and capabilities report.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     state = resolve_state_root(adapter=adapter)
     root = find_harness_root()
     plugin = resolve_plugin_root(harness_root=root)
@@ -181,7 +184,9 @@ def _cmd_paths(args: argparse.Namespace) -> int:
 
 
 def _cmd_capabilities(args: argparse.Namespace) -> int:
-    adapter = args.adapter or detect_adapter()
+    # G-17: a legacy id (`generic`) must resolve to the shipped adapter instead
+    # of being reported as unimplemented while the adapter is right there.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     declared = capabilities_for(adapter)
     payload = {
         "adapter": adapter,
@@ -456,7 +461,10 @@ def _lifecycle_report() -> dict[str, str]:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    adapter = args.adapter or detect_adapter()
+    # G-17: normalise before the implemented check, so `--adapter generic` and
+    # `--adapter mcp` report the same platform rather than one claiming the
+    # adapter is missing while the other reports its real tier.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     declared = capabilities_for(adapter)
     tier = declared.tier
     implemented = adapter in available_adapters()
@@ -1027,7 +1035,7 @@ def _cmd_uninstall_generic(args: argparse.Namespace) -> int:
 
 def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
-    from .install.dsh import InstallError, install_dsh
+    from .install.dsh import InstallError, install_dsh, is_gui_profile
 
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
@@ -1078,7 +1086,12 @@ def _cmd_install(args: argparse.Namespace) -> int:
         print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
         for note in result.notes:
             print(f"note        : {note}")
-        print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
+        if is_gui_profile(result.profile):
+            # G-19: the desktop profile is app-managed; telling the user to dump
+            # it from the CLI is exactly the boot the design forbids.
+            print("next        : restart DeepSeek Harness to pick up the profile patch")
+        else:
+            print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
     return EXIT_OK
 
 
@@ -1476,6 +1489,7 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
                     "out": str(destination),
                     "platform": playbook.platform,
                     "counts": playbook.to_dict()["counts"],
+                    "notes": list(playbook.notes),
                     "warnings": list(playbook.warnings),
                 },
                 indent=2,
@@ -1491,6 +1505,10 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
             f"{counts['personas']} personas, {counts['commands']} commands, "
             f"{counts['skills']} skills, {counts['protocols']} protocols"
         )
+        # G-15 follow-up: informational exclusions live on the notes channel, so
+        # the build output must surface them instead of silently dropping them.
+        for note in playbook.notes:
+            print(f"note         : {note}")
         for warning in playbook.warnings:
             print(f"warning      : {warning}")
     return EXIT_OK
