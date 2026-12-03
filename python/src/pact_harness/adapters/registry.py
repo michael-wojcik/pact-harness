@@ -5,8 +5,11 @@ answer, then a platform marker, and never guess past a marker that contradicts
 another. Naming an unimplemented adapter produces a message rather than a silent
 fallback to a different one.
 
-The shipped ids are the only ids detection may return. `generic` is a legacy
-alias for the shipped `mcp` adapter (the portable adapter was named after the
+Detection returns a shipped id for an unmarked host and for platform markers. An
+explicit `PACT_ADAPTER` is alias-normalised but otherwise passed through, so a
+typo reaches the resolver's message instead of being silently guessed at; only
+`generic` is an alias in that path today. `generic` is a legacy alias for the
+shipped `mcp` adapter (the portable adapter was named after the
 MCP transport it speaks, not after the "generic platform" idea), so it is
 normalised on the way in rather than left to fail resolution later. Before that
 alias existed, `detect_adapter({})` returned `generic` on a host with no

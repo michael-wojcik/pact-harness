@@ -132,7 +132,6 @@ def _cmd_version(args: argparse.Namespace) -> int:
 
 
 def _cmd_paths(args: argparse.Namespace) -> int:
-    from .adapters.registry import normalize_adapter_id
     from .state_contract import contract_payload
 
     # Normalise before the state-root lookup and before printing: a legacy alias

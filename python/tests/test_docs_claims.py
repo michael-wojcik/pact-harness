@@ -14,6 +14,7 @@ the files they point at stay true.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Iterable
@@ -74,11 +75,49 @@ def test_every_corpus_baseline_named_in_progress_exists_and_follows_the_pin() ->
     page = _page("docs/progress.md")
     referenced = re.findall(r"harness/corpus/pact-([0-9][0-9A-Za-z.\-]*)\.json", page)
     assert referenced, "progress.md names no corpus baseline"
-    assert referenced == [pin.pact_version], (
+    # The page may mention the baseline more than once; every mention must be
+    # the pin's version, and at least one must exist.
+    assert set(referenced) == {pin.pact_version}, (
         f"progress.md names corpus baseline(s) {referenced}, pin is {pin.pact_version}"
     )
     relative = f"harness/corpus/pact-{pin.pact_version}.json"
-    assert (harness_root() / relative).is_file(), f"progress.md names {relative}, which does not exist"
+    corpus_path = harness_root() / relative
+    assert corpus_path.is_file(), f"progress.md names {relative}, which does not exist"
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    assert corpus["pactVersion"] == pin.pact_version, (
+        f"{relative} declares pactVersion {corpus.get('pactVersion')!r}, "
+        f"pin is {pin.pact_version!r}"
+    )
+    assert corpus["pactCommit"] == pin.commit, (
+        f"{relative} declares pactCommit {corpus.get('pactCommit')!r}, "
+        f"pin is {pin.commit!r}"
+    )
+
+
+def test_the_upstream_parity_corpus_state_is_honest() -> None:
+    # The verdict baseline follows the pin; the harvested upstream parity corpus
+    # is a separate, older artifact. Today only the v4.8.38 harvest is committed
+    # and the pin has no upstream corpus, so a new harvest (or a docs rewrite
+    # that pretends otherwise) must update this honest-state assertion.
+    root = harness_root()
+    pin = load_pin(root)
+    upstream = root / "harness" / "corpus" / "upstream"
+    versions = sorted(path.name for path in upstream.glob("pact-*.json"))
+    assert "pact-4.8.38.json" in versions
+    assert not (upstream / f"pact-{pin.pact_version}.json").exists(), (
+        f"an upstream corpus for PACT {pin.pact_version} now exists; "
+        "update the docs claim and this honest-state assertion"
+    )
+    # The page must state the same honest state, not merely be silent about it.
+    page = _normalise(_page("docs/progress.md"))
+    claims = [
+        "upstream parity corpus is a CI/recorder artifact not committed for this pin",
+        f"`harness/corpus/upstream/` has no `pact-{pin.pact_version}.json`",
+        "G-53 covering the sync pipeline's corpus-harvest gap",
+    ]
+    assert _missing(page, claims) == [], (
+        f"progress.md no longer states the honest upstream-corpus state: {_missing(page, claims)}"
+    )
 
 
 def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
@@ -90,8 +129,8 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
         "P3 state neutrality (v0.4.0)",
         "P3b dispatch durability (v0.4.1)",
         "P4 lifecycle parity (v0.5.0)",
-        f"v0.5.1 absorbs PACT {pin.pact_version}",
-        f"v0.5.1 carries the PACT {pin.pact_version} absorption",
+        f"The PACT {pin.pact_version} absorption is prepared as v0.5.1",
+        "v0.5.1 (PR #13, tag pending)",
         "the release line has since reached v0.5.0",
         "P5 — platform generality and honest docs",
         "is the last milestone before the D1–D8 close",

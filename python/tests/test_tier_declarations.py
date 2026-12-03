@@ -124,18 +124,24 @@ def test_the_generic_alias_resolves_to_the_shipped_adapter() -> None:
     assert get_adapter("generic").id == "mcp"
 
 
-def test_detection_always_returns_a_shipped_id() -> None:
-    cases = (
+def test_detection_returns_shipped_ids_except_an_explicit_typo() -> None:
+    shipped = (
         ({}, "mcp"),
         ({"PACT_ADAPTER": "generic"}, "mcp"),
-        ({"PACT_ADAPTER": "dsh"}, "dsh"),
+        ({"PACT_ADAPTER": " dsh "}, "dsh"),
         ({"DSH_SESSION_ID": "s"}, "dsh"),
         ({"CLAUDE_PLUGIN_ROOT": "/tmp/plugin"}, "claude-code"),
     )
-    for environ, expected in cases:
+    for environ, expected in shipped:
         detected = detect_adapter(environ)
         assert detected == expected
         assert detected in available_adapters()
+
+    # An explicit typo is passed through on purpose: the resolver names it
+    # instead of detection silently guessing a different adapter.
+    typo = detect_adapter({"PACT_ADAPTER": "genric"})
+    assert typo == "genric"
+    assert typo not in available_adapters()
 
 
 def test_cli_doctor_accepts_the_legacy_alias(
