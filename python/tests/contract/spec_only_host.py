@@ -45,6 +45,7 @@ NATIVE_EVENT_KINDS: dict[str, str] = {
     "agent.finish": "agent.stop",
     "agent.waiting": "agent.idle",
     "task.finished": "task.completed",
+    "context.compacting": "compact.pre",
     "context.compacted": "compact.post",
     "turn.finished": "turn.stop",
 }

@@ -45,14 +45,25 @@ def run_matrix(adapter, root: Path) -> None:
         assert envelope.meta.hook, f"no vendored hook ran for {kind}"
 
 
-def test_the_real_matrix_is_green(tmp_path: Path) -> None:
+#: The environment markers the ABI suite must never inherit from a DSH session.
+DSH_MARKERS = ("DSH_PROFILE", "DSH_SESSION_ID")
+
+
+def clear_dsh_markers(monkeypatch) -> None:
+    """Make the matrix hermetic: no DSH environment variable is in play."""
+    for marker in DSH_MARKERS:
+        monkeypatch.delenv(marker, raising=False)
+
+
+def test_the_real_matrix_is_green(monkeypatch, tmp_path: Path) -> None:
+    clear_dsh_markers(monkeypatch)
     run_matrix(SpecOnlyAdapter(), tmp_path)
 
 
 def test_control_a_an_adapter_requiring_dsh_session_id_fails(
     monkeypatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("DSH_SESSION_ID", raising=False)
+    clear_dsh_markers(monkeypatch)
 
     class DshSessionRequiringAdapter(SpecOnlyAdapter):
         def hook_env(self, event, context):
@@ -64,25 +75,28 @@ def test_control_a_an_adapter_requiring_dsh_session_id_fails(
         run_matrix(DshSessionRequiringAdapter(), tmp_path)
 
 
-def test_control_b_an_engine_reading_dsh_profile_fails(
+def test_control_b_a_real_engine_reading_dsh_profile_fails(
     monkeypatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("DSH_PROFILE", raising=False)
+    # The control puts the DSH dependency inside the REAL seam the matrix
+    # exercises: engine.evaluate calls its module-global run_event, so this is
+    # the engine's own path, not a local re-implementation of it.
+    import pact_harness.engine as engine_module
 
-    def patched_engine(adapter, native, root: Path):
+    clear_dsh_markers(monkeypatch)
+    real_run_event = engine_module.run_event
+    reached = {"dispatches": 0}
+
+    def dsh_reading_run_event(registry, event, **kwargs):
         profile = os.environ["DSH_PROFILE"]  # the reintroduced DSH dependency
         assert profile
-        event = adapter.normalize(native)
-        config = EngineConfig(
-            adapter_id="spec-host",
-            plugin_root=plugin_root(),
-            state_root=root,
-            python=sys.executable,
-        )
-        return evaluate(event, config, adapter=adapter)
+        reached["dispatches"] += 1
+        return real_run_event(registry, event, **kwargs)
 
+    monkeypatch.setattr(engine_module, "run_event", dsh_reading_run_event)
     with pytest.raises(KeyError, match="DSH_PROFILE"):
-        patched_engine(SpecOnlyAdapter(), KIND_FRAMES["tool.pre"], tmp_path)
+        run_matrix(SpecOnlyAdapter(), tmp_path)
+    assert reached["dispatches"] == 0
 
 
 def test_control_c_a_dsh_only_event_key_is_rejected() -> None:

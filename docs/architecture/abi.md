@@ -110,6 +110,13 @@ Turn one native event into `pact.event.v1`. The adapter is responsible for:
 It must fail on input it cannot understand; `EventV1` performs the contract
 validation.
 
+A raw passthrough is permitted: when the platform already delivered a frame the
+vendored hooks can parse, an adapter may return those bytes unchanged (with
+`source` = `raw-frame`) instead of synthesising a frame. The Claude Code adapter
+does exactly this whenever `event.raw` is non-empty -- that is the CLI hook shim
+path. A passthrough frame is the platform's own frame, so its fields are
+authoritative over the normalised event where they overlap.
+
 ### 3.2 legacy_stdin(event: EventV1) -> LegacyFrame
 
 Produce the bytes the vendored hooks read on stdin (section 4). `LegacyFrame` is
@@ -163,6 +170,16 @@ carried by the payload shape, not the name.
 | `agent_type` | the role label, see 4.3 |
 | `agent_name` | `actor.name`, when present |
 | `agent_id` | `actor.id`, when present |
+
+The table describes a synthesised frame. A passed-through raw frame (section
+3.2) may carry the platform's original identifiers: its `session_id` can differ
+from `session.id`, which was sanitised into the contract's id alphabet. That is
+a documented residual: the child environment always uses the sanitised
+`session.id` (`CLAUDE_CODE_SESSION_ID`), while a passed-through frame carries the
+raw id. The DSH bridge always synthesises its frames, and the CLI hook shim --
+the only raw-passthrough path today -- is a diagnostic driver, so no production
+path exercises the mismatch. A future bridge that passes raw frames through must
+either accept this residual or map the raw id itself.
 
 ### 4.3 The role label
 

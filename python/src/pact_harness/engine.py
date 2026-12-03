@@ -71,6 +71,13 @@ def config_for(
     interpreter here would add a subprocess to the hot path to re-derive a fact
     already established at launch.
     """
+    from .adapters.registry import normalize_adapter_id
+
+    # Normalise once, here: the state-root lookup and the envelope meta both
+    # report the shipped id, so a legacy alias never leaks into either. The
+    # alias targets resolve to the same state root branch today ('claude-code'
+    # is the only adapter-specific branch), so ordering is behaviour-neutral.
+    adapter_id = normalize_adapter_id(adapter_id)
     resolved_plugin = plugin_root or resolve_plugin_root(harness_root=harness_root)
     if resolved_plugin is None:
         raise EngineError("plugin root unresolved: set PACT_PLUGIN_ROOT or vendor the tree")
@@ -185,6 +192,7 @@ def evaluate(
 ) -> EnvelopeV1:
     """Run every hook for one event and fold the result."""
     from .adapters.base import AdapterContext
+    from .adapters.registry import normalize_adapter_id
 
     if adapter is None:
         from .adapters.registry import get_adapter
@@ -226,7 +234,7 @@ def evaluate(
     meta = EnvelopeMeta(
         hook=",".join(run.registration.hook for run in runs) or "none",
         event=event.kind,
-        adapter=config.adapter_id,
+        adapter=normalize_adapter_id(config.adapter_id),
         tier=config.tier,
         elapsed_ms=elapsed_ms,
         gate_skips=skips,

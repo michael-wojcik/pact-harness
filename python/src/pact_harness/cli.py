@@ -132,9 +132,12 @@ def _cmd_version(args: argparse.Namespace) -> int:
 
 
 def _cmd_paths(args: argparse.Namespace) -> int:
+    from .adapters.registry import normalize_adapter_id
     from .state_contract import contract_payload
 
-    adapter = args.adapter or detect_adapter()
+    # Normalise before the state-root lookup and before printing: a legacy alias
+    # must report the same shipped id that doctor and capabilities report.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     state = resolve_state_root(adapter=adapter)
     root = find_harness_root()
     plugin = resolve_plugin_root(harness_root=root)
