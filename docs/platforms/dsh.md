@@ -336,8 +336,8 @@ profile directory itself is left in place because it may contain more than PACT.
 mounted, so the bridge maps `TaskStop` to `stop_agent`: it resolves the name,
 classifies by membership first (a **live member is interrupted even with a stale
 tombstone**; a non-member with a tombstone is `already_stopped`), interrupts with
-ancestor authority, and removes the roster entry, the inbox witness and the
-tombstone in one atomic team-config write. A later send to a stopped non-member is
+ancestor authority, and removes the roster entry and writes the tombstone in one
+atomic team-config write (the inbox witness removal is best-effort after it). A later send to a stopped non-member is
 refused unconditionally with a stable reason; a **re-recorded (respawned) member
 clears the tombstone** and is addressable again — the vendor's refresh →
 `/PACT:bootstrap` secretary respawn depends on it. Only the vendor's not-found
@@ -375,8 +375,9 @@ journal and durable state, **not** in-context survival.
 refused, traversal allowlisted, idempotent). The absolute address is injected per
 assembling agent — the lead sees its own, a mapped specialist its own, native or
 unmapped assemblies nothing (a label colliding with a persona name still matches the
-pre-existing name channel; the address itself is origin-gated). `pact doctor` reports
-`agent_memory_root` and counts.
+pre-existing name channel; the address itself is **session-id-keyed**, with a
+**lead-direct parent-gated** pre-spawn label used once and promoted before the first
+assembly). `pact doctor` reports `agent_memory_root` and counts.
 
 The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`):
 30 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,

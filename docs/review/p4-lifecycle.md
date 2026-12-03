@@ -18,7 +18,7 @@ Findings fixed in the same round: the wake ledger was one name-keyed file shared
 
 ## 4. Test-integrity review (review-test-p3, task-151)
 
-Suites RESOLVED (181 Node; 613 Python + 1 skip on both interpreters). Witnesses bite for stop/refusal/authority, wake ordering (empty-name and running-inside-send cases), lead-vs-specialist address, memory perms/absent-only/traversal, the lane program (30/30 twice), the G-51 declared branch and the abort seam. Two gaps closed in the fix round: a tombstone re-recorded-member test (under the corrected membership-first rule a re-recorded LIVE member is stopped again — it is the non-member tombstone that must not be interrupted; the cold review reversed the earlier fresh-name-only rule) and a resolveName-UNAUTHORIZED propagation test. Header arithmetic corrected.
+Suites RESOLVED (182 Node; 614 Python + 1 skip on both interpreters; 615 under the CI-like env). Witnesses bite for stop/refusal/authority, wake ordering (empty-name and running-inside-send cases), lead-vs-specialist address, memory perms/absent-only/traversal, the lane program (30/30 twice), the G-51 declared branch and the abort seam. Two gaps closed in the fix round: a tombstone re-recorded-member test (under the corrected membership-first rule a re-recorded LIVE member is stopped again — it is the non-member tombstone that must not be interrupted; the cold review reversed the earlier fresh-name-only rule) and a resolveName-UNAUTHORIZED propagation test. Header arithmetic corrected.
 
 ## 5. Cold diff-only review (agent-7)
 
@@ -32,8 +32,8 @@ Suggestions fixed: one consumption now confirms one dispatch (id-authoritative, 
 
 | Gate | Result |
 |------|--------|
-| Node suite | 181 passed |
-| Python suites | 613 passed + 1 skip on 3.12.7 and 3.14.6 |
+| Node suite | 182 passed |
+| Python suites | 614 passed + 1 skip on 3.12.7 and 3.14.6 (615 under the CI-like env) |
 | Lifecycle lane | 30 checks / 0 failed / 0 not run on two runs; abort seam exit 1 |
 | Lane mutation battery | 7/7 mutants caught, 4/4 controls |
 | Bridge mutation battery | 6 receipts (three B1 mutations bite only after the test was hardened) |
