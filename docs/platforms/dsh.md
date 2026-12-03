@@ -224,7 +224,7 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 <!-- gate-matrix:begin -->
 | gate | kind | event | matcher | control | mode | parity | witness / blockedBy |
 |---|---|---|---|---|---|---|---|
-| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js:86 (real vendored hook, real force-push denied through the DSH frame); adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced) |
+| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, real force-push denied through the DSH frame); adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced) |
 | `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case); adapters/dsh/test/approval.test.js (W-APR-1 git_commit_check: deny rendered only when enforced) |
 | `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 bootstrap_gate: deny rendered only when enforced); adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate: ask round-trip; never downgraded to allow/deny) |
 | `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 wait_filler_gate: deny rendered only when enforced) |
@@ -236,8 +236,8 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 | `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate: deny rendered only when enforced) |
 | `stop_background_gate` | hook | Stop | — | block | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate: block rendered only when enforced) |
 | `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 validate_handoff: block rendered only when enforced) |
-| `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; shadow logs, enforce denies) |
-| `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; shadow logs, enforce denies) |
+| `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; sink evidence: wire.test.js) |
+| `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; sink evidence: wire.test.js) |
 <!-- gate-matrix:end -->
 
 **Promotion policy (all must hold).**
