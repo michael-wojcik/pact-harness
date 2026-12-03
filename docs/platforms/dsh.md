@@ -461,10 +461,12 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
 
 **Known Claude-only prose is declared, not silently rewritten (P5, G-15,
 landed).** The compiled playbook carries 15 ToolSearch mentions and 131 direct
-`python3` invocations at PACT 4.8.41. The compiler pins both counts in a
-declaration registry (`playbook/prose_declarations.py`): declared occurrences are
-absorbed with a rationale, undeclared ones still warn, and a count change fails
-the build. A dsh build now emits **zero warnings** and one note (the excluded
+`python3` invocations at PACT 4.8.41 — 15 in the compiled bodies, while
+`playbook.json` shows 16 because the generated platform note adds one. The
+compiler pins both counts in a declaration registry
+(`playbook/prose_declarations.py`): declared occurrences are absorbed with a
+rationale and undeclared ones still warn; a count change fails the test suite,
+not `pact playbook build` (which still exits successfully). A dsh build now emits **zero warnings** and one note (the excluded
 `telegram-setup` command), so the install warnings are zero.
 
 The live end-to-end ritual is proven. A real model, given PACT's persona in a

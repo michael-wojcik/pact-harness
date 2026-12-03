@@ -8,7 +8,7 @@
 
 ## Unreleased
 
-## v0.5.1 — 2026-12-03
+## v0.5.1 — 2026-12-03 (prepared; PR #13, tag pending)
 
 ### Upstream: PACT v4.8.41 (L2, review-only)
 

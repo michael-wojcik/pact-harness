@@ -1,12 +1,17 @@
 # Surfaces PACT does not claim
 
 PACT runs on more than one host, and every host has surfaces the others do not.
-This file is the canonical declaration of what PACT does **not** provide on each
-host, so a reader never has to infer parity from silence.
+This file is the canonical declaration of what PACT does **not** provide on the
+hosts it declares, so a reader never has to infer parity from silence. It encodes
+the **Claude Code vs DSH claim difference** — the two hosts with concrete bridge
+claims to compare. The **mcp adapter claims nothing**
+(`python/src/pact_harness/adapters/portable.py` ships an empty `CapabilitySet`,
+tier T0), so its declared gap is the whole capability enum rather than a
+difference row; `docs/platforms/mcp.md` states the consequence.
 
 **Enumeration basis (not a claim of exhaustiveness).** The rows below are derived
 from three sources: the capability enum in `python/src/pact_harness/capabilities.py` (30 values)
-minus the capabilities each adapter claims; the bridge's declared-unsupported
+minus the capabilities Claude Code and the DSH bridge claim; the bridge's declared-unsupported
 event list in `adapters/dsh/lib/events.js` (`UNSUPPORTED_EVENTS`); and the product-scope exclusions recorded in
 `docs/plan.md` and `docs/roadmap.md` (gap G-25). Three declaration kinds are used:
 

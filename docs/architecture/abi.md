@@ -73,8 +73,10 @@ manifest event; it is the one source both adapters and the engine import:
 
 ### 2.2 Validation rules
 
-* Every object level rejects unknown keys (`reject_unknown`). A platform-specific
-  key in a native frame is therefore a contract error, not an ignored field. This
+* Every contract-defined object level rejects unknown keys (`reject_unknown`).
+  The free-form payloads (`payload`, `raw`, `tool.input`, `result`, `error`) are
+  optional objects and do not reject unknown keys. A platform-specific key in a
+  native frame is therefore a contract error, not an ignored field. This
   is deliberate: silent drift is how a harness quietly stops understanding its
   input.
 * `id` values (event, session, actor, tool call ids) use the `[A-Za-z0-9_-]`
@@ -110,17 +112,30 @@ Turn one native event into `pact.event.v1`. The adapter is responsible for:
 It must fail on input it cannot understand; `EventV1` performs the contract
 validation.
 
-A raw passthrough is permitted: when the platform already delivered a frame the
-vendored hooks can parse, an adapter may return those bytes unchanged (with
-`source` = `raw-frame`) instead of synthesising a frame. The Claude Code adapter
-does exactly this whenever `event.raw` is non-empty -- that is the CLI hook shim
-path. A passthrough frame is the platform's own frame, so its fields are
-authoritative over the normalised event where they overlap.
-
 ### 3.2 legacy_stdin(event: EventV1) -> LegacyFrame
 
 Produce the bytes the vendored hooks read on stdin (section 4). `LegacyFrame` is
 `(data: bytes, source: str)`; `source` is a short human-readable provenance label.
+
+A raw passthrough is permitted: when the platform already delivered a frame the
+vendored hooks can parse, an adapter may pass that frame through (with
+`source` = `raw-frame`) instead of synthesising one: the bytes are the platform's
+frame re-serialised unchanged in content, not a byte-for-byte copy (the Claude
+Code adapter re-emits `event.raw` through `json.dumps`, `claude_code.py:240-242`). The Claude Code adapter
+does exactly this whenever `event.raw` is non-empty -- that is the CLI hook shim
+path. A passthrough frame is the platform's own frame, so its fields are
+authoritative over the normalised event where they overlap.
+
+Declared exception -- the Claude synthetic fallback. When `event.raw` is empty the
+Claude Code adapter synthesises a legacy-compatibility frame that is NOT the
+section 4 contract: it emits `tool.native` rather than the canonical tool name,
+copies every `event.payload` key instead of the documented list, omits
+`project_dir`, `task_status` and `task_owner`, and overwrites `team_name` with
+`event.task.team_name` even when that is null (so a team name can be dropped).
+This fallback is deliberately outside sections 3.2/4: aligning it to section 4
+would change Claude hook input and is not part of P5. It is pinned by
+`python/tests/contract/test_abi_claude_fallback.py`; new adapters implement
+section 4, not this fallback.
 
 ### 3.3 hook_env(event: EventV1, context: AdapterContext) -> HookEnv
 
@@ -177,8 +192,9 @@ from `session.id`, which was sanitised into the contract's id alphabet. That is
 a documented residual: the child environment always uses the sanitised
 `session.id` (`CLAUDE_CODE_SESSION_ID`), while a passed-through frame carries the
 raw id. The DSH bridge always synthesises its frames, and the CLI hook shim --
-the only raw-passthrough path today -- is a diagnostic driver, so no production
-path exercises the mismatch. A future bridge that passes raw frames through must
+the only raw-passthrough path today -- is the shipped bridged mode (`pact install
+claude-code`'s bridged option; `install/claude_code.py:70`, `plan.md:345`), so the
+residual applies to that mode rather than a diagnostic-only path. A future bridge that passes raw frames through must
 either accept this residual or map the raw id itself.
 
 ### 4.3 The role label
@@ -233,6 +249,11 @@ A valid frame carries `hook_event_name`, `session_id` and `cwd`. Every other fie
 is conditional, and the vendored hooks degrade when it is absent. The harness
 deliberately withholds data it cannot honour rather than guessing a plausible value
 (section 5); a frame must not reintroduce a field just because a platform has it.
+
+Section 4 describes the conforming synthesised frame. The Claude Code adapter's
+synthetic fallback is the declared exception described in section 3.2: it is
+pinned by `python/tests/contract/test_abi_claude_fallback.py` and no witness
+claims section-4 equality for it.
 
 ## 5. The hook environment contract
 
