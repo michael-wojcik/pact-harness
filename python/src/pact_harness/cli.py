@@ -1123,6 +1123,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             dsh_home=Path(args.dsh_home) if args.dsh_home else None,
             mode=args.mode,
             enforce_gates=args.enforce_gate,
+            reset=args.reset,
             cli=args.dsh_cli,
             register=not args.no_register,
             base_profile=None if args.no_base_profile else args.base_profile,
@@ -2359,14 +2360,25 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--dsh-cli", metavar="PATH", help="dsh executable to use")
     install.add_argument(
         "--mode",
-        default="shadow",
-        help="dsh: off, shadow or enforce; claude-code: native (default) or bridged",
+        default=None,
+        help=(
+            "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
+            "reinstall); claude-code: native (default) or bridged"
+        ),
     )
     install.add_argument(
         "--enforce-gate",
         action="append",
         metavar="GATE",
         help="gate to enforce in shadow mode (repeatable; defaults to the two command gates)",
+    )
+    install.add_argument(
+        "--reset",
+        action="store_true",
+        help=(
+            "dsh reinstall: reset mode/enforceGates to the flags/defaults instead of "
+            "preserving the block's current values"
+        ),
     )
     install.add_argument(
         "--no-register",

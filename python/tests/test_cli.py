@@ -79,6 +79,44 @@ def test_the_generic_alias_reports_the_shipped_adapter(
     assert payload["tier"] == "T0"
 
 
+def test_a_plain_reinstall_preserves_the_block_and_reset_restores_defaults(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # G-44 wiring: --mode defaults to None so a plain reinstall preserves the
+    # block's mode/enforceGates; --reset restores the flag/default values.
+    from pact_harness.install.dsh import _DEFAULT_GATES, apply_managed_block, managed_block
+    from pact_harness.install.modes import parse_profile_table
+
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "pact"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text("{}\n", encoding="utf-8")
+    (profile / "cordis.patch.yml").write_text("[]\n", encoding="utf-8")
+    argv = ["install", "dsh", "--profile", "pact", "--dsh-home", str(home), "--no-register"]
+    assert cli.main(argv) == 0
+    patch = profile / "cordis.patch.yml"
+    patch.write_text(
+        apply_managed_block(
+            patch.read_text(encoding="utf-8"),
+            managed_block("enforce", ("worktree_guard",), gates={}),
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+
+    assert cli.main(argv) == 0
+    parsed = parse_profile_table(patch.read_text(encoding="utf-8"))
+    assert parsed is not None
+    assert parsed.mode == "enforce"
+    assert parsed.enforce_gates == ("worktree_guard",)
+
+    assert cli.main([*argv, "--reset"]) == 0
+    parsed = parse_profile_table(patch.read_text(encoding="utf-8"))
+    assert parsed is not None
+    assert parsed.mode == "shadow"
+    assert parsed.enforce_gates == _DEFAULT_GATES
+
+
 def test_install_of_a_desktop_profile_says_restart_not_dump(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
