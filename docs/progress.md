@@ -110,17 +110,17 @@ reads this and [plan.md](plan.md) before touching code.
   refuses a tag which disagrees with any manifest.
   The first tagged release published through that lane: v0.1.6 first, then
   v0.1.7 and onward from a tagged remote under trusted publishing; the release
-  line has since reached v0.5.0, and the PACT 4.8.41 absorption is prepared as
-  v0.5.1 (PR #13, tag pending).
+  the release line has since reached v0.5.0, then v0.5.1 (PR #13 → `433deac`)
+  with the PACT 4.8.41 absorption, and the P5 release is `v0.6.1` (PR #14 →
+  `ed84298` plus the `0.5.1`→`0.6.1` manifest bump).
 
 - **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
   coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
   durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
-  The PACT 4.8.41 absorption is prepared as v0.5.1 (PR #13, tag pending). **P5 platform generality** — the last milestone
-  before the D1–D8 close — has its implementation wave landed on branch
-  `p5-platform-generality` and is in review: G-16 approvals, G-18's ABI
-  contract suite and spec, G-15/G-17/G-19, plus the G-47 close among the review
-  fixes.
+  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`). **P5 platform generality** is the last milestone before the D1–D8 close, and it
+  is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1`
+  manifest bump): G-16 approvals, G-18's ABI contract suite and spec,
+  G-15/G-17/G-19, plus the G-47 close among the review fixes.
 ### DSH end-to-end evidence (current)
 
 - The session-start ritual is proven twice: the keyless orchestration lane
@@ -145,8 +145,8 @@ reads this and [plan.md](plan.md) before touching code.
   (HOME-sandboxed write audit with a biting selftest; the committed 19-row state
   contract and the memory-DB migration, 20+21 checks), `durability` (the three-run
   dispatch-recovery lane, 12 checks) and `lifecycle` (30 checks over stop/wake,
-  pause/resume/refresh, worktrees, agent memory and doctor). At the P5 review head
-  (`d9bcafd`+) the suites stand at 710 Python passed and 191 Node.
+  pause/resume/refresh, worktrees, agent memory and doctor). At the P5 release head
+  the suites stand at 724 Python passed and 192 Node.
 - The DSH adapter declares tier **T2** honestly: every `hooks.json`
   registration is emitted or declared unsupported, and `pact doctor` prints the
   per-registration coverage table (33/34 reachable, PreCompact unsupported).
@@ -208,7 +208,8 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
 license is in the repository; the current release line is v0.5.0 with both
 artifacts (PyPI and npm), preceded by v0.4.0/v0.3.0/v0.2.0/v0.1.x; the PACT 4.8.41 absorption is
-prepared as v0.5.1 (PR #13, tag pending).
+released as v0.5.1 (PR #13 → `433deac`), and the P5 release is v0.6.1 (PR #14 →
+`ed84298` plus the `0.5.1`→`0.6.1` manifest bump).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -293,10 +294,11 @@ instead of going unnoticed.
 
 Everything in plan.md is implemented and published; the universalization roadmap
 (docs/roadmap.md) is the live plan from here. P1–P4 are closed and released
-(v0.2.0–v0.5.0), and the PACT 4.8.41 absorption is prepared as v0.5.1 (PR #13,
-tag pending). **P5 — platform generality and
-honest docs** (G-15..G-19, G-23..G-25) is the last milestone before the D1–D8
-close and the v0.6.0 release.
+(v0.2.0–v0.5.0), the PACT 4.8.41 absorption is released as v0.5.1 (PR #13 →
+`433deac`), and **P5 — platform generality and honest docs** (G-15..G-19,
+G-23..G-25) is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
+`0.5.1`→`0.6.1` manifest bump), completing the universalization roadmap before
+the D1–D8 close.
 
 Releases now publish to three places from one tag: GitHub release, PyPI
 (trusted publishing) and npm (trusted publishing). No registry token is stored;

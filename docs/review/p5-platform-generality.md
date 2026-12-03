@@ -2,6 +2,8 @@
 
 Review of the P5 implementation on branch `p5-platform-generality` (base `c8f3c98`; head `c508243` at this record). Design: `docs/architecture/p5-platform-generality.md`; ABI spec: `docs/architecture/abi.md`.
 
+**Status:** merged in PR #14 (`ed84298`) and released as `v0.6.1` (with the `0.5.1`→`0.6.1` manifest bump on `p5-close-docs`). The `v0.6.0` tag on `ed84298` carries `0.5.1` manifests and was never released — see the release state in `docs/roadmap.md`; the P5 release is `v0.6.1`. Release counts: `docs/progress.md`.
+
 ## 1. Scope reviewed
 
 - **G-15** playbook prose declarations (`playbook/prose_declarations.py`, `compile.py`, `pact playbook build` notes) and the 131/15 pinned counts.
