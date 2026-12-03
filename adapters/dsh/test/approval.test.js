@@ -277,6 +277,66 @@ test('W-APR-1: the policy rows render through policyRefusal and their own mode',
   );
 });
 
+test('W-APR-1: run_code_capability renders through the real pre-execute sink', async () => {
+  // The matrix's policy-row witness says 'shadow logs, enforce denies'. This
+  // drives the row through the SINK policy pre-pass in index.js (not just
+  // policyRefusal): shadow falls through with a would-deny warning, enforce
+  // refuses before the hook round.
+  const sandboxPolicy = { resolve: () => ({ mode: 'workspace-write' }) };
+
+  const shadowCtx = fakeCtx({ sandboxPolicy });
+  let shadowEvaluations = 0;
+  wire(
+    shadowCtx,
+    settings(),
+    depsFor(async () => {
+      shadowEvaluations += 1;
+      return envelope([]);
+    }, shadowCtx),
+  );
+  const [shadowResult] = await shadowCtx.emit(
+    'tools/pre-execute',
+    execFor('run_code', { code: 'return 1' }),
+    nextAllow,
+  );
+  assert.deepEqual(shadowResult, { kind: 'allow-from-next' }, 'shadow mode renders allow');
+  assert.match(
+    shadowCtx.warnings.join('\n'),
+    /PACT would have denied \(run_code_capability\)/,
+    'the shadowed policy denial is logged with its rule',
+  );
+  assert.match(
+    shadowCtx.warnings.join('\n'),
+    /PTC transport can execute commands/,
+    'the log carries the policy reason',
+  );
+  assert.equal(shadowEvaluations, 1, 'a shadowed policy still runs the hook round');
+
+  const enforcedCtx = fakeCtx({ sandboxPolicy });
+  let enforcedEvaluations = 0;
+  wire(
+    enforcedCtx,
+    settings({ gates: { [POLICY_RULES.RUN_CODE]: 'enforce' } }),
+    depsFor(async () => {
+      enforcedEvaluations += 1;
+      return envelope([]);
+    }, enforcedCtx),
+  );
+  const [denied] = await enforcedCtx.emit(
+    'tools/pre-execute',
+    execFor('run_code', { code: 'return 1' }),
+    nextAllow,
+  );
+  assert.equal(denied.kind, 'deny', 'enforce mode renders deny');
+  assert.match(denied.reason, /PTC transport can execute commands/);
+  assert.doesNotMatch(
+    enforcedCtx.warnings.join('\n'),
+    /PACT would have denied/,
+    'an enforced refusal returns before the shadow log',
+  );
+  assert.equal(enforcedEvaluations, 0, 'the refused transport never reaches the hook round');
+});
+
 test('W-APR-1: block-control rows render a block only when enforced', async () => {
   const blockRows = rows.filter((row) => row.control === 'block');
   assert.equal(blockRows.length, 2, 'stop_background_gate and validate_handoff');
