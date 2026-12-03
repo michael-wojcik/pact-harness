@@ -8,6 +8,15 @@
 
 ## Unreleased
 
+## v0.5.0 — 2026-12-03
+
+### Lifecycle parity (milestone P4)
+
+- **Teammate stop (G-09).** `stop_agent` (canonical `TaskStop`) resolves the name, classifies by membership first (a live member is interrupted even with a stale tombstone; a non-member with a tombstone is `already_stopped`), interrupts with ancestor authority, and removes the roster entry and writes the tombstone in one atomic config write (the inbox witness removal is best-effort after it). A tombstoned non-member's later sends are refused unconditionally with a stable reason; a re-recorded (respawned) member clears the tombstone and is addressable again — the vendor's refresh→bootstrap secretary respawn depends on it. Only the vendor's not-found signal maps to `already_stopped`; an abort/transport error surfaces as `STOP_AGENT_RESOLVE_FAILED` and never tombstones a live teammate; stopping a non-resident target is lead-only (`UNAUTHORIZED` otherwise). The subagent session lingering until session end is declared in doctor/docs.
+- **Wake visibility (G-09).** The bridge writes a per-team append-only wake ledger (`PACT_HOME/pact-harness/wake-ledger-<team>.jsonl`) with dispatch and consumption rows; one consumption confirms at most one dispatch (messageId-authoritative, else the oldest compatible send). `pact doctor` reports unconfirmed entries and a >900 s stale warning (visibility, not delivery proof), adapter-gated to DSH.
+- **Worktrees, pause/refresh/resume (G-13).** The vendored worktree skills stay canonical and `create_worktree` is forbidden in PACT flows (it changes the session cwd); pause writes `session_consolidated` + `session_paused` with the worktree path; `dsh --session-id` adoption is proven (`SessionStart source=resume` and the vendored paused-state prompt); `/compact` remains a human GUI step and PreCompact stays declared unsupported.
+- **Agent memory (G-14).** Provisioning stays under P3 compat #4 at `~/.claude/agent-memory/PACT-<persona>/` (0700 created dir, 0600 absent-only seed, symlinked-leaf refusal, traversal allowlist, idempotent), with the address injected per assembling agent (lead → own, mapped specialist → own, native/unmapped → nothing unless the label collides with a persona name, which matches the pre-existing name channel); doctor exposes the root and counts.
+- **Acceptance lane.** A new `lifecycle-lane` workflow drives 30 checks over a throwaway DSH install: stop/wake, pause/resume/refresh, worktree create/reuse/prune/cleanup, agent-memory address/write/audit-class, doctor lifecycle lines and live isolation, with a completeness guard and an abort seam. Declared residual **G-51**: headless SessionEnd/`cleanup_summary` delivery is at-most-once; the lane declares it with the delivery ratio instead of flaking.
 ## v0.4.1 — 2026-12-03
 
 ### Dispatch durability (G-34)

@@ -46,7 +46,7 @@ def test_doc_and_code_rows_match() -> None:
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
     names = [row.path for row in state_contract.CONTRACT]
-    assert len(names) == len(set(names)) == 19
+    assert len(names) == len(set(names)) == 20
     for row in state_contract.CONTRACT:
         assert row.owner in state_contract.OWNERS, row.path
 
@@ -342,5 +342,5 @@ def test_doctor_reports_the_contract_payload(
     payload = json.loads(capsys.readouterr().out)
     assert "compat_root" in payload
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
-    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 19
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 20
     assert payload["contract_artifact"] == "docs/state-contract.md"

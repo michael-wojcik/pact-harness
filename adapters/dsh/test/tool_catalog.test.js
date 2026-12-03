@@ -171,6 +171,22 @@ test('send_message is declared exempt: no PACT gate refuses it', () => {
   assert.match(row?.reason ?? '', /_BLOCKED_TOOLS/);
 });
 
+test('stop_agent binds TaskStop and TaskStop is no longer declared unsupported (G-09)', () => {
+  const row = rowsByNative.get('stop_agent');
+  assert.ok(row, 'stop_agent is rowed as a bridge tool');
+  assert.equal(row.canonical, 'TaskStop');
+  assert.equal(row.mutating, true);
+  assert.equal(row.channel, 'bridge');
+  assert.equal(row.availability, 'bridge');
+  assert.equal(row.policy, 'exempt');
+  assert.equal(row.gate, null);
+  assert.match(row.reason ?? '', /tombstoned-send refusal/);
+  // The runtime translation must honour the declaration (B1 style), and the
+  // unsupported list must stop claiming TaskStop has no DSH spelling.
+  assert.equal(canonicalize('stop_agent'), 'TaskStop');
+  assert.deepEqual(unsupported.map((entry) => entry.canonical), ['NotebookEdit']);
+});
+
 test('every non-dispatch canonical row is bound to the live canonicalizer (B1)', () => {
   // canonicalize() is the runtime translation; a row that claims a canonical in
   // any other bucket would be a declaration the frame cannot honour. Dispatch

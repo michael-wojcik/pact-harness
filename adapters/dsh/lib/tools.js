@@ -40,6 +40,11 @@ export const CANONICAL_TOOLS = Object.freeze({
   pact_task_metadata: 'TaskUpdate',
   team_task_list: 'TaskList',
   team_task_get: 'TaskGet',
+  // P4/G-09: DSH has no host TaskStop tool, but the bridge registers its own
+  // stop_agent (resolve -> interrupt + tombstone + roster removal). Mapping it
+  // to TaskStop is what lets the vendored pause/refresh/wrap-up flows' spelling
+  // reach the bridge, and the catalog row binds the claim.
+  stop_agent: 'TaskStop',
   send_message: 'SendMessage',
   skill: 'Skill',
   ask_user_question: 'AskUserQuestion',

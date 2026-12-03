@@ -696,8 +696,8 @@ for class_id in ("memory-db", "backlog", "agent-memory"):
         problems.append("%s resolved outside the compat root: %r" % (class_id, where))
 if data.get("contract_artifact") != "docs/state-contract.md":
     problems.append("contract_artifact=%r" % (data.get("contract_artifact"),))
-if len(data.get("state_contract") or []) != 19:
-    problems.append("state_contract has %d rows, expected 19" % len(data.get("state_contract") or []))
+if len(data.get("state_contract") or []) != 20:
+    problems.append("state_contract has %d rows, expected 20" % len(data.get("state_contract") or []))
 if problems:
     print("; ".join(problems))
     raise SystemExit(1)

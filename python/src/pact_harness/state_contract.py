@@ -182,6 +182,13 @@ CONTRACT: tuple[ContractRow, ...] = (
         evidence="`cli.py` doctor reads dsh-activation.json; state-contract lane audit",
     ),
     ContractRow(
+        path="wake ledger",
+        resolved_under="`PACT_HOME/pact-harness/wake-ledger-<team>.jsonl`",
+        owner=PACT_HOME,
+        mechanism="written by the bridge (append-only, best-effort) on send/consumption; per-team file; doctor surfaces unconfirmed/stale entries — visibility, not delivery proof",
+        evidence="`pact doctor` `wake_ledger`; lifecycle lane `wake-ledger-dispatch-consumed`",
+    ),
+    ContractRow(
         path="xdg config root",
         resolved_under="`PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox)",
         owner=PACT_HOME,
@@ -381,6 +388,7 @@ def resolve_row(
         "agent definitions": lambda: (state / "agents",),
         "protocols link": lambda: (state / "protocols",),
         "bridge activation + worker socket": lambda: (state / "pact-harness",),
+        "wake ledger": lambda: (state / "pact-harness",),
         "xdg config root": lambda: (state / "config",),
         "DSH profile (host config)": lambda: (dsh_home / "profiles",),
     }

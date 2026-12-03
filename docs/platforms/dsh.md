@@ -330,6 +330,60 @@ pact uninstall dsh --profile pact
 That removes the managed block, the compiled playbook and the bundle. The
 profile directory itself is left in place because it may contain more than PACT.
 
+## Lifecycle
+
+**Teammate stop.** DSH exposes no host `TaskStop` tool, but the subagent service is
+mounted, so the bridge maps `TaskStop` to `stop_agent`: it resolves the name,
+classifies by membership first (a **live member is interrupted even with a stale
+tombstone**; a non-member with a tombstone is `already_stopped`), interrupts with
+ancestor authority, and removes the roster entry and writes the tombstone in one
+atomic team-config write (the inbox witness removal is best-effort after it). A later send to a stopped non-member is
+refused unconditionally with a stable reason; a **re-recorded (respawned) member
+clears the tombstone** and is addressable again — the vendor's refresh →
+`/PACT:bootstrap` secretary respawn depends on it. Only the vendor's not-found
+signal maps to `already_stopped`; any other resolve error surfaces as
+`STOP_AGENT_RESOLVE_FAILED` and never tombstones a live teammate. Stopping a
+**non-resident** target (already gone or unresolvable) is **lead-only**: a non-lead
+caller gets `UNAUTHORIZED` and the roster/tombstone are untouched. The stopped
+subagent session lingers until session end (declared; `pact doctor` says so).
+
+**Wake visibility.** Sends to mirrored members and their consumption are appended
+to a per-team ledger (`PACT_HOME/pact-harness/wake-ledger-<team>.jsonl`); one
+consumption confirms at most one dispatch (`messageId`-authoritative, else the
+oldest compatible send). `pact doctor` reports unconfirmed wakes and a **>900 s
+stale warning** — this is **visibility, not delivery proof**; DSH has no
+`--teammate-mode tmux` mitigation, so the orchestrator uses a bounded `wait_agent`
+protocol (list, bounded wait, at most one redundant confirm, report evidence).
+
+**Worktrees.** The vendored worktree setup/cleanup skills are canonical on DSH.
+`create_worktree` is forbidden in PACT flows because it changes the session cwd
+and splits the project slug; pause records `session_paused.worktree_path`, and the
+cleanup summary comes from the real `session_end` hook when the platform delivers
+it (at-most-once, G-51).
+
+**Pause, refresh, resume.** Pause writes `session_consolidated` + `session_paused`;
+refresh writes their journal records and leaves `/compact` as a **human GUI step**
+(then `/PACT:bootstrap`); the model cannot call the compaction service. Resume is
+proven: `dsh --session-id <id>` adopts the persisted session, `SessionStart` is
+emitted with `source=resume`, and the vendored `session_init`/`session_resume`
+chain surfaces the paused work. PreCompact stays **declared unsupported** (no
+instruction channel) and doctor prints it; recovery means re-orientation from the
+journal and durable state, **not** in-context survival.
+
+**Agent memory.** P3's declared compat #4 is the root: `~/.claude/agent-memory/PACT-<persona>/`
+(0700 when created, `MEMORY.md` 0600 and seeded only when absent, symlinked leaf
+refused, traversal allowlisted, idempotent). The absolute address is injected per
+assembling agent — the lead sees its own, a mapped specialist its own, native or
+unmapped assemblies nothing (a label colliding with a persona name still matches the
+pre-existing name channel; the address itself is **session-id-keyed**, with a
+**lead-direct parent-gated** pre-spawn label used once and promoted before the first
+assembly). `pact doctor` reports `agent_memory_root` and counts.
+
+The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`):
+30 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
+worktrees, agent memory, doctor and live isolation, with a completeness guard and
+an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-once).
+
 ## Troubleshooting
 
 - **`did not activate` on stderr** — the profile composed but a plugin failed to
