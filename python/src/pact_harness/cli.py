@@ -450,6 +450,47 @@ def _wake_ledger_report(state_root: Path) -> dict[str, Any]:
     }
 
 
+def _task_mirror_report(state_root: Path) -> dict[str, Any]:
+    """G-49: the task mirror root and team dirs must be real directories.
+
+    The bridge refuses a symlinked component on read, write and remove; this
+    check surfaces a pre-planted link from the operator side instead of waiting
+    for the next bridge refusal to appear only in a log. Absent is a normal
+    state (a fresh install), a symlink or a non-directory is an error.
+    """
+    tasks = Path(state_root) / "tasks"
+    errors: list[str] = []
+    teams: list[dict[str, str]] = []
+
+    def classify(target: Path, label: str) -> str:
+        try:
+            # is_symlink() is the lstat-based check; it is False for an absent
+            # path, so a dangling or planted link is still classified as a link.
+            if target.is_symlink():
+                errors.append(f"task mirror {label} is a symlink, not a directory: {target}")
+                return "symlink"
+            if not target.exists():
+                return "absent"
+            if not target.is_dir():
+                errors.append(f"task mirror {label} is not a directory: {target}")
+                return "not-a-directory"
+            return "directory"
+        except OSError as exc:
+            errors.append(f"task mirror {label} is not inspectable: {target}: {exc}")
+            return "error"
+
+    root_state = classify(tasks, "root")
+    if root_state == "directory":
+        try:
+            children = sorted(tasks.iterdir())
+        except OSError as exc:
+            errors.append(f"task mirror root is not readable: {tasks}: {exc}")
+            children = []
+        for child in children:
+            teams.append({"name": child.name, "state": classify(child, "team " + child.name)})
+    return {"path": str(tasks), "root": root_state, "teams": teams, "errors": errors}
+
+
 def _lifecycle_report() -> dict[str, str]:
     """The declared lifecycle reality doctor prints (P4 sections 2, 3, 5)."""
     return {
@@ -534,6 +575,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+
+    # G-49: the doctor reports whether the task mirror is a real directory tree;
+    # a symlinked tasks/team component is an error, not a warning, because the
+    # bridge will refuse every read and write through it.
+    mirror_payload: dict[str, Any] | None = None
+    if adapter == "dsh":
+        mirror_payload = _task_mirror_report(state.path)
+        errors.extend(mirror_payload["errors"])
 
     modules_payload: list[dict[str, object]] | None = None
     if plugin is not None:
@@ -794,6 +843,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
         "wake_ledger": wake_ledger,
+        "task_mirror": mirror_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,
@@ -911,6 +961,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"agent memory : {payload['agent_memory_root']} "
                 f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
             )
+            if mirror_payload is not None:
+                print(
+                    f"task mirror  : {mirror_payload['path']} "
+                    f"(root {mirror_payload['root']}, {len(mirror_payload['teams'])} team dir(s))"
+                )
+                for team in mirror_payload["teams"]:
+                    if team["state"] != "directory":
+                        print(f"  team {team['name']}: {team['state']}")
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):
