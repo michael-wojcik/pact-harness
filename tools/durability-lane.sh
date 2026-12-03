@@ -105,8 +105,9 @@
 # proves that the completion dispatch produced NO EMIT (completed mirror with a
 # handoff, zero agent_handoff rows, zero markers, and the wrapper's recorded
 # failure) -- NOT that dispatchTaskCompleted was called; a bridge that silently
-# skipped the dispatch would look identical, so the dispatch-attempt evidence is
-# the mirror's ledger rewrite plus the wire ordering test, reported separately.
+# skipped the dispatch would look identical. The compensating evidence is split:
+# the activation branch's ledger rewrite proves the reconciliation ran, and the
+# wire ordering test proves the ordered code path calls the dispatch.
 # The duplicate proof is SEQUENTIAL (adoption N+1 after adoption N): it does not
 # exercise concurrent dedupe, which rests on the vendored marker's dir_fd-pinned
 # O_CREAT|O_EXCL in agent_handoff_marker.py rather than on this lane.
