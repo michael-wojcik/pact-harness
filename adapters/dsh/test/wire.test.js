@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 import {
@@ -26,6 +27,7 @@ import * as decisions from '../lib/decisions.js';
 import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
+import { HarnessWorker } from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -89,6 +91,20 @@ const execFor = (name, args, extra = {}) => ({
   ...extra,
 });
 
+const here = path.dirname(new URL(import.meta.url).pathname);
+const repoRoot = path.resolve(here, '..', '..', '..');
+const pluginRoot = path.join(repoRoot, 'vendor', 'pact-plugin', 'pact-plugin');
+const pythonRoot = path.join(repoRoot, 'python', 'src');
+
+/** The vendored tree plus the importable Python package, or the engine test skips. */
+function engineAvailable() {
+  if (!fs.existsSync(pluginRoot)) return false;
+  const probe = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', 'import pact_harness'], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONPATH: pythonRoot },
+  });
+  return probe.status === 0;
+}
 test('an enforced refusal denies the call', async () => {
   const ctx = fakeCtx();
   wire(ctx, settings(), depsFor(async () => envelope([
@@ -1716,4 +1732,137 @@ test('wire captures the live tool list on agent/created and refreshes the record
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
+});
+
+test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-39)', { skip: !engineAvailable() }, async (t) => {
+  // The plan's parity shape: the bridge's own frame for a gated task write must
+  // produce the same verdict through the real vendored hook, and the pre-fix
+  // composite must still be refused on both sides. Before this test the JS
+  // engine probe drove hand-built frames, so the bridge's normalisation was
+  // never itself exercised through the gate.
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g39-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g39-proj-'));
+  const worker = new HarnessWorker({
+    python: process.env.PACT_TEST_PYTHON ?? 'python3',
+    pluginRoot,
+    stateRoot,
+    env: { ...process.env, PYTHONPATH: pythonRoot },
+    timeoutMs: 60000,
+  });
+  const exec = execFor(
+    'team_task_update',
+    {
+      task_id: 'task-g39',
+      expected_revision: 1,
+      action: 'set_dependencies',
+      owner: 'coder-x',
+      blocked_by: ['task-1'],
+    },
+    { agent: { session: { id: 'sess-g39', header: { cwd: project } }, name: 'lead' } },
+  );
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  // 1) Capture the bridge's frame with a stub evaluator, then seed what the real
+  // hooks resolve (session context, team config, work task).
+  let emitted = null;
+  const probeCtx = fakeCtx();
+  wire(probeCtx, settings({ mode: 'enforce' }), depsFor(async (event) => {
+    emitted = event;
+    return envelope([]);
+  }, probeCtx));
+  await probeCtx.emit('tools/pre-execute', exec, nextAllow);
+  assert.equal('owner' in emitted.tool.input, false, 'G-40 must scope the owner away');
+  assert.deepEqual(emitted.tool.input.addBlockedBy, ['task-1']);
+
+  const team = events.teamNameForSession(emitted.session.id);
+  const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), emitted.session.id);
+  fs.mkdirSync(contextDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(contextDir, 'pact-session-context.json'),
+    JSON.stringify({ team_name: team, session_id: emitted.session.id, project_dir: project }),
+  );
+  fs.mkdirSync(path.join(stateRoot, 'teams', team), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateRoot, 'teams', team, 'config.json'),
+    JSON.stringify({ members: [{ name: 'coder-x', agentType: 'pact-backend-coder' }] }),
+  );
+  fs.mkdirSync(path.join(stateRoot, 'tasks', team), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateRoot, 'tasks', team, 'task-g39.json'),
+    JSON.stringify({
+      id: 'task-g39',
+      revision: 1,
+      subject: 'CODE: wire me',
+      description: 'the work',
+      status: 'pending',
+      owner: '',
+      blockedBy: [],
+      blocks: [],
+      writeScopes: [],
+    }),
+  );
+
+  // 2) The bridged path: wire with the REAL worker as the evaluator.
+  let bridgedFrame = null;
+  const ctx = fakeCtx();
+  wire(ctx, settings({ mode: 'enforce' }), depsFor(async (event) => {
+    bridgedFrame = event;
+    return worker.evaluate(event);
+  }, ctx));
+  const [decision] = await ctx.emit('tools/pre-execute', exec, nextAllow);
+  assert.deepEqual(decision, { kind: 'allow-from-next' }, 'the fixed frame must agree with the silent real gate');
+
+  // 3) The real hook's own verdict on that frame, and the composite control.
+  const direct = await worker.evaluate(bridgedFrame);
+  assert.match(String(direct.meta.hook), /handoff_ordering_gate/, 'the gate must run for the frame');
+  assert.equal(
+    direct.directives.filter((directive) => directive.kind === 'deny').length,
+    0,
+    'the real gate must be silent for the fixed frame',
+  );
+  const composite = {
+    ...bridgedFrame,
+    id: bridgedFrame.id + '-composite',
+    tool: { ...bridgedFrame.tool, input: { ...bridgedFrame.tool.input, owner: 'coder-x' } },
+  };
+  const control = await worker.evaluate(composite);
+  assert.ok(
+    control.directives.some(
+      (directive) => directive.kind === 'deny' && /dispatch-variety/.test(String(directive.reason)),
+    ),
+    'the real gate must still refuse the pre-fix composite',
+  );
+
+  // 4) The bridged side agrees with the denied composite too.
+  const controlCtx = fakeCtx();
+  wire(controlCtx, settings({ mode: 'enforce' }), depsFor(async () => control, controlCtx));
+  const [controlDecision] = await controlCtx.emit('tools/pre-execute', exec, nextAllow);
+  assert.equal(controlDecision.kind, 'deny', 'the bridged decision must agree with the denied composite');
+});
+
+test('a completion write reaches the post frame with its status alias (G-39)', async () => {
+  // The plan's second leg: the completion status alias's POST path was
+  // unwitnessed. Drive the real post-execute listener and assert the frame the
+  // gates evaluate is a tool.post carrying the canonical status.
+  const seen = [];
+  const ctx = fakeCtx();
+  wire(ctx, settings(), depsFor(async (event) => {
+    seen.push(event);
+    return envelope([]);
+  }, ctx));
+  await ctx.emit(
+    'tools/post-execute',
+    execFor('team_task_update', { task_id: 'task-9', expected_revision: 2, action: 'complete' }),
+    { isError: false },
+    nextAllow,
+  );
+  const post = seen.find((event) => event.kind === 'tool.post');
+  assert.ok(post, 'the post frame must reach the gate evaluation');
+  assert.equal(post.tool.canonical, 'TaskUpdate');
+  assert.equal(post.tool.input.status, 'completed', 'the completion status alias must reach the post frame');
+  assert.equal(post.tool.input.taskId, 'task-9');
 });
