@@ -1,0 +1,498 @@
+"""The P3 state contract: one owner per persisted path, declared once.
+
+docs/state-contract.md is the human table; this module is its machine copy and
+python/tests/test_state_contract.py binds the two so they cannot drift. The four
+COMPAT_WRITES are the ceiling: a fifth write into the user home needs a docs
+change reviewed with the table (P3 design section 1, rule b).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+from .paths import (
+    is_temp_root,
+    resolve_backlog_dir,
+    resolve_compat_root,
+    resolve_memory_dir,
+)
+
+CONTRACT_ARTIFACT = "docs/state-contract.md"
+
+#: Owner vocabulary: exactly one owner per row.
+PACT_HOME = "PACT_HOME"
+VENDOR_HARDCODED = "VENDOR-HARDCODED"
+PROJECT = "PROJECT"
+HOST = "HOST"
+
+OWNERS: tuple[str, ...] = (PACT_HOME, VENDOR_HARDCODED, PROJECT, HOST)
+
+#: The declared Claude-compat writes. A fifth one needs a docs change (rule b).
+COMPAT_WRITES: tuple[str, ...] = (
+    "memory-db",
+    "project-memory",
+    "backlog",
+    "agent-memory",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ContractRow:
+    """One row of the committed state contract."""
+
+    path: str
+    resolved_under: str
+    owner: str
+    mechanism: str
+    evidence: str
+
+    def to_dict(self) -> dict[str, str]:
+        """A JSON-shaped view for pact paths / doctor."""
+        return {
+            "path": self.path,
+            "resolved_under": self.resolved_under,
+            "owner": self.owner,
+            "mechanism": self.mechanism,
+            "evidence": self.evidence,
+        }
+
+
+#: Human table rows, in the same order as docs/state-contract.md.
+CONTRACT: tuple[ContractRow, ...] = (
+    ContractRow(
+        path="sessions",
+        resolved_under="`PACT_HOME/pact-sessions/{slug}/{sid}/`",
+        owner=PACT_HOME,
+        mechanism="`CLAUDE_CONFIG_DIR=PACT_HOME` (the bridge exports the state root at activation)",
+        evidence="`adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 23/23 (G-38); `docs/platforms/dsh.md:142-146`",
+    ),
+    ContractRow(
+        path="journal + session context",
+        resolved_under="same dir (`session-journal.jsonl`, `pact-session-context.json`)",
+        owner=PACT_HOME,
+        mechanism="same redirect",
+        evidence="`pact_harvest.py:64-110` resolves the harvest root",
+    ),
+    ContractRow(
+        path="teams + roster",
+        resolved_under="`PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`)",
+        owner=PACT_HOME,
+        mechanism="redirect + Claude-shaped roster mirror",
+        evidence="`docs/platforms/dsh.md` roster section; bootstrap-marker regression",
+    ),
+    ContractRow(
+        path="tasks",
+        resolved_under="`PACT_HOME/tasks/{team}/{id}.json`",
+        owner=PACT_HOME,
+        mechanism="redirect + write-through mirror",
+        evidence="`docs/platforms/dsh.md:118-126`; `test_task_mirror_emit`, `test_task_gate_vocabulary`",
+    ),
+    ContractRow(
+        path="session tracking",
+        resolved_under="`PACT_HOME/pact-memory/session-tracking/`",
+        owner=PACT_HOME,
+        mechanism="redirect (`track_files.py:50`, accessor B1)",
+        evidence="vendor `config.py` docstring: the tracker reads `CLAUDE_CONFIG_DIR`",
+    ),
+    ContractRow(
+        path="memory DB data",
+        resolved_under="`PACT_HOME/memory/memory.db`",
+        owner=PACT_HOME,
+        mechanism="compat symlink at the pinned path (G-12)",
+        evidence="P3 design section 4; W5 lane leg",
+    ),
+    ContractRow(
+        path="memory DB pinned path",
+        resolved_under="`~/.claude/pact-memory/memory.db`",
+        owner=VENDOR_HARDCODED,
+        mechanism="**compat #1**: symlink to the canonical store (D1=C)",
+        evidence="vendor `config.py:154-186`; `pact memory status` reports this path",
+    ),
+    ContractRow(
+        path="project memory",
+        resolved_under="`<project>/.claude/CLAUDE.md`",
+        owner=PROJECT,
+        mechanism="**compat #2**: declared; lanes pin `CLAUDE_PROJECT_DIR` + scratch cwd",
+        evidence="vendor `claude_md_manager.py`; G-38 witness (design 3.4)",
+    ),
+    ContractRow(
+        path="project memory (reserved)",
+        resolved_under="`PACT_HOME/projects/<slug>/memory.md`",
+        owner=PACT_HOME,
+        mechanism="reserved for the P4 mirror; **not written in P3**",
+        evidence="P3 design section 3.4 decision",
+    ),
+    ContractRow(
+        path="backlog",
+        resolved_under="`~/.claude/pact-backlog`",
+        owner=VENDOR_HARDCODED,
+        mechanism="**compat #3**: home-pinned by design (D3), no override",
+        evidence="vendor `paths.py:60-84`; `paths.resolve_backlog_dir`",
+    ),
+    ContractRow(
+        path="agent memory / ledger",
+        resolved_under="`~/.claude/agent-memory/{agent}/`",
+        owner=VENDOR_HARDCODED,
+        mechanism="**compat #4**: platform-given root; P4 provisions",
+        evidence="`docs/preparation/p1-memory-research.md` section 4 step 8",
+    ),
+    ContractRow(
+        path="logs / caches",
+        resolved_under="`PACT_HOME/logs`, `PACT_HOME/cache`",
+        owner=PACT_HOME,
+        mechanism="none needed",
+        evidence="`docs/plan.md:253` state-root policy",
+    ),
+    ContractRow(
+        path="venv",
+        resolved_under="`PACT_HOME/venv`",
+        owner=PACT_HOME,
+        mechanism="`pact install --venv`",
+        evidence="`install/venv.py:51-54`",
+    ),
+    ContractRow(
+        path="compat root",
+        resolved_under="`PACT_HOME/claude-compat`",
+        owner=PACT_HOME,
+        mechanism="sandbox `HOME` redirect",
+        evidence="P3 design sections 2.2-2.3; the `state-contract` lane",
+    ),
+    ContractRow(
+        path="agent definitions",
+        resolved_under="`PACT_HOME/agents/` (symlinks into the vendored plugin tree)",
+        owner=PACT_HOME,
+        mechanism="the unmodified session_init hook links them under the resolved config root (asset links)",
+        evidence="state-contract lane audit (discovered by W3)",
+    ),
+    ContractRow(
+        path="protocols link",
+        resolved_under="`PACT_HOME/protocols/pact-plugin` (+ the Claude-shaped `claude-compat/home/.claude/protocols/pact-plugin`) — symlinks to the plugin tree",
+        owner=PACT_HOME,
+        mechanism="install links; the targets are read-only assets (asset links)",
+        evidence="state-contract lane audit (discovered by W3)",
+    ),
+    ContractRow(
+        path="bridge activation + worker socket",
+        resolved_under="`PACT_HOME/pact-harness/` (`dsh-activation.json`, worker socket)",
+        owner=PACT_HOME,
+        mechanism="written by the bridge at activation; the socket is transient",
+        evidence="`cli.py` doctor reads dsh-activation.json; state-contract lane audit",
+    ),
+    ContractRow(
+        path="xdg config root",
+        resolved_under="`PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox)",
+        owner=PACT_HOME,
+        mechanism="the sandbox pins XDG_CONFIG_HOME/XDG_CACHE_HOME under PACT_HOME; production keeps the user's XDG roots",
+        evidence="state-contract lane (design 2.3 env); S4 aligned the auditor allowance",
+    ),
+    ContractRow(
+        path="DSH profile (host config)",
+        resolved_under="`$DSH_HOME/profiles/{profile}`",
+        owner=HOST,
+        mechanism="`DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link)",
+        evidence="`install/dsh.py:123-128,338`",
+    ),
+)
+
+#: Every VENDOR-HARDCODED row must name the compat class that covers it.
+ROW_COMPAT: dict[str, str] = {
+    "memory DB pinned path": "memory-db",
+    "project memory": "project-memory",
+    "backlog": "backlog",
+    "agent memory / ledger": "agent-memory",
+}
+
+
+#: The sandbox auditor's allowlist, bound to CONTRACT by the parity tests so
+#: the auditor and the committed contract cannot drift (test-integrity T-B1).
+AUDITOR_ALLOWED_TOP: tuple[str, ...] = (
+    "pact-sessions",
+    "teams",
+    "tasks",
+    "memory",
+    "logs",
+    "cache",
+    "venv",
+    "projects",
+    "config",
+    "agents",
+    "pact-memory",
+    "protocols",
+    "dsh",
+    "pact-harness",
+)
+
+#: The home compat classes the auditor allows under claude-compat/home/.claude.
+AUDITOR_ALLOWED_COMPAT_HOME: tuple[str, ...] = (
+    "pact-memory",
+    "pact-backlog",
+    "agent-memory",
+)
+
+#: The compat root row is special-cased by the auditor (only the declared home
+#: classes are allowed inside it), so it is not a generic allowed top.
+AUDITOR_COMPAT_ROOT_TOP: str = "claude-compat"
+
+#: Asset links are allowed only in these declared install locations (S1).
+AUDITOR_ASSET_LINK_TOP: tuple[str, ...] = ("agents", "protocols", "dsh")
+AUDITOR_ASSET_LINK_COMPAT_PART: str = "protocols"
+
+#: The declared project-memory write (compat #2) and the writer's lock beside it.
+AUDITOR_ALLOWED_PROJECT: tuple[str, ...] = (".claude/CLAUDE.md",)
+AUDITOR_ALLOWED_PROJECT_LOCK: str = ".claude/.CLAUDE.md.lock"
+
+#: The lane's own scratch repo metadata (lane scaffolding, not product state).
+AUDITOR_LANE_SCAFFOLDING: tuple[str, ...] = (".git",)
+
+
+@dataclass(frozen=True, slots=True)
+class Resolved:
+    """One declared compat write, resolved as the vendor resolves it."""
+
+    id: str
+    path: Path
+    exists: bool
+    kind: str
+    target: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "path": str(self.path),
+            "exists": self.exists,
+            "kind": self.kind,
+        }
+        if self.target is not None:
+            payload["target"] = self.target
+        return payload
+
+
+def _kind(path: Path) -> tuple[bool, str, str | None]:
+    """Classify a path without following the final symlink for the kind."""
+    if path.is_symlink():
+        try:
+            return True, "symlink", str(path.resolve())
+        except OSError:
+            return True, "symlink", None
+    if path.is_file():
+        return True, "file", None
+    if path.is_dir():
+        return True, "directory", None
+    return False, "missing", None
+
+
+def resolved_compat_writes(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Resolved]:
+    """Resolve the four declared compat writes for the current environment.
+
+    The resolutions mirror what the unmodified vendor resolves: the memory store
+    honours PACT_TEST_MEMORY_DIR (test-only, see the D2 guard), the backlog and
+    agent-memory roots are home-pinned, and the project-memory file lives under
+    CLAUDE_PROJECT_DIR (or the cwd).
+    """
+    environ = os.environ if env is None else env
+    resolved_home = Path.home() if home is None else Path(home)
+    base = Path.cwd() if cwd is None else Path(cwd)
+    project = _project_dir(environ, base, resolved_home)
+    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
+    memory_dir = (
+        _expand(test_memory_text, resolved_home)
+        if test_memory_text
+        else resolve_memory_dir(home=resolved_home)
+    )
+    paths = {
+        "memory-db": memory_dir / "memory.db",
+        "project-memory": project / ".claude" / "CLAUDE.md",
+        "backlog": resolve_backlog_dir(home=resolved_home),
+        "agent-memory": resolved_home / ".claude" / "agent-memory",
+    }
+    resolved: dict[str, Resolved] = {}
+    for class_id in COMPAT_WRITES:
+        path = paths[class_id]
+        exists, kind, target = _kind(path)
+        resolved[class_id] = Resolved(
+            id=class_id, path=path, exists=exists, kind=kind, target=target
+        )
+    return resolved
+
+
+def _expand(value: str, home: Path) -> Path:
+    """Expand ~ against the caller-supplied home, not the process environment."""
+    text = value.strip()
+    if text == "~":
+        return home
+    if text.startswith("~/"):
+        return home / text[2:]
+    return Path(text)
+
+
+def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
+    text = (environ.get("CLAUDE_PROJECT_DIR") or "").strip()
+    return _expand(text, home) if text else cwd
+
+
+def resolve_row(
+    row_id: str,
+    *,
+    state_root: Path,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> tuple[Path, ...]:
+    """Resolve one contract row to the path(s) it names.
+
+    Raises KeyError for an unknown row: the parity test resolves every row, so a
+    row without a resolver is a contract the code cannot back.
+    """
+    environ = os.environ if env is None else env
+    resolved_home = Path.home() if home is None else Path(home)
+    base = Path.cwd() if cwd is None else Path(cwd)
+    state = Path(state_root)
+    # C7: one resolver for the HOST row, not a second copy of its rules.
+    from .install.dsh import resolve_dsh_home
+
+    dsh_home = resolve_dsh_home(env=environ, home=resolved_home)
+    resolvers = {
+        "sessions": lambda: (state / "pact-sessions",),
+        "journal + session context": lambda: (state / "pact-sessions",),
+        "teams + roster": lambda: (state / "teams",),
+        "tasks": lambda: (state / "tasks",),
+        "session tracking": lambda: (state / "pact-memory" / "session-tracking",),
+        "memory DB data": lambda: (state / "memory" / "memory.db",),
+        "memory DB pinned path": lambda: (
+            resolve_memory_dir(home=resolved_home) / "memory.db",
+        ),
+        "project memory": lambda: (
+            _project_dir(environ, base, resolved_home) / ".claude" / "CLAUDE.md",
+        ),
+        "project memory (reserved)": lambda: (state / "projects",),
+        "backlog": lambda: (resolve_backlog_dir(home=resolved_home),),
+        "agent memory / ledger": lambda: (resolved_home / ".claude" / "agent-memory",),
+        "logs / caches": lambda: (state / "logs", state / "cache"),
+        "venv": lambda: (state / "venv",),
+        "compat root": lambda: (resolve_compat_root(state),),
+        "agent definitions": lambda: (state / "agents",),
+        "protocols link": lambda: (state / "protocols",),
+        "bridge activation + worker socket": lambda: (state / "pact-harness",),
+        "xdg config root": lambda: (state / "config",),
+        "DSH profile (host config)": lambda: (dsh_home / "profiles",),
+    }
+    resolver = resolvers.get(row_id)
+    if resolver is None:
+        raise KeyError(f"no resolver for contract row {row_id!r}")
+    return resolver()
+
+
+def contract_payload(
+    *,
+    state_root: Path,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """The payload keys pact paths and pact doctor both report (design 1.3)."""
+    return {
+        "compat_root": str(resolve_compat_root(Path(state_root))),
+        "compat_writes": {
+            class_id: entry.to_dict()
+            for class_id, entry in resolved_compat_writes(
+                env=env, home=home, cwd=cwd
+            ).items()
+        },
+        "state_contract": [row.to_dict() for row in CONTRACT],
+        "contract_artifact": CONTRACT_ARTIFACT,
+    }
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """Whether path resolves at or under root (used by the S2 containment checks)."""
+    try:
+        resolved = Path(path).resolve()
+        anchor = Path(root).resolve()
+    except OSError:
+        return False
+    return resolved == anchor or anchor in resolved.parents
+
+
+def contract_problems(
+    *,
+    state_root: Path,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> list[str]:
+    """The doctor errors the state contract owns (design 1.3 plus S2).
+
+    1. A canonical store exists but the pinned path is not a symlink to it: a
+       migration switched the data file without the compat link (or drift).
+    2. The canonical path is a symlink, or resolves outside PACT_HOME, or the
+       pinned compat target resolves outside PACT_HOME (S2: a symlinked
+       PACT_HOME/memory would put the store outside the contract silently).
+    3. PACT_TEST_MEMORY_DIR is set while the resolved state root is not a temp
+       root: the D2 test-only override is being used as a production channel.
+    """
+    environ = os.environ if env is None else env
+    resolved_home = Path.home() if home is None else Path(home)
+    state = Path(state_root)
+    problems: list[str] = []
+    memory_dir = state / "memory"
+    canonical = memory_dir / "memory.db"
+    pinned = resolve_memory_dir(home=resolved_home) / "memory.db"
+    # S2: a symlinked canonical path puts the store outside PACT_HOME while the
+    # compat link still resolves, so equality alone would stay green.
+    if memory_dir.is_symlink():
+        problems.append(
+            "memory_canonical_symlinked: the canonical memory directory is a "
+            f"symlink ({memory_dir}); the canonical store must live under PACT_HOME"
+        )
+    if canonical.is_symlink():
+        problems.append(
+            "memory_canonical_symlinked: the canonical store path is a symlink "
+            f"({canonical}); the canonical store must be a regular file"
+        )
+    if canonical.is_file() and not canonical.is_symlink() and not _inside(canonical, state):
+        problems.append(
+            "memory_canonical_outside_pact_home: the canonical store resolves "
+            f"outside PACT_HOME ({canonical.resolve()} is not under {state.resolve()})"
+        )
+    if pinned.is_symlink():
+        try:
+            pinned_target = pinned.resolve()
+        except OSError:
+            pinned_target = None
+        if pinned_target is not None and not _inside(pinned_target, state):
+            problems.append(
+                "memory_compat_target_outside_pact_home: the pinned compat symlink "
+                f"resolves outside PACT_HOME ({pinned_target} is not under "
+                f"{state.resolve()})"
+            )
+        elif not pinned.exists():
+            problems.append(
+                "memory_compat_target_missing: the pinned compat symlink is "
+                f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
+            )
+        elif canonical.is_file() and pinned_target != canonical.resolve():
+            problems.append(
+                "memory_compat_symlink_missing: the canonical store exists at "
+                f"{canonical} but {pinned} does not resolve to it"
+            )
+    elif canonical.is_file():
+        problems.append(
+            "memory_compat_symlink_missing: the canonical store exists at "
+            f"{canonical} but {pinned} is not a symlink to it"
+        )
+    test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
+    if test_memory_text and not is_temp_root(state):
+        problems.append(
+            "test_memory_dir_outside_temp_root: PACT_TEST_MEMORY_DIR is a "
+            "test-only override and must be paired with a throwaway PACT_HOME "
+            f"under a temp root (resolved state root: {state})"
+        )
+    return problems

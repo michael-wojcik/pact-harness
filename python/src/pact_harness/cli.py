@@ -130,6 +130,8 @@ def _cmd_version(args: argparse.Namespace) -> int:
 
 
 def _cmd_paths(args: argparse.Namespace) -> int:
+    from .state_contract import contract_payload
+
     adapter = args.adapter or detect_adapter()
     state = resolve_state_root(adapter=adapter)
     root = find_harness_root()
@@ -146,6 +148,16 @@ def _cmd_paths(args: argparse.Namespace) -> int:
         "backlog_dir": str(resolve_backlog_dir()),
         "project_dir": str(cwd),
     }
+    # P3 (G-11): the same state-contract payload the doctor reports.
+    payload.update(
+        contract_payload(state_root=state.path, env=os.environ, home=Path.home(), cwd=cwd)
+    )
+    compat_lines = "".join(
+        f"  {class_id:13}: {entry['path']} ({entry['kind']})"
+        + (f" -> {entry['target']}" if entry.get("target") else "")
+        + "\n"
+        for class_id, entry in payload["compat_writes"].items()
+    )
     _emit(
         payload,
         as_json=args.json,
@@ -156,7 +168,12 @@ def _cmd_paths(args: argparse.Namespace) -> int:
             f"state root   : {payload['state_root']} ({state.source})\n"
             f"memory       : {payload['memory_dir']} (upstream-pinned)\n"
             f"backlog      : {payload['backlog_dir']} (upstream-pinned)\n"
-            f"project dir  : {payload['project_dir']}"
+            f"project dir  : {payload['project_dir']}\n"
+            f"compat root  : {payload['compat_root']}\n"
+            "compat writes:\n"
+            f"{compat_lines}"
+            f"contract     : {payload['contract_artifact']} "
+            f"({len(payload['state_contract'])} rows)"
         ),
     )
     return EXIT_OK
@@ -482,6 +499,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"memory directory not created yet: {memory} (upstream creates it on first memory use)"
         )
 
+    from .state_contract import contract_payload, contract_problems
+
+    contract = contract_payload(
+        state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+    )
+    errors.extend(
+        contract_problems(
+            state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+        )
+    )
+
     schema_problems = _schema_problems()
     errors.extend(schema_problems)
 
@@ -509,6 +537,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "state_root": state.to_dict(),
         "memory_dir": str(memory),
         "backlog_dir": str(resolve_backlog_dir()),
+        "compat_root": contract["compat_root"],
+        "compat_writes": contract["compat_writes"],
+        "state_contract": contract["state_contract"],
+        "contract_artifact": contract["contract_artifact"],
         "plugin_root": str(plugin) if plugin else None,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
@@ -544,6 +576,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print("python       : none resolved")
         print(f"state root   : {state.path} ({state.source})")
         print(f"memory       : {memory} (upstream-pinned)")
+        print(f"compat root  : {contract['compat_root']}")
+        print(
+            f"state contract: {contract['contract_artifact']} "
+            f"({len(contract['state_contract'])} rows, "
+            f"{len(contract['compat_writes'])} compat writes)"
+        )
+        owners: dict[str, int] = {}
+        for row in contract["state_contract"]:
+            owner_name = str(row["owner"])
+            owners[owner_name] = owners.get(owner_name, 0) + 1
+        print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
+        for class_id, entry in contract["compat_writes"].items():
+            target = f" -> {entry['target']}" if entry.get("target") else ""
+            print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
         print(f"plugin root  : {plugin}{source_suffix}{dirty_suffix}")
@@ -1451,6 +1497,16 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         return EXIT_OK
     source_resolved = source.resolve()
     target_resolved = target.resolve()
+    # A-B2: if the pinned memory path is a compat symlink into this state root,
+    # the move would leave it dangling. Record where it points (relative) and
+    # re-point it atomically after the move.
+    pinned = resolve_memory_dir() / "memory.db"
+    link_relative: Path | None = None
+    if pinned.is_symlink():
+        try:
+            link_relative = pinned.resolve().relative_to(source_resolved)
+        except (OSError, ValueError):
+            link_relative = None
     if (
         target_resolved == source_resolved
         or source_resolved in target_resolved.parents
@@ -1476,7 +1532,133 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         shutil.move(str(entry), str(target / entry.name))
     if not any(source.iterdir()):
         source.rmdir()
+    if link_relative is not None:
+        moved_store = target_resolved / link_relative
+        if not moved_store.is_file():
+            print(
+                f"pact: MIGRATE_STATE_LINK_FAILED: the moved memory store is missing at {moved_store}",
+                file=sys.stderr,
+            )
+            return EXIT_PROBLEM
+        old_link = str(pinned.resolve())
+        try:
+            temporary = pinned.with_name(pinned.name + ".tmp")
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+            os.symlink(str(moved_store), temporary)
+            os.replace(temporary, pinned)
+            if os.stat(pinned).st_ino != os.stat(moved_store).st_ino:
+                raise OSError("the re-pointed compat link does not resolve to the moved store")
+            plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
+            if plugin_root is not None:
+                from .memory import CliMemoryBackend
+
+                status = CliMemoryBackend(
+                    plugin_root=plugin_root, state_root=target_resolved
+                ).status()
+                if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
+                    raise OSError(
+                        "memory status does not resolve the moved store "
+                        f"(location={status.location}, exists={status.exists})"
+                    )
+        except (OSError, PactHarnessError) as exc:
+            try:
+                restore = pinned.with_name(pinned.name + ".restore.tmp")
+                try:
+                    restore.unlink()
+                except FileNotFoundError:
+                    pass
+                os.symlink(old_link, restore)
+                os.replace(restore, pinned)
+            except OSError:
+                pass
+            print(f"pact: MIGRATE_STATE_LINK_FAILED: {exc}", file=sys.stderr)
+            return EXIT_PROBLEM
+        print(f"compat link re-pointed: {pinned} -> {moved_store}")
     print(f"moved {len(entries)} entries: {source} -> {target}")
+    return EXIT_OK
+
+
+def _cmd_migrate_memory(args: argparse.Namespace) -> int:
+    """Migrate the home-pinned memory database into PACT_HOME (G-12)."""
+    from .memory import CliMemoryBackend, MemoryBackendError
+    from .memory_migration import (
+        MemoryMigrationError,
+        apply_migration,
+        plan_migration,
+        rollback_migration,
+    )
+
+    if args.apply and args.dry_run:
+        print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
+        return EXIT_USAGE
+    plugin_root = _plugin_root_from(args.plugin_root)
+    if plugin_root is None:
+        print(
+            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
+    adapter = args.adapter or detect_adapter()
+    state = resolve_state_root(adapter=adapter)
+    backend = CliMemoryBackend(
+        plugin_root=plugin_root,
+        python=args.python or "",
+        state_root=state.path,
+    )
+    target = Path(args.to).expanduser() if args.to else None
+    source_file = Path(args.from_file).expanduser() if args.from_file else None
+    try:
+        if args.rollback:
+            report = rollback_migration(
+                backup_dir=Path(args.rollback).expanduser(),
+                backend=backend,
+                apply=args.apply,
+            )
+        elif args.apply:
+            report = apply_migration(
+                target=target,
+                source_file=source_file,
+                backend=backend,
+                state_root=state.path,
+            )
+        else:
+            report = plan_migration(
+                target=target,
+                source_file=source_file,
+                backend=backend,
+                state_root=state.path,
+            )
+    except (MemoryMigrationError, MemoryBackendError) as exc:
+        code = getattr(exc, "code", "")
+        prefix = f"{code}: " if code else ""
+        print(f"pact: {prefix}{exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        return EXIT_OK
+    label = "dry run (nothing written)" if not report.applied else "applied"
+    print(f"migrate-memory: {report.mode} {label}")
+    rows = (
+        ("source", report.source),
+        ("pinned", report.pinned),
+        ("canonical", report.canonical),
+        ("backup", report.backup_dir),
+        ("size", f"{report.size_bytes} bytes" if report.size_bytes is not None else None),
+        ("sha256", report.sha256),
+        ("free", f"{report.free_bytes} bytes" if report.free_bytes is not None else None),
+        ("integrity", report.integrity_ok),
+        ("rows", report.total_count),
+    )
+    for key, value in rows:
+        if value is not None:
+            print(f"  {key:9}: {value}")
+    if report.rollback_command:
+        print(f"  rollback : {report.rollback_command}")
+    for note in report.notes:
+        print(f"  note     : {note}")
     return EXIT_OK
 
 
@@ -1701,7 +1883,11 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     if plugin_root is None:
         print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
         return EXIT_PROBLEM
-    backend = CliMemoryBackend(plugin_root=plugin_root, python=args.python or "")
+    backend = CliMemoryBackend(
+        plugin_root=plugin_root,
+        python=args.python or "",
+        state_root=resolve_state_root(adapter=detect_adapter()).path,
+    )
     try:
         status = backend.status()
     except MemoryBackendError as exc:
@@ -1939,6 +2125,34 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("--adapter", default=None, metavar="ID")
     migrate.add_argument("--dry-run", action="store_true")
     migrate.set_defaults(func=_cmd_migrate_state)
+
+    migrate_memory = subparsers.add_parser(
+        "migrate-memory",
+        help="migrate the home-pinned memory database into PACT_HOME",
+    )
+    migrate_memory.add_argument(
+        "--to", metavar="DIR",
+        help="canonical memory directory (default: PACT_HOME/memory)",
+    )
+    migrate_memory.add_argument(
+        "--from", dest="from_file", metavar="FILE",
+        help="source database file (tests/ops only; default: the backend-reported store)",
+    )
+    migrate_memory.add_argument(
+        "--rollback", metavar="BACKUP_DIR",
+        help="restore the pinned path from a backup directory",
+    )
+    migrate_memory.add_argument(
+        "--apply", action="store_true", help="write the change (default: dry run)",
+    )
+    migrate_memory.add_argument(
+        "--dry-run", action="store_true", help="explicit dry run (the default)",
+    )
+    migrate_memory.add_argument("--adapter", default=None, metavar="ID")
+    migrate_memory.add_argument("--plugin-root", metavar="DIR")
+    migrate_memory.add_argument("--python", metavar="PATH")
+    migrate_memory.add_argument("--json", action="store_true", help="print JSON")
+    migrate_memory.set_defaults(func=_cmd_migrate_memory)
 
     corpus = subparsers.add_parser("corpus", help="record or replay the corpus verdict matrix")
     corpus_actions = corpus.add_subparsers(dest="action", required=True)

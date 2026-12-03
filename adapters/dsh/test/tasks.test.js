@@ -16,6 +16,27 @@ function teamDirectory(stateRoot, team = TEAM) {
   return path.join(stateRoot, 'tasks', team);
 }
 
+// --- G-35: the two P1 review probes (NEW-1 symlinked component, NEW-2 depth) ---
+
+// NEW-2's probe depth: a handoff this deep made the bridge's recursive
+// canonicalJson (index.js:695-708, called from handoffChanged at :978) throw
+// RangeError only AFTER writeTaskFile had already replaced the mirror. Plain
+// JSON.stringify survives it, so the 1 MiB check cannot catch it.
+const PROBE_DEPTH = 4000;
+
+// Exactly `depth` nested containers, terminating in a primitive leaf.
+function containerChain(depth) {
+  let value = { leaf: 1 };
+  for (let level = 1; level < depth; level += 1) value = { a: value };
+  return value;
+}
+
+// A metadata object whose deepest container chain is exactly `depth`
+// containers; the metadata object itself counts as the first one.
+function metadataAtDepth(depth) {
+  return { handoff: containerChain(depth - 1) };
+}
+
 // This must be the first write in this process so the temp name is the
 // predictable .tmp-<pid>-1 the attacker would plant.
 test('writeTaskFile refuses a planted temp symlink and never writes the victim', () => {
@@ -203,4 +224,139 @@ test('mergeMetadata keeps dangerous keys as own data and never pollutes prototyp
   assert.equal(Object.prototype.hasOwnProperty.call(cleared, '__proto__'), false);
   assert.equal(Object.getPrototypeOf(cleared), Object.prototype);
   assert.equal(cleared.handoff.produced, 'x');
+});
+
+// --- G-35: negative tests reproducing the P1 review probes ---
+
+test('writeTaskFile refuses a symlinked tasks component and never touches the victim directory', () => {
+  const stateRoot = fixture();
+  try {
+    const victim = path.join(stateRoot, 'victim-tasks');
+    fs.mkdirSync(victim, { mode: 0o755 });
+    fs.chmodSync(victim, 0o755);
+    fs.symlinkSync(victim, path.join(stateRoot, 'tasks'));
+
+    assert.throws(
+      () => tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', status: 'pending' }),
+      (error) => error?.code === 'MIRROR_SYMLINKED_COMPONENT',
+      'a symlinked tasks component must refuse before any write',
+    );
+    assert.equal(fs.existsSync(path.join(victim, TEAM)), false, 'nothing may be created inside the victim');
+    assert.equal(fs.statSync(victim).mode & 0o777, 0o755, 'the victim directory mode must not change');
+    assert.equal(fs.lstatSync(path.join(stateRoot, 'tasks')).isSymbolicLink(), true);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeTaskFile refuses a symlinked team-directory component and never touches the victim directory', () => {
+  const stateRoot = fixture();
+  try {
+    fs.mkdirSync(path.join(stateRoot, 'tasks'));
+    const victim = path.join(stateRoot, 'victim-team');
+    fs.mkdirSync(victim, { mode: 0o755 });
+    fs.chmodSync(victim, 0o755);
+    fs.symlinkSync(victim, path.join(stateRoot, 'tasks', TEAM));
+
+    assert.throws(
+      () => tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', status: 'pending' }),
+      (error) => error?.code === 'MIRROR_SYMLINKED_COMPONENT',
+      'a symlinked team directory must refuse before any write',
+    );
+    assert.equal(fs.existsSync(path.join(victim, 'task-1.json')), false, 'the task file must not land in the victim');
+    assert.equal(fs.statSync(victim).mode & 0o777, 0o755, 'the victim directory mode must not change');
+    assert.equal(fs.lstatSync(path.join(stateRoot, 'tasks', TEAM)).isSymbolicLink(), true);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('removeTaskFile does not delete through a symlinked team-directory component', () => {
+  const stateRoot = fixture();
+  try {
+    fs.mkdirSync(path.join(stateRoot, 'tasks'));
+    const victim = path.join(stateRoot, 'victim-remove');
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, 'task-1.json'), 'VICTIM');
+    fs.symlinkSync(victim, path.join(stateRoot, 'tasks', TEAM));
+
+    tasks.removeTaskFile(stateRoot, TEAM, 'task-1');
+    assert.equal(fs.existsSync(path.join(victim, 'task-1.json')), true, 'the victim file must survive');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeTaskFile refuses the deep-handoff probe before writing anything', () => {
+  const stateRoot = fixture();
+  try {
+    assert.throws(
+      () =>
+        tasks.writeTaskFile(stateRoot, TEAM, {
+          id: 'task-1',
+          status: 'completed',
+          metadata: metadataAtDepth(PROBE_DEPTH),
+        }),
+      (error) => error?.code === 'MIRROR_METADATA_TOO_DEEP',
+      'the deep blob must be refused with the stable code',
+    );
+    assert.equal(fs.existsSync(path.join(stateRoot, 'tasks')), false, 'nothing may be created before the refusal');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a too-deep metadata write leaves an existing mirror byte-identical', () => {
+  const stateRoot = fixture();
+  try {
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-2',
+      status: 'completed',
+      metadata: { handoff: { produced: 'kept' } },
+    });
+    const file = path.join(teamDirectory(stateRoot), 'task-2.json');
+    const before = fs.readFileSync(file);
+    assert.throws(
+      () =>
+        tasks.writeTaskFile(stateRoot, TEAM, {
+          id: 'task-2',
+          status: 'completed',
+          metadata: metadataAtDepth(PROBE_DEPTH),
+        }),
+      (error) => error?.code === 'MIRROR_METADATA_TOO_DEEP',
+    );
+    assert.deepEqual(fs.readFileSync(file), before, 'the existing mirror must be untouched');
+    assert.deepEqual(
+      fs.readdirSync(path.dirname(file)).filter((name) => name.includes('.tmp-')),
+      [],
+      'the refused write must leave no temp sidecar',
+    );
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('metadata exactly at the depth cap is accepted and one level deeper is refused', () => {
+  const stateRoot = fixture();
+  try {
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-at-cap',
+      status: 'pending',
+      metadata: metadataAtDepth(tasks.MAX_METADATA_DEPTH),
+    });
+    assert.equal(fs.existsSync(path.join(teamDirectory(stateRoot), 'task-at-cap.json')), true);
+
+    assert.throws(
+      () =>
+        tasks.writeTaskFile(stateRoot, TEAM, {
+          id: 'task-over-cap',
+          status: 'pending',
+          metadata: metadataAtDepth(tasks.MAX_METADATA_DEPTH + 1),
+        }),
+      (error) => error?.code === 'MIRROR_METADATA_TOO_DEEP',
+    );
+    assert.equal(fs.existsSync(path.join(teamDirectory(stateRoot), 'task-over-cap.json')), false);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
 });

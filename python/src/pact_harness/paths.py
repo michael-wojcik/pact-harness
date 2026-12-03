@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
@@ -210,6 +211,48 @@ def resolve_backlog_dir(*, home: Path | None = None) -> Path:
     """The backlog's directory, also pinned upstream to the home."""
     resolved_home = Path.home() if home is None else home
     return resolved_home / ".claude" / "pact-backlog"
+
+
+def resolve_compat_root(state_root: Path) -> Path:
+    """The sandbox root inside PACT_HOME for the declared Claude-compat paths.
+
+    The compat root is where a test lane points HOME, so every home-pinned
+    write the unmodified vendored plugin still performs lands inside PACT_HOME.
+    It is not used in production: production keeps the user's HOME and redirects
+    only CLAUDE_CONFIG_DIR (P3 design D-G).
+    """
+    return Path(state_root) / "claude-compat"
+
+
+#: Extra temp roots accepted besides tempfile.gettempdir(). The G-06 memory
+#: lane deliberately workdirs under /tmp because of the AF_UNIX path limit, and
+#: macOS realpaths /tmp to /private/tmp; a single-root predicate would refuse
+#: that lane (P3 design section 4.3), so both roots are accepted after realpath.
+TEMP_ROOT_CANDIDATES: tuple[str, ...] = ("/tmp",)
+
+
+def is_temp_root(state_root: Path) -> bool:
+    """Whether a state root is a throwaway root under a system temp directory.
+
+    Used by the D2 guard: PACT_TEST_MEMORY_DIR is a test-only override and is
+    honoured only when the resolved state root is under a temp root. The
+    comparison is on realpaths because macOS maps /tmp to /private/tmp while
+    tempfile.gettempdir() names /var/folders/...; accepting only one of the
+    two would break the G-06 lane.
+    """
+    try:
+        target = Path(state_root).resolve()
+    except OSError:
+        return False
+    bases = [tempfile.gettempdir(), *TEMP_ROOT_CANDIDATES]
+    for base in bases:
+        try:
+            resolved = Path(base).resolve()
+        except OSError:
+            continue
+        if target == resolved or resolved in target.parents:
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

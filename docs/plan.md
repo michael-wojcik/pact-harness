@@ -32,7 +32,7 @@ Build **pact-harness**: one installable harness that brings PACT's orchestration
 | 4 | DSH persona | Register `ctx.systemPrompt.section`; `--persona=agents-md` is opt-in; the agent-preset route is deferred. `pact persona show` and a hash in `doctor` keep it inspectable |
 | 5 | Commands | **13**, all except `telegram-setup`; `peer-review` is M3's final acceptance item. **Telegram is excluded entirely**: no `telegram/` port, no `pact-telegram` MCP entry |
 | 6 | Enforcement on DSH | Enforce `merge_guard_pre` and `git_commit_check` from the first session — both read `tool_input.command`, which DSH supplies under the identical key. Shadow the other seven refusing gates until M2 proves the name and argument mapping |
-| 7 | State and memory | Separate session roots: `~/.claude` for Claude Code, `~/.pact` for DSH and generic. Memory stays where upstream pins it, reached only through a `MemoryBackend` seam; `pact memory status --json` is the contract; no harness-side memory cache; `PACT_TEST_MEMORY_DIR` is never repurposed |
+| 7 | State and memory | Separate session roots: `~/.claude` for Claude Code, `~/.pact` for DSH and generic, with one canonical `PACT_HOME` state contract (`docs/state-contract.md`) and a declared Claude-compat boundary. Memory stays at its upstream-pinned path; P3 makes that path a declared compat symlink into `PACT_HOME/memory/memory.db` and moves the data file behind it, so the `MemoryBackend` seam and the CLI's path resolution are unchanged; `pact memory status --json` is the contract; no harness-side memory cache. `PACT_TEST_MEMORY_DIR` remains test-only — never a production relocation channel — and the harness refuses it when the resolved root is not a temp root |
 | 8 | Upstream changes | Run a swapped-in PACT-Plugin folder and warn when it is untested, so integration can be exercised before either repo is tagged. The harness follows **every** upstream release, and a harness release is gated on conformance passing. `pact upstream verify` is the hard gate for CI; a nightly lane tests upstream `main`; `--require-tested-envelope` provides the strict posture on demand |
 | 9 | CI model runs | Every PR runs the no-model end-to-end half (activation, journal, skill catalog, command registration, a proven deny). A nightly job with a `DEEPSEEK_API_KEY` secret runs the full model turn |
 | 10 | Upstream repository | **Not modified.** The harness repository's nightly lane watches upstream `main` and opens a PR in the harness on drift |
@@ -250,10 +250,13 @@ def run_event(event_kind: str, native: Mapping[str, Any], adapter: PlatformAdapt
 
 **Interpreter policy**: `PACT_PYTHON` → `python3` when it is ≥3.12 → DSH's bundled 3.12 when `DSH_HOME` is present. Refuse <3.12; warn on >3.12, because upstream CI certifies only 3.12. `doctor` detects a PEP 668 externally-managed interpreter and an app-bundle interpreter and says so; `pact install --venv` builds `$PACT_HOME/venv` on 3.12 for the memory CLI. The hooks are stdlib-only, so the venv is never required for them.
 
-**State-root policy**: `PACT_HOME` → (`claude-code` adapter only) `CLAUDE_CONFIG_DIR` → `~/.claude` for the Claude adapter, `~/.pact` for every other adapter. `pact migrate-state --to DIR
+**State-root policy**: `PACT_HOME` → (`claude-code` adapter only) `CLAUDE_CONFIG_DIR` → `~/.claude` for the Claude adapter, `~/.pact` for every other adapter. `pact migrate-state --to DIR` relocates a root (carrying a canonical memory store with it and re-pointing the compat link); `PACT_HOME=~/.claude` shares one state across platforms. **Zero upstream edits** — the shim sets `CLAUDE_CONFIG_DIR`, which `paths.py` already honors. Documented quirk: `get_backlog_dir()` is deliberately home-pinned to `~/.claude/pact-backlog`. **Memory migration (P3)**: `pact migrate-memory --to DIR` moves the legacy home-pinned DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback`); the home-pinned DB is never moved by `migrate-state` alone before that migration.
+
+```
 pact memory status --json                      # backend identity, location, schema, model, counts
 pact persona show --platform ID                # exactly what the platform receives
-pact mode [--gate ID=shadow|enforce|off] [--adapter ID]` relocates; `PACT_HOME=~/.claude` shares one state across platforms. **Zero upstream edits** — the shim sets `CLAUDE_CONFIG_DIR`, which `paths.py` already honors. Documented quirk: `get_backlog_dir()` is deliberately home-pinned to `~/.claude/pact-backlog`.
+pact mode [--gate ID=shadow|enforce|off] [--adapter ID]
+```
 
 **Memory access.** The harness never opens `memory.db`, never computes a store path, and keeps no cache. It calls a `MemoryBackend` protocol (save, search, get, list, update, delete) whose only v1 implementation shells out to the `pact-memory` CLI — honouring that skill's own rule that the CLI, not the caller, resolves the store. `pact memory status --json` reports backend identity, location, schema version, embedding model and dimension, and counts. This is the seam a future external or synced memory layer replaces, without changes to adapters, playbooks or the state-root policy.
 
@@ -424,6 +427,8 @@ pact install <claude-code|dsh|generic> [--mode native|bridged] [--profile NAME] 
 pact uninstall <platform>
 pact paths                                     # resolved state root, project dir, plugin root
 pact migrate-state --to DIR
+pact migrate-memory --to DIR [--apply|--dry-run|--json]
+pact migrate-memory --rollback BACKUP_DIR [--apply]
 pact hook <hook-id> --adapter ID [--raw]        # single hook, JSON in/out
 pact event <kind> --adapter ID                  # all hooks for one event
 pact playbook build --platform ID --out DIR

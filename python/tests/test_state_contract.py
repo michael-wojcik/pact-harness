@@ -1,0 +1,346 @@
+"""The committed state contract: doc/code parity, resolvers and the two guards."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from pact_harness import state_contract
+from pact_harness.install.dsh import resolve_dsh_home
+from pact_harness.install.venv import venv_root
+
+artifact = Path(__file__).resolve().parents[2] / "docs" / "state-contract.md"
+
+HEADER = "| Path | Resolved under | Owner | Mechanism | Evidence |"
+FIELDS = ("path", "resolved_under", "owner", "mechanism", "evidence")
+
+
+def table_rows() -> list[tuple[str, ...]]:
+    """Parse the committed table from docs/state-contract.md."""
+    lines = artifact.read_text(encoding="utf-8").splitlines()
+    start = lines.index(HEADER)
+    rows: list[tuple[str, ...]] = []
+    for line in lines[start + 2:]:
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        rows.append(tuple(cells))
+    return rows
+
+
+def test_artifact_is_committed() -> None:
+    assert artifact.is_file(), artifact
+
+
+def test_doc_and_code_rows_match() -> None:
+    expected = [
+        tuple(row.to_dict()[field] for field in FIELDS)
+        for row in state_contract.CONTRACT
+    ]
+    assert table_rows() == expected
+
+
+def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
+    names = [row.path for row in state_contract.CONTRACT]
+    assert len(names) == len(set(names)) == 19
+    for row in state_contract.CONTRACT:
+        assert row.owner in state_contract.OWNERS, row.path
+
+
+def test_every_vendor_hardcoded_row_is_covered_by_a_compat_class() -> None:
+    hardcoded = {row.path for row in state_contract.CONTRACT
+                 if row.owner == state_contract.VENDOR_HARDCODED}
+    # Rule (c): every vendor-hardcoded path must name a declared compat class.
+    assert hardcoded <= set(state_contract.ROW_COMPAT)
+    # Every declared compat class maps back to a row, and the ceiling holds.
+    declared = {row.path for row in state_contract.CONTRACT}
+    assert set(state_contract.ROW_COMPAT) <= declared
+    assert sorted(state_contract.ROW_COMPAT.values()) == sorted(state_contract.COMPAT_WRITES)
+    assert len(state_contract.COMPAT_WRITES) == 4  # the ceiling (rule b)
+
+
+def test_every_row_resolves(tmp_path: Path) -> None:
+    for row in state_contract.CONTRACT:
+        resolved = state_contract.resolve_row(
+            row.path,
+            state_root=tmp_path / "state",
+            env={},
+            home=tmp_path / "home",
+            cwd=tmp_path / "project",
+        )
+        assert resolved, row.path
+        assert all(isinstance(path, Path) for path in resolved), row.path
+
+
+def test_an_unknown_row_is_a_contract_the_code_cannot_back(tmp_path: Path) -> None:
+    with pytest.raises(KeyError):
+        state_contract.resolve_row(
+            "a path nobody declared",
+            state_root=tmp_path / "state",
+            env={},
+            home=tmp_path / "home",
+            cwd=tmp_path / "project",
+        )
+
+
+def test_is_temp_root_accepts_both_macos_roots() -> None:
+    # D2: the G-06 lane workdirs under /tmp while macOS TMPDIR is /var/folders;
+    # accepting only one root would refuse that lane (design section 4.3).
+    assert state_contract.is_temp_root(Path("/tmp/pact-state-contract-probe"))
+    assert state_contract.is_temp_root(Path(tempfile.gettempdir()) / "pact-probe")
+
+
+def test_is_temp_root_refuses_a_durable_root() -> None:
+    assert not state_contract.is_temp_root(Path("/pact-harness-durable-state"))
+
+
+def test_compat_writes_resolve_where_the_vendor_looks(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    writes = state_contract.resolved_compat_writes(env={}, home=home, cwd=project)
+    assert writes["memory-db"].path == home / ".claude" / "pact-memory" / "memory.db"
+    assert writes["backlog"].path == home / ".claude" / "pact-backlog"
+    assert writes["agent-memory"].path == home / ".claude" / "agent-memory"
+    assert writes["project-memory"].path == project / ".claude" / "CLAUDE.md"
+    assert set(writes) == set(state_contract.COMPAT_WRITES)
+
+
+def test_test_memory_dir_and_project_dir_are_honoured(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    env = {"PACT_TEST_MEMORY_DIR": "~/mem", "CLAUDE_PROJECT_DIR": str(tmp_path / "elsewhere")}
+    writes = state_contract.resolved_compat_writes(env=env, home=home, cwd=tmp_path)
+    assert writes["memory-db"].path == home / "mem" / "memory.db"
+    assert writes["project-memory"].path == tmp_path / "elsewhere" / ".claude" / "CLAUDE.md"
+
+
+def test_payload_carries_the_design_keys(tmp_path: Path) -> None:
+    payload = state_contract.contract_payload(state_root=tmp_path / "state", env={}, home=tmp_path)
+    assert payload["compat_root"] == str(tmp_path / "state" / "claude-compat")
+    assert payload["contract_artifact"] == "docs/state-contract.md"
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT)
+    assert set(payload["compat_writes"]) == set(state_contract.COMPAT_WRITES)
+
+
+def test_doctor_flags_a_missing_memory_compat_symlink(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    canonical = state / "memory" / "memory.db"
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"canonical")
+    pinned = tmp_path / "home" / ".claude" / "pact-memory" / "memory.db"
+    pinned.parent.mkdir(parents=True)
+    pinned.write_bytes(b"stale")
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert any("memory_compat_symlink_missing" in problem for problem in problems)
+
+
+def test_doctor_accepts_the_compat_symlink(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    canonical = state / "memory" / "memory.db"
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"canonical")
+    pinned = tmp_path / "home" / ".claude" / "pact-memory" / "memory.db"
+    pinned.parent.mkdir(parents=True)
+    pinned.symlink_to(canonical)
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert not any("memory_compat_symlink_missing" in problem for problem in problems)
+
+
+def test_doctor_refuses_the_test_override_outside_a_temp_root(tmp_path: Path) -> None:
+    durable = Path("/pact-harness-durable-state")
+    problems = state_contract.contract_problems(
+        state_root=durable,
+        env={"PACT_TEST_MEMORY_DIR": str(tmp_path / "mem")},
+        home=tmp_path / "home",
+        cwd=tmp_path,
+    )
+    assert any("test_memory_dir_outside_temp_root" in problem for problem in problems)
+    temp_problems = state_contract.contract_problems(
+        state_root=tmp_path / "state",
+        env={"PACT_TEST_MEMORY_DIR": str(tmp_path / "mem")},
+        home=tmp_path / "home",
+        cwd=tmp_path,
+    )
+    assert not any("test_memory_dir_outside_temp_root" in problem for problem in temp_problems)
+
+
+def test_doctor_flags_a_symlinked_memory_directory(tmp_path: Path) -> None:
+    # S2: PACT_HOME/memory as a symlink puts the canonical DB outside PACT_HOME
+    # while the compat link still resolves; equality alone would stay green.
+    state = tmp_path / "state"
+    victim = tmp_path / "victim"
+    victim.mkdir(parents=True)
+    (victim / "memory.db").write_bytes(b"outside")
+    state.mkdir()
+    (state / "memory").symlink_to(victim, target_is_directory=True)
+    pinned = tmp_path / "home" / ".claude" / "pact-memory" / "memory.db"
+    pinned.parent.mkdir(parents=True)
+    pinned.symlink_to(state / "memory" / "memory.db")
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert any("memory_canonical_symlinked" in problem for problem in problems)
+
+
+def test_doctor_flags_a_symlinked_canonical_store(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    (state / "memory").mkdir(parents=True)
+    victim = tmp_path / "victim.db"
+    victim.write_bytes(b"outside")
+    (state / "memory" / "memory.db").symlink_to(victim)
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert any("memory_canonical_symlinked" in problem for problem in problems)
+
+
+def test_doctor_flags_a_pinned_target_outside_pact_home(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    (state / "memory").mkdir(parents=True)
+    (state / "memory" / "memory.db").write_bytes(b"inside")
+    victim = tmp_path / "victim" / "memory.db"
+    victim.parent.mkdir()
+    victim.write_bytes(b"outside")
+    pinned = tmp_path / "home" / ".claude" / "pact-memory" / "memory.db"
+    pinned.parent.mkdir(parents=True)
+    pinned.symlink_to(victim)
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert any("memory_compat_target_outside_pact_home" in problem for problem in problems)
+
+
+def test_doctor_flags_a_dangling_compat_symlink(tmp_path: Path) -> None:
+    # C4: a symlink whose canonical target was deleted must be drift, not green.
+    state = tmp_path / "state"
+    (state / "memory").mkdir(parents=True)  # canonical store absent
+    pinned = tmp_path / "home" / ".claude" / "pact-memory" / "memory.db"
+    pinned.parent.mkdir(parents=True)
+    pinned.symlink_to(state / "memory" / "memory.db")  # dangling
+    problems = state_contract.contract_problems(
+        state_root=state, env={}, home=tmp_path / "home", cwd=tmp_path
+    )
+    assert any("memory_compat_target_missing" in problem for problem in problems)
+
+
+def test_install_paths_already_follow_pact_home_and_dsh_home(tmp_path: Path) -> None:
+    # Design section 7: no install/ change. venv_root is state-root based and
+    # the profile dir derives from DSH_HOME (install/dsh.py:334-338).
+    state = tmp_path / "state"
+    assert venv_root(state_root=state) == state / "venv"
+    assert resolve_dsh_home(env={"DSH_HOME": str(tmp_path / "dsh")}) == tmp_path / "dsh"
+    assert resolve_dsh_home(env={}, home=tmp_path / "home") == tmp_path / "home" / ".dsh"
+    # C7: the contract row must agree with the real install resolver, including
+    # its "~/" expansion -- this is not a tautology about our own copy.
+    env = {"DSH_HOME": "~/dsh"}
+    assert state_contract.resolve_row(
+        "DSH profile (host config)", state_root=state, env=env, home=tmp_path
+    ) == (resolve_dsh_home(env=env, home=tmp_path) / "profiles",)
+    assert state_contract.resolve_row(
+        "DSH profile (host config)", state_root=state, env={}, home=tmp_path
+    ) == (tmp_path / ".dsh" / "profiles",)
+
+
+def test_the_auditor_allowlist_is_bound_to_the_contract() -> None:
+    # T-B1: a contract row missing from the auditor, or an auditor top with no
+    # contract row, must fail this test in both directions.
+    state = Path("/pact-state-probe")
+    probe_env = {"DSH_HOME": str(state / "dsh")}
+    tops: set[str] = set()
+    for row in state_contract.CONTRACT:
+        # HOST is included for the DSH profile, which the sandbox pins inside
+        # PACT_HOME; the auditor must allow that top too.
+        if row.owner not in (state_contract.PACT_HOME, state_contract.HOST):
+            continue
+        for path in state_contract.resolve_row(
+            row.path, state_root=state, env=probe_env, home=Path("/home/probe"), cwd=Path("/work/probe")
+        ):
+            rel = os.path.relpath(path, state)
+            if rel.startswith(".."):
+                continue
+            tops.add(Path(rel).parts[0])
+    compat_top = Path(
+        os.path.relpath(
+            state_contract.resolve_row(
+                "compat root", state_root=state, env=probe_env, home=Path("/home/probe"), cwd=Path("/work/probe")
+            )[0],
+            state,
+        )
+    ).parts[0]
+    assert compat_top == state_contract.AUDITOR_COMPAT_ROOT_TOP
+    tops.discard(compat_top)
+    assert tops == set(state_contract.AUDITOR_ALLOWED_TOP)
+
+
+def test_the_auditor_compat_home_classes_are_bound_to_the_contract() -> None:
+    home = Path("/home/probe")
+    writes = state_contract.resolved_compat_writes(env={}, home=home, cwd=Path("/work/probe"))
+    names = {
+        Path(os.path.relpath(writes[class_id].path, home / ".claude")).parts[0]
+        for class_id in ("memory-db", "backlog", "agent-memory")
+    }
+    assert names == set(state_contract.AUDITOR_ALLOWED_COMPAT_HOME)
+
+
+def test_the_auditor_project_allowance_is_bound_to_the_contract() -> None:
+    project = Path("/work/probe")
+    resolved = state_contract.resolve_row(
+        "project memory", state_root=Path("/state"), env={}, home=Path("/home/probe"), cwd=project
+    )
+    assert tuple(os.path.relpath(path, project) for path in resolved) == state_contract.AUDITOR_ALLOWED_PROJECT
+    assert state_contract.AUDITOR_ALLOWED_PROJECT_LOCK == ".claude/.CLAUDE.md.lock"
+    # T-B1: the old, unwritten root-CLAUDE.md allowance must not come back.
+    assert "CLAUDE.md" not in state_contract.AUDITOR_ALLOWED_PROJECT
+    assert state_contract.AUDITOR_LANE_SCAFFOLDING == (".git",)
+
+
+def test_the_auditor_asset_link_locations_are_an_exact_contract_set() -> None:
+    # Final hardening: exact-set binding, not prose containment. A row that
+    # declares an "asset link" contributes its resolved top; the auditor list
+    # must equal exactly that set (adding "logs" or dropping "dsh" fails).
+    state = Path("/pact-state-probe")
+    env = {"DSH_HOME": str(state / "dsh")}
+    declared: set[str] = set()
+    compat_rows: list[str] = []
+    for row in state_contract.CONTRACT:
+        text = (row.resolved_under + " " + row.mechanism).lower()
+        if "asset link" not in text:
+            continue
+        compat_rows.append(row.resolved_under)
+        for path in state_contract.resolve_row(
+            row.path, state_root=state, env=env, home=Path("/home/probe"), cwd=Path("/work/probe")
+        ):
+            rel = os.path.relpath(path, state)
+            if rel.startswith(".."):
+                continue
+            declared.add(Path(rel).parts[0])
+    assert declared == set(state_contract.AUDITOR_ASSET_LINK_TOP)
+    assert any(
+        state_contract.AUDITOR_ASSET_LINK_COMPAT_PART in text and "claude-compat" in text
+        for text in compat_rows
+    )
+
+
+def test_doctor_reports_the_contract_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # T-S5: the CLI doctor must surface the contract payload; dropping it fails here.
+    from pact_harness import cli
+
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+    code = cli.main(["doctor", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "compat_root" in payload
+    assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 19
+    assert payload["contract_artifact"] == "docs/state-contract.md"
