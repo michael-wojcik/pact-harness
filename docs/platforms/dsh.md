@@ -138,10 +138,14 @@ The doctor payload carries the whole per-registration table under
 doctor check rather than a silently dead hook.
 
 Surfaces PACT does not claim on this host — statusline, notifications via
-Claude channels, plan-tool integration, PreCompact, custom_instructions
-rendering, native transcript/instruction files, and the control capabilities no
-adapter claims — are declared canonically in [unsupported.md](unsupported.md),
-each with its declaring code or document reference.
+Claude channels, PreCompact, custom_instructions rendering, native
+transcript/instruction files, and the control capabilities no adapter claims —
+are declared canonically in [unsupported.md](unsupported.md), each with its
+declaring code or document reference. DSH does ship a native **plan mode**
+(`/plan`; the `planMode` service with `get`/`set`; a logged `plan/mode` session
+event with a `plan` projection; the `exit_plan_mode` tool presenting a native
+plan-review ask), so the plan-tool seam is observable and drivable — but PACT's
+plan workflow is not bridged to it, and unsupported.md records exactly that gap.
 
 ## Memory chain
 
