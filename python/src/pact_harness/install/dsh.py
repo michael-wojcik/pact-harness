@@ -172,10 +172,28 @@ def resolve_adapter_dir(harness_root: Path | None = None) -> Path:
 
     root = harness_root if harness_root is not None else find_harness_root()
     if root is None:
-        raise InstallError("harness root not found; cannot locate adapters/dsh")
+        # UX: a pip/uv-tool-only install cannot locate a checkout by walking up
+        # from site-packages, so the error has to name the ways out.
+        raise InstallError(
+            "harness root not found: the full DSH installer needs a harness "
+            "checkout (it locates adapters/dsh and harness/pact-pin.json by "
+            "walking up from the installed package). Run it from a clone — "
+            "`uv tool install --editable ./python` (or `pip install -e ./python`) "
+            "or `PYTHONPATH=python/src python -m pact_harness install dsh "
+            "--profile <name>` — or register the published bundle without this "
+            "installer: `dsh plugin --profile <name> add @pact-harness/dsh`"
+        )
     candidate = root / "adapters" / "dsh"
     if not (candidate / "package.json").is_file():
-        raise InstallError(f"bridge package not found: {candidate}")
+        # Same checkout-confusion class: a root was found but it is not a full
+        # harness checkout, so point at the same remedies.
+        raise InstallError(
+            f"bridge package not found: {candidate}; run from a full harness "
+            "checkout (`uv tool install --editable ./python`, `pip install -e "
+            "./python`, or `PYTHONPATH=python/src python -m pact_harness install "
+            "dsh ...`) or register the published bundle: `dsh plugin --profile "
+            "<name> add @pact-harness/dsh`"
+        )
     return candidate
 
 
