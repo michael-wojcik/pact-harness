@@ -8,7 +8,20 @@
 
 ## Unreleased
 
-## v0.5.1 — 2026-12-03 (prepared; PR #13, tag pending)
+## v0.6.1 — 2026-12-03
+
+### Platform generality and honest docs (milestone P5)
+
+- **ABI contract suite (G-18).** `docs/architecture/abi.md` publishes the adapter protocol; a spec-only host drives the real engine and vendored hooks over the kind matrix; three negative controls prove the suite would catch DSH-specificity; an import-graph witness keeps the core adapter-free; and `engine.evaluate` now calls `adapter.hook_env` (the one product-code change), making all four ABI calls load-bearing. The two Claude divergences are recorded: raw-frame re-serialisation and the raw→normalized hook environment.
+- **Approvals and G-47 (G-16).** Per-gate approval fixtures drive the real pre-execute sink; the G-47 precedence fix makes the first *enforced* deny outrank a preceding shadow deny, with a two-order `[shadow,enforce]`/`[enforce,shadow]` fixture (the closure is folded into the P5 row, not a separate gap).
+- **Prose declarations (G-15).** Claude-only prose is pinned in a declaration registry with a rationale per occurrence; `pact playbook build` surfaces the declarations in its notes channel; a dsh build emits zero warnings and one note (the excluded `telegram-setup` command).
+- **Honest tiers (G-17).** The shipped adapter id is `mcp`, `generic` is accepted as an alias, `detect_adapter()` returns `mcp`, and the amended T0 claim is what the docs report.
+- **GUI install (G-19).** The Electron-managed desktop profile is a supported block-only target: no CLI template or boot, app-managed registration as a note, a restart instruction, and a byte-identical-restore witness with the two restore residuals declared.
+- **Docs reconciliation and unsupported surfaces (G-23/24/25).** `docs/platforms/unsupported.md` is the declaration-typed canonical table (capability/event-coverage/product-scope, each bound to its evidence), the platform docs are reconciled to the landed state, and the cold-lane review corrections keep the claims honest.
+
+Release note: the `v0.6.0` tag on `ed84298` carries `0.5.1` manifests (the bump was missed) and was never released; the P5 release is this `v0.6.1` (PR #14 `ed84298` plus the `0.5.1`→`0.6.1` manifest bump). Review record: `docs/review/p5-platform-generality.md`.
+
+## v0.5.1 — 2026-12-03 (released; PR #13 → `433deac`)
 
 ### Upstream: PACT v4.8.41 (L2, review-only)
 
