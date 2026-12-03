@@ -901,6 +901,34 @@
       "availability": "bridge",
       "evidence": "source",
       "reason": "no PACT gate refuses a teammate stop; the bridge's tombstoned-send refusal is a lifecycle rule (G-09), not a gate"
+    },
+    {
+      "native": "plugin_market",
+      "canonical": null,
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "read-only market listing (list_indexes/list_plugins/list_versions): it returns index and bundle metadata plus the install target and never installs; installation is plugin_manager's mutating action (dsh-plugin-market/lib/types/tools.js)"
+    },
+    {
+      "native": "plugin_manager",
+      "canonical": null,
+      "mutating": true,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "profile plugin management (set_plugin/set_bundle/install_bundle/remove_bundle/set_version_exemption) has no PACT gate model; the host requires danger-full-access approval per call and changes persist across sessions, so the gap is declared rather than falsely gated (dsh-plugin-manager/lib/types/tools.js)"
     }
   ]
 }
