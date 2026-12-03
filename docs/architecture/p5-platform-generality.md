@@ -1,6 +1,6 @@
 # P5 — platform generality and honest docs: implementation design
 
-Status: **implemented** on branch `p5-platform-generality` (cut from main `c8f3c98`), 2026-12-03. Design → code map: this doc `428bb82`; G-16 approval mapping `bc05f0c`; G-18 ABI spec + spec-only host + `hook_env` wiring `39b12c6`; G-15/G-17/G-19 `ebfacaf` plus the playbook-notes follow-up `30ef876`; the docs reconciliation `e55456f`; the PACT 4.8.41 sync merge `f37111e` (pin `683212d4`); and the landed-wording flip `ecfc6aa`. Rulings R1–R5 (§11) were accepted as recommended; no design deviation is recorded. The sections below are the decision record, not a pending plan.
+Status: **implemented** on branch `p5-platform-generality` (cut from main `c8f3c98`), 2026-12-03. Design → code map: this doc `428bb82`; G-16 approval mapping `bc05f0c`; G-18 ABI spec + spec-only host + `hook_env` wiring `39b12c6`; G-15/G-17/G-19 `ebfacaf` plus the playbook-notes follow-up `30ef876`; the docs reconciliation `e55456f`; the PACT 4.8.41 sync merge `f37111e` (pin `683212d4`); and the landed-wording flip `ecfc6aa`. Rulings R1–R5 (§11) were accepted as recommended; the P5 architecture-review round reconciled five documentation claims in place — the witness file names, **the deviation that no dedicated `abi-contract` CI job was added** (the existing `contract-and-pin` job runs `pytest python/tests`, so the ABI witnesses run there), the missing W-ABI-5/W-ABI-6 rows in the ABI witness map, the Claude `hook_env` raw→normalized divergence, and the 131-vs-129 prose count — so the code, not the plan, is the record for those five. The sections below are the decision record, not a pending plan.
 Inputs: `docs/roadmap.md` D6 and rows G-15..G-19/G-23..G-25 + §11 decision 2; `docs/plan.md` (tiers, install, M4, Phase-E); `docs/progress.md` M2/M5/M6; `docs/latency.md`; `python/src/pact_harness/` (engine, contract, runtime, adapters, playbook, install, capabilities); `adapters/dsh/` (bridge + lib); `python/tests/`; extracted DSH 0.2.2-rc.5 sources (`dsh-tools` contracts/pipeline); `docs/conformance/gate-matrix.json`.
 
 ## 0. Decision summary
@@ -48,12 +48,12 @@ Inputs: `docs/roadmap.md` D6 and rows G-15..G-19/G-23..G-25 + §11 decision 2; `
 | W-ABI-2 | `test_abi_frame_equivalence.py` | For the same neutral `EventV1` fixtures, the spec-only adapter's `legacy_stdin` and `hook_env` outputs are **equal** to the DSH adapter's (frame bytes + env map). This proves the published ABI spec is complete and that the frame is the vendored contract, not a DSH artifact. |
 | W-ABI-3 | `test_abi_negative_control.py` | Three reintroductions of DSH-specificity must FAIL: (a) a fake adapter that raises unless `DSH_SESSION_ID` is set; (b) a monkeypatched engine that reads `DSH_PROFILE`; (c) a native frame carrying a DSH-only key, rejected by `EventV1`. The suite runs the same assertions and requires the failure. |
 | W-ABI-4 | `test_abi_import_graph.py` | Static import-graph assertion: `engine.py`, `contract/`, `runtime/` import no `pact_harness.adapters.*` module. This is the structural half of "not DSH-specific". |
-| W-ABI-5 | `test_abi_tiers.py` | `doctor --adapter {mcp,dsh,claude-code} --json` reports T0/T2/T3 respectively, and `capabilities_for()` matches the docs (binds §4). |
-| W-ABI-6 | `test_abi_hook_env`` (`test_engine.py`) | A spec-only adapter's `hook_env` override is honored by `engine.evaluate` (only after §2.4 wiring), proving all four ABI calls are load-bearing. |
+| W-ABI-5 | `python/tests/test_tier_declarations.py` | `doctor --adapter {mcp,dsh,claude-code} --json` reports T0/T2/T3 respectively, and `capabilities_for()` matches the docs (binds §4). |
+| W-ABI-6 | `python/tests/contract/test_abi_contract.py:113-149` (`test_engine_honors_the_adapters_hook_env`) | A spec-only adapter's `hook_env` override is honored by `engine.evaluate` (after the §2.4 wiring), proving all four ABI calls are load-bearing. |
 
-**2.3 CI lane.** New `abi-contract@@ job in `.github/workflows/contract.yml`: `pytest python/tests/contract -q` + the mutation control (W-ABI-3) — fast, DSH-free, no model. It runs on every PR next to the existing suites.
+**2.3 CI lane.** No new workflow job was added: the existing `contract-and-pin` job already runs `pytest python/tests -q` (which includes `python/tests/contract/` and its mutation control, W-ABI-3) and the Node suite on every PR, so the ABI contract suite is covered there without a new lane.
 
-**2.4 The one extraction: wire `hook_env`.** `engine.evaluate` currently calls `build_hook_env(...)` directly and never calls `adapter.hook_env` (used only by `pact hook`, `conformance/suite.py`, `conformance/parity.py`). The effective ABI is three calls on the bridge path. Change: construct `AdapterContext` from the engine config and call `resolved_adapter.hook_env(event, context)` — a few lines in `engine.py`, behavior-identical for the two shipped adapters, and it makes W-ABI-6 possible. This is the only product-code change the P5 design requires; if the lead prefers design-only-forever for P5, the alternative is to declare `hook_env` conformance-only in the spec and weaken W-ABI-6 to the CLI path — not recommended, because the ABI would then misdescribe its own main path.
+**2.4 The one extraction: wire `hook_env`.** `engine.evaluate` currently calls `build_hook_env(...)` directly and never calls `adapter.hook_env` (used only by `pact hook`, `conformance/suite.py`, `conformance/parity.py`). The effective ABI is three calls on the bridge path. Change: construct `AdapterContext` from the engine config and call `resolved_adapter.hook_env(event, context)` — a few lines in `engine.py` — and it makes W-ABI-6 possible. The shipped adapters do not behave identically here, and the design records that: the DSH adapter derives the environment from the normalised event exactly as the engine did, while the Claude Code adapter normalises the raw frame's fields onto the contracted ones (`claude_code.py:271-284`; `docs/architecture/abi.md` §3.3 documents the raw-passthrough case), so a raw frame cannot change `CLAUDE_CODE_SESSION_ID` or `CLAUDE_PROJECT_DIR`. This is the only product-code change the P5 design requires; if the lead prefers design-only-forever for P5, the alternative is to declare `hook_env` conformance-only in the spec and weaken W-ABI-6 to the CLI path — not recommended, because the ABI would then misdescribe its own main path.
 
 **2.5 Honest limit (declared, not hidden).** The suite proves the **harness-side ABI**: the declared event envelope, the adapter protocol, and the engine's independence. It does not prove any host's *bridge*; a bridge is per-host glue outside the ABI by design (`adapters/dsh/` is the DSH one). `docs/architecture/abi.md` and `docs/platforms/dsh.md` must state this so D6 is not overread; the true second adapter remains P6.
 
@@ -66,8 +66,8 @@ Inputs: `docs/roadmap.md` D6 and rows G-15..G-19/G-23..G-25 + §11 decision 2; `
 | PACT directive | DSH rendering | Test |
 |---|---|---|
 | deny | `{kind:'deny', reason}` | W-APR-1: one fixture per denying gate asserting `permissionDecision:"deny"` decodes to a deny directive and the bridge returns `{kind:'deny'}` |
-| ask | `{kind:'ask', reason}` | W-APR-2: bootstrap_gate's degraded outbound-tool fixture round-trips as ask (Python decode + JS `decidePre`) and is never downgraded to allow/deny |
-| defer | `{kind:'allow'}` (DSH's own approval policy runs after pre-execute) | W-APR-2 covers the read-only arm |
+| ask | `{kind:'ask', reason}` | W-APR-2: `approval.test.js` drives synthetic tagged directives and proves the ask renders and is never downgraded to allow/deny. The Python decode path emits a gate-less ask (`runtime/decode.py:151-152`) and the fold drops asks when a refusal is present, so no per-gate decode→`decidePre` round-trip is claimed; the evidence is the render/never-downgrade behavior, backed by the bridge tests. |
+| defer | `{kind:'allow'}` (DSH's own approval policy runs after pre-execute) | W-APR-2's synthetic-directive arm covers the read-only `defer→allow` mapping |
 | block | `{kind:'block', feedback}` (turn/stop sinks, already implemented) | existing conformance; add one fixture per block gate |
 | inject/notify | additive contexts/notices (already implemented) | existing conformance |
 
@@ -81,11 +81,11 @@ The matrix gains witness references for the approval rows (`docs/conformance/gat
 
 ## 5. G-15 — playbook prose declarations (install warnings → 0)
 
-**Facts.** `playbook/compile.py` rewrites paths/placeholders and **deliberately does not rewrite** ToolSearch prose; it counts `ToolSearch` (`compile.py:149`) and direct `python3` calls, then emits two warnings (`compile.py:244-250`). The installer prints each as a `playbook warning:` note (`install/dsh.py:231-233`). Current counts: **15 ToolSearch mentions, 129 direct python3 invocations**.
+**Facts.** `playbook/compile.py` rewrites paths/placeholders and **deliberately does not rewrite** ToolSearch prose; it counts `ToolSearch` (`compile.py:149`) and direct `python3` calls, then emits two warnings (`compile.py:244-250`). The installer prints each as a `playbook warning:` note (`install/dsh.py:231-233`). Current counts at the delivered pin: **15 ToolSearch mentions, 131 direct python3 invocations** across personas and commands (the design's earlier 129 was the legacy command-only scope).
 
 **Design: a declaration registry with pinned counts.** New table (in `compile.py` or a sibling `playbook/prose_declarations.py`) keyed by (platform, pattern, expected_count, disposition, rationale):
 - `ToolSearch` (DSH, 15): disposition **declare** with the platform-note override (all tools are loaded here) — no sentence surgery that could break meaning.
-- `python3` (DSH, 129): disposition **declare** ("absolute paths resolve; harness verbs are preferable") with a follow-up ledger for the highest-value rewrites; not a P5 sentence-rewrite project.
+- `python3` (DSH, 131; 129 was the legacy command-only scope): disposition **declare** ("absolute paths resolve; harness verbs are preferable") with a follow-up ledger for the highest-value rewrites; not a P5 sentence-rewrite project.
 - Any occurrence not matching a declaration → the existing warning fires; a declaration whose count drifts → the build fails (so new prose cannot hide).
 **W-PROSE-1:** `compile_playbook(platform="dsh")` returns **zero warnings** and the declared counts match the artifacts; **W-PROSE-2:** the install path emits no `playbook warning:` note for dsh (`test_install_dsh` extension). The warnings mechanism stays for undeclared prose.
 
@@ -112,7 +112,7 @@ Ruling R3: if the lead prefers to keep the GUI profile out of scope, the alterna
 
 | Gap | Witnesses | Lane/command |
 |---|---|---|
-| G-18 | W-ABI-1..6 | `pytest python/tests/contract -q` + new `abi-contract@@ CI job |
+| G-18 | W-ABI-1..6 | `pytest python/tests/contract -q` (already included in the `contract-and-pin` job's `pytest python/tests -q`) |
 | G-16 | W-APR-1, W-APR-2 + per-gate matrix witness refs | Python decode tests + `node --test adapters/dsh/test/` |
 | G-17 | W-TIER-1 | `pytest python/tests -q` + `pact doctor --adapter mcp --require-tier T0` |
 | G-15 | W-PROSE-1, W-PROSE-2 | `playbook build` warnings assertion + install test |
@@ -153,5 +153,5 @@ No vendor edits. `docs/roadmap.md` and `CHANGELOG.md` stay lead-owned at close.
 | R1 | Is the `engine.evaluate` → `adapter.hook_env` wiring in scope (the one product-code change) so all four ABI calls are load-bearing? | **Yes** — otherwise the ABI spec would misdescribe the engine's own path; it is behavior-identical for both shipped adapters. |
 | R2 | G-17: amend generic/MCP to **T0** and reconcile the `generic`/`mcp` id (recommended) vs attempt a T1 implementation? | **Amend** — MCP cannot observe the tool loop, so T1 would require a new platform channel, outside P5. |
 | R3 | G-19: support the desktop/GUI profile via the block-only path + restart instruction (recommended) vs declare it unsupported and remove the conflicting claim? | **Support** — the installer is already reversible; the docs are the defect. |
-| R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 129 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
+| R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 131 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
 | R5 | A true second host adapter as a **P6 candidate** (recommended) with the suite as its precondition? | **Yes** — D6's contract route is satisfied; the suite tells a future adapter exactly what to implement. |

@@ -115,8 +115,11 @@ reads this and [plan.md](plan.md) before touching code.
 - **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
   coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
   durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
-  v0.5.1 absorbs PACT 4.8.41. P5 platform generality is the last milestone
-  before the D1–D8 close.
+  v0.5.1 absorbs PACT 4.8.41. **P5 platform generality** — the last milestone
+  before the D1–D8 close — has its implementation wave landed on branch
+  `p5-platform-generality` and is in review: G-16 approvals, G-18's ABI
+  contract suite and spec, G-15/G-17/G-19, plus the G-47 close among the review
+  fixes.
 ### DSH end-to-end evidence (current)
 
 - The session-start ritual is proven twice: the keyless orchestration lane
@@ -141,8 +144,8 @@ reads this and [plan.md](plan.md) before touching code.
   (HOME-sandboxed write audit with a biting selftest; the committed 19-row state
   contract and the memory-DB migration, 20+21 checks), `durability` (the three-run
   dispatch-recovery lane, 12 checks) and `lifecycle` (30 checks over stop/wake,
-  pause/resume/refresh, worktrees, agent memory and doctor). At the 4.8.41 head
-  the suites stand at 614 Python passed + 1 skipped and 183 Node.
+  pause/resume/refresh, worktrees, agent memory and doctor). At the P5 review head
+  (`d9bcafd`+) the suites stand at 710 Python passed and 191 Node.
 - The DSH adapter declares tier **T2** honestly: every `hooks.json`
   registration is emitted or declared unsupported, and `pact doctor` prints the
   per-registration coverage table (33/34 reachable, PreCompact unsupported).

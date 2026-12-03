@@ -265,8 +265,9 @@ outcomes into directives, and calls `render`.
 
 All four calls are load-bearing on this path. In particular the contract suite
 proves that an adapter's `hook_env` override reaches the hook child environment
-(`test_engine_honors_the_adapters_hook_env`); before P5 the engine built the
-environment itself and the ABI described three calls, not four.
+(`test_engine_honors_the_adapters_hook_env`); before P5 the engine path used
+three of its four calls — `hook_env` existed in the protocol in
+`adapters/base.py`, but `engine.evaluate` built the environment itself.
 
 ### 6.1 Import invariant
 
@@ -314,6 +315,10 @@ vendored hooks are the reference implementation of what the frame must satisfy.
 | W-ABI-2 | `test_abi_frame_equivalence.py` | for the same neutral event, the spec-only frame bytes and environment map equal the DSH adapter's; the Claude Code adapter is pinned to the same environment contract, including raw-vs-normalized divergence |
 | W-ABI-3 | `test_abi_negative_control.py` | three DSH-specificity reintroductions fail for their stated reason: an adapter requiring `DSH_SESSION_ID`, an engine reading `DSH_PROFILE`, a DSH-only event key rejected by `EventV1` |
 | W-ABI-4 | `test_abi_import_graph.py` | the core imports no concrete adapter (static AST plus a fresh-interpreter runtime check), and the spec-only host imports only the ABI interface |
+| W-ABI-5 | `python/tests/test_tier_declarations.py` | the declared tier (T0/T2/T3) derives from each adapter's capabilities, and the docs' tier statement matches the derived value for every shipped adapter |
+| W-ABI-6 | `python/tests/contract/test_abi_contract.py` (`test_engine_honors_the_adapters_hook_env`) | a spec-only adapter's `hook_env` override reaches the hook child environment, proving all four ABI calls are load-bearing on the engine path |
 
-The suite is DSH-free: it runs without the bridge and needs no model. The honest
-limit of section 1 is part of the deliverable, not a footnote.
+The suite is **bridge-free and model-free**: it runs without the bridge and
+needs no model, and it imports both shipped adapters only where the
+frame-equivalence witness compares their outputs. The honest limit of section 1
+is part of the deliverable, not a footnote.

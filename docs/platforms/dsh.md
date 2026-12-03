@@ -56,8 +56,12 @@ CLI, and writes only the managed patch block plus the compiled playbook. If the
 `dsh plugin add` registration cannot target the Electron profile, the refusal is
 reported as a note pointing at the app's plugin manager instead of failing the
 install. It finishes with a **restart DeepSeek Harness** note; every other row
-and file in the profile is left byte-for-byte unchanged (the install/uninstall
-test asserts a byte-identical restore).
+and file in the profile is left unchanged, and the representative profile test
+asserts a byte-identical restore. Two restore residuals are declared rather than
+hidden: a patch file that did not end with a trailing newline gains one when the
+managed block is appended (uninstall cannot know it was absent), and an empty
+patch restores as the canonical empty sequence (`[]` plus a newline);
+`test_install_dsh.py:570-597` names both.
 
 ```sh
 pact uninstall dsh --profile desktop
