@@ -1211,6 +1211,72 @@ test('lead activation backfills a mirror for pre-existing board tasks', async ()
   assert.equal(calls.filter((event) => event.kind === 'task.completed').length, 1);
   fs.rmSync(stateRoot, { recursive: true, force: true });
 });
+
+test('lead activation defers the reconciliation dispatch until the session context exists (G-34)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-task-deferral-'));
+  const sessionId = 'dddddddd-1111-2222-3333-444444444444';
+  const teamName = events.teamNameForSession(sessionId);
+  const session = { id: 'session-' + sessionId, header: { cwd: '/tmp/project' } };
+  // The path the vendored SessionStart hook persists (state root + project slug +
+  // session id); its ABSENCE is what closes the emitter's #917 writability gate.
+  const contextFile = path.join(stateRoot, 'pact-sessions', 'project', sessionId, 'pact-session-context.json');
+  const order = [];
+  let contextSeenAtDispatch = null;
+  const agentTeams = {
+    isEnabled: () => true,
+    setEnabled: async () => {},
+    listTasks: () => [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: 'finished task',
+        description: 'already done',
+        status: 'completed',
+        ownerName: 'architect',
+        blockedBy: [],
+        writeScopes: [],
+      },
+    ],
+  };
+  tasks.writeTaskFile(
+    stateRoot,
+    teamName,
+    tasks.canonicalTask(
+      { id: 'task-1', subject: 'finished task', status: 'completed', owner: 'architect', revision: 2 },
+      { handoff: { produced: 'earlier' } },
+    ),
+  );
+  const ctx = fakeCtx({ agentTeams });
+  wire(
+    ctx,
+    settings({ stateRoot }),
+    depsFor(async (event) => {
+      order.push(event.kind);
+      if (event.kind === 'session.start') {
+        // The file the fake SessionStart evaluation writes (this test does not
+        // run the real vendored hook; the durability lane exercises that end to
+        // end). The dispatch must not ask the emitter before this write.
+        fs.mkdirSync(path.dirname(contextFile), { recursive: true });
+        fs.writeFileSync(contextFile, JSON.stringify({ team_name: teamName, session_id: sessionId }));
+      }
+      if (event.kind === 'task.completed') {
+        contextSeenAtDispatch = fs.existsSync(contextFile);
+      }
+      return envelope([]);
+    }, ctx),
+  );
+
+  await ctx.emit('agent/created', { agent: { session, name: 'lead', inject: () => {} }, source: 'startup' });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(order, ['session.start', 'task.completed']);
+  assert.equal(
+    contextSeenAtDispatch,
+    true,
+    'the reconciliation dispatch must evaluate after SessionStart persisted the context',
+  );
+  fs.rmSync(stateRoot, { recursive: true, force: true });
+});
 // ─── P2: per-gate mode table, policy rules, activation record ────────────────
 
 const PLAYBOOK = Object.freeze({

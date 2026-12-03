@@ -8,6 +8,14 @@
 
 ## Unreleased
 
+## v0.4.1 — 2026-12-03
+
+### Dispatch durability (G-34)
+
+- The lead-activation reconciliation now fires its `task.completed` re-dispatches only **after** the awaited `SessionStart` evaluation, so the first adoption of a persisted session no longer drops a mirrored HANDOFF through the vendored emitter's writability gate (previously it emitted only on the next adoption). `backfillTaskMirror` still seeds mirrors before `SessionStart`, and the content-keyed marker still suppresses replays.
+- A new three-run durability lane (`tools/durability-lane.sh`, `.github/workflows/durability.yml`) proves injection → first-adoption recovery → replay suppression on one throwaway state root, and settles that a later activation does not duplicate `task_metadata_snapshot` (rows/markers/snapshot stay 1/1/1).
+- Residual: the vendored emitter still suppresses without retry when a hook evaluates with an unpersisted session context (G-50).
+
 ## v0.4.0 — 2026-12-02
 
 ### State neutrality (milestone P3)

@@ -27,3 +27,4 @@ node_modules/
 .model-lane/
 .memory-lane/
 .state-contract-lane/
+.durability-lane/

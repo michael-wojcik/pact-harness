@@ -1,0 +1,88 @@
+name: durability-lane
+
+# Keyless acceptance lane for G-34 (dispatch durability).
+#
+# Proves, in a throwaway environment, the roadmap G-34 claim: a TaskCompleted
+# dispatch lost between the mirror's completion claim and the emit is recovered
+# by the bridge's lead-activation reconciliation at the next session adoption,
+# and a second adoption cannot duplicate the HANDOFF (the vendor content-keyed
+# marker suppresses it; the task_metadata_snapshot namespace is watched too).
+#
+# Three DSH runs share one throwaway state root and one lead Session. The model
+# is scripted by tools/memory_lane_provider.py; the two adoption runs make ZERO
+# tool calls because the reconciliation under test happens at activation, before
+# the model turn. No secret is used, so the lane can run on every dispatch.
+# The lane refuses to report a leg it could not drive: an honest "NOT RUN" is a
+# failing check, never a green one.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: durability-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  durability-lane:
+    name: g34-durability-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # npm 11 runs no install-time lifecycle script unless it is allowlisted.
+      # DSH's bash tool needs dsh-subprocess-local's postinstall (it builds
+      # scripts/ensure-spawn-helper.mjs); koffi, node-pty and protobufjs build
+      # native code. Without this the subprocess helper is missing and any lane
+      # that drives the bash tool fails honestly.
+      - name: Install DSH
+        run: >-
+          npm install --global
+          --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+          @deepseek-ai/dsh@0.2.2-rc.5
+
+      # DSH's plugin manager shells out to pnpm; the runner image does not ship
+      # it, so the install step would fail without this.
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Drive the G-34 durability lane
+        run: |
+          PACT_DURABILITY_LANE_OUT="${{ github.workspace }}/.durability-lane" tools/durability-lane.sh
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: durability-lane-${{ github.run_id }}
+          path: .durability-lane/
+          # .durability-lane is a HIDDEN directory and upload-artifact@v4 skips
+          # hidden files by default, so a red run would upload nothing.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

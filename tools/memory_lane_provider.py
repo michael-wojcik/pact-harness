@@ -11,6 +11,21 @@ role's first user message:
     PACT-MEMORY-LANE:lead       the session lead
     PACT-MEMORY-LANE:teammate   the spawned teammate
 
+The G-34 durability lane (tools/durability-lane.sh) uses a separate marker
+family on top of the same transport:
+
+    PACT-DURABILITY-LANE:lead       run 1 session lead: create the task, spawn
+                                    the teammate, then answer
+    PACT-DURABILITY-LANE:teammate   run 1 spawned teammate: store the handoff,
+                                    claim and complete the task (the dispatch the
+                                    bridge is about to make is the one the lane
+                                    injects a worker failure into)
+    PACT-DURABILITY-LANE:resume     runs 2 and 3 adopt the run-1 session and send
+                                    one of these; the provider answers with ZERO
+                                    tool calls because the reconciliation under
+                                    test happens at activation (the bridge's lead
+                                    agent/created branch), before the model turn.
+
 Each role advances one step per assistant turn, so the script is a plain ordered
 list. Nothing about the model's judgement is scripted: every tool call below is
 decided here, and that is disclosed in the lane's output and HANDOFF. What is
@@ -40,6 +55,10 @@ REQUESTS = 0
 LEAD_MARKER = 'PACT-MEMORY-LANE:lead'
 TEAMMATE_MARKER = 'PACT-MEMORY-LANE:teammate'
 TEAMMATE_NAME = 'lane-teammate'
+
+DURABILITY_LEAD_MARKER = 'PACT-DURABILITY-LANE:lead'
+DURABILITY_TEAMMATE_MARKER = 'PACT-DURABILITY-LANE:teammate'
+DURABILITY_RESUME_MARKER = 'PACT-DURABILITY-LANE:resume'
 
 HANDOFF = {
     'produced': 'The memory-lane teammate wrote a HANDOFF-shaped metadata.handoff '
@@ -142,12 +161,41 @@ def first_user_text(messages) -> str:
     return ''
 
 
+def user_texts(messages) -> list:
+    """Every user-message text, in order.
+
+    The resume branch needs the whole list, not just the first message: a run
+    that adopts a persisted session receives the adopted conversation first,
+    so run-1's marker is the first user text even though the prompt that
+    matters on runs 2 and 3 is a later user message.
+    """
+    texts = []
+    for message in messages:
+        if message.get('role') != 'user':
+            continue
+        if isinstance(message.get('content'), str):
+            texts.append(message['content'])
+        else:
+            texts.append('\n'.join(text_of(block) for block in blocks(message)))
+    return texts
+
+
 def classify(messages) -> str:
-    head = first_user_text(messages)
+    texts = user_texts(messages)
+    # Adoption runs: the reconciliation under test happens at activation, so the
+    # scripted answer must make ZERO tool calls regardless of how much of the
+    # adopted conversation the request carries.
+    if any(DURABILITY_RESUME_MARKER in text for text in texts):
+        return 'durability-resume'
+    head = texts[0] if texts else ''
     if TEAMMATE_MARKER in head:
         return 'teammate'
     if LEAD_MARKER in head:
         return 'lead'
+    if DURABILITY_TEAMMATE_MARKER in head:
+        return 'durability-teammate'
+    if DURABILITY_LEAD_MARKER in head:
+        return 'durability-lead'
     return 'skip'
 
 
@@ -248,6 +296,32 @@ def lead_action(step: int, values: dict):
     return None, None
 
 
+def durability_lead_action(step: int, values: dict):
+    """Run 1's lead: create the work task, spawn the teammate, then answer.
+
+    No bash leg: the durability leg needs only the mirror completion and the
+    failing dispatch, and the harness waits for the spawned teammate before the
+    headless run returns.
+    """
+    task_id = values.get('task_id')
+    revision = int(values.get('revision', 1))
+    if step == 0:
+        return 'team_task_create', {
+            'subject': 'G-34 durability task',
+            'description': 'Scripted task: the mirror completes with a handoff while the '
+                           'bridge dispatch is injected to fail.',
+        }
+    if step == 1:
+        return 'pact_agent', {
+            'subagent_type': 'pact-test-engineer',
+            'name': TEAMMATE_NAME,
+            'prompt': DURABILITY_TEAMMATE_MARKER + ' task_id=' + str(task_id)
+                      + ' revision=' + str(revision)
+                      + '. Claim the task, store the HANDOFF via pact_task_metadata, then complete it.',
+        }
+    return None, None
+
+
 def teammate_action(step: int, values: dict):
     task_id = values.get('task_id')
     revision = int(values.get('revision', 1))
@@ -272,13 +346,24 @@ def choose(body):
         name, args = lead_action(step, values)
     elif role == 'teammate':
         name, args = teammate_action(step, values)
+    elif role == 'durability-lead':
+        name, args = durability_lead_action(step, values)
+    elif role == 'durability-teammate':
+        name, args = teammate_action(step, values)
     else:
         name, args = None, None
     decision = {'role': role, 'step': step, 'tool': name,
                 'values': {k: str(v) for k, v in values.items()},
                 'tools': tools, 'last_result': last_result_text(messages)[:400]}
     if name is None:
-        text = 'MEMORY-LANE-OK' if role != 'skip' else 'MEMORY-LANE-SKIP'
+        if role == 'skip':
+            text = 'MEMORY-LANE-SKIP'
+        elif role == 'durability-resume':
+            text = 'DURABILITY-LANE-RESUME-OK'
+        elif role.startswith('durability-'):
+            text = 'DURABILITY-LANE-OK'
+        else:
+            text = 'MEMORY-LANE-OK'
         return 'text', {'text': text}, decision
     return 'tool', {'name': name, 'args': args}, decision
 
