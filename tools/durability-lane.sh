@@ -81,15 +81,46 @@
 # inherited values are printed, never refused. Pre/post it compares the same
 # structural snapshot of the live stores that memory-lane.sh uses: the set of
 # live journal paths under ~/.pact/pact-sessions, the set of task files under
-# ~/.pact/tasks when present, and the live memory DB size+mtime. A path ADDED or
-# REMOVED during the run fails; a content change in those files is informational
-# (another teammate may legitimately append while the lane runs).
+# ~/.pact/tasks when present, the live memory DB size+mtime, and (security review
+# S2) the live project-memory pair $ROOT/.claude/CLAUDE.md + .CLAUDE.md.lock.
+# Each project-memory path is recorded as a present/absent sentinel: "absent" is
+# its own value, a present file is compared by sha256, so absent->present,
+# present->absent and a content change all fail -- the lane must not rewrite the
+# developer's project memory (the G-38 class). A journal/task content change is
+# informational only (another teammate may legitimately append while the lane
+# runs). ON AN EMPTY CI RUNNER THE LIVE-STATE SNAPSHOT IS LEGITIMATELY EMPTY (no
+# live journals, no task files, no project memory), so its CI value is NIL: the
+# isolation proof is the LOCAL run against a live session, while CI proves the
+# lane itself.
+#
+# COMPLETENESS (C1, mirrored from state-contract-lane's leg guard): a stage that
+# aborts before emitting its checks must FAIL the run, never leave a short green
+# leg. Every leg declares how many checks it emits -- install/preflight 4, run 1
+# = 2, adoption 5 (or 3 on the honest NOT RUN prerequisite path), isolation 1,
+# total 12 (10 on the prerequisite path) -- and each of the four g34-* checks
+# must be emitted exactly once. A short leg or a missing/duplicated g34-* check
+# becomes a leg-completeness FAIL line here, never OK.
+#
+# LIMITATIONS OF THE WITNESSES (security review S3): g34-injection-observed
+# proves that the completion dispatch produced NO EMIT (completed mirror with a
+# handoff, zero agent_handoff rows, zero markers, and the wrapper's recorded
+# failure) -- NOT that dispatchTaskCompleted was called; a bridge that silently
+# skipped the dispatch would look identical, so the dispatch-attempt evidence is
+# the mirror's ledger rewrite plus the wire ordering test, reported separately.
+# The duplicate proof is SEQUENTIAL (adoption N+1 after adoption N): it does not
+# exercise concurrent dedupe, which rests on the vendored marker's dir_fd-pinned
+# O_CREAT|O_EXCL in agent_handoff_marker.py rather than on this lane.
 #
 # Usage:  tools/durability-lane.sh
 # Env:    PACT_DSH                      dsh executable (default: PATH, then the macOS app bundle)
 #         PACT_PYTHON                   interpreter for the harness (default: python3)
 #         PACT_DURABILITY_LANE_OUT      artifact directory (default: .durability-lane)
 #         PACT_DURABILITY_LANE_KEEP=1   keep the throwaway directory and print its path
+#         PACT_DURABILITY_LANE_ABORT_STAGE=replay
+#                                       SELF-TEST seam: abort before the replay
+#                                       stage emits its check, so the completeness
+#                                       guard must FAIL the run (never OK); unset
+#                                       on every normal run
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -144,6 +175,17 @@ ok() { say "ok   $*"; }
 bad() { say "FAIL $*"; }
 notrun() { say "NOT RUN $*"; }
 
+# C1 (security/test-integrity review): leg-completeness accounting. Each leg
+# declares how many checks it emits; the deltas are sampled at the stage
+# boundaries and any short leg, or a g34-* check emitted zero/multiple times,
+# becomes a FAIL at the end. Problems are collected and emitted AFTER the
+# observed total is taken, so the guard's own FAIL lines cannot inflate the
+# expected-total assertion. An aborted stage must never leave a short green run.
+check_count() { grep -cE '^(ok|FAIL|NOT RUN) ' "$ART/checks.txt" 2>/dev/null || true; }
+COMPLETENESS_PROBLEMS=""
+completeness_problem() { COMPLETENESS_PROBLEMS="${COMPLETENESS_PROBLEMS}${1}"$'\n'; }
+ADOPTION_RAN=0
+
 cleanup() {
   local rc=$?
   set +e
@@ -169,27 +211,41 @@ cleanup() {
 trap cleanup EXIT
 
 # Snapshot the live structures this lane must not change. Structural identity,
-# not a content digest: the PATH SET is the failure surface, because another
-# teammate legitimately appends to a live journal while the lane runs (a content
-# hash would false-fail). Content digests are recorded only so the comparison can
-# report an informational delta line. No external tool is trusted: shasum is a
-# Perl utility a minimal runner need not have, and a bare find over a missing
+# not a content digest: the PATH SET is the failure surface for the journal/task
+# stores, because another teammate legitimately appends to a live journal while
+# the lane runs (a content hash would false-fail). Content digests are recorded
+# only so the comparison can report an informational delta line. PROJECT MEMORY
+# is the exception (S2): it is compared by present/absent sentinel + digest,
+# because the lane must never rewrite it. No external tool is trusted: shasum is
+# a Perl utility a minimal runner need not have, and a bare find over a missing
 # directory fails under set -o pipefail.
 live_state_snapshot() {
-  "$PYTHON" - "$HOME" > "$1" <<'PYSNAP'
+  "$PYTHON" - "$HOME" "$2" > "$1" <<'PYSNAP'
 import hashlib
 import json
 import os
 import sys
 
-home = sys.argv[1]
-snapshot = {'journals': {}, 'tasks': {}, 'tasks_present': False, 'memory_db': None}
+home, project_memory_dir = sys.argv[1:3]
+snapshot = {'journals': {}, 'tasks': {}, 'tasks_present': False, 'memory_db': None,
+            'project_memory': {'memory': 'absent', 'lock': 'absent'}}
 
 
 def digest_of(path):
     hasher = hashlib.sha256()
     with open(path, 'rb') as handle:
         for chunk in iter(lambda: handle.read(1 << 16), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def state_of(path):
+    """Present/absent sentinel: 'absent', or the sha256 of a present file."""
+    if not os.path.isfile(path):
+        return 'absent'
+    hasher = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
             hasher.update(chunk)
     return hasher.hexdigest()
 
@@ -215,6 +271,13 @@ try:
     if os.path.isfile(database):
         stat = os.stat(database)
         snapshot['memory_db'] = {'size': stat.st_size, 'mtime': int(stat.st_mtime)}
+    # Security review S2: the live project-memory pair is part of the isolation
+    # surface (the G-38 class). A present/absent sentinel per path plus a digest
+    # for a present file.
+    snapshot['project_memory'] = {
+        'memory': state_of(os.path.join(project_memory_dir, 'CLAUDE.md')),
+        'lock': state_of(os.path.join(project_memory_dir, '.CLAUDE.md.lock')),
+    }
 except OSError as exc:
     print('durability-lane: cannot snapshot the live state: %s' % exc, file=sys.stderr)
     raise SystemExit(2)
@@ -761,7 +824,7 @@ WRAPPER_EOF
 chmod +x "$WRAPPER"
 
 # --- Pre-flight ---------------------------------------------------------------
-if ! live_state_snapshot "$ART/live-state-pre.json"; then
+if ! live_state_snapshot "$ART/live-state-pre.json" "$ROOT/.claude"; then
   echo "durability-lane: cannot snapshot the pre-run live state (see the stderr line above)" >&2
   bad "isolation-live-state: pre-run live-state snapshot failed"
   exit 1
@@ -932,6 +995,15 @@ if [ "$READY" != "1" ]; then
 fi
 ok "provider-start: scripted provider on 127.0.0.1:$PORT (model.log)"
 
+# --- Leg accounting: install/preflight (profile-install, worker pin, pure
+# shadow, provider start = 4 checks). A stage that dies before emitting leaves
+# a short leg; the guard turns that into a completeness FAIL.
+LEG_INSTALL_CHECKS="$(check_count)"
+if [ "$LEG_INSTALL_CHECKS" -ne 4 ]; then
+  completeness_problem "leg-completeness: install/preflight leg emitted $LEG_INSTALL_CHECKS of 4 checks (aborted mid-phase)"
+fi
+LEG_RUN1_BEFORE="$LEG_INSTALL_CHECKS"
+
 # --- Run 1: inject the worker failure ----------------------------------------
 touch "$WORK/fail-worker"
 echo "durability-lane: run 1 (injection) -- $DSH --profile $PROFILE --json"
@@ -955,6 +1027,12 @@ fi
 if [ "$INJECTION_RC" -eq 3 ]; then
   echo "durability-lane: the injection produced no completed mirror; the adoption runs would be vacuous" >&2
 fi
+LEG_RUN1_AFTER="$(check_count)"
+LEG_RUN1_DELTA=$((LEG_RUN1_AFTER - LEG_RUN1_BEFORE))
+if [ "$LEG_RUN1_DELTA" -ne 2 ]; then
+  completeness_problem "leg-completeness: run-1 leg emitted $LEG_RUN1_DELTA of 2 checks (aborted mid-phase)"
+fi
+LEG_ADOPTION_BEFORE="$LEG_RUN1_AFTER"
 
 # --- Runs 2-3: adoption recovery and replay suppression ----------------------
 FACTS="$ART/facts.json"
@@ -980,6 +1058,7 @@ PYLEADID
       'the run-1 lead session id could not be parsed from the context file' || true
   else
     echo "durability-lane: run 1 lead session id: $LEAD_ID"
+    ADOPTION_RAN=1
     rm -f "$WORK/fail-worker"
     echo "durability-lane: run 2 (recovery) -- adopt $LEAD_ID, worker healthy"
     RUN2_START=$(date +%s)
@@ -1022,8 +1101,30 @@ PYLEADID
     # behind a process that exited first.
     echo "durability-lane: giving the run-3 re-dispatch a 10s grace before counting"
     sleep 10
-    "$PYTHON" "$ART/g34.py" replay "$ART" "$PACT_HOME" || true
+    if [ "${PACT_DURABILITY_LANE_ABORT_STAGE:-}" = "replay" ]; then
+      # Self-test seam (C1): the review's crash receipt was stage_replay raising
+      # before it emits. Skipping the emission here proves the completeness guard
+      # turns a short leg into a FAIL instead of a short green run.
+      echo "durability-lane: SELF-TEST: aborting before the replay stage emits (PACT_DURABILITY_LANE_ABORT_STAGE=replay)" >&2
+    else
+      "$PYTHON" "$ART/g34.py" replay "$ART" "$PACT_HOME" || true
+    fi
   fi
+fi
+
+# --- Leg accounting: adoption block (run 2 + recovery = 3, run 3 + replay = 2)
+# or the honest prerequisite path (three NOT RUN lines).
+LEG_ADOPTION_AFTER="$(check_count)"
+LEG_ADOPTION_DELTA=$((LEG_ADOPTION_AFTER - LEG_ADOPTION_BEFORE))
+if [ "$ADOPTION_RAN" = "1" ]; then
+  ADOPTION_EXPECTED=5
+  ADOPTION_LABEL="adoption legs (run 2 + run 3)"
+else
+  ADOPTION_EXPECTED=3
+  ADOPTION_LABEL="adoption prerequisites (honest NOT RUN)"
+fi
+if [ "$LEG_ADOPTION_DELTA" -ne "$ADOPTION_EXPECTED" ]; then
+  completeness_problem "leg-completeness: $ADOPTION_LABEL emitted $LEG_ADOPTION_DELTA of $ADOPTION_EXPECTED checks (aborted mid-phase)"
 fi
 
 # --- Marker listing and mirror snapshots for the artifact set ----------------
@@ -1047,7 +1148,8 @@ PYMIRROR
 fi
 
 # --- Isolation: live path SETS must not change; content deltas are info ------
-if ! live_state_snapshot "$ART/live-state-post.json"; then
+LEG_ISOLATION_BEFORE="$(check_count)"
+if ! live_state_snapshot "$ART/live-state-post.json" "$ROOT/.claude"; then
   bad "isolation-live-state: post-run live-state snapshot failed (see the stderr line above)"
 else
   if ! "$PYTHON" - "$ART/live-state-pre.json" "$ART/live-state-post.json" "$ART/checks.txt" <<'PYCOMPARE'
@@ -1110,6 +1212,11 @@ if pre.get('tasks_present') and not post.get('tasks_present'):
 if pre.get('memory_db') != post.get('memory_db'):
     problems.append('the live memory DB changed during the run (%r -> %r)'
                     % (pre.get('memory_db'), post.get('memory_db')))
+pre_memory = pre.get('project_memory') or {}
+post_memory = post.get('project_memory') or {}
+if pre_memory != post_memory:
+    problems.append('the live project memory changed during the run (%r -> %r)'
+                    % (pre_memory, post_memory))
 
 if problems:
     bad('isolation-live-state', '; '.join(problems)
@@ -1121,8 +1228,12 @@ else:
     else:
         task_state = 'no ~/.pact/tasks'
     db_state = 'live memory DB unchanged' if pre.get('memory_db') else 'no live memory DB'
-    ok('isolation-live-state', 'structural identity unchanged: %d live journal(s), %s, %s'
-       % (journals, task_state, db_state))
+    memory_state = 'present' if post_memory.get('memory') != 'absent' else 'absent'
+    lock_state = 'present' if post_memory.get('lock') != 'absent' else 'absent'
+    ok('isolation-live-state',
+       'structural identity unchanged: %d live journal(s), %s, %s, '
+       'live project memory unchanged (CLAUDE.md=%s, lock=%s)'
+       % (journals, task_state, db_state, memory_state, lock_state))
 
 for entry in content:
     label, path = entry.split(' ', 1)
@@ -1132,6 +1243,40 @@ PYCOMPARE
   then
     bad "isolation-live-state: live-state comparison failed (see the stderr line above)"
   fi
+fi
+
+# --- Leg-completeness guard (C1) ---------------------------------------------
+# Mirrored from state-contract-lane: a leg that aborted before emitting its
+# checks, or a g34-* check emitted zero/multiple times, must FAIL the run. The
+# observed total is taken BEFORE the guard lines are emitted so the assertion is
+# not inflated by its own failures.
+LEG_ISOLATION_AFTER="$(check_count)"
+LEG_ISOLATION_DELTA=$((LEG_ISOLATION_AFTER - LEG_ISOLATION_BEFORE))
+if [ "$LEG_ISOLATION_DELTA" -ne 1 ]; then
+  completeness_problem "leg-completeness: isolation leg emitted $LEG_ISOLATION_DELTA of 1 check (aborted mid-phase)"
+fi
+MAIN_TOTAL="$(check_count)"
+if [ "$ADOPTION_RAN" = "1" ]; then
+  EXPECTED_TOTAL=12
+else
+  EXPECTED_TOTAL=10
+fi
+if [ "$MAIN_TOTAL" -ne "$EXPECTED_TOTAL" ]; then
+  completeness_problem "leg-completeness: expected $EXPECTED_TOTAL checks, observed $MAIN_TOTAL (aborted/short leg)"
+fi
+for g34_check in g34-injection-observed g34-adoption-trigger g34-recovered-on-adoption g34-replay-suppressed; do
+  g34_seen="$(grep -cE "^(ok|FAIL|NOT RUN) +${g34_check}( |$)" "$ART/checks.txt" 2>/dev/null || true)"
+  g34_seen="${g34_seen:-0}"
+  if [ "$g34_seen" -ne 1 ]; then
+    completeness_problem "leg-completeness: $g34_check emitted $g34_seen time(s), expected exactly 1"
+  fi
+done
+if [ -n "$COMPLETENESS_PROBLEMS" ]; then
+  while IFS= read -r completeness_line; do
+    if [ -n "$completeness_line" ]; then
+      bad "$completeness_line"
+    fi
+  done <<< "$COMPLETENESS_PROBLEMS"
 fi
 
 FAILS=$(grep -c '^FAIL ' "$ART/checks.txt" || true)
