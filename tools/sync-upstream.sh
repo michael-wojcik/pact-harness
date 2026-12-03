@@ -9,6 +9,8 @@
 #   3. regenerates the manifest from the new tree
 #   4. classifies the difference L0-L4, then verifies and re-runs conformance
 #   5. rewrites harness/pact-pin.json with the new version, commit and tag
+#   6. re-inspects the manifest after the pin rewrite and asserts it matches the tree
+#   7. harvests the new verdict baseline (and optionally the upstream parity corpus)
 #
 # It never commits. The working tree is left with the new gitlink, the
 # regenerated manifest and the new pin, so a human reviews exactly what moved.
@@ -23,6 +25,11 @@ SUBMODULE="vendor/pact-plugin"
 PIN="harness/pact-pin.json"
 MANIFEST="harness/upstream-surface.v1.json"
 REF="${1:-}"
+
+if [ "$REF" = "-h" ] || [ "$REF" = "--help" ]; then
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+  exit 0
+fi
 
 die() { echo "sync-upstream: $*" >&2; exit 2; }
 
@@ -111,6 +118,52 @@ text = json.dumps(data, indent=2, sort_keys=False)
 path.write_text(text + chr(10), encoding="utf-8")
 print(f"sync-upstream: pin updated to {tag} ({commit[:12]})")
 PY
+
+# Post-step A (G-53): `inspect` fills the manifest's pact block from the pin,
+# and the first inspect above ran before the pin rewrite. Regenerate the manifest
+# now so the committed pair is consistent, then assert the manifest matches the
+# tree at L0.
+PLUGIN_ROOT="$SUBMODULE/pact-plugin"
+PYTHONPATH=python/src "$PYTHON" -m pact_harness upstream inspect --portable --out "$MANIFEST"
+set +e
+PYTHONPATH=python/src "$PYTHON" -m pact_harness upstream diff --json \
+  "$MANIFEST" "$PLUGIN_ROOT" >"$DIFF_JSON" 2>&1
+DIFF_STATUS=$?
+set -e
+POST_LEVEL="$("$PYTHON" -c 'import json,sys;print(json.load(open(sys.argv[1]))["level"])' "$DIFF_JSON" 2>/dev/null || echo unknown)"
+if [ "$DIFF_STATUS" -ne 0 ] || [ "$POST_LEVEL" != "L0" ]; then
+  echo "sync-upstream: manifest does not match the tree after the pin rewrite ($POST_LEVEL)" >&2
+  tail -c 2000 "$DIFF_JSON" >&2 || true
+  STATUS=3
+fi
+
+if [ "$STATUS" -eq 0 ]; then
+  # Post-step B (G-53): harvest the verdict baseline at the new pin and replay it;
+  # the old flow replayed the previous baseline and skipped silently when absent.
+  NEW_BASELINE="harness/corpus/pact-${VERSION}.json"
+  if PYTHONPATH=python/src "$PYTHON" -m pact_harness corpus harvest \
+       --plugin-root "$PLUGIN_ROOT" --out "$NEW_BASELINE" \
+     && PYTHONPATH=python/src "$PYTHON" -m pact_harness corpus replay "$NEW_BASELINE" >/dev/null; then
+    echo "sync-upstream: verdict baseline harvested at $NEW_BASELINE"
+  else
+    echo "sync-upstream: could not harvest/replay the verdict baseline" >&2
+    STATUS=3
+  fi
+  if [ -n "${PACT_UPSTREAM_REPO:-}" ] && [ -d "${PACT_UPSTREAM_REPO}" ]; then
+    UPSTREAM_BASELINE="harness/corpus/upstream/pact-${VERSION}.json"
+    if PYTHONPATH=python/src "$PYTHON" -m pact_harness corpus harvest-upstream \
+         --repo "$PACT_UPSTREAM_REPO" --out "$UPSTREAM_BASELINE" \
+       && PYTHONPATH=python/src "$PYTHON" -m pact_harness conformance \
+            --upstream-corpus "$UPSTREAM_BASELINE" --parity; then
+      echo "sync-upstream: upstream parity corpus harvested at $UPSTREAM_BASELINE"
+    else
+      echo "sync-upstream: upstream corpus harvest/parity failed" >&2
+      STATUS=3
+    fi
+  else
+    echo "sync-upstream: upstream parity corpus NOT harvested (optional: set PACT_UPSTREAM_REPO to a PACT-Plugin checkout)"
+  fi
+fi
 
 if [ "$STATUS" -ne 0 ]; then
   echo "sync-upstream: review required (level $LEVEL); nothing was committed" >&2

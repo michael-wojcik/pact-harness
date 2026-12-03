@@ -136,7 +136,20 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
   let file;
   try {
     file = taskFilePath(stateRoot, teamName, taskId);
-  } catch {
+    // G-49: the write and remove paths have refused a symlinked tasks or
+    // tasks/<team> component since P3; the read path must not follow one
+    // either, or a planted link could feed the bridge a victim's task data.
+    // The empty read keeps this module's contract (absent/corrupt/unsafe reads
+    // as {}) and never throws into the hook callers that consume it.
+    refuseSymlinkedComponents(stateRoot, teamName);
+  } catch (error) {
+    if (error?.code === SYMLINKED_COMPONENT && file && !warned.has(file)) {
+      warned.add(file);
+      logger?.warn?.(
+        'pact-dsh: refusing to read the task mirror through a symlinked path component (MIRROR_SYMLINKED_COMPONENT): ' +
+          file,
+      );
+    }
     return {};
   }
   try {
@@ -204,6 +217,59 @@ function metadataDepth(value) {
   return deepest;
 }
 
+// Board-owned fields; `blocks` is derived by writeTaskFile, not copied.
+const BOARD_FIELDS = Object.freeze([
+  'id',
+  'subject',
+  'description',
+  'status',
+  'owner',
+  'blockedBy',
+  'writeScopes',
+  'revision',
+]);
+
+/** A metadata object, or an empty object for anything else. */
+function metadataObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+/**
+ * Compose one mirror write under the G-33 merge-on-write rule.
+ *
+ * Start from the re-read file so fields this module does not own survive, then
+ * overlay the board revision: the board wins every board field (it is the
+ * single source of truth). Metadata is bridge-owned, but a vendored hook
+ * back-write may have added keys between the caller's read and this write, so
+ * a key present on disk but absent from the caller's prior snapshot is a hook
+ * addition and is preserved; the caller's keys win conflicts. A key the caller
+ * deliberately deleted is in the prior snapshot, so it is not resurrected.
+ */
+function mergeOnWrite(current, task, options) {
+  const base = metadataObject(current);
+  const board = metadataObject(task);
+  for (const field of BOARD_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(board, field)) base[field] = board[field];
+  }
+  base.id = String(board.id ?? base.id ?? '');
+  if (Object.prototype.hasOwnProperty.call(board, 'metadata')) {
+    const hookAdded = {};
+    // Only a caller-supplied snapshot can tell a vendor back-write from a
+    // stale bridge key. With no snapshot the caller's metadata is authoritative
+    // -- so a handoff-less board write clears a stale handoff instead of
+    // resurrecting it. The production callers always pass the snapshot.
+    if (options && Object.prototype.hasOwnProperty.call(options, 'priorMetadata')) {
+      const prior = metadataObject(options.priorMetadata);
+      const onDisk = metadataObject(base.metadata);
+      for (const [key, value] of Object.entries(onDisk)) {
+        if (!Object.prototype.hasOwnProperty.call(prior, key)) hookAdded[key] = value;
+      }
+    }
+    base.metadata = { ...hookAdded, ...metadataObject(board.metadata) };
+  }
+  return base;
+}
+
 /**
  * Write one mirrored task atomically.
  *
@@ -216,10 +282,18 @@ function metadataDepth(value) {
  * must create no directory, retighten no victim directory, and leave an
  * existing mirror byte-identical.
  */
-export function writeTaskFile(stateRoot, teamName, task) {
+export function writeTaskFile(stateRoot, teamName, task, options = {}) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
   refuseSymlinkedComponents(stateRoot, teamName);
-  const depth = metadataDepth(task?.metadata);
+  // G-33 board-SSOT merge-on-write (ruling A): re-read immediately before
+  // composing, so a vendored hook back-write that landed after the caller's
+  // read is merged rather than overwritten. The board revision wins every
+  // board field; hook-added metadata keys survive; blocks is derived from the
+  // mirrored team graph.
+  const current = readTaskFile(stateRoot, teamName, task?.id);
+  const payload = mergeOnWrite(current, task, options);
+  payload.blocks = derivedBlocks(stateRoot, teamName, task?.id);
+  const depth = metadataDepth(payload.metadata);
   if (depth > MAX_METADATA_DEPTH) {
     throw mirrorError(
       METADATA_TOO_DEEP,
@@ -231,7 +305,6 @@ export function writeTaskFile(stateRoot, teamName, task) {
         file,
     );
   }
-  const payload = { ...task, blocks: derivedBlocks(stateRoot, teamName, task?.id) };
   const directory = path.dirname(file);
   mkdirSync(directory, { recursive: true, mode: DIR_MODE });
   // mkdir's mode is filtered by umask and does nothing to an existing directory,
@@ -375,7 +448,7 @@ export function claimCompletion(stateRoot, teamName, task, logger) {
     return { previous: prior.status, transitioned: false, task: undefined };
   }
   const next = canonicalTask(task, prior.metadata ?? {});
-  writeTaskFile(stateRoot, teamName, next);
+  writeTaskFile(stateRoot, teamName, next, { priorMetadata: prior.metadata });
   return {
     previous: prior.status,
     transitioned: prior.status !== 'completed' && next.status === 'completed',
