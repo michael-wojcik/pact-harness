@@ -556,3 +556,47 @@ test('the mirror write restores 0600 after a 0644 hook rewrite and keeps the tea
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+// --- G-33 follow-up: omitted snapshot => the caller's metadata is authoritative ---
+
+test('a handoff-less write with no options clears a stale metadata key (PR-3 contract fix)', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    // Mirrors python/tests/test_task_mirror_emit.py: its fixture writer drives
+    // the production writer with NO prior snapshot -- a task with a handoff,
+    // then the same completed board task with empty metadata.
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask());
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask({ metadata: {} }));
+    const written = JSON.parse(fs.readFileSync(path.join(directory, 'task-1.json'), 'utf8'));
+    assert.deepEqual(written.metadata, {}, 'an omitted snapshot makes the caller authoritative');
+    assert.equal(written.status, 'completed');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an explicit prior snapshot preserves hook keys when the prior had no metadata', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'task-1.json');
+    // The caller read a file with NO metadata, then a vendor back-write added
+    // its marker; the caller passes { priorMetadata: undefined } explicitly.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...boardTask({ status: 'pending' }), metadata: { gate_writeback: true } }),
+    );
+    tasks.writeTaskFile(stateRoot, TEAM, boardTask({ metadata: {} }), { priorMetadata: undefined });
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(
+      written.metadata,
+      { gate_writeback: true },
+      'the own-property prior snapshot preserves hook keys',
+    );
+    assert.equal(written.status, 'completed');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});

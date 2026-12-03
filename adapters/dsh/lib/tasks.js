@@ -245,7 +245,7 @@ function metadataObject(value) {
  * addition and is preserved; the caller's keys win conflicts. A key the caller
  * deliberately deleted is in the prior snapshot, so it is not resurrected.
  */
-function mergeOnWrite(current, task, priorMetadata) {
+function mergeOnWrite(current, task, options) {
   const base = metadataObject(current);
   const board = metadataObject(task);
   for (const field of BOARD_FIELDS) {
@@ -253,11 +253,17 @@ function mergeOnWrite(current, task, priorMetadata) {
   }
   base.id = String(board.id ?? base.id ?? '');
   if (Object.prototype.hasOwnProperty.call(board, 'metadata')) {
-    const prior = metadataObject(priorMetadata);
-    const onDisk = metadataObject(base.metadata);
     const hookAdded = {};
-    for (const [key, value] of Object.entries(onDisk)) {
-      if (!Object.prototype.hasOwnProperty.call(prior, key)) hookAdded[key] = value;
+    // Only a caller-supplied snapshot can tell a vendor back-write from a
+    // stale bridge key. With no snapshot the caller's metadata is authoritative
+    // -- so a handoff-less board write clears a stale handoff instead of
+    // resurrecting it. The production callers always pass the snapshot.
+    if (options && Object.prototype.hasOwnProperty.call(options, 'priorMetadata')) {
+      const prior = metadataObject(options.priorMetadata);
+      const onDisk = metadataObject(base.metadata);
+      for (const [key, value] of Object.entries(onDisk)) {
+        if (!Object.prototype.hasOwnProperty.call(prior, key)) hookAdded[key] = value;
+      }
     }
     base.metadata = { ...hookAdded, ...metadataObject(board.metadata) };
   }
@@ -276,7 +282,7 @@ function mergeOnWrite(current, task, priorMetadata) {
  * must create no directory, retighten no victim directory, and leave an
  * existing mirror byte-identical.
  */
-export function writeTaskFile(stateRoot, teamName, task, { priorMetadata } = {}) {
+export function writeTaskFile(stateRoot, teamName, task, options = {}) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
   refuseSymlinkedComponents(stateRoot, teamName);
   // G-33 board-SSOT merge-on-write (ruling A): re-read immediately before
@@ -285,7 +291,7 @@ export function writeTaskFile(stateRoot, teamName, task, { priorMetadata } = {})
   // board field; hook-added metadata keys survive; blocks is derived from the
   // mirrored team graph.
   const current = readTaskFile(stateRoot, teamName, task?.id);
-  const payload = mergeOnWrite(current, task, priorMetadata);
+  const payload = mergeOnWrite(current, task, options);
   payload.blocks = derivedBlocks(stateRoot, teamName, task?.id);
   const depth = metadataDepth(payload.metadata);
   if (depth > MAX_METADATA_DEPTH) {
