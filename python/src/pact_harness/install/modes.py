@@ -261,8 +261,11 @@ def _write_atomic(path: Path, text: str) -> None:
     if stat_result is not None:
         mode = stat_result.st_mode & 0o777
         if (stat_result.st_mode & 0o222) == 0:
+            # G-46: when the profile patch is a dotfiles symlink, report both the
+            # link the caller named and the target whose mode forbids the write.
+            target_note = f"; target: {target}" if target != path else ""
             raise ModeTableError(
-                f"cannot write {path}: file is read-only (mode {mode:04o})"
+                f"cannot write {path}: file is read-only (mode {mode:04o}{target_note})"
             )
         existing_mode = mode
     tmp_name: str | None = None
@@ -289,6 +292,34 @@ def _write_atomic(path: Path, text: str) -> None:
                 os.unlink(tmp_name)
             except OSError:
                 pass
+
+
+def read_profile_text(path: Path) -> str | None:
+    """Read one profile patch through the shared symlink resolver (G-46).
+
+    Returns None only when the resolved target genuinely does not exist, which
+    is how a fresh profile starts. A symlinked profile reads its target, while a
+    cycle or a dangling link is refused with the same ModeTableError class the
+    mode table uses: a broken link is not a new profile, and treating it as one
+    would silently materialise a file the dotfiles manager owns.
+    """
+    try:
+        target = _resolve_write_target(path)
+    except ModeTableError as exc:
+        # The write resolver owns the cycle/dangling wording; a read path says
+        # "open" rather than "write" (same rewriting as resolve_target).
+        raise ModeTableError(str(exc).replace("cannot write", "cannot open", 1)) from exc
+    try:
+        return target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ModeTableError(f"cannot open {path}: {exc}") from exc
+
+
+def write_profile_text(path: Path, text: str) -> None:
+    """Write one profile patch through the shared atomic, link-preserving writer."""
+    _write_atomic(path, text)
 
 
 def strip_managed_block(text: str) -> str:
@@ -349,10 +380,14 @@ def render_managed_block(
         "- id: pact-dsh",
         "  config:",
         f"    mode: {mode}",
-        "    enforceGates:",
     ]
-    for gate in validated_enforce:
-        lines.append(f"      - {gate}")
+    if validated_enforce:
+        lines.append("    enforceGates:")
+        lines.extend(f"      - {gate}" for gate in validated_enforce)
+    else:
+        # G-45: a bare `enforceGates:` key is YAML null, and the bridge's loader
+        # requires an array. Render the explicit empty list instead.
+        lines.append("    enforceGates: []")
     lines.extend(render_gates_section(gates))
     if playbook is not None:
         lines.append(f"    playbook: {_yaml_quote(playbook)}")
@@ -651,8 +686,10 @@ __all__ = [
     "find_profile_targets",
     "parse_profile_table",
     "read_profile_table",
+    "read_profile_text",
     "render_gates_section",
     "render_managed_block",
     "resolve_target",
     "strip_managed_block",
+    "write_profile_text",
 ]
