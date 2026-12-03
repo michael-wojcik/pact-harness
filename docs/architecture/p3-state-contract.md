@@ -31,7 +31,7 @@ One row per persisted path; exactly one owner. Owner vocabulary: **PACT_HOME** (
 
 | Path | Resolved under | Owner | Override / compat mechanism | Evidence |
 |---|---|---|---|---|
-| sessions | `PACT_HOME/pact-sessions/{slug}/{sid}/` | PACT_HOME | `CLAUDE_CONFIG_DIR=PACT_HOME` (bridge exports state root at activation) | `adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 21/21; dsh.md:142-146 |
+| sessions | `PACT_HOME/pact-sessions/{slug}/{sid}/` | PACT_HOME | `CLAUDE_CONFIG_DIR=PACT_HOME` (bridge exports state root at activation) | `adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 23/23 (G-38); dsh.md:142-146 |
 | journal + session context | same dir (`session-journal.jsonl`, `pact-session-context.json`) | PACT_HOME | same redirect | harvest Step 0 resolves it (`pact_harvest.py:64-110`) |
 | teams + roster | `PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`) | PACT_HOME | redirect + Claude-shaped roster mirror | dsh.md:327-332; bootstrap-marker regression |
 | tasks | `PACT_HOME/tasks/{team}/{id}.json` | PACT_HOME | redirect + write-through mirror | dsh.md:118-126; `test_task_mirror_emit`, `test_task_gate_vocabulary` |
