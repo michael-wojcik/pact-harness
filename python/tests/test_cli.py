@@ -52,13 +52,51 @@ def test_version_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert "pact" in payload
 
 
-def test_undetected_adapter_claims_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # G-17: detection used to answer `generic`, which get_adapter refused and the
+    # doctor reported as unimplemented, while the shipped id was `mcp`. An
+    # unmarked host now resolves to the adapter that actually ships and claims
+    # its honest T0.
+    for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT"):
+        monkeypatch.delenv(marker, raising=False)
     assert cli.main(["capabilities", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    if payload["implemented"]:
-        pytest.skip("the detected adapter is implemented in this build")
+    assert payload["adapter"] == "mcp"
+    assert payload["implemented"] is True
     assert payload["tier"] == "T0"
     assert payload["capabilities"] == []
+
+
+def test_the_generic_alias_reports_the_shipped_adapter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["capabilities", "--adapter", "generic", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["adapter"] == "mcp"
+    assert payload["implemented"] is True
+    assert payload["tier"] == "T0"
+
+
+def test_install_of_a_desktop_profile_says_restart_not_dump(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # G-19: the desktop profile is app-managed, so the CLI must not tell the user
+    # to compose/dump it from the command line (that is the boot the design
+    # forbids); it says restart the app instead.
+    home = tmp_path / "dsh"
+    profile = home / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text("{}\n", encoding="utf-8")
+    (profile / "cordis.patch.yml").write_text("[]\n", encoding="utf-8")
+    code = cli.main(
+        ["install", "dsh", "--profile", "desktop", "--dsh-home", str(home), "--no-register"]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "restart DeepSeek Harness" in out
+    assert "--dump-config" not in out
 
 
 def test_claude_code_declares_the_reference_tier(capsys: pytest.CaptureFixture[str]) -> None:

@@ -47,6 +47,18 @@ _DEFAULT_GATES: tuple[str, ...] = ("merge_guard_pre", "git_commit_check")
 
 _MODES = MODES
 
+#: Profiles owned by the DeepSeek Harness desktop app (Electron). The app
+#: materialises and boots them, so the installer must never create one from a
+#: template and never tells a user to boot one from the CLI: it appends only its
+#: managed block plus the compiled playbook, and leaves bundle registration to
+#: the app's plugin manager when the CLI cannot target an Electron profile.
+GUI_PROFILES: frozenset[str] = frozenset({"desktop"})
+
+
+def is_gui_profile(profile: str) -> bool:
+    """Whether this profile belongs to the desktop app rather than the CLI."""
+    return profile in GUI_PROFILES
+
 
 class InstallError(PactHarnessError):
     """The install could not be completed."""
@@ -229,6 +241,11 @@ def _write_playbook(profile_dir: Path, adapter_dir: Path, notes: list[str]) -> P
         json.dumps(playbook.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     notes.append(f"playbook written: {destination}")
+    # G-15: the compile warnings are prose-declaration findings; informational
+    # exclusions travel on their own channel so a plain note never reads as a
+    # claim that the kit is degraded.
+    for note in playbook.notes:
+        notes.append(f"playbook note: {note}")
     for warning in playbook.warnings:
         notes.append(f"playbook warning: {warning}")
     return destination
@@ -313,6 +330,12 @@ def install_dsh(
     base profile is named, the host's own template is materialised first. That
     ordering is why the flag is on this installer rather than in the docs: a
     quickstart that produces a profile which cannot start is not a quickstart.
+
+    A GUI profile is the exception and never gets a template: the desktop app
+    materialises and boots it, so the installer refuses a profile that does not
+    exist yet (start the app once), appends only its managed block plus the
+    playbook, and leaves bundle registration to the app's plugin manager when
+    the CLI cannot target an Electron profile (G-19).
     """
     # The profile is one directory name under profiles/, never a path: a crafted
     # value must not escape the DSH home (the same class as pact mode's guard).
@@ -336,40 +359,68 @@ def install_dsh(
     commands: list[CommandResult] = []
     notes: list[str] = []
     profile_dir = home / "profiles" / profile
+    gui = is_gui_profile(profile)
+
+    # Never fabricate an app-managed profile: the app owns its shape and its
+    # boot, and a CLI-materialised template here would produce a profile the
+    # Electron app does not own. The user starts the app once instead.
+    if gui and not profile_dir.is_dir():
+        raise InstallError(
+            f"profile {profile!r} belongs to the DeepSeek Harness app and does not exist "
+            "yet; start the app once so it creates the profile, then re-run the install"
+        )
 
     if register:
         executable = cli if cli is not None else resolve_dsh_cli(env)
         if executable is None:
-            raise InstallError(
-                "dsh CLI not found: pass --dsh-cli, set DSH_CLI, or use --no-register"
+            if not gui:
+                raise InstallError(
+                    "dsh CLI not found: pass --dsh-cli, set DSH_CLI, or use --no-register"
+                )
+            notes.append(
+                f"dsh CLI not found; profile {profile!r} is app-managed, so add "
+                f"{PACKAGE_NAME} in the app's plugin manager"
             )
-        if base_profile and not (profile_dir / "package.json").is_file():
-            template = _run(
-                [
-                    executable,
-                    "--profile",
-                    profile,
-                    "--from-default-profile",
-                    base_profile,
-                    "--dump-config",
-                ],
+        # A GUI profile is never materialised from a template, even when one is
+        # named: the app created it and a second template would contest it.
+        template_profile = None if gui else base_profile
+        if executable is not None:
+            if template_profile and not (profile_dir / "package.json").is_file():
+                template = _run(
+                    [
+                        executable,
+                        "--profile",
+                        profile,
+                        "--from-default-profile",
+                        template_profile,
+                        "--dump-config",
+                    ],
+                    runner=runner,
+                )
+                commands.append(template)
+                if template.returncode != 0:
+                    notes.append(
+                        f"could not materialise the {template_profile!r} profile template "
+                        f"({template.returncode}); the profile may not boot"
+                    )
+            result = _run(
+                [executable, "plugin", "--profile", profile, "add", str(adapter)],
                 runner=runner,
             )
-            commands.append(template)
-            if template.returncode != 0:
-                notes.append(
-                    f"could not materialise the {base_profile!r} profile template "
-                    f"({template.returncode}); the profile may not boot"
-                )
-        result = _run(
-            [executable, "plugin", "--profile", profile, "add", str(adapter)],
-            runner=runner,
-        )
-        commands.append(result)
-        if result.returncode != 0:
-            raise InstallError(
-                f"dsh plugin add failed ({result.returncode}): {(result.stderr or result.stdout).strip()}"
-            )
+            commands.append(result)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()
+                if gui:
+                    # The app's plugin manager is the registration owner for an
+                    # Electron profile; a CLI refusal is reported, not fatal.
+                    notes.append(
+                        f"the dsh CLI could not register {PACKAGE_NAME} in the app-managed "
+                        f"profile ({result.returncode}: {detail}); add it in the app's plugin manager"
+                    )
+                else:
+                    raise InstallError(
+                        f"dsh plugin add failed ({result.returncode}): {detail}"
+                    )
     else:
         notes.append("skipped dsh plugin add; the profile must be registered separately")
 
@@ -402,6 +453,12 @@ def install_dsh(
         ),
         encoding="utf-8",
     )
+
+    if gui:
+        notes.append(
+            "restart DeepSeek Harness to pick up the profile patch; the app owns this "
+            "profile, so the harness never boots it or dumps its config from the CLI"
+        )
 
     return InstallResult(
         profile=profile,
@@ -443,10 +500,17 @@ def uninstall_dsh(
     if playbook_path.is_file():
         playbook_path.unlink()
 
+    gui = is_gui_profile(profile)
     if unregister:
         executable = cli if cli is not None else resolve_dsh_cli(env)
         if executable is None:
-            notes.append("dsh CLI not found; the bundle was left registered")
+            if gui:
+                notes.append(
+                    f"the bundle registration of an app-managed profile belongs to the app; "
+                    f"remove {PACKAGE_NAME} in its plugin manager"
+                )
+            else:
+                notes.append("dsh CLI not found; the bundle was left registered")
         else:
             result = _run(
                 [executable, "plugin", "--profile", profile, "remove", PACKAGE_NAME],
@@ -454,10 +518,22 @@ def uninstall_dsh(
             )
             commands.append(result)
             if result.returncode != 0:
-                notes.append(
-                    f"dsh plugin remove exited {result.returncode}: "
-                    f"{(result.stderr or result.stdout).strip()}"
-                )
+                detail = (result.stderr or result.stdout).strip()
+                if gui:
+                    notes.append(
+                        f"the dsh CLI could not unregister {PACKAGE_NAME} "
+                        f"({result.returncode}: {detail}); remove it in the app's plugin manager"
+                    )
+                else:
+                    notes.append(
+                        f"dsh plugin remove exited {result.returncode}: {detail}"
+                    )
+
+    if gui:
+        notes.append(
+            "restart DeepSeek Harness to pick up the removal; the app owns this profile "
+            "and the harness never boots it from the CLI"
+        )
 
     return UninstallResult(
         profile=profile,

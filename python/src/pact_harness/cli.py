@@ -27,6 +27,7 @@ from .adapters.registry import (
     available_adapters,
     detect_adapter,
     get_adapter,
+    normalize_adapter_id,
 )
 from .capabilities import CapabilitySet, Tier
 from .errors import PactHarnessError, VendorError
@@ -181,7 +182,9 @@ def _cmd_paths(args: argparse.Namespace) -> int:
 
 
 def _cmd_capabilities(args: argparse.Namespace) -> int:
-    adapter = args.adapter or detect_adapter()
+    # G-17: a legacy id (`generic`) must resolve to the shipped adapter instead
+    # of being reported as unimplemented while the adapter is right there.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     declared = capabilities_for(adapter)
     payload = {
         "adapter": adapter,
@@ -456,7 +459,10 @@ def _lifecycle_report() -> dict[str, str]:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    adapter = args.adapter or detect_adapter()
+    # G-17: normalise before the implemented check, so `--adapter generic` and
+    # `--adapter mcp` report the same platform rather than one claiming the
+    # adapter is missing while the other reports its real tier.
+    adapter = normalize_adapter_id(args.adapter or detect_adapter())
     declared = capabilities_for(adapter)
     tier = declared.tier
     implemented = adapter in available_adapters()
@@ -1027,7 +1033,7 @@ def _cmd_uninstall_generic(args: argparse.Namespace) -> int:
 
 def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
-    from .install.dsh import InstallError, install_dsh
+    from .install.dsh import InstallError, install_dsh, is_gui_profile
 
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
@@ -1078,7 +1084,12 @@ def _cmd_install(args: argparse.Namespace) -> int:
         print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
         for note in result.notes:
             print(f"note        : {note}")
-        print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
+        if is_gui_profile(result.profile):
+            # G-19: the desktop profile is app-managed; telling the user to dump
+            # it from the CLI is exactly the boot the design forbids.
+            print("next        : restart DeepSeek Harness to pick up the profile patch")
+        else:
+            print("next        : dsh --profile " + result.profile + " --dump-config | grep pact-dsh")
     return EXIT_OK
 
 
