@@ -269,14 +269,19 @@ class ClaudeCodeAdapter:
         return LegacyFrame(data=data, source="synthesized")
 
     def hook_env(self, event: EventV1, context: AdapterContext) -> HookEnv:
-        """Build the child environment for one hook invocation."""
-        raw_session = _string((event.raw or {}).get("session_id")) or event.session.id
-        project_dir = _string((event.raw or {}).get("cwd")) or event.session.cwd
+        """Build the child environment for one hook invocation.
+
+        The values come from the normalised event, exactly as the engine built
+        them before the ABI wiring: the contract's session id and project dir
+        are what the hooks already receive on the main path, so the adapter must
+        not reintroduce raw-frame fields here (that would change CLAUDE_CODE_SESSION_ID
+        for a sanitised id and CLAUDE_PROJECT_DIR when project_dir is set).
+        """
         return build_hook_env(
             state_root=context.state_root,
             plugin_root=context.plugin_root,
-            session_id=raw_session,
-            project_dir=project_dir,
+            session_id=event.session.id,
+            project_dir=event.session.project_dir or event.session.cwd,
             harness_pid=context.harness_pid,
             base_env=context.env_values(),
         )
