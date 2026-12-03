@@ -8,6 +8,14 @@
 
 ## Unreleased
 
+## v0.5.1 — 2026-12-03
+
+### Upstream: PACT v4.8.41 (L2, review-only)
+
+- Vendored plugin bumped **4.8.39 → 4.8.41** (pin `v4.8.41`, `683212d4`). The L2 delta is review-only: a **comment-only** hunk in `hooks/agent_handoff_emitter.py`, `reference/unattended-runs.md` config-root wording (L1), and the agent-teams skill retiring the `memory_saved` confirmation step (L1 — the harness reads nothing from it). Registrations/events/matchers/tool sets/env reads/decision tokens unchanged (34/13/28/14/73); `upstream verify` 0 errors; conformance 48 checks / 24 frames / 0 failures; the committed 4.8.39 verdict corpus replays unchanged.
+- Post-sync consistency closes the two gaps `tools/sync-upstream.sh` leaves: the surface manifest is re-inspected **after** the pin rewrite so its `pact` block matches the tree (`upstream diff` now L0), and the **4.8.41 verdict corpus is harvested and committed** for the next sync.
+- Follow-up registered: **G-53** (the script regenerates the manifest before rewriting the pin, and never harvests the corpus baselines).
+
 ## v0.5.0 — 2026-12-03
 
 ### Lifecycle parity (milestone P4)

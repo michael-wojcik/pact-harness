@@ -36,6 +36,22 @@ def run_cli(monkeypatch: pytest.MonkeyPatch, capsys, argv, stdin: str = ""):
     return code, captured.out, captured.err
 
 
+def isolate_doctor_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Give a doctor run a throwaway home.
+
+    On a machine whose memory store has been migrated, the real
+    ~/.claude/pact-memory/memory.db is a compat symlink into the live PACT_HOME;
+    doctor correctly reports that as drift against a temp state root, so a
+    doctor test must never inherit the real home.
+    """
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+    return home
+
+
 def test_hook_runs_one_registration(monkeypatch, capsys) -> None:
     plugin = pin_plugin_root()
     frame = dict(FORCE_PUSH)
@@ -238,6 +254,8 @@ def test_doctor_text_prints_the_catalog_and_gate_matrix(
 ) -> None:
     from pact_harness.paths import StateRoot
 
+    isolate_doctor_home(monkeypatch, tmp_path)
+
     state = tmp_path / "state"
     monkeypatch.setattr(
         "pact_harness.cli.resolve_state_root",
@@ -292,6 +310,8 @@ def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
 
     state = tmp_path / "state"
     record = state / "pact-harness" / "dsh-activation.json"
@@ -460,6 +480,8 @@ def test_doctor_global_off_does_not_raise_parity_errors(
 ) -> None:
     from pact_harness.paths import StateRoot
 
+    isolate_doctor_home(monkeypatch, tmp_path)
+
     state = tmp_path / "state"
     record = state / "pact-harness" / "dsh-activation.json"
     record.parent.mkdir(parents=True)
@@ -499,6 +521,8 @@ def test_doctor_warns_when_a_proven_gate_is_turned_down(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
 
     state = tmp_path / "state"
     record = state / "pact-harness" / "dsh-activation.json"
@@ -547,6 +571,8 @@ def test_doctor_runtime_enforcement_warns_not_errors(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
 
     state = tmp_path / "state"
     record = state / "pact-harness" / "dsh-activation.json"

@@ -301,10 +301,10 @@
       "sha256": "adaac2d8fa19c9f37ab5945abfdfcd4917facb32b001dfdeac27a30b42c596ca"
     },
     {
-      "bytes": 3108,
+      "bytes": 3499,
       "kind": "reference",
       "path": "reference/unattended-runs.md",
-      "sha256": "91eb1b12ea7e25885e5327aebb1e1aa8efc057feaea0f915d163f5bfcaf8e261"
+      "sha256": "689707bc680acb4b537e6f65a3f33b1f71a618191295f1931a5aa4b2701eda7c"
     },
     {
       "bytes": 20067,
@@ -355,10 +355,10 @@
       "sha256": "e4d16a16db4723b35f81f8e4146b0310b87961ad9fe4f1bdef619a19604670d5"
     },
     {
-      "bytes": 62779,
+      "bytes": 62559,
       "kind": "skills",
       "path": "skills/pact-agent-teams/SKILL.md",
-      "sha256": "a83e6687874b735d46400db06432953df6fca13a41a9c99aef5b781eb6d38d6a"
+      "sha256": "9eb9a15f5e0b64e5b8ee40346604f45b7f3b6b2fdf8dfceeafb173de9bca712d"
     },
     {
       "bytes": 11915,
@@ -537,7 +537,7 @@
     },
     {
       "path": "hooks/agent_handoff_emitter.py",
-      "sha256": "1cef439f9900a4f25e6fbe0fa7db1a13fbb1ac14387e71c59b9f44a2c1e1e651"
+      "sha256": "51d545831b23a7739da1ddf9765b9e13ec38d058c1f02d40ef1e485c39232bef"
     },
     {
       "path": "hooks/bootstrap_gate.py",
@@ -889,9 +889,9 @@
     }
   ],
   "pact": {
-    "commit": "2b3c6688cb7d04243a9fe4b575f1d5f494a8aa4a",
-    "tag": "v4.8.39",
-    "version": "4.8.39"
+    "commit": "683212d49c21d6f2cd7afd18d9f459afca1f22cd",
+    "tag": "v4.8.41",
+    "version": "4.8.41"
   },
   "plugin_root": "<plugin>",
   "registry": {
