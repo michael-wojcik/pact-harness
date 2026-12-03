@@ -8,6 +8,17 @@
 
 ## Unreleased
 
+## v0.4.0 — 2026-12-02
+
+### State neutrality (milestone P3)
+
+- **State contract (G-11).** `docs/state-contract.md` commits one owner per persisted path (19 rows) with a doc↔code parity test; `pact paths`/`pact doctor` report the canonical `PACT_HOME`, the `claude-compat` root and the four declared compat writes (memory DB, project memory, backlog, agent memory), and fail on drift.
+- **Claude-compat sandbox.** A new `state-contract` CI lane redirects `HOME`/`CLAUDE_CONFIG_DIR` into a throwaway compat root, audits a real scripted DSH run, and fails any durable write outside `PACT_HOME` except the four declared classes. Its `--selftest` must fail seeded escape, unattributed-write and symlinked-team cases before the live phase runs; asset links into the read-only checkout and dangling cache links are allowed and documented, and the stated limits are recorded in the design.
+- **Memory-DB migration (G-12).** `pact migrate-memory` (dry-run default, `--apply`, `--rollback`, 19 stable refusal codes) copies the legacy home-pinned store into `PACT_HOME/memory/memory.db`, verifies byte identity plus the vendored `check_integrity`/`get_memory_count` through a declared isolated read-only shim, and switches the pinned path to a compat symlink atomically; rollback restores the original bytes and verifies store resolution. `pact migrate-state` moves a root's canonical store with it and atomically re-points the compat link (restoring it and failing `MIGRATE_STATE_LINK_FAILED` if the post-move status does not resolve), so a moved root keeps working.
+- **G-38.** The memory lane pins `CLAUDE_PROJECT_DIR` to its scratch project and verifies the live `.claude/CLAUDE.md` (and lock) is untouched; the state lane reports the same structural identity.
+- **G-35.** The task mirror refuses symlinked `tasks`/`tasks-<team>` components before any mutation (`MIRROR_SYMLINKED_COMPONENT`, write and remove paths) and caps metadata depth (`MIRROR_METADATA_TOO_DEEP`, 64) before writing, with the two P1 review probes as failing-first tests.
+- **Not closed.** G-34 (dispatch durability) is deferred to P3b by design; G-33 (two-writer mirror window) is unchanged.
+
 ## v0.3.0 — 2026-12-02
 
 ### Tool/agent coverage and enforcement (milestone P2)

@@ -241,3 +241,101 @@ def test_the_cli_refuses_apply_and_dry_run_together(tmp_path: Path) -> None:
         ]
     )
     assert code == 2
+
+
+def test_the_d2_guard_honours_an_explicit_state_root(tmp_path: Path) -> None:
+    # S5: re-resolving with adapter=None turned a claude-code CLAUDE_CONFIG_DIR
+    # temp setup into ~/.pact and falsely refused the lane.
+    from pact_harness.memory import require_temp_root_for_test_override
+    from pact_harness.paths import resolve_state_root
+
+    env = {
+        "PACT_TEST_MEMORY_DIR": str(tmp_path / "mem"),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-state"),
+    }
+    state = resolve_state_root(adapter="claude-code", env=env, home=tmp_path)
+    require_temp_root_for_test_override(env, state.path)  # allowed: a temp root
+    with pytest.raises(MemoryBackendError):
+        require_temp_root_for_test_override(env)  # no adapter: ~/.pact, durable
+
+
+def test_inspect_copy_handles_uri_special_characters(tmp_path: Path) -> None:
+    # N2: the staging URI must percent-encode so spaces, "?" and "#" cannot
+    # change the URI query or fragment.
+    import shutil
+
+    from _memory_db import make_memory_db
+
+    source = make_memory_db(tmp_path / "source" / "memory.db")
+    staging_dir = tmp_path / "a b?c#d"
+    staging_dir.mkdir()
+    staging = staging_dir / "memory.db"
+    shutil.copy2(source, staging)
+    backend = CliMemoryBackend(
+        plugin_root=plugin_root(),
+        env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+    )
+    result = backend.inspect_copy(staging)
+    assert result["integrity_ok"] is True
+    assert result["total_count"] == 0
+    assert sorted(path.name for path in staging_dir.iterdir()) == ["memory.db"]
+
+
+def test_the_memory_surfaces_do_not_import_sqlite3_at_runtime() -> None:
+    # T-N3: the AST test alone lets __import__("sqlite3") pass; import the
+    # surfaces in a fresh interpreter and assert the module table is clean.
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import pact_harness.memory\n"
+        "import pact_harness.memory_migration\n"
+        "import pact_harness.cli\n"
+        "assert \"sqlite3\" not in sys.modules, sorted(m for m in sys.modules if \"sqlite\" in m)\n"
+        "assert \"pysqlite3\" not in sys.modules\n"
+        "print(\"ok\")\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(Path(__file__).resolve().parents[2]),
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_the_cli_memory_status_enforces_the_d2_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # T-S2: this exercises the CliMemoryBackend.status call site; removing that
+    # call makes `pact memory status` succeed under a durable state root.
+    from pact_harness import cli
+
+    monkeypatch.setenv("PACT_HOME", "/pact-harness-durable-state")
+    monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
+    code = cli.main(["memory", "status", "--json", "--plugin-root", str(plugin_root())])
+    assert code == 1
+    assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in capsys.readouterr().err
+
+
+def test_the_cli_migrate_memory_enforces_the_d2_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # T-S2: the migration command surface must refuse the override too.
+    from pact_harness import cli
+
+    monkeypatch.setenv("PACT_HOME", "/pact-harness-durable-state")
+    monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
+    code = cli.main([
+        "migrate-memory",
+        "--to", str(tmp_path / "target"),
+        "--json",
+        "--plugin-root", str(plugin_root()),
+    ])
+    assert code == 1
+    assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in capsys.readouterr().err

@@ -38,23 +38,31 @@ class MemoryBackendError(PactHarnessError):
     """The backend refused or failed."""
 
 
-def require_temp_root_for_test_override(environment: Mapping[str, str]) -> None:
+def require_temp_root_for_test_override(
+    environment: Mapping[str, str], state_root: Path | None = None
+) -> None:
     """Refuse PACT_TEST_MEMORY_DIR outside a throwaway temp state root (D2).
 
     The unmodified vendor CLI resolves the store from that variable, so the
     guard cannot live inside it. It sits at the harness seam instead: the
     override is honoured only when the resolved state root is under a temp root,
-    which is exactly the lanes' throwaway state.
+    which is exactly the lanes' throwaway state. Callers pass the state root
+    they already resolved for their adapter (S5: re-resolving with no adapter
+    would falsely refuse a claude-code CLAUDE_CONFIG_DIR temp setup).
     """
     override = (environment.get("PACT_TEST_MEMORY_DIR") or "").strip()
     if not override:
         return
-    state = resolve_state_root(adapter=None, env=environment)
-    if not is_temp_root(state.path):
+    state = (
+        Path(state_root)
+        if state_root is not None
+        else resolve_state_root(adapter=None, env=environment).path
+    )
+    if not is_temp_root(state):
         raise MemoryBackendError(
             "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT: PACT_TEST_MEMORY_DIR is a test-only "
             "override and is honoured only with a throwaway state root under a temp "
-            f"root (resolved state root: {state.path})"
+            f"root (resolved state root: {state})"
         )
 
 
@@ -113,7 +121,7 @@ class CliMemoryBackend:
 
     def _run(self, argv: list[str], *, stdin: str | None = None) -> dict[str, Any]:
         environment = dict(os.environ if self.env is None else self.env)
-        require_temp_root_for_test_override(environment)
+        require_temp_root_for_test_override(environment, self.state_root)
         try:
             completed = subprocess.run(
                 [self.interpreter, "-I", str(self.scripts_dir / "cli.py"), *argv],
@@ -174,7 +182,9 @@ class CliMemoryBackend:
         The file is stat-ed, never opened: reading a SQLite store read-write
         would create journals beside it and change what is being measured.
         """
-        require_temp_root_for_test_override(dict(os.environ if self.env is None else self.env))
+        require_temp_root_for_test_override(
+            dict(os.environ if self.env is None else self.env), self.state_root
+        )
         location = self._resolve_location()
         store_file = location / "memory.db"
         size: int | None = None
@@ -216,15 +226,17 @@ class CliMemoryBackend:
         code = "\n".join(
             (
                 "import json, sys",
+                "from pathlib import Path",
                 "sys.path.insert(0, sys.argv[1])",
                 "import scripts.database as database",
                 "# Open with the very sqlite3 module the vendored functions use",
                 "# (pysqlite3 when installed), so their exception classes match the",
-                "# connection. immutable=1: the staging copy has no writer and no WAL",
-                "# sidecars, so SQLite must not try to create a shared-memory file beside",
-                "# it (mode=ro alone fails PRAGMA integrity_check with SQLITE_CANTOPEN).",
+                "# connection. Path.as_uri() percent-encodes the path (spaces, ? and #)",
+                "# and immutable=1 keeps SQLite from creating a shared-memory file",
+                "# beside the staging copy (mode=ro alone fails with SQLITE_CANTOPEN).",
                 "conn = database.sqlite3.connect(",
-                "    'file:' + sys.argv[2] + '?mode=ro&immutable=1', uri=True)",
+                "    Path(sys.argv[2]).resolve().as_uri() + '?immutable=1',",
+                "    uri=True)",
                 "try:",
                 "    payload = {",
                 "        'integrity_ok': bool(database.check_integrity(conn)),",

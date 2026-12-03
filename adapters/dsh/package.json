@@ -1,6 +1,6 @@
 {
   "name": "@pact-harness/dsh",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "PACT orchestration and enforcement for DeepSeek Harness",
   "main": "index.js",

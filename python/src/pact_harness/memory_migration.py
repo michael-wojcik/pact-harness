@@ -41,6 +41,15 @@ REFUSAL_CODES: tuple[str, ...] = (
     "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT",
     "INSUFFICIENT_SPACE",
     "SWITCH_UNVERIFIED",
+    # Security-review additions: B1 (a --from source must not clobber a live
+    # pinned store it did not come from) and S3 (pre-planted symlinks in the
+    # target must be refused before any write).
+    "PINNED_STORE_DIFFERS",
+    "TARGET_SYMLINKED",
+    # C2 (cold review): write-phase OSErrors become stable codes, never tracebacks.
+    "BACKUP_WRITE_FAILED",
+    "STAGING_WRITE_FAILED",
+    "RESTORE_WRITE_FAILED",
 )
 
 #: Free space is checked against 2.2x the source: one backup plus one staging copy.
@@ -96,6 +105,7 @@ class Facts:
     """Preflight facts for one migration; computed before anything is written."""
 
     source: Path
+    resolved_source: Path
     pinned: Path
     target_dir: Path
     canonical: Path
@@ -128,11 +138,51 @@ def _free_bytes(directory: Path) -> int | None:
         return None
 
 
+def _unlink_quietly(path: Path) -> None:
+    """Remove a path we created, never following a symlink; ignore races (C2)."""
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _require_not_symlink(path: Path, what: str) -> None:
+    """Refuse a pre-planted symlink component before any write (S3)."""
+    if os.path.islink(path):
+        raise MemoryMigrationError(
+            "TARGET_SYMLINKED",
+            f"refusing to write through a symlinked {what}: {path}",
+        )
+
+
+def _require_contained(path: Path, root: Path, what: str) -> None:
+    """Refuse a write target that resolves outside its declared root (S3)."""
+    try:
+        resolved = Path(path).resolve()
+        anchor = Path(root).resolve()
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "TARGET_SYMLINKED",
+            f"cannot resolve the {what}: {exc}",
+        ) from exc
+    if resolved != anchor and anchor not in resolved.parents:
+        raise MemoryMigrationError(
+            "TARGET_SYMLINKED",
+            f"the {what} escapes its root: {resolved} is outside {anchor}",
+        )
+
+
 def _unique_dir(base: Path) -> Path:
+    """Pick a fresh backup directory without following or reusing a symlink."""
+    if os.path.islink(base):
+        raise MemoryMigrationError(
+            "TARGET_SYMLINKED",
+            f"refusing a symlinked backup directory: {base}",
+        )
     candidate = base
     index = 1
-    while candidate.exists():
-        candidate = base.with_name(base.name + f"-{index}")
+    while candidate.exists() or candidate.is_symlink():
+        candidate = base.with_name(f"{base.name}-{index}")
         index += 1
     return candidate
 
@@ -142,9 +192,14 @@ def _stamp() -> str:
 
 
 def _probe_symlinks(directory: Path) -> None:
-    """Refuse early when the filesystem cannot create the compat symlink."""
-    directory.mkdir(parents=True, exist_ok=True)
-    probe = directory / f".pact-symlink-probe-{os.getpid()}"
+    """Refuse early when the filesystem cannot create the compat symlink (C3).
+
+    Read-only in the filesystem sense: it never creates the directory, uses a
+    random probe name so a pre-existing file cannot collide with it, and removes
+    the name ONLY after a successful os.symlink -- a failed create never
+    unlinks anything it did not make. Plan/dry-run never calls this.
+    """
+    probe = directory / f".pact-symlink-probe-{os.getpid()}-{os.urandom(4).hex()}"
     try:
         os.symlink(str(directory), probe)
     except (OSError, NotImplementedError) as exc:
@@ -152,11 +207,10 @@ def _probe_symlinks(directory: Path) -> None:
             "SYMLINK_UNSUPPORTED",
             f"cannot create a symlink in {directory}: {exc}",
         ) from exc
-    finally:
-        try:
-            probe.unlink()
-        except OSError:
-            pass
+    try:
+        probe.unlink()
+    except OSError:
+        pass
 
 
 def _backend_location(backend: CliMemoryBackend) -> Path:
@@ -210,7 +264,17 @@ def preflight(
     source = _source_file(backend, source_file)
     if not source.is_file():
         raise MemoryMigrationError("SOURCE_MISSING", f"no memory database at {source}")
-    leftovers = [path for path in _sidecars(source) if path.exists()]
+    # A-B1: once the pinned path is a compat symlink, SQLite writes its -wal/-shm
+    # beside the RESOLVED canonical file, not beside the link. Quiescence must be
+    # checked on both paths or a live writer's committed rows are lost.
+    resolved_source = Path(source).resolve()
+    sidecar_paths = (source, resolved_source) if resolved_source != Path(source) else (source,)
+    leftovers = [
+        sidecar
+        for base in sidecar_paths
+        for sidecar in _sidecars(base)
+        if sidecar.exists()
+    ]
     if leftovers:
         raise MemoryMigrationError(
             "SOURCE_NOT_QUIESCENT",
@@ -231,8 +295,39 @@ def preflight(
     pinned = _pinned_file(backend)
     if create_pinned_parent:
         pinned.parent.mkdir(parents=True, exist_ok=True)
-    if pinned.parent.is_dir():
-        _probe_symlinks(pinned.parent)
+
+    # B1 (security): --from is fixture/ops-only and must not silently replace a
+    # live pinned store it did not come from. The default path (source is the
+    # pinned store itself) stays allowed.
+    if os.path.lexists(pinned):
+        try:
+            same = os.path.samefile(pinned, source)
+        except OSError:
+            same = False
+        if not same:
+            raise MemoryMigrationError(
+                "PINNED_STORE_DIFFERS",
+                f"refusing --from: the live pinned store at {pinned} differs "
+                f"from the source {source}; migrate the live store instead of a "
+                "fixture, or pass a matching --from",
+            )
+
+    # S3 (security): refuse pre-planted symlinks and escapes before any write.
+    # The probe moved to apply so a dry run writes nothing (N1).
+    staging_path = Path(target_dir) / ".memory.db.partial"
+    temporary_link = pinned.with_name(pinned.name + ".tmp")
+    for path, what in (
+        (Path(target_dir), "target directory"),
+        (Path(target_dir) / "backups", "backups directory"),
+        (staging_path, "staging path"),
+        (pinned.parent, "pinned store directory"),
+        (temporary_link, "pinned temp path"),
+    ):
+        _require_not_symlink(path, what)
+    _require_contained(canonical, Path(target_dir), "canonical store")
+    _require_contained(Path(target_dir) / "backups", Path(target_dir), "backups directory")
+    _require_contained(staging_path, Path(target_dir), "staging path")
+
     stat = source.stat()
     size = int(stat.st_size)
     free = _free_bytes(Path(target_dir))
@@ -244,6 +339,7 @@ def preflight(
         )
     return Facts(
         source=source,
+        resolved_source=resolved_source,
         pinned=pinned,
         target_dir=Path(target_dir),
         canonical=canonical,
@@ -255,19 +351,31 @@ def preflight(
 
 
 def _source_unchanged(facts: Facts) -> None:
+    sidecars = [
+        sidecar
+        for base in (facts.source, facts.resolved_source)
+        for sidecar in _sidecars(base)
+        if sidecar.exists()
+    ]
+    if sidecars:
+        raise MemoryMigrationError(
+            "SOURCE_CHANGED",
+            "a writer appeared during the migration (sidecars present): "
+            + ", ".join(str(path) for path in sidecars),
+        )
     try:
-        stat = facts.source.stat()
+        stat = facts.resolved_source.stat()
     except OSError as exc:
         raise MemoryMigrationError("SOURCE_CHANGED", f"source disappeared: {exc}") from exc
     if int(stat.st_size) != facts.size or int(stat.st_mtime_ns) != facts.mtime_ns:
         raise MemoryMigrationError(
             "SOURCE_CHANGED",
-            f"source moved during the migration: {facts.source}",
+            f"source moved during the migration: {facts.resolved_source}",
         )
-    if sha256_file(facts.source) != facts.sha256:
+    if sha256_file(facts.resolved_source) != facts.sha256:
         raise MemoryMigrationError(
             "SOURCE_CHANGED",
-            f"source content changed during the migration: {facts.source}",
+            f"source content changed during the migration: {facts.resolved_source}",
         )
 
 
@@ -295,6 +403,8 @@ def _notes(facts: Facts, backup_dir: Path) -> tuple[str, ...]:
         f"backup written before the copy: {backup_dir}",
         "the source file was not moved before the copy was verified",
         f"the pinned path is now a symlink to {facts.canonical}",
+        "the source must be quiescent at migration time: a clean close with no "
+        "-wal/-shm sidecars (the harness runs no SQL and does not checkpoint)",
         "pact migrate-state cannot move this store: it lives outside every state root",
     )
 
@@ -326,6 +436,8 @@ def plan_migration(
             "dry run: nothing written",
             f"backup would be written before the copy: {planned_backup}",
             "the source file is not moved before the copy is verified",
+            "the source must be quiescent at migration time: a clean close with no "
+            "-wal/-shm sidecars (the harness runs no SQL and does not checkpoint)",
             f"the pinned path would become a symlink to {facts.canonical}",
             "pact migrate-state cannot move this store: it lives outside every state root",
         ),
@@ -351,38 +463,57 @@ def apply_migration(
     )
     target_dir = Path(facts.target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
+    facts.pinned.parent.mkdir(parents=True, exist_ok=True)
+    # N1: the symlink feasibility probe is an apply-time write, never a dry-run one.
+    _probe_symlinks(facts.pinned.parent)
     backup_dir = _unique_dir(target_dir / "backups" / _stamp())
-    backup_dir.mkdir(parents=True, exist_ok=False)
-    backup_db = backup_dir / "memory.db"
-    shutil.copy2(facts.source, backup_db)
-    os.chmod(backup_db, 0o600)
-    if sha256_file(backup_db) != facts.sha256:
-        raise MemoryMigrationError(
-            "BACKUP_UNVERIFIED",
-            f"backup copy does not match the source: {backup_db}",
+    _require_not_symlink(backup_dir, "backup directory")
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=False)
+        backup_db = backup_dir / "memory.db"
+        shutil.copy2(facts.resolved_source, backup_db)
+        os.chmod(backup_db, 0o600)
+        if sha256_file(backup_db) != facts.sha256:
+            raise MemoryMigrationError(
+                "BACKUP_UNVERIFIED",
+                f"backup copy does not match the source: {backup_db}",
+            )
+        (backup_dir / "backup.json").write_text(
+            json.dumps(
+                {
+                    "sha256": facts.sha256,
+                    "size": facts.size,
+                    "source": str(facts.source),
+                    "canonical": str(facts.canonical),
+                    "pinned": str(facts.pinned),
+                    "at": _stamp(),
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
         )
-    (backup_dir / "backup.json").write_text(
-        json.dumps(
-            {
-                "sha256": facts.sha256,
-                "size": facts.size,
-                "source": str(facts.source),
-                "canonical": str(facts.canonical),
-                "pinned": str(facts.pinned),
-                "at": _stamp(),
-            },
-            indent=2,
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
+    except MemoryMigrationError:
+        raise
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "BACKUP_WRITE_FAILED",
+            f"cannot write the backup under {backup_dir}: {exc}",
+        ) from exc
     staging = target_dir / ".memory.db.partial"
+    _require_not_symlink(staging, "staging path")
     for leftover in (staging, *_sidecars(staging)):
         try:
             leftover.unlink()
         except FileNotFoundError:
             pass
-    shutil.copy2(facts.source, staging)
+    try:
+        shutil.copy2(facts.resolved_source, staging)
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "STAGING_WRITE_FAILED",
+            f"cannot write the staging copy at {staging}: {exc}",
+        ) from exc
     if sha256_file(staging) != facts.sha256:
         raise MemoryMigrationError(
             "COPY_UNVERIFIED",
@@ -414,6 +545,7 @@ def apply_migration(
             raise MemoryMigrationError("TARGET_EXISTS", f"target appeared during migration: {facts.canonical}")
         os.rename(staging, facts.canonical)
         temporary_link = facts.pinned.with_name(facts.pinned.name + ".tmp")
+        _require_not_symlink(temporary_link, "pinned temp path")
         try:
             temporary_link.unlink()
         except FileNotFoundError:
@@ -509,22 +641,41 @@ def rollback_migration(
     )
     if not apply:
         return report
+    _require_not_symlink(pinned.parent, "pinned store directory")
     pinned.parent.mkdir(parents=True, exist_ok=True)
     _probe_symlinks(pinned.parent)
     staging = pinned.with_name(pinned.name + ".restore.tmp")
+    _require_not_symlink(staging, "restore staging path")
     try:
         staging.unlink()
     except FileNotFoundError:
         pass
-    shutil.copy2(backup_db, staging)
-    os.chmod(staging, 0o600)
-    if sha256_file(staging) != actual:
+    try:
+        shutil.copy2(backup_db, staging)
+        os.chmod(staging, 0o600)
+        if sha256_file(staging) != actual:
+            raise MemoryMigrationError(
+                "BACKUP_UNVERIFIED",
+                f"restore staging copy does not match the backup: {staging}",
+            )
+        os.replace(staging, pinned)
+    except MemoryMigrationError:
+        _unlink_quietly(staging)
+        raise
+    except OSError as exc:
+        _unlink_quietly(staging)
         raise MemoryMigrationError(
-            "BACKUP_UNVERIFIED",
-            f"restore staging copy does not match the backup: {staging}",
-        )
-    os.replace(staging, pinned)
-    if sha256_file(pinned) != actual:
+            "RESTORE_WRITE_FAILED",
+            f"cannot restore {pinned}: {exc}",
+        ) from exc
+    try:
+        restored_sha = sha256_file(pinned)
+    except OSError as exc:
+        raise MemoryMigrationError(
+            "RESTORE_WRITE_FAILED",
+            f"cannot verify the restored store {pinned}: {exc}",
+        ) from exc
+    if restored_sha != actual:
         raise MemoryMigrationError(
             "BACKUP_UNVERIFIED",
             f"restored file does not match the backup: {pinned}",

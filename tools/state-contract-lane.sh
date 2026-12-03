@@ -7,7 +7,7 @@
 #   W4  the lane is fresh-HOME safe: every probe is guarded and fails by name
 #   W5  migrate-memory: backup, sha256, integrity, byte identity, symlink switch,
 #       CLI resolution and rollback, on a 100MB-shaped copied store
-#   W6  migrate-state does not move the home-pinned store
+#   W6  migrate-state moves the store, re-points the compat link, status resolves
 #   W7  a real DSH session (scripted model) runs with HOME/CLAUDE_CONFIG_DIR
 #       redirected and the team/task/memory flow passes
 #
@@ -27,7 +27,9 @@
 # auditor to FAIL each with its code. It runs before the live phases in CI, so
 # a broken auditor cannot report green.
 #
-# Usage:  tools/state-contract-lane.sh [--selftest|--state|--migration|--all]
+# Usage:  tools/state-contract-lane.sh [--selftest|--state|--migration|--all|--abort-probe]
+#         (--abort-probe is the C1 witness: it must exit non-zero with a
+#          leg-completeness failure, proving a short leg cannot report green.)
 # Env:    PACT_DSH                     dsh executable (default: PATH, then the app bundle)
 #         PACT_PYTHON                  interpreter for the harness (default: python3)
 #         PACT_STATE_CONTRACT_LANE_OUT artifact dir (default: .state-contract-lane)
@@ -40,9 +42,10 @@ PROFILE="${PACT_STATE_CONTRACT_LANE_PROFILE:-pact-state-contract-lane}"
 OUT="${PACT_STATE_CONTRACT_LANE_OUT:-$ROOT/.state-contract-lane}"
 PLUGIN="$ROOT/vendor/pact-plugin/pact-plugin"
 MEM="$PLUGIN/skills/pact-memory/scripts/cli.py"
+HARVEST="$PLUGIN/hooks/shared/pact_harvest.py"
 MODE="${1:---all}"
 case "$MODE" in
-  --selftest|--state|--migration|--all) ;;
+  --selftest|--state|--migration|--all|--abort-probe) ;;
   *) echo "state-contract-lane: unknown mode $MODE (use --selftest|--state|--migration|--all)" >&2; exit 2 ;;
 esac
 
@@ -73,6 +76,13 @@ mkdir -p "$ART"
 : > "$ART/checks.txt"
 INSTALLED=0
 PROVIDER_PID=""
+
+# C1 (cold review): a leg that aborts mid-phase must not report green. Each leg
+# declares how many checks it emits; the dispatcher turns a short count into a
+# failure (the whole-run totals are selftest 8, --state 19, --migration 19).
+EXPECTED_SELFTEST_CHECKS=7
+EXPECTED_STATE_CHECKS=11
+EXPECTED_MIGRATION_CHECKS=12
 
 say() { printf "%s\n" "$*" | tee -a "$ART/checks.txt"; }
 ok() { say "ok   $*"; }
@@ -112,15 +122,19 @@ cat > "$ART/state_audit.py" <<"PYAUDIT"
 import os
 import sys
 
-ALLOWED_TOP = (
-    "pact-sessions", "teams", "tasks", "memory", "logs", "cache",
-    "venv", "projects", "dsh", "config",
-    # Discovered by this lane (missing from the design inventory): the bridge
-    # activation links the vendored agent files and protocol tree into the state
-    # root, and writes its activation record plus a transient worker socket.
-    "agents", "pact-harness",
+# T-B1: the allowlists live in the shipped contract module and are bound to
+# docs/state-contract.md by python/tests/test_state_contract.py; the auditor must
+# not keep a second copy that can drift.
+from pact_harness.state_contract import (
+    AUDITOR_ALLOWED_COMPAT_HOME,
+    AUDITOR_ALLOWED_PROJECT,
+    AUDITOR_ALLOWED_PROJECT_LOCK,
+    AUDITOR_ALLOWED_TOP,
+    AUDITOR_ASSET_LINK_COMPAT_PART,
+    AUDITOR_ASSET_LINK_TOP,
+    AUDITOR_COMPAT_ROOT_TOP,
+    AUDITOR_LANE_SCAFFOLDING,
 )
-COMPAT_HOME = ("pact-memory", "pact-backlog", "agent-memory")
 
 
 def walk_files(root):
@@ -156,17 +170,23 @@ def classify(path, state, project, asset_root):
         # bridge links in). It is a reference, not durable state, so it is
         # allowed only where the bridge installs such links.
         if os.path.islink(path) and (real == asset_real or real.startswith(asset_real + os.sep)):
-            return None, None
+            # S1: an asset link is allowed only in the declared install
+            # locations; a checkout-targeting symlink anywhere else is an escape.
+            if top in AUDITOR_ASSET_LINK_TOP:
+                return None, None
+            if top == AUDITOR_COMPAT_ROOT_TOP and AUDITOR_ASSET_LINK_COMPAT_PART in parts:
+                return None, None
+            return "ESCAPE", "asset link outside the declared install locations"
         # A dangling link writes nothing; package managers leave such links in
         # their cache. Only the declared cache class gets this allowance.
         if os.path.islink(path) and top == "cache" and not os.path.exists(real):
             return None, None
         if os.path.islink(path) and not under(real, state):
             return "ESCAPE", "symlink target is outside PACT_HOME"
-        if top in ALLOWED_TOP:
+        if top in AUDITOR_ALLOWED_TOP:
             return None, None
-        if top == "claude-compat":
-            if any(part in COMPAT_HOME for part in parts):
+        if top == AUDITOR_COMPAT_ROOT_TOP:
+            if any(part in AUDITOR_ALLOWED_COMPAT_HOME for part in parts):
                 return None, None
             return "UNATTRIBUTED", "under claude-compat but not a declared home compat class"
         return "UNATTRIBUTED", "inside PACT_HOME with no declared class"
@@ -174,12 +194,11 @@ def classify(path, state, project, asset_root):
         return None, None
     if under(path, project):
         relp = os.path.relpath(path, project)
-        if relp == os.path.join(".claude", "CLAUDE.md") or relp == "CLAUDE.md":
+        # T-B1: exactly the declared project-memory write and its lock. The old
+        # root-CLAUDE.md clause had no writer and is removed.
+        if relp in AUDITOR_ALLOWED_PROJECT or relp == AUDITOR_ALLOWED_PROJECT_LOCK:
             return None, None
-        # The vendored project-memory writer leaves its lock beside compat #2.
-        if relp.startswith(".claude" + os.sep) and relp.endswith(".lock"):
-            return None, None
-        if relp == ".git" or relp.startswith(".git" + os.sep):
+        if relp.split(os.sep)[0] in AUDITOR_LANE_SCAFFOLDING:
             return None, None
         return "ESCAPE", "durable write outside PACT_HOME and outside the project memory file"
     return "ESCAPE", "durable write outside PACT_HOME"
@@ -212,6 +231,38 @@ PYAUDIT
 
 audit() {
   "$PYTHON" "$ART/state_audit.py" "$1" "$2" "$ROOT" > "$ART/audit-$3.txt" 2>&1
+}
+
+# S1: the checkout is the read-only asset root; the lane observes it so an
+# accidental write into the checkout is visible, not inferred.
+checkout_snapshot() {
+  # Pin HOME: after sandbox_env the lane runs with the compat home, which has no
+  # user global gitignore, so the same tree would list .claude/ as untracked.
+  if HOME="$REAL_HOME" git -C "$ROOT" status --porcelain > "$1" 2>/dev/null; then
+    return 0
+  fi
+  echo "GIT-STATUS-FAILED" > "$1"
+  return 1
+}
+
+checkout_equal() {
+  cmp -s "$1" "$2"
+}
+
+check_count() {
+  grep -cE "^(ok|FAIL|NOT RUN) " "$ART/checks.txt" 2>/dev/null || true
+}
+
+require_check_delta() {
+  local label="$1"
+  local before="$2"
+  local expected="$3"
+  local after delta
+  after="$(check_count)"
+  delta=$((after - before))
+  if [ "$delta" -ne "$expected" ]; then
+    bad "leg-completeness: $label emitted $delta of $expected checks (aborted mid-phase)"
+  fi
 }
 
 # --- Shared helpers ----------------------------------------------------------
@@ -294,7 +345,15 @@ try:
         snapshot["memory_db"] = {"size": stat.st_size, "mtime": int(stat.st_mtime)}
     backlog = os.path.join(home, ".claude", "pact-backlog")
     if os.path.isdir(backlog):
-        snapshot["backlog"] = {"entries": len(os.listdir(backlog))}
+        entries = {}
+        for name in sorted(os.listdir(backlog)):
+            path = os.path.join(backlog, name)
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            entries[name] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        snapshot["backlog"] = {"entries": len(entries), "detail": entries}
     snapshot["project_memory"] = state_of(os.path.join(project_dir, "CLAUDE.md"))
     snapshot["project_memory_lock"] = state_of(os.path.join(project_dir, ".CLAUDE.md.lock"))
 except OSError as exc:
@@ -347,6 +406,10 @@ for key, label in (("journals", "journal"), ("tasks", "task file")):
         problems.append("live %s added: %s" % (label, path))
     for path in sorted(set(before) - set(after)):
         problems.append("live %s removed: %s" % (label, path))
+    # C5: compare the recorded digests too, not only the path sets.
+    for path in sorted(set(before) & set(after)):
+        if before[path].get("digest") != after[path].get("digest"):
+            problems.append("live %s content changed during the run: %s" % (label, path))
 if pre.get("memory_db") != post.get("memory_db"):
     problems.append("the live memory DB changed (%r -> %r)" % (pre.get("memory_db"), post.get("memory_db")))
 if pre.get("backlog") != post.get("backlog"):
@@ -371,7 +434,7 @@ else:
     else:
         task_state = "no ~/.pact/tasks"
     db_state = "live memory DB unchanged" if pre.get("memory_db") else "no live memory DB"
-    ok("isolation-live-state", "structural identity unchanged: %d live journal(s), %s, %s, %s"
+    ok("isolation-live-state", "structural identity unchanged (path sets and digests): %d live journal(s), %s, %s, %s"
        % (journals, task_state, db_state, memory_state))
 PYCMP
 }
@@ -443,6 +506,16 @@ selftest() {
   printf "ok\n" > "$state/pact-sessions/session-journal.jsonl"
   printf "ok\n" > "$state/claude-compat/home/.claude/pact-memory/memory.db"
   printf "ok\n" > "$project/.claude/CLAUDE.md"
+  # S4: the three contract rows the allowlist previously disagreed with.
+  mkdir -p "$state/pact-memory/session-tracking" "$state/protocols" "$state/config/xdg"
+  printf "ok\n" > "$state/pact-memory/session-tracking/tracked.json"
+  printf "ok\n" > "$state/protocols/asset.md"
+  printf "ok\n" > "$state/config/xdg/settings.json"
+  # S1: the two install-created asset links (the vendor's Claude-shaped protocol
+  # link and the DSH profile's adapter link) are allowed in their locations.
+  mkdir -p "$state/claude-compat/home/.claude/protocols" "$state/dsh/profiles/p/node_modules/@pact-harness"
+  ln -s "$ROOT/vendor/pact-plugin/pact-plugin" "$state/claude-compat/home/.claude/protocols/pact-plugin"
+  ln -s "$ROOT/adapters/dsh" "$state/dsh/profiles/p/node_modules/@pact-harness/dsh"
   if audit "$state" "$project" "selftest-clean"; then
     ok "selftest-clean: the auditor accepts an allowlisted sandbox"
   else
@@ -480,6 +553,34 @@ selftest() {
     bad "selftest-symlink: refused without the SYMLINKED_TEAM code"
   fi
   rm -f "$state/teams/t1"
+
+  mkdir -p "$state/agents"
+  ln -s "$ROOT/adapters" "$state/agents/asset-link"
+  if audit "$state" "$project" "selftest-asset-link"; then
+    ok "selftest-asset-link: a checkout link under agents/ is accepted"
+  else
+    bad "selftest-asset-link: a checkout link under agents/ was refused"
+  fi
+  rm -f "$state/agents/asset-link"
+
+  mkdir -p "$state/cache"
+  ln -s "$ROOT/adapters" "$state/cache/checkout-link"
+  if audit "$state" "$project" "selftest-asset-escape"; then
+    bad "selftest-asset-escape: a checkout link under cache/ was accepted"
+  elif grep -q "^ESCAPE" "$ART/audit-selftest-asset-escape.txt"; then
+    ok "selftest-asset-escape: a checkout link outside agents|protocols is refused with ESCAPE"
+  else
+    bad "selftest-asset-escape: refused without the ESCAPE code"
+  fi
+  rm -f "$state/cache/checkout-link"
+
+  printf "a\n" > "$ART/selftest-checkout-a.txt"
+  printf "b\n" > "$ART/selftest-checkout-b.txt"
+  if checkout_equal "$ART/selftest-checkout-a.txt" "$ART/selftest-checkout-b.txt"; then
+    bad "selftest-checkout: differing checkout snapshots compared equal"
+  else
+    ok "selftest-checkout: a changed checkout snapshot is refused"
+  fi
 }
 
 # --- Live phase: a real DSH session under the HOME sandbox --------------------
@@ -527,6 +628,46 @@ state_phase() {
     bad "state-dsh-run: dsh exited $rc (see state-run.err)"
   fi
 
+  # T-S4: the W7 promise names the harvest flow as part of the sandbox run. The
+  # vendored resolver must agree with the agent-shell env, and the lead journal
+  # the secretary harvest reads must carry the scripted teammate's agent_handoff.
+  local found_handoff=0
+  local ctx resolved
+  for ctx in "$PACT_HOME"/pact-sessions/*/*/pact-session-context.json; do
+    [ -f "$ctx" ] || continue
+    resolved="$("$PYTHON" "$HARVEST" resolve-session-dir --context-file "$ctx" 2>/dev/null)" || continue
+    if "$PYTHON" - "$resolved" <<"PYHARVEST" >/dev/null 2>&1
+import glob
+import json
+import os
+import sys
+
+session = sys.argv[1]
+for path in glob.glob(os.path.join(session, "session-journal.jsonl")):
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "agent_handoff":
+                raise SystemExit(0)
+raise SystemExit(1)
+PYHARVEST
+    then
+      found_handoff=1
+      break
+    fi
+  done
+  if [ "$found_handoff" = "1" ]; then
+    ok "harvest-input: pact_harvest resolves the sandbox session and its journal carries agent_handoff"
+  else
+    bad "harvest-input: no sandbox journal carried an agent_handoff row (resolver env or scenario failed)"
+  fi
+
   # W2: the contract payload as reported from inside the sandbox.
   if "$PYTHON" -m pact_harness paths --json > "$ART/state-paths.json" 2> "$ART/state-paths.err"; then
     if "$PYTHON" - "$ART/state-paths.json" "$PACT_HOME" <<"PYPATHS"
@@ -552,8 +693,8 @@ for class_id in ("memory-db", "backlog", "agent-memory"):
         problems.append("%s resolved outside the compat root: %r" % (class_id, where))
 if data.get("contract_artifact") != "docs/state-contract.md":
     problems.append("contract_artifact=%r" % (data.get("contract_artifact"),))
-if len(data.get("state_contract") or []) != 18:
-    problems.append("state_contract has %d rows, expected 18" % len(data.get("state_contract") or []))
+if len(data.get("state_contract") or []) != 19:
+    problems.append("state_contract has %d rows, expected 19" % len(data.get("state_contract") or []))
 if problems:
     print("; ".join(problems))
     raise SystemExit(1)
@@ -843,41 +984,108 @@ PYSTATUS
     bad "migration-write-through: the vendored save after migration failed (see migration-save.err)"
   fi
 
-  # W6: migrate-state moves a state root, never the home-pinned store.
-  mkdir -p "$mig/legacy/pact-sessions/s1" "$mig/legacy-target"
-  printf "x\n" > "$mig/legacy/pact-sessions/s1/session-journal.jsonl"
-  local state_sha_before state_sha_after
-  state_sha_before="$("$PYTHON" - "$PACT_HOME/memory/memory.db" <<"PYSHA2"
-import hashlib
-import sys
-
-digest = hashlib.sha256()
-with open(sys.argv[1], "rb") as handle:
-    for chunk in iter(lambda: handle.read(1 << 20), b""):
-        digest.update(chunk)
-print(digest.hexdigest())
-PYSHA2
-  )"
-  if "$PYTHON" -m pact_harness migrate-state --from "$mig/legacy" --to "$mig/legacy-target" \
-      > "$ART/migration-state.log" 2>&1; then
-    state_sha_after="$("$PYTHON" - "$PACT_HOME/memory/memory.db" <<"PYSHA3"
-import hashlib
-import sys
-
-digest = hashlib.sha256()
-with open(sys.argv[1], "rb") as handle:
-    for chunk in iter(lambda: handle.read(1 << 20), b""):
-        digest.update(chunk)
-print(digest.hexdigest())
-PYSHA3
-    )"
-    if [ -L "$HOME/.claude/pact-memory/memory.db" ] && [ "$state_sha_before" = "$state_sha_after" ]; then
-      ok "migrate-state-isolation: a state-root move left the pinned symlink and the canonical store unchanged"
-    else
-      bad "migrate-state-isolation: the pinned path or the canonical store changed during migrate-state"
-    fi
+  # S6: the migration leg runs the same audit as the state leg.
+  if audit "$PACT_HOME" "$mig/project" "migration"; then
+    ok "audit-migration: no escape and no unattributed durable write after the switch"
   else
-    bad "migrate-state-isolation: pact migrate-state failed (see migration-state.log)"
+    while IFS=$'\t' read -r code where detail; do
+      [ -n "$code" ] && bad "audit-migration-$code: $where ($detail)"
+    done < "$ART/audit-migration.txt"
+  fi
+
+  # W6 / A-B2: migrate-state moves a state root, re-points a managed compat
+  # link into the moved store and keeps memory status resolving; a vendored save
+  # then succeeds against the moved canonical.
+  local a2="$mig/a2"
+  mkdir -p "$a2/home/.claude/pact-memory" "$a2/state/memory" "$a2/state/pact-sessions/s1"
+  printf "x\n" > "$a2/state/pact-sessions/s1/session-journal.jsonl"
+  if ! "$PYTHON" - "$PLUGIN/skills/pact-memory" "$a2/state/memory/memory.db" <<"PYA2DB"
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import scripts.database as database
+
+conn = database.sqlite3.connect(sys.argv[2])
+database.init_schema(conn)
+conn.commit()
+conn.close()
+PYA2DB
+  then
+    bad "migrate-state-repoint: cannot build the A-B2 store"
+  else
+    ln -s "$a2/state/memory/memory.db" "$a2/home/.claude/pact-memory/memory.db"
+    local a2_before a2_ok=0
+    a2_before="$("$PYTHON" - "$a2/state/memory/memory.db" <<"PYA2SHA"
+import hashlib
+import sys
+
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as handle:
+    for chunk in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PYA2SHA
+    )"
+    if env HOME="$a2/home" PACT_HOME="$a2/state" "$PYTHON" -m pact_harness migrate-state \
+        --to "$a2/state-moved" > "$ART/migration-a2.log" 2>&1 \
+        && env HOME="$a2/home" PACT_HOME="$a2/state-moved" "$PYTHON" -m pact_harness memory status --json \
+        > "$ART/migration-a2-status.json" 2> "$ART/migration-a2-status.err"; then
+      if "$PYTHON" - "$a2" "$ART" "$a2_before" <<"PYA2CHECK"
+import hashlib
+import json
+import os
+import sys
+
+a2, art, before = sys.argv[1:4]
+pinned = os.path.join(a2, "home", ".claude", "pact-memory", "memory.db")
+moved = os.path.join(a2, "state-moved", "memory", "memory.db")
+old = os.path.join(a2, "state", "memory", "memory.db")
+problems = []
+if not os.path.isfile(moved):
+    problems.append("the moved store is missing")
+if os.path.lexists(old):
+    problems.append("the old store is still present")
+if not os.path.islink(pinned):
+    problems.append("the pinned path is not a symlink")
+elif os.path.realpath(pinned) != os.path.realpath(moved):
+    problems.append("the pinned link does not resolve to the moved store")
+digest = hashlib.sha256()
+with open(moved, "rb") as handle:
+    for chunk in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(chunk)
+if digest.hexdigest() != before:
+    problems.append("the moved store bytes changed")
+with open(os.path.join(art, "migration-a2-status.json")) as handle:
+    status = json.load(handle)
+if status.get("exists") is not True:
+    problems.append("pact memory status does not see the moved store")
+if os.path.realpath(status.get("location") or "") != os.path.realpath(os.path.dirname(pinned)):
+    problems.append("pact memory status reports the wrong location")
+if problems:
+    print("; ".join(problems))
+    raise SystemExit(1)
+PYA2CHECK
+      then
+        ok "migrate-state-repoint: the store moved, the compat link was re-pointed and memory status resolves at the new root"
+        a2_ok=1
+      else
+        bad "migrate-state-repoint: the move, re-point or status resolution failed (see migration-a2.log)"
+      fi
+    else
+      bad "migrate-state-repoint: pact migrate-state or memory status failed (see migration-a2.log)"
+    fi
+    if [ "$a2_ok" = "1" ] && run_limited 240 env HOME="$a2/home" PACT_HOME="$a2/state-moved" "$PYTHON" "$MEM" save \
+        "{\"project_id\": \"pact-harness\", \"goal\": \"A-B2 save\", \"context\": \"lands in the moved canonical\"}" \
+        > "$ART/migration-a2-save.json" 2> "$ART/migration-a2-save.err"; then
+      count="$(sqlite3 "$a2/state-moved/memory/memory.db" "select count(*) from memories" 2>/dev/null || echo 0)"
+      if [ "${count:-0}" -ge 1 ]; then
+        ok "migrate-state-save: a vendored save lands in the moved canonical store"
+      else
+        bad "migrate-state-save: the vendored save did not reach the moved canonical store"
+      fi
+    else
+      bad "migrate-state-save: the vendored save after the move failed (see migration-a2-save.err)"
+    fi
   fi
 
   if "$PYTHON" -m pact_harness migrate-memory --rollback "$backup" --apply --json \
@@ -919,18 +1127,57 @@ PYROLLBACK
 )
 
 # --- Dispatch -----------------------------------------------------------------
+SELFTEST_BEFORE="$(check_count)"
 selftest
+# C1: a selftest that aborts mid-way emits fewer checks than the leg declares.
+require_check_delta "selftest" "$SELFTEST_BEFORE" "$EXPECTED_SELFTEST_CHECKS"
 if grep -q "^FAIL " "$ART/checks.txt"; then
   say "state-contract-lane: the auditor selftest failed; refusing to run the live phases"
 else
+  if ! checkout_snapshot "$ART/checkout-pre.txt"; then
+    bad "checkout-unchanged: git status --porcelain could not be captured before the run"
+  fi
   if [ "$MODE" = "--state" ] || [ "$MODE" = "--all" ]; then
     if ! live_state_snapshot "$ART/live-state-pre.json"; then
       bad "isolation-snapshot: the pre-run live snapshot failed"
     fi
-    state_phase || true
+    STATE_BEFORE="$(check_count)"
+    set +e
+    state_phase
+    STATE_RC=$?
+    set -e
+    if [ "$STATE_RC" -ne 0 ]; then
+      bad "leg-completeness: the state leg exited $STATE_RC (aborted)"
+    fi
+    require_check_delta "state leg" "$STATE_BEFORE" "$EXPECTED_STATE_CHECKS"
   fi
   if [ "$MODE" = "--migration" ] || [ "$MODE" = "--all" ]; then
-    migration_phase || true
+    MIGRATION_BEFORE="$(check_count)"
+    set +e
+    migration_phase
+    MIGRATION_RC=$?
+    set -e
+    if [ "$MIGRATION_RC" -ne 0 ]; then
+      bad "leg-completeness: the migration leg exited $MIGRATION_RC (aborted)"
+    fi
+    require_check_delta "migration leg" "$MIGRATION_BEFORE" "$EXPECTED_MIGRATION_CHECKS"
+  fi
+  if [ "$MODE" = "--abort-probe" ]; then
+    # C1 witness: a deliberately short leg must produce a leg-completeness
+    # failure and a non-zero exit, proving the guard bites.
+    ABORT_BEFORE="$(check_count)"
+    ok "abort-probe: simulated partial leg"
+    require_check_delta "abort-probe" "$ABORT_BEFORE" 2
+  fi
+  if checkout_snapshot "$ART/checkout-post.txt"; then
+    if [ -f "$ART/checkout-pre.txt" ] && checkout_equal "$ART/checkout-pre.txt" "$ART/checkout-post.txt"; then
+      ok "checkout-unchanged: git status --porcelain identical before and after the run"
+    else
+      bad "checkout-unchanged: the checkout changed during the run (see checkout-diff.txt)"
+      diff -u "$ART/checkout-pre.txt" "$ART/checkout-post.txt" > "$ART/checkout-diff.txt" 2>&1 || true
+    fi
+  else
+    bad "checkout-unchanged: git status --porcelain could not be captured after the run"
   fi
   if [ -f "$ART/live-state-pre.json" ]; then
     if ! live_state_snapshot "$ART/live-state-post.json"; then

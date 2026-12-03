@@ -270,6 +270,33 @@ and are the unverified rows a fresh `pact doctor` warns about. `pact doctor`
 fails when a mutating canonical is neither mapped nor exempt, and warns on live
 drift between the catalog and the tool definitions the bridge actually saw.
 
+## State neutrality
+
+PACT on DSH has one canonical state root, `PACT_HOME` (default `~/.pact`, or the
+`PACT_HOME` variable). `docs/state-contract.md` is the committed contract: one
+owner per persisted path, with the four declared Claude-compat classes being
+the only writes allowed outside `PACT_HOME` for the unmodified plugin:
+
+- `~/.claude/pact-memory/memory.db` — a compat **symlink** to
+  `PACT_HOME/memory/memory.db` after migration (the vendored CLI keeps
+  resolving its pinned path; rollback restores the original bytes);
+- `<project>/.claude/CLAUDE.md` (and its lock) — the project memory the
+  vendored hooks rewrite; lanes pin `CLAUDE_PROJECT_DIR` to a scratch project;
+- `~/.claude/pact-backlog` — deliberately home-pinned by the vendored
+  `get_backlog_dir()`, declared as-is;
+- `~/.claude/agent-memory/` — the platform-given agent-memory root.
+
+`pact paths` and `pact doctor` print the canonical root, the compat root
+(`PACT_HOME/claude-compat`) and the resolved compat writes; doctor fails when
+the memory symlink is missing behind an existing canonical store or when
+`PACT_TEST_MEMORY_DIR` points outside a temp root. `pact migrate-memory` moves
+the legacy store (dry-run by default; `--apply` copies, verifies byte identity
+and the vendored integrity check through a declared read-only shim, then
+switches the pinned path atomically; `--rollback BACKUP_DIR` restores it).
+The `state-contract` CI lane audits a fresh-HOME run with a self-test and
+fails any durable write outside `PACT_HOME` except the four classes; it also
+drives the migration leg on a 100 MB-shaped store.
+
 ## Nightly model lane
 
 Everything above is proven without a model. The one assertion that needs one is

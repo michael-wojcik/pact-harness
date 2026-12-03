@@ -68,17 +68,17 @@ jobs:
 
       - name: Prove the auditor bites (fresh-HOME contract)
         run: |
-          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane/selftest" \
             tools/state-contract-lane.sh --selftest
 
       - name: Drive the G-11 HOME-sandboxed state lane
         run: |
-          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane/state" \
             tools/state-contract-lane.sh --state
 
       - name: Drive the G-12 migration leg
         run: |
-          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane" \
+          PACT_STATE_CONTRACT_LANE_OUT="${{ github.workspace }}/.state-contract-lane/migration" \
             tools/state-contract-lane.sh --migration
 
       - name: Keep the run record

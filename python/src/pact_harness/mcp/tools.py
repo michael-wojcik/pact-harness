@@ -200,7 +200,10 @@ def _memory(options: ToolOptions) -> MemoryBackend:
     plugin_root = options.plugin_root or resolve_plugin_root()
     if plugin_root is None:
         raise RuntimeError("plugin root unresolved; cannot reach the memory backend")
-    return CliMemoryBackend(plugin_root=plugin_root, python=options.python or "")
+    state_root = options.state_root or resolve_state_root(adapter=options.adapter_id).path
+    return CliMemoryBackend(
+        plugin_root=plugin_root, python=options.python or "", state_root=state_root
+    )
 
 
 def _journal(options: ToolOptions) -> JournalBackend:

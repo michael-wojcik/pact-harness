@@ -1497,6 +1497,16 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         return EXIT_OK
     source_resolved = source.resolve()
     target_resolved = target.resolve()
+    # A-B2: if the pinned memory path is a compat symlink into this state root,
+    # the move would leave it dangling. Record where it points (relative) and
+    # re-point it atomically after the move.
+    pinned = resolve_memory_dir() / "memory.db"
+    link_relative: Path | None = None
+    if pinned.is_symlink():
+        try:
+            link_relative = pinned.resolve().relative_to(source_resolved)
+        except (OSError, ValueError):
+            link_relative = None
     if (
         target_resolved == source_resolved
         or source_resolved in target_resolved.parents
@@ -1522,6 +1532,51 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
         shutil.move(str(entry), str(target / entry.name))
     if not any(source.iterdir()):
         source.rmdir()
+    if link_relative is not None:
+        moved_store = target_resolved / link_relative
+        if not moved_store.is_file():
+            print(
+                f"pact: MIGRATE_STATE_LINK_FAILED: the moved memory store is missing at {moved_store}",
+                file=sys.stderr,
+            )
+            return EXIT_PROBLEM
+        old_link = str(pinned.resolve())
+        try:
+            temporary = pinned.with_name(pinned.name + ".tmp")
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+            os.symlink(str(moved_store), temporary)
+            os.replace(temporary, pinned)
+            if os.stat(pinned).st_ino != os.stat(moved_store).st_ino:
+                raise OSError("the re-pointed compat link does not resolve to the moved store")
+            plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
+            if plugin_root is not None:
+                from .memory import CliMemoryBackend
+
+                status = CliMemoryBackend(
+                    plugin_root=plugin_root, state_root=target_resolved
+                ).status()
+                if not status.exists or Path(status.location).resolve() != pinned.parent.resolve():
+                    raise OSError(
+                        "memory status does not resolve the moved store "
+                        f"(location={status.location}, exists={status.exists})"
+                    )
+        except (OSError, PactHarnessError) as exc:
+            try:
+                restore = pinned.with_name(pinned.name + ".restore.tmp")
+                try:
+                    restore.unlink()
+                except FileNotFoundError:
+                    pass
+                os.symlink(old_link, restore)
+                os.replace(restore, pinned)
+            except OSError:
+                pass
+            print(f"pact: MIGRATE_STATE_LINK_FAILED: {exc}", file=sys.stderr)
+            return EXIT_PROBLEM
+        print(f"compat link re-pointed: {pinned} -> {moved_store}")
     print(f"moved {len(entries)} entries: {source} -> {target}")
     return EXIT_OK
 
@@ -1828,7 +1883,11 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     if plugin_root is None:
         print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
         return EXIT_PROBLEM
-    backend = CliMemoryBackend(plugin_root=plugin_root, python=args.python or "")
+    backend = CliMemoryBackend(
+        plugin_root=plugin_root,
+        python=args.python or "",
+        state_root=resolve_state_root(adapter=detect_adapter()).path,
+    )
     try:
         status = backend.status()
     except MemoryBackendError as exc:

@@ -948,6 +948,10 @@ after_memory = state_of(project_memory)
 after_lock = state_of(project_lock)
 if not isinstance(before, dict):
     bad("live-claude-md-unchanged", "the live project-memory snapshot was not recorded")
+elif before.get("lock") != after_lock:
+    # T-N2: the lock is checked before the absent-both shortcut, so a lock that
+    # appears during the run fails even when the memory file stayed absent.
+    bad("live-claude-md-unchanged", "the live project-memory lock changed (%s -> %s at %s)" % (str(before.get("lock"))[:16], after_lock[:16], project_lock))
 elif before.get("memory") == "absent" and after_memory == "absent":
     ok("live-claude-md-unchanged", "live project memory genuinely absent before and after (%s)" % project_memory)
 elif before.get("memory") == "absent":
@@ -956,8 +960,6 @@ elif after_memory == "absent":
     bad("live-claude-md-unchanged", "the live project memory disappeared during the run: %s" % project_memory)
 elif before.get("memory") != after_memory:
     bad("live-claude-md-unchanged", "the live project memory changed (%s -> %s at %s); project memory is not pinned" % (str(before.get("memory"))[:16], after_memory[:16], project_memory))
-elif before.get("lock") != after_lock:
-    bad("live-claude-md-unchanged", "the live project-memory lock changed (%s -> %s at %s)" % (str(before.get("lock"))[:16], after_lock[:16], project_lock))
 else:
     lock_detail = "lock absent" if after_lock == "absent" else "lock sha256 %s" % after_lock[:16]
     ok("live-claude-md-unchanged", "sha256 %s unchanged across the run (%s; %s)" % (after_memory[:16], project_memory, lock_detail))
