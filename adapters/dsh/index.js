@@ -19,7 +19,9 @@ import path from 'node:path';
 
 import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
+import * as handoff from './lib/handoff.js';
 import * as lifecycle from './lib/lifecycle.js';
+import * as reconciliation from './lib/reconcile.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
 import { HarnessWorker } from './lib/worker.js';
@@ -52,6 +54,10 @@ const DSH_NAMING_NOTES = [
   '- TaskUpdate(metadata={...}) has no metadata argument on DSH: use',
   '  pact_task_metadata({task_id, metadata, replace?}) to store PACT task metadata',
   '  (teachback_submit, handoff, variety, intentional_wait).',
+  '- The lead is addressable as `lead` on this host (the root agent name). The SessionStart',
+  '  sentence names `team-lead`/`main`; PACT prose uses `{lead_address}`: all of',
+  '  those mean `lead` here, and a send to `team-lead` is refused. Use `lead` in',
+  '  spawn prompts and task text, and tell each teammate to send to `lead`.',
 ].join(String.fromCharCode(10));
 
 const DEFAULTS = Object.freeze({
@@ -744,6 +750,10 @@ function metadataSize(metadata) {
  * revision the ledger just wrote) and the LEAD session (the journal the harvest
  * reads). A missing session or a harness failure is logged, not thrown: the
  * bridge must never fail the host tool call that completed the task.
+ *
+ * G-50: when the task carries a handoff (the emitter would emit for it), the
+ * dispatch is verified against that lead journal and a suppressed emit is
+ * retried once behind the persisted-context guard; see lib/handoff.js.
  */
 async function dispatchTaskCompleted({ deps, settings, task, session, teamName, actorName }) {
   try {
@@ -753,9 +763,26 @@ async function dispatchTaskCompleted({ deps, settings, task, session, teamName, 
     }
     const owner = tasks.ownerNameOf(task) || String(actorName ?? '');
     const shaped = { ...task, owner };
-    await ask(deps, settings, events.taskEvent(shaped, session, teamName));
+    const event = events.taskEvent(shaped, session, teamName);
+    if (hasHandoff(task?.metadata)) {
+      // G-50: a completion that should emit a HANDOFF is verified against the
+      // lead session journal, and a suppressed emit is retried exactly once
+      // behind the persisted-context guard. Non-handoff completions keep the
+      // plain dispatch: the emitter suppresses them by design, so verifying
+      // them would manufacture a declared failure on every task.
+      return await handoff.dispatchVerified({
+        dispatch: (payload) => ask(deps, settings, payload),
+        stateRoot: settings.stateRoot,
+        event,
+        taskId: event.task.id,
+        logger: deps?.logger,
+      });
+    }
+    await ask(deps, settings, event);
+    return undefined;
   } catch (error) {
     deps?.logger?.warn?.('pact-dsh: could not dispatch task.completed: ' + (error?.message ?? error));
+    return undefined;
   }
 }
 
@@ -843,6 +870,36 @@ function backfillTaskMirror({ ctx, settings, agent, teamName, logger }) {
     logger?.warn?.('pact-dsh: could not backfill the task mirror: ' + (error?.message ?? error));
   }
   return pending;
+}
+
+/**
+ * G-51: reconcile a recent disposed session at adoption.
+ *
+ * Headless DSH delivers SessionEnd at most once, so a disposed session can be
+ * left without its session_end event. Adoption is the reliable point to notice
+ * and repair that: lib/reconcile.js scans the project's recent sibling sessions,
+ * skips live or unreadable ones with a stable report, and writes one
+ * synthesized session_end per disposed session (source=reconciled,
+ * synthesized=true, reason=disposed-without-session_end), idempotent via an
+ * O_EXCL marker. Fire-and-forget: a reconciliation failure must never fail the
+ * session it runs on, so this wrapper never throws.
+ */
+function reconcileAdoptionSessions({ deps, settings, agent }) {
+  try {
+    return reconciliation.reconcileSessions({
+      stateRoot: settings.stateRoot,
+      projectDir: agent?.session?.header?.cwd,
+      currentSessionId: events.sessionIdOf(agent),
+      python: settings.python,
+      pluginRoot: settings.pluginRoot,
+      logger: deps?.logger,
+    });
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: session_end reconciliation failed: ' + (error?.message ?? error),
+    );
+    return null;
+  }
 }
 
 /** The bridge's dependency surface, injectable so it can be tested. */
@@ -1774,6 +1831,10 @@ export function wire(ctx, settings, deps) {
     for (const pending of activationDispatches) {
       void dispatchTaskCompleted({ deps, settings, ...pending });
     }
+    // G-51: recover a recent headless disposal that lost its at-most-once
+    // SessionEnd write. Fire-and-forget: it never blocks the session and is
+    // idempotent via a per-session marker.
+    void reconcileAdoptionSessions({ deps, settings, agent: payload?.agent });
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const messages = decisions
       .injectionsOf(directives)

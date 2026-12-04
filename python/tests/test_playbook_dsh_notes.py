@@ -81,3 +81,15 @@ def test_tmux_advice_is_corrected_for_dsh(dsh_notes: str) -> None:
     assert "--teammate-mode tmux" in dsh_notes
     assert "does not apply" in dsh_notes
     assert "in-process subagents" in dsh_notes
+
+def test_lead_is_addressable_by_the_host_root_name(dsh_notes: str) -> None:
+    # G-29: PACT prose and the vendor SessionStart sentence name `team-lead` (or
+    # `main` in a cloud session); on DSH the addressable root is the host name
+    # `lead`. The compiled note must say so, or a teammate following the documented
+    # name cannot reach the lead.
+    assert "The lead is addressable as `lead` on this host" in dsh_notes
+    assert "(the root agent name)" in dsh_notes
+    assert "`team-lead`/`main`" in dsh_notes
+    assert "`{lead_address}`" in dsh_notes
+    assert "a send to `team-lead` is refused" in dsh_notes
+    assert "tell each teammate to send to `lead`" in dsh_notes

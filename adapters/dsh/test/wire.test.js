@@ -267,6 +267,29 @@ test('an off gate drops its session.start directive at the agent/created sink (A
   assert.match(injected[0].content[0].text, /DSH naming notes/);
 });
 
+test('the lead naming notes carry the host lead address (G-29)', async () => {
+  // The compiled platform note reaches the orchestrator; this bridge-side mirror
+  // keeps the mapping in the lead's role-message channel even when the installed
+  // playbook predates the compiled note.
+  const ctx = fakeCtx();
+  const injected = [];
+  wire(ctx, settings(), depsFor(async () => envelope([]), ctx));
+  const agent = {
+    session: { id: 's', header: { cwd: '/tmp' } },
+    inject: (message) => injected.push(message),
+  };
+  await ctx.emit('agent/created', { agent, source: 'startup' });
+  const naming = injected
+    .map((message) => message.content[0].text)
+    .find((text) => /DSH naming notes/.test(text));
+  assert.ok(naming, 'the lead receives the naming notes');
+  assert.match(naming, /addressable as `lead`/);
+  assert.match(naming, /root agent name/);
+  assert.match(naming, /`team-lead`\/`main`/);
+  assert.match(naming, /\{lead_address\}/);
+  assert.match(naming, /send to `lead`/);
+});
+
 test('a harness failure at session start injects a visible message (P5)', async () => {
   const ctx = fakeCtx();
   const injected = [];
@@ -1292,6 +1315,14 @@ test('lead activation defers the reconciliation dispatch until the session conte
       }
       if (event.kind === 'task.completed') {
         contextSeenAtDispatch = fs.existsSync(contextFile);
+        // The real emitter appends its agent_handoff row on this dispatch. The
+        // fake evaluation mirrors that so the G-50 verification sees the emit
+        // and does not call the retry path; this test is about the deferral
+        // ordering, not the retry.
+        fs.appendFileSync(
+          path.join(path.dirname(contextFile), 'session-journal.jsonl'),
+          JSON.stringify({ v: 1, type: 'agent_handoff', agent: 'architect', task_id: 'task-1' }) + '\n',
+        );
       }
       return envelope([]);
     }, ctx),
