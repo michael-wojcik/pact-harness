@@ -19,6 +19,7 @@ import path from 'node:path';
 
 import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
+import * as handoff from './lib/handoff.js';
 import * as lifecycle from './lib/lifecycle.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
@@ -744,6 +745,10 @@ function metadataSize(metadata) {
  * revision the ledger just wrote) and the LEAD session (the journal the harvest
  * reads). A missing session or a harness failure is logged, not thrown: the
  * bridge must never fail the host tool call that completed the task.
+ *
+ * G-50: when the task carries a handoff (the emitter would emit for it), the
+ * dispatch is verified against that lead journal and a suppressed emit is
+ * retried once behind the persisted-context guard; see lib/handoff.js.
  */
 async function dispatchTaskCompleted({ deps, settings, task, session, teamName, actorName }) {
   try {
@@ -753,9 +758,26 @@ async function dispatchTaskCompleted({ deps, settings, task, session, teamName, 
     }
     const owner = tasks.ownerNameOf(task) || String(actorName ?? '');
     const shaped = { ...task, owner };
-    await ask(deps, settings, events.taskEvent(shaped, session, teamName));
+    const event = events.taskEvent(shaped, session, teamName);
+    if (hasHandoff(task?.metadata)) {
+      // G-50: a completion that should emit a HANDOFF is verified against the
+      // lead session journal, and a suppressed emit is retried exactly once
+      // behind the persisted-context guard. Non-handoff completions keep the
+      // plain dispatch: the emitter suppresses them by design, so verifying
+      // them would manufacture a declared failure on every task.
+      return await handoff.dispatchVerified({
+        dispatch: (payload) => ask(deps, settings, payload),
+        stateRoot: settings.stateRoot,
+        event,
+        taskId: event.task.id,
+        logger: deps?.logger,
+      });
+    }
+    await ask(deps, settings, event);
+    return undefined;
   } catch (error) {
     deps?.logger?.warn?.('pact-dsh: could not dispatch task.completed: ' + (error?.message ?? error));
+    return undefined;
   }
 }
 
