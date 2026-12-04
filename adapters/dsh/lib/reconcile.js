@@ -1,0 +1,332 @@
+/**
+ * G-51: synthesize a missing session_end at adoption.
+ *
+ * Headless DSH delivers SessionEnd at most once (two lifecycle-lane runs saw
+ * 0/4 and 1/4 session-journal deliveries), so a disposed session can be left
+ * without its session_end event. Adoption (the bridge's lead activation) is the
+ * reliable point to notice that and repair the witness. This module scans the
+ * project's recent session dirs, skips live, already-ended and unreadable ones
+ * with a stable report, and writes ONE synthesized session_end per disposed
+ * session through the vendored journal CLI, marked source=reconciled /
+ * synthesized=true and a stable reason. An O_EXCL marker claimed BEFORE the
+ * write makes it idempotent across adoptions; a failed write rolls the marker
+ * back so a later adoption can retry instead of being poisoned.
+ *
+ * The journal path is the documented state contract (the same rule G-50 reads):
+ * {stateRoot}/pact-sessions/{resolved project slug}/{session id}/, with the
+ * session context (session_id, project_dir, started_at, process_key) beside the
+ * journal. Liveness comes from the context's process_key pid: a dead pid is the
+ * proof of disposal, and pid reuse can only make a dead session look live, which
+ * skips -- the safe direction. A session is never synthesized for when its
+ * journal is missing or unparsable: that is reported, not guessed.
+ */
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+
+const UNSAFE_COMPONENT = /[^A-Za-z0-9_-]+/g;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The slug/id sanitization the vendored session-dir rule applies. */
+export function safeComponent(value) {
+  return String(value ?? '').replace(UNSAFE_COMPONENT, '_');
+}
+
+/** The resolved basename of the project dir, as the vendored project_slug. */
+export function projectSlug(projectDir) {
+  const raw = String(projectDir ?? '') || process.cwd();
+  let resolved = raw;
+  try {
+    resolved = realpathSync(raw);
+  } catch {
+    // An unreadable project dir keeps its literal basename.
+  }
+  return safeComponent(path.basename(resolved));
+}
+
+/** The project's session-dir root, or null when an input is missing. */
+export function sessionsRootFor({ stateRoot, projectDir } = {}) {
+  const root = String(stateRoot ?? '');
+  const slug = projectSlug(projectDir);
+  if (!root || !slug) return null;
+  return path.join(root, 'pact-sessions', slug);
+}
+
+function readContext(sessionDir) {
+  try {
+    const parsed = JSON.parse(
+      readFileSync(path.join(sessionDir, 'pact-session-context.json'), 'utf8'),
+    );
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The pid from the context's '<pid>:<process start>' key, or null. */
+export function processKeyPid(processKey) {
+  const match = String(processKey ?? '').match(/^(\d+):/);
+  if (!match) return null;
+  const pid = Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+/** True alive, false dead, null when the probe cannot tell (never guess). */
+export function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error && error.code === 'ESRCH') return false;
+    if (error && error.code === 'EPERM') return true;
+    return null;
+  }
+}
+
+/**
+ * Read a session journal for the reconciliation decision.
+ *
+ * Missing and unparsable journals are both unreadable: a missing file is not
+ * evidence that the session ended without a session_end, so it is reported and
+ * skipped rather than synthesized.
+ */
+export function journalState(sessionDir) {
+  const file = path.join(sessionDir, 'session-journal.jsonl');
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    return {
+      readable: false,
+      reason: error && error.code === 'ENOENT' ? 'journal-missing' : 'journal-unreadable',
+    };
+  }
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      return { readable: false, reason: 'journal-unreadable' };
+    }
+  }
+  return { readable: true, ended: rows.some((row) => row && row.type === 'session_end') };
+}
+
+/** The synthesized event payload (stable fields; the schema ignores extras). */
+export const SYNTHESIZED_SESSION_END = Object.freeze({
+  source: 'reconciled',
+  synthesized: true,
+  reason: 'disposed-without-session_end',
+});
+
+/** The idempotence marker file inside the disposed session's directory. */
+export const RECONCILE_MARKER = '.session_end_reconciled';
+
+/** Write one synthesized session_end through the vendored journal CLI. */
+export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
+  const interpreter = String(python ?? '');
+  const root = String(pluginRoot ?? '');
+  if (!interpreter || !root) return false;
+  const script = path.join(root, 'hooks', 'shared', 'session_journal.py');
+  if (!existsSync(script)) return false;
+  const result = spawnSync(
+    interpreter,
+    [
+      script,
+      'write',
+      '--type',
+      'session_end',
+      '--session-dir',
+      sessionDir,
+      '--data',
+      JSON.stringify(data),
+    ],
+    { encoding: 'utf8', timeout: 30000 },
+  );
+  return result.status === 0;
+}
+
+/**
+ * Reconcile recent disposed sessions at adoption.
+ *
+ * Returns the counts it also reports: { reconciled, eligible, live, ended,
+ * outsideWindow, unreadable, alreadyReconciled, failed }. Only sessions started
+ * within windowDays are considered (the lead's ruling: recover a recent
+ * headless disposal, do not mass-backfill ancient session dirs).
+ */
+export function reconcileSessions({
+  stateRoot,
+  projectDir,
+  currentSessionId,
+  python,
+  pluginRoot,
+  logger,
+  windowDays = 7,
+  now = Date.now(),
+  write = writeSynthesizedEnd,
+} = {}) {
+  const summary = {
+    reconciled: 0,
+    eligible: 0,
+    live: 0,
+    ended: 0,
+    outsideWindow: 0,
+    unreadable: 0,
+    alreadyReconciled: 0,
+    failed: 0,
+  };
+  const root = sessionsRootFor({ stateRoot, projectDir });
+  if (!root || !existsSync(root)) return report(summary, logger, windowDays);
+
+  const cutoff = Number(now) - Math.max(0, Number(windowDays) || 0) * DAY_MS;
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    logger?.warn?.(
+      'pact-dsh: session_end reconciliation could not read the session root: ' +
+        (error?.message ?? error),
+    );
+    return report(summary, logger, windowDays);
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === currentSessionId) continue;
+    const sessionDir = path.join(root, entry.name);
+    const context = readContext(sessionDir);
+    if (!context) {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation skipped an unreadable session context: ' + entry.name,
+      );
+      continue;
+    }
+    const startedAt = Date.parse(String(context.started_at ?? ''));
+    if (!Number.isFinite(startedAt)) {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation skipped a session without a readable started_at: ' +
+          entry.name,
+      );
+      continue;
+    }
+    if (startedAt < cutoff) {
+      summary.outsideWindow += 1;
+      continue;
+    }
+    summary.eligible += 1;
+
+    const pid = processKeyPid(context.process_key);
+    if (pid === null) {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation skipped a session with an unreadable process_key: ' +
+          entry.name,
+      );
+      continue;
+    }
+    const alive = pidAlive(pid);
+    if (alive === null) {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation could not probe liveness for: ' + entry.name,
+      );
+      continue;
+    }
+    if (alive) {
+      summary.live += 1;
+      continue;
+    }
+
+    const journal = journalState(sessionDir);
+    if (!journal.readable) {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation skipped ' +
+          entry.name +
+          ' (' +
+          journal.reason +
+          ')',
+      );
+      continue;
+    }
+    if (journal.ended) {
+      summary.ended += 1;
+      continue;
+    }
+
+    const marker = path.join(sessionDir, RECONCILE_MARKER);
+    try {
+      writeFileSync(
+        marker,
+        JSON.stringify({ reason: SYNTHESIZED_SESSION_END.reason, at: new Date().toISOString() }),
+        { flag: 'wx' },
+      );
+    } catch (error) {
+      if (error && error.code === 'EEXIST') {
+        summary.alreadyReconciled += 1;
+        continue;
+      }
+      summary.failed += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation could not claim the marker for ' + entry.name,
+      );
+      continue;
+    }
+
+    const data = {
+      session_id: String(context.session_id ?? entry.name),
+      ...SYNTHESIZED_SESSION_END,
+    };
+    if (!write({ python, pluginRoot, sessionDir, data })) {
+      try {
+        unlinkSync(marker);
+      } catch {
+        // Best effort: a marker left behind only suppresses a later retry.
+      }
+      summary.failed += 1;
+      logger?.warn?.(
+        'pact-dsh: session_end reconciliation could not write ' +
+          entry.name +
+          '; the marker was rolled back',
+      );
+      continue;
+    }
+    summary.reconciled += 1;
+  }
+
+  return report(summary, logger, windowDays);
+}
+
+/** One stable count line per adoption; the eligibility window is named. */
+function report(summary, logger, windowDays) {
+  logger?.info?.(
+    'pact-dsh: session_end reconciliation (window ' +
+      windowDays +
+      'd): reconciled ' +
+      summary.reconciled +
+      ', eligible ' +
+      summary.eligible +
+      ', live ' +
+      summary.live +
+      ', already-ended ' +
+      summary.ended +
+      ', outside-window ' +
+      summary.outsideWindow +
+      ', unreadable ' +
+      summary.unreadable +
+      ', reconciled-before ' +
+      summary.alreadyReconciled +
+      ', failed ' +
+      summary.failed,
+  );
+  return summary;
+}
