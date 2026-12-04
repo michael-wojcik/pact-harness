@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.7.1 — 2026-12-04 (prepared; G-41/G-52 in-repo close)
+
+Closes the two remaining declared residuals in-repo without changing their grade:
+both stay DECLARED, now with a witness (G-41) or a mitigation (G-52).
+
+- **G-52 — DECLARED + MITIGATED.** The new bridge tool
+  `pact_agent_memory_append` writes the caller's own compat-#4 agent-memory index
+  from the host process (no shell, no sandbox), with structural persona scoping,
+  append-only behaviour that preserves foreign entries, a catalog row (62 → 63)
+  and nine unit tests; the lifecycle lane's specialist leg uses the tool with the
+  bash fallback declared only when it is unavailable. Upstream
+  `Synaptic-Labs-AI/PACT-Plugin#1745` remains the clean-contract ask.
+- **G-41 — DECLARED + WITNESSED.** The lifecycle lane now witnesses the real host
+  board transitions (release → `pending`; reassign with owner → `in_progress`;
+  reassign without owner → `pending`) plus the frame pin that the bridge carries
+  no status for those actions; the lane is 35 checks and the mutation reds
+  exactly `host-transition-release-pending`. The host still owns the transition —
+  the bridge deliberately does not map it.
+
+Independent verification: 6/6 RESOLVED — Python 775 / Node 228 / lane 35/35 (the
+Node figure and the 6/6 are the verifier's reported results, not re-run here);
+PR #31 → `0d4aee9` (head `d77e458`); docs close `f48bbdb`.
+
 ## v0.7.0 — 2026-12-04 (released; PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm)
 
 Closes every declared residual in `docs/plans/residuals-close.md` as a fix with
