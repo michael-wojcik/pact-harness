@@ -77,6 +77,23 @@ test('every row is well formed and classified', () => {
   }
 });
 
+test('the bridge-owned agent-memory append row is declared and scoped (G-52)', () => {
+  const row = rowsByNative.get('pact_agent_memory_append');
+  assert.ok(row, 'the host-process append tool is catalogued');
+  assert.equal(row.canonical, null, 'it is a bridge tool, not a platform-tool mapping');
+  assert.equal(row.mutating, true);
+  assert.equal(row.channel, 'bridge');
+  assert.equal(row.policy, 'exempt');
+  assert.equal(row.gate, null);
+  assert.equal(row.availability, 'bridge');
+  assert.equal(row.evidence, 'source');
+  assert.ok(row.appliesTo.includes('dsh'));
+  assert.match(row.reason, /compat-#4/);
+  assert.match(row.reason, /host-process/);
+  assert.match(row.reason, /no shell or sandbox/);
+  assert.match(row.reason, /no PACT gate models memory appends/);
+});
+
 test('a live row is observed in the snapshot, and every mutating canonical is covered', () => {
   const stray = rows
     .filter((row) => row.availability === 'live' && !snapshotNames.includes(row.native))
@@ -231,7 +248,7 @@ test('the plugin market and manager host tools are rowed and classified (F1)', (
   // The two installed host tools that had no row before F1. The snapshot stays
   // 52: it is an observation of the pact profile's PTC bindings, not a wish
   // list, so these rows are packaged/source rather than live.
-  assert.equal(rows.length, 62, 'the declared catalog has 62 unique rows');
+  assert.equal(rows.length, 63, 'the declared catalog has 63 unique rows');
   assert.equal(rowsByNative.size, rows.length, 'native names stay unique');
   assert.equal(snapshotNames.length, 52, 'the observed snapshot is unchanged');
   assert.equal(snapshotNames.includes('plugin_market'), false);

@@ -12,10 +12,12 @@
 # pause/refresh command bodies are prose for a model, so the lane performs their
 # journal steps itself with the REAL session_journal CLI and the real session
 # dir (disclosed scripted action). The specialist's MEMORY.md append is likewise
-# a scripted model action: if the DSH bash tool cannot reach the compat address
-# in the current environment (the CI Linux sandbox view), the provider performs
-# the append directly and the check names that fallback -- the address and the
-# provisioned path stay real. The WITNESSES are real platform reactions:
+# a scripted model action, but it goes through the bridge's host-process
+# pact_agent_memory_append tool when the build exposes it (G-52), so the witness
+# no longer depends on the CI bash sandbox seeing the compat address; when the
+# tool is absent, the provider falls back to the bash append and, if that cannot
+# reach the address, performs the append directly and the check names that
+# fallback -- the address and the provisioned path stay real. The WITNESSES are real platform reactions:
 # the dsh --session-id adoption (SessionStart source=resume), the vendored
 # session_init/session_resume paused-state surfacing, the installed playbook's
 # /compact instruction, the real journal writers, real git worktrees, and (once
@@ -23,7 +25,7 @@
 # wake ledger / doctor lines / agent-memory provisioning. Nothing the lane
 # asserts is a self-fulfilling scripted value.
 #
-# PHASES / CHECKS (30 total):
+# PHASES / CHECKS (35 total):
 #   install      profile-install, provider-start
 #   pause        dsh-run:pause, pause-journal-writes, session-paused-worktree-path
 #   resume       dsh-run:resume, resume-session-start-source,
@@ -36,6 +38,9 @@
 #                wake-ledger-dispatch-consumed, doctor-unconfirmed-wake
 #   memory       dsh-run:memory, agent-memory-address-visible, agent-memory-write,
 #                agent-memory-audit-class
+#   transitions  dsh-run:transitions, host-transition-release-pending,
+#                host-transition-reassign-in-progress,
+#                host-transition-reassign-none-pending, bridge-frame-no-status
 #   doctor       doctor-lifecycle-line
 #   isolation    isolation-live-state
 #
@@ -58,9 +63,9 @@
 # phase runs ONLY in the throwaway repo; never in this checkout (goal-prompt
 # policy).
 #
-# COMPLETENESS (mirrored from the durability/state-contract lanes): the 30
+# COMPLETENESS (mirrored from the durability/state-contract lanes): the 35
 # checks fall into three run legs -- install/preflight (2) + the dsh run-leg
-# checks (3) + the final semantic block (25) = 30. Each leg declares its count;
+# checks (3) + the final semantic block (30) = 35. Each leg declares its count;
 # a stage that aborts before emitting becomes a leg-completeness FAIL, never a
 # short green run. Each named check must appear exactly once, and the
 # honest-NOT-RUN count must match the interfaces actually present.
@@ -80,6 +85,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PACT_PYTHON:-python3}"
+NODE="${PACT_NODE:-}"
+if [ -z "$NODE" ]; then NODE="$(command -v node || true)"; fi
 PROFILE="${PACT_LIFECYCLE_LANE_PROFILE:-pact-lifecycle-lane}"
 OUT="${PACT_LIFECYCLE_LANE_OUT:-$ROOT/.lifecycle-lane}"
 PLUGIN="$ROOT/vendor/pact-plugin/pact-plugin"
@@ -247,6 +254,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -777,8 +785,15 @@ def stage_memory(facts, checks):
                 found.append(path)
     specialist = [path for path in found if '/agent-memory/PACT-pact-test-engineer/' in path]
     fallback_used = any(state.get('memory_fallback') for state in states)
-    suffix = (' (scripted provider fallback: the DSH bash tool could not reach the compat '
-              'address in this environment)') if fallback_used else ''
+    tool_used = any(state.get('tool') == 'pact_agent_memory_append' for state in states)
+    if tool_used:
+        suffix = (' (via pact_agent_memory_append: the host-process write, no shell or '
+                  'sandbox involved)')
+    elif fallback_used:
+        suffix = (' (scripted provider fallback: the DSH bash tool could not reach the compat '
+                  'address in this environment)')
+    else:
+        suffix = ''
     if specialist:
         ok(checks, 'agent-memory-write',
            'the specialist appended a line to its own memory index: %s%s'
@@ -798,6 +813,123 @@ def stage_memory(facts, checks):
         bad(checks, 'agent-memory-audit-class',
             'no MEMORY.md write landed under an agent-memory/PACT-<persona>/ compat path for the '
             'specialist (found: %r)' % found)
+
+
+TRANSITION_CHECKS = (
+    ('host-transition-release-pending', 'release', None, 'pending', 'release'),
+    ('host-transition-reassign-in-progress', 'reassign', 'with owner', 'in_progress',
+     'reassign with an owner'),
+    ('host-transition-reassign-none-pending', 'reassign', None, 'pending',
+     'reassign without an owner'),
+)
+
+
+def transition_result(events_list, call_id):
+    """The decoded tool result value for one call, or None."""
+    for event in events_list:
+        if event.get('type') != 'tool_result' or str(event.get('callId')) != call_id:
+            continue
+        if event.get('status') != 'completed':
+            return None
+        raw = event.get('result')
+        if isinstance(raw, str):
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return None
+        return raw if isinstance(raw, dict) else None
+    return None
+
+
+def frame_probe(node_bin, repo_root):
+    """Pin the declared G-41 frame omission with the bridge's own normalizer."""
+    if not node_bin or not repo_root:
+        return {'ok': False, 'detail': 'node or repo root unavailable in facts'}
+    script = (
+        "import { normalizeArguments } from '" + repo_root + "/adapters/dsh/lib/tools.js';"
+        "const calls = {release: {action: 'release', task_id: 'task-1'},"
+        "reassign_owner: {action: 'reassign', task_id: 'task-1', owner: 'lane-owner'},"
+        "reassign_none: {action: 'reassign', task_id: 'task-1'}};"
+        "const out = {};"
+        "for (const [key, args] of Object.entries(calls)) {"
+        "  const frame = normalizeArguments('TaskUpdate', args, 'team_task_update');"
+        "  out[key] = Object.prototype.hasOwnProperty.call(frame, 'status');"
+        "}"
+        "console.log(JSON.stringify(out));"
+    )
+    try:
+        completed = subprocess.run(
+            [node_bin, '--input-type=module', '-e', script],
+            capture_output=True, text=True, timeout=60, cwd=repo_root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {'ok': False, 'detail': 'the frame probe could not run: %s' % exc}
+    if completed.returncode != 0:
+        return {'ok': False, 'detail': 'the frame probe failed: %s'
+                % ((completed.stderr or completed.stdout).strip()[:300])}
+    try:
+        parsed = json.loads(completed.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {'ok': False, 'detail': 'unreadable frame probe output: %r' % completed.stdout[:200]}
+    carries = [key for key in ('release', 'reassign_owner', 'reassign_none') if parsed.get(key)]
+    if carries:
+        return {'ok': False, 'detail': 'the bridge frame carries a status for %r; the declared '
+                'G-41 omission is gone' % carries}
+    return {'ok': True, 'detail': "normalizeArguments('TaskUpdate', ...) carries no status for "
+            'release / reassign with owner / reassign without owner (the declared G-41 omission; '
+            'adapters/dsh/lib/tools.js)'}
+
+
+def stage_transitions(facts, checks):
+    present = facts.get('transitions_present') == 1
+    run_path = (facts.get('transitions_run_path')
+                or os.path.join(facts.get('art') or '', 'run-transitions.jsonl'))
+    events_list = run_events(run_path)
+    if not present:
+        gap = ('team_task_update is not in the model tool catalog in this build; the host '
+               'transition witness cannot run (interface gap)')
+        notrun(checks, 'dsh-run:transitions', gap)
+        for name, _, _, _, label in TRANSITION_CHECKS:
+            notrun(checks, name, gap + ' (needed for ' + label + ')')
+        notrun(checks, 'bridge-frame-no-status', gap)
+        return
+    run_rc = facts.get('transitions_run_rc') or ''
+    if run_rc == '0':
+        ok(checks, 'dsh-run:transitions', 'the host-transition run exited 0')
+    else:
+        bad(checks, 'dsh-run:transitions',
+            'the host-transition run exited %r (see run-transitions.err)' % (run_rc,))
+    calls = []
+    for event in events_list:
+        if event.get('type') == 'tool_call' and event.get('tool') == 'team_task_update':
+            calls.append((str(event.get('callId')), event.get('input') or {}))
+    for name, action, kind, expected, label in TRANSITION_CHECKS:
+        observed = None
+        evidence = 'no completed team_task_update call for ' + label
+        for call_id, args in calls:
+            if str(args.get('action') or '') != action:
+                continue
+            if action == 'reassign':
+                has_owner = bool(str(args.get('owner') or '').strip())
+                if (kind == 'with owner') != has_owner:
+                    continue
+            value = transition_result(events_list, call_id)
+            if value is None:
+                evidence = 'the %s call produced no completed task result' % label
+                continue
+            observed = str(value.get('status') or '')
+            evidence = '%s -> task %s board status %r (call %s)' % (
+                label, value.get('id'), observed, call_id)
+            break
+        if observed == expected:
+            ok(checks, name, evidence)
+        else:
+            bad(checks, name, 'expected the host board status %r for %s; observed %r (%s)'
+                % (expected, label, observed, evidence))
+    probe = frame_probe(facts.get('node_bin') or '', facts.get('repo_root') or '')
+    if probe.get('ok'):
+        ok(checks, 'bridge-frame-no-status', probe.get('detail') or '')
+    else:
+        bad(checks, 'bridge-frame-no-status', probe.get('detail') or 'the frame probe failed')
 
 
 def stage_doctor(facts, checks):
@@ -887,6 +1019,7 @@ def main():
     stage_worktree(facts, checks)
     stage_stop(facts, checks)
     stage_memory(facts, checks)
+    stage_transitions(facts, checks)
     stage_doctor(facts, checks)
     stage_isolation(facts, checks)
     return 0
@@ -982,6 +1115,7 @@ fi
 # lifecycle/wake/memory lines from its JSON. Absent surfaces are honest NOT RUN
 # with the exact gap, never a fabricated pass.
 STOP_AGENT_PRESENT=0
+TRANSITIONS_PRESENT=0
 WAKE_LEDGER_PRESENT=0
 AGENT_MEMORY_PRESENT=0
 DOCTOR_JSON="$ART/doctor.json"
@@ -1089,11 +1223,15 @@ try:
 except OSError:
     pass
 print(1 if 'stop_agent' in tools else 0)
+print(1 if 'team_task_update' in tools else 0)
 PYCAT
 )"
 STOP_AGENT_PRESENT="$(printf '%s\n' "$CATALOG_INFO" | sed -n '1p')"
 if [ -z "$STOP_AGENT_PRESENT" ]; then STOP_AGENT_PRESENT=0; fi
+TRANSITIONS_PRESENT="$(printf '%s\n' "$CATALOG_INFO" | sed -n '2p')"
+if [ -z "$TRANSITIONS_PRESENT" ]; then TRANSITIONS_PRESENT=0; fi
 echo "lifecycle-lane: stop_agent in the model tool catalog: $STOP_AGENT_PRESENT"
+echo "lifecycle-lane: team_task_update in the model tool catalog: $TRANSITIONS_PRESENT"
 
 # --- Resume run (adopt the paused session) ------------------------------------
 echo "lifecycle-lane: phase resume -- adopting $PAUSE_ID"
@@ -1342,6 +1480,20 @@ PYMEM
 )"
 echo "lifecycle-lane: agent-memory address observed in a specialist context: $AGENT_MEMORY_PRESENT"
 
+# --- G-41 host transitions: release / reassign with owner / reassign without ---
+TRANSITIONS_RUN_RC=""
+if [ "$TRANSITIONS_PRESENT" = "1" ]; then
+  echo "lifecycle-lane: phase transitions (G-41 host transitions)"
+  set +e
+  ( cd "$SCRATCH" && HOME="$SANDBOX_HOME" CLAUDE_CONFIG_DIR= CLAUDE_PROJECT_DIR="$SCRATCH" \
+      DEEPSEEK_API_KEY=mock-key DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
+      run_limited 420 "$DSH" --profile "$PROFILE" --json \
+      "PACT-LIFECYCLE-LANE:transitions Run the host-transition phase now." \
+      >"$ART/run-transitions.jsonl" 2>"$ART/run-transitions.err" )
+  TRANSITIONS_RUN_RC=$?
+  set -e
+fi
+
 # --- Bounded settle: headless SessionEnd delivery is asynchronous ------------
 # The real session_end hook writes cleanup_summary during disposal; it can land
 # after the process exits. Wait a bounded window, then assert -- absence after
@@ -1421,6 +1573,11 @@ facts = {
     'doctor_memory': $DOCTOR_MEMORY,
     'stop_run_rc': '$STOP_RUN_RC',
     'memory_run_rc': '$MEMORY_RUN_RC',
+    'transitions_present': $TRANSITIONS_PRESENT,
+    'transitions_run_rc': '$TRANSITIONS_RUN_RC',
+    'transitions_run_path': '$ART/run-transitions.jsonl',
+    'repo_root': '$ROOT',
+    'node_bin': '$NODE',
 }
 with open('$ART/lifecycle-facts.json', 'w') as handle:
     json.dump(facts, handle, indent=2, sort_keys=True)
@@ -1436,14 +1593,14 @@ else
 fi
 FINAL_AFTER="$(check_count)"
 FINAL_DELTA=$((FINAL_AFTER - FINAL_BEFORE))
-if [ "$FINAL_DELTA" -ne 25 ]; then
-  completeness_problem "leg-completeness: final semantic block emitted $FINAL_DELTA of 25 checks (aborted mid-phase)"
+if [ "$FINAL_DELTA" -ne 30 ]; then
+  completeness_problem "leg-completeness: final semantic block emitted $FINAL_DELTA of 30 checks (aborted mid-phase)"
 fi
 
 # --- Leg-completeness guard ---------------------------------------------------
 MAIN_TOTAL="$(check_count)"
-if [ "$MAIN_TOTAL" -ne 30 ]; then
-  completeness_problem "leg-completeness: expected 30 checks, observed $MAIN_TOTAL (aborted/short leg)"
+if [ "$MAIN_TOTAL" -ne 35 ]; then
+  completeness_problem "leg-completeness: expected 35 checks, observed $MAIN_TOTAL (aborted/short leg)"
 fi
 EXPECTED_NOTRUN=0
 if [ "$STOP_AGENT_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1 + 3)); fi
@@ -1452,6 +1609,7 @@ if [ "$STOP_AGENT_PRESENT" != "1" ] || [ "$WAKE_LEDGER_PRESENT" != "1" ] || [ "$
   EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1))
 fi
 if [ "$AGENT_MEMORY_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 3)); fi
+if [ "$TRANSITIONS_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 5)); fi
 if [ "$DOCTOR_LIFECYCLE" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1)); fi
 OBSERVED_NOTRUN="$(grep -c '^NOT RUN ' "$ART/checks.txt" || true)"
 OBSERVED_NOTRUN="${OBSERVED_NOTRUN:-0}"

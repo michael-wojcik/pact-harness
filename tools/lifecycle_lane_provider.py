@@ -13,6 +13,9 @@ the lane puts in each run's first user message:
     PACT-LIFECYCLE-LANE:refresh   the refresh-phase lead (answers)
     PACT-LIFECYCLE-LANE:stop      the stop/wake lead (create, spawn, stop, send)
     PACT-LIFECYCLE-LANE:memory    the agent-memory lead (spawn a specialist)
+    PACT-LIFECYCLE-LANE:transitions
+                                  the host-transition lead (G-41: create three tasks,
+                                  release / reassign with owner / reassign without)
     PACT-LIFECYCLE-LANE:teammate  the spawned lifecycle teammate
 
 Each role advances one step per assistant turn, so the script is a plain ordered
@@ -24,12 +27,16 @@ the lane performs with the real session_journal CLI (the lead's ruling: the
 command bodies are prose for a model, so the lane may script the model's action
 while the asserted witness stays the real platform reaction).
 
-The specialist's MEMORY.md append is a scripted model action too: the provider
-calls the bash tool, and when that tool cannot reach the compat address in the
-current environment (the CI Linux sandbox keeps the address outside the child's
-view, so the append fails with ENOENT), the provider performs the append directly
-at the real injected address and records memory_fallback in its decision log; the
-lane's check names the fallback. The address and provisioned path stay real.
+The specialist's MEMORY.md append is a scripted model action too, but it is
+performed through the BRIDGE tool pact_agent_memory_append when the build
+exposes it (G-52: the host-process write needs no shell or sandbox), so the
+memory witness no longer depends on the CI bash sandbox seeing the compat
+address. When the tool is absent, the provider falls back to the bash append and
+then -- if that tool cannot reach the address (the CI Linux sandbox keeps the
+address outside the child's view, so the append fails with ENOENT) -- performs
+the append directly at the real injected address and records memory_fallback in
+its decision log; the lane's check names the fallback. The address and
+provisioned path stay real.
 
 Usage:
     lifecycle_lane_provider.py --port PORT --log PATH --plugin-root DIR
@@ -54,7 +61,9 @@ RESUME_MARKER = 'PACT-LIFECYCLE-LANE:resume'
 REFRESH_MARKER = 'PACT-LIFECYCLE-LANE:refresh'
 STOP_MARKER = 'PACT-LIFECYCLE-LANE:stop'
 MEMORY_FALLBACK = {'used': False, 'path': ''}
+MEMORY_TOOL = {'used': False}
 MEMORY_MARKER = 'PACT-LIFECYCLE-LANE:memory'
+TRANSITIONS_MARKER = 'PACT-LIFECYCLE-LANE:transitions'
 TEAMMATE_MARKER = 'PACT-LIFECYCLE-LANE:teammate'
 IDLE_MARKER = 'PACT-LIFECYCLE-LANE:idle-teammate'
 IDLE_NAME = 'lane-idle'
@@ -212,6 +221,8 @@ def classify(messages) -> str:
         return 'stop-lead'
     if MEMORY_MARKER in head:
         return 'memory-lead'
+    if TRANSITIONS_MARKER in head:
+        return 'transitions-lead'
     return 'skip'
 
 
@@ -354,6 +365,80 @@ def memory_lead_action(step: int):
     return None, None
 
 
+def transition_targets(messages) -> list:
+    """The (task id, revision) pairs created so far, in creation order.
+
+    team_task_update is a CAS write: the host schema requires expected_revision,
+    so the provider carries the revision the create result reported.
+    """
+    ordered = []
+    revisions = {}
+    for match in re.finditer(
+            r'"id"\s*:\s*"(task-[0-9]+)"[^\n]*?"revision"\s*:\s*([0-9]+)',
+            results_text(messages)):
+        task_id, revision = match.group(1), int(match.group(2))
+        if task_id not in revisions:
+            ordered.append(task_id)
+        revisions[task_id] = revision
+    return [(task_id, revisions[task_id]) for task_id in ordered]
+
+
+def transitions_lead_action(step: int, values: dict, targets: list):
+    """The G-41 host-transition phase.
+
+    Create three tasks, then issue exactly the three transitions the G-41
+    declaration pins: release, reassign with an owner, reassign without one.
+    The provider only decides the calls; the lane asserts the REAL board status
+    from the tool results and the mirrored task files.
+    """
+    subjects = (
+        'G-41 transition: release target',
+        'G-41 transition: reassign with owner',
+        'G-41 transition: reassign without owner',
+    )
+    if step < 3:
+        return 'team_task_create', {
+            'subject': subjects[step],
+            'description': 'Scripted host-transition target.',
+        }
+    if step == 3:
+        # The owner must be a continuable descendant of the board's root, so the
+        # phase spawns its own teammate rather than inventing a name.
+        return 'pact_agent', {
+            'subagent_type': 'pact-test-engineer',
+            'name': 'lane-owner',
+            'prompt': TEAMMATE_MARKER + ' Wait; the lead will reassign a host-transition task to you.',
+        }
+    if len(targets) < 3:
+        return None, None
+    release_target = targets[0]
+    owner_target = targets[1]
+    none_target = targets[2]
+    if step == 4:
+        # release is only legal from in-progress, so claim first (that is the
+        # prerequisite the host enforces, not part of the G-41 witness).
+        return 'team_task_update', {
+            'task_id': release_target[0], 'action': 'claim',
+            'expected_revision': release_target[1],
+        }
+    if step == 5:
+        return 'team_task_update', {
+            'task_id': release_target[0], 'action': 'release',
+            'expected_revision': release_target[1],
+        }
+    if step == 6:
+        return 'team_task_update', {
+            'task_id': owner_target[0], 'action': 'reassign', 'owner': 'lane-owner',
+            'expected_revision': owner_target[1],
+        }
+    if step == 7:
+        return 'team_task_update', {
+            'task_id': none_target[0], 'action': 'reassign',
+            'expected_revision': none_target[1],
+        }
+    return None, None
+
+
 def memory_address_path(messages, system='') -> str:
     """The specialist's own compat-#4 MEMORY.md path from the injected context."""
     text = all_text(messages) + '\n' + system
@@ -373,19 +458,27 @@ def memory_address_path(messages, system='') -> str:
     return path + '/MEMORY.md'
 
 
-def memory_teammate_action(step: int, messages, system='', last_result=''):
+def memory_teammate_action(step: int, messages, system='', last_result='', tools=()):
     """Append one line to THIS specialist's memory index.
 
     The request context can carry more than one agent-memory address (the lead's
     own address rides in the adopted conversation); prefer the specialist's own
     PACT-<persona> address and never double-append MEMORY.md.
 
-    The bash append is the first scripted action. When its result shows the path
-    was unreachable (the CI Linux bash sandbox keeps the compat root outside the
-    child's view), step 1 performs the append directly at the same real address
-    and records the fallback; the lane's check names it.
+    G-52: when the build exposes the bridge tool pact_agent_memory_append, the
+    append goes through it -- the host-process write, so no shell or sandbox is
+    involved. Otherwise the bash append is the first scripted action, and when
+    its result shows the path was unreachable (the CI Linux bash sandbox keeps
+    the compat root outside the child's view) step 1 performs the append
+    directly at the same real address and records the fallback; the lane's check
+    names which path was used.
     """
     if step == 0:
+        if 'pact_agent_memory_append' in tools:
+            MEMORY_TOOL['used'] = True
+            return 'pact_agent_memory_append', {
+                'text': 'lifecycle-lane write: agent memory reachable',
+            }
         path = memory_address_path(messages, system)
         if path:
             return 'bash', {
@@ -395,6 +488,8 @@ def memory_teammate_action(step: int, messages, system='', last_result=''):
             }
         return None, None
     if step == 1:
+        if MEMORY_TOOL['used']:
+            return None, None
         inaccessible = any(marker in last_result for marker in (
             'No such file or directory', 'Permission denied',
             'Read-only file system', 'Operation not permitted'))
@@ -426,12 +521,15 @@ def choose(body):
         name, args = stop_lead_action(step, values)
     elif role == 'memory-lead':
         name, args = memory_lead_action(step)
+    elif role == 'transitions-lead':
+        name, args = transitions_lead_action(step, values, transition_targets(messages))
     elif role == 'idle-teammate':
         name, args = idle_teammate_action(step)
     elif role == 'teammate':
         head = first_user_text(messages)
         if MEMORY_MARKER in head:
-            name, args = memory_teammate_action(step, messages, system, last_result_text(messages))
+            name, args = memory_teammate_action(
+                step, messages, system, last_result_text(messages), tools)
         else:
             name, args = None, None
     else:
@@ -441,6 +539,7 @@ def choose(body):
                 'tools': tools,
                 'observed': observed,
                 'memory_fallback': MEMORY_FALLBACK['used'],
+                'memory_tool_used': MEMORY_TOOL['used'],
                 'last_result': last_result_text(messages)[:400]}
     if name is None:
         texts = {

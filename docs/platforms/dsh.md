@@ -430,10 +430,16 @@ assembling agent — the lead sees its own, a mapped specialist its own, native 
 unmapped assemblies nothing (a label colliding with a persona name still matches the
 pre-existing name channel; the address itself is **session-id-keyed**, with a
 **lead-direct parent-gated** pre-spawn label used once and promoted before the first
-assembly). `pact doctor` reports `agent_memory_root` and counts.
+assembly). Appends go through the bridge-owned `pact_agent_memory_append` tool (G-52):
+the write happens in the host process, is scope-limited to the caller's own
+`PACT-<persona>` index (an unmapped caller is refused, never guessed), is
+append-only so a foreign entry is never truncated, and needs no shell or sandbox
+path — the CI-safe route the lifecycle lane uses instead of a scripted bash append.
+`pact doctor` reports `agent_memory_root` and counts.
 
 The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`):
-30 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
+35 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
+host transitions (G-41: release/reassign and the declared frame omission),
 worktrees, agent memory, doctor and live isolation, with a completeness guard and
 an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-once).
 

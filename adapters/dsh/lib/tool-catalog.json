@@ -294,6 +294,20 @@
       "evidence": "witness"
     },
     {
+      "native": "pact_agent_memory_append",
+      "canonical": null,
+      "mutating": true,
+      "channel": "bridge",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "bridge",
+      "evidence": "source",
+      "reason": "a PACT-owned host-process append to the caller's own compat-#4 agent-memory index (MEMORY.md): scope-limited to ~/.claude/agent-memory/PACT-<persona>/, no shell or sandbox path, and no PACT gate models memory appends (G-52)"
+    },
+    {
       "native": "present",
       "canonical": null,
       "mutating": false,
