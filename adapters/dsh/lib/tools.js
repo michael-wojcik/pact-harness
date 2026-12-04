@@ -82,13 +82,14 @@ const TASK_WRITE_TOOLS = new Set(['TaskCreate', 'TaskUpdate']);
  * :2196 (completion rules), :2543 (write-time rules), :3134 (claim extends the
  * owner's background-work records), and handoff_ordering_gate.py:164.
  *
- * NOT MAPPED, DELIBERATELY, PENDING G-41: DSH's store also moves the status on
- * release (to pending) and on reassign (to in_progress when an owner is
- * supplied, pending when it is omitted). The map omits those transitions
- * because G-41 has not settled their reader consequences, so a frame for one of
- * those actions carries no status and a gate keyed on the transition stays
- * silent for it. That is an acknowledged gap, not a claim that the host leaves
- * the status alone -- it does not.
+ * DECLARED (G-41), not a mapped transition: DSH's store also moves the status
+ * on release (to pending) and on reassign (to in_progress when an owner is
+ * supplied, pending when it is omitted). The map deliberately omits those
+ * transitions, and the only vendored read site that keys on an in_progress
+ * transition is task_lifecycle_gate.py:3110-3136 (background-work record
+ * extension), so a frame for one of those actions carries no status and the
+ * gate stays silent for it. That is the declared omission, not a claim that the
+ * host leaves the status alone -- it does not.
  */
 const ACTION_STATUS = Object.freeze({
   claim: 'in_progress',
@@ -102,6 +103,12 @@ const BLOCKER_LIST_ACTIONS = new Set(['set_dependencies']);
 
 /** The create-shaped native write whose blocked_by list the store applies. */
 const BLOCKER_LIST_NATIVE = new Set(['team_task_create']);
+
+/** The update actions whose owner the DSH store applies (G-40 ruling A). */
+const OWNER_ACTIONS = new Set(['reassign']);
+
+/** The create-shaped native write where PACT's owner wiring is canonical. */
+const OWNER_NATIVE = new Set(['team_task_create']);
 
 /**
  * Add the camelCase keys the vendored task gates read, and keep the native ones.
@@ -156,6 +163,14 @@ function normalizeTaskArguments(args, native) {
   } else {
     delete out.addBlockedBy;
   }
+  // G-40 (ruling A): DSH's store applies the owner only on create and reassign;
+  // on the other writes it discards it. An owner carried alongside addBlockedBy
+  // is the composite shared/dispatch_helpers.py:319-327 reads as terminal
+  // dispatch wiring -- which handoff_ordering_gate denies and task_lifecycle_gate
+  // E1 watches -- for a write that never wired a dependency. Keep the owner only
+  // where the store applies it so the frame describes the call DSH performs.
+  const appliesOwner = OWNER_NATIVE.has(native) || OWNER_ACTIONS.has(args.action);
+  if (!appliesOwner) delete out.owner;
   return out;
 }
 

@@ -953,12 +953,13 @@ test('team_task_update carries the camelCase keys the vendored task gates read',
   }
 });
 
-test('the unmapped actions carry no status until G-41 settles the mapping', async () => {
-  // DSH's store DOES move the status on release (to pending) and on reassign
-  // (to in_progress with an owner, pending without). Translating those
-  // transitions is deliberately deferred to G-41, so the frame carries no
-  // status for them rather than inventing one. The omission is the gap G-41
-  // tracks, not a claim that the host leaves the status alone.
+test('release and reassign statuses stay unmapped, DECLARED with their consumer (G-41)', async () => {
+  // DECLARED (G-41), not a bug: DSH's store DOES move the status on release (to
+  // pending) and on reassign (to in_progress with an owner, pending without).
+  // The only vendored read site that keys on an in_progress transition is
+  // task_lifecycle_gate.py:3110-3136 (background-work record extension), so the
+  // mapping deliberately ships no status for those actions; the native action
+  // still travels so the frame describes the call DSH executes.
   const r = rig();
   try {
     for (const action of ['edit', 'set_dependencies', 'reassign', 'release']) {
@@ -969,6 +970,8 @@ test('the unmapped actions carry no status until G-41 settles the mapping', asyn
       );
       const event = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
       assert.equal('status' in event.tool.input, false, action + ' must not invent a status');
+      assert.equal(event.tool.input.action, action, action + ' keeps the native action');
+      assert.equal(event.tool.input.taskId, 'task-3', action + ' keeps the canonical task id');
     }
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
@@ -1042,6 +1045,71 @@ test('blocked_by is aliased only where the store applies it', async () => {
         action + ' carries blocked_by but the store discards it: no addBlockedBy may reach the gate',
       );
     }
+  } finally {
+    fs.rmSync(r.stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
+  // Ruling A: the owner is kept only for reassign and create, where PACT's
+  // wiring is canonical. On the other writes DSH discards it, and a frame
+  // carrying owner + addBlockedBy is the composite
+  // shared/dispatch_helpers.py:319-327 reads as terminal dispatch wiring --
+  // which handoff_ordering_gate denies and task_lifecycle_gate E1 watches.
+  const r = rig();
+  try {
+    for (const action of ['claim', 'complete', 'reopen', 'delete', 'edit', 'set_dependencies', 'release']) {
+      await r.ctx.emit(
+        'tools/pre-execute',
+        execFor('team_task_update', {
+          task_id: 'task-4',
+          expected_revision: 1,
+          action,
+          owner: 'coder-x',
+          blocked_by: ['task-1'],
+        }),
+        nextAllow,
+      );
+      const event = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+      assert.equal(
+        'owner' in event.tool.input,
+        false,
+        action + ' must not carry the owner DSH discards',
+      );
+      // The native blocked_by list travels only where the store applies it, and
+      // the native keys DSH executes from stay untouched.
+      if (action !== 'set_dependencies') {
+        assert.equal('addBlockedBy' in event.tool.input, false);
+      }
+      assert.equal(event.tool.input.action, action);
+      assert.equal(event.tool.input.task_id, 'task-4');
+    }
+
+    await r.ctx.emit(
+      'tools/pre-execute',
+      execFor('team_task_update', {
+        task_id: 'task-4',
+        expected_revision: 2,
+        action: 'reassign',
+        owner: 'architect',
+      }),
+      nextAllow,
+    );
+    const reassign = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+    assert.equal(reassign.tool.input.owner, 'architect', 'reassign keeps the owner');
+
+    await r.ctx.emit(
+      'tools/pre-execute',
+      execFor('team_task_create', {
+        subject: 'CODE: G-40',
+        owner: 'architect',
+        blocked_by: ['task-1'],
+      }),
+      nextAllow,
+    );
+    const create = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+    assert.equal(create.tool.canonical, 'TaskCreate');
+    assert.equal(create.tool.input.owner, 'architect', 'create keeps the canonical owner wiring');
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
   }
@@ -1174,10 +1242,13 @@ test('a write whose store discards blocked_by cannot reach the dispatch-variety 
     'an edit carrying blocked_by must not produce the dispatch-variety deny',
   );
 
+  // G-40 scopes the owner away, so the liveness control must present the
+  // pre-fix composite explicitly: owner AND addBlockedBy, the shape
+  // shared/dispatch_helpers.py:319-327 reads as terminal dispatch wiring.
   const control = await worker.evaluate({
     ...event,
     id: event.id + '-control',
-    tool: { ...event.tool, input: { ...event.tool.input, addBlockedBy: ['task-47'] } },
+    tool: { ...event.tool, input: { ...event.tool.input, addBlockedBy: ['task-47'], owner: 'coder-x' } },
   });
   assert.ok(
     control.directives.some(
@@ -1205,4 +1276,93 @@ test('the B1 worker env pins the dispatch-variety deny against inherited PACT_*'
     if (previousHome === undefined) delete process.env.PACT_HOME;
     else process.env.PACT_HOME = previousHome;
   }
+});
+
+test('a set_dependencies write carrying the owner cannot reach the dispatch-variety deny (G-40)', { skip: !engineAvailable() }, async (t) => {
+  // Ruling A live probe. The bridge drops the owner on set_dependencies, so the
+  // composite shared/dispatch_helpers.py:319-327 reads as terminal dispatch
+  // wiring never leaves the bridge. The liveness control presents the composite
+  // DIRECTLY to the real hook and must still be refused, so the no-deny
+  // assertion cannot pass because the gate stopped running.
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g40-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g40-proj-'));
+  const raws = rig();
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+    fs.rmSync(raws.stateRoot, { recursive: true, force: true });
+  });
+
+  await raws.ctx.emit(
+    'tools/pre-execute',
+    execFor('team_task_update', {
+      task_id: 'task-84',
+      expected_revision: 1,
+      action: 'set_dependencies',
+      owner: 'coder-x',
+      blocked_by: ['task-47'],
+    }),
+    nextAllow,
+  );
+  const emitted = raws.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
+  assert.deepEqual(emitted.tool.input.addBlockedBy, ['task-47']);
+  assert.equal('owner' in emitted.tool.input, false, 'the owner must be scoped away');
+
+  const team = events.teamNameForSession(emitted.session.id);
+  const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), emitted.session.id);
+  fs.mkdirSync(contextDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(contextDir, 'pact-session-context.json'),
+    JSON.stringify({ team_name: team, session_id: emitted.session.id, project_dir: project }),
+  );
+  fs.mkdirSync(path.join(stateRoot, 'teams', team), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateRoot, 'teams', team, 'config.json'),
+    JSON.stringify({ members: [{ name: 'coder-x', agentType: 'pact-backend-coder' }] }),
+  );
+  fs.mkdirSync(path.join(stateRoot, 'tasks', team), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateRoot, 'tasks', team, 'task-84.json'),
+    JSON.stringify({
+      id: 'task-84',
+      revision: 1,
+      subject: 'CODE: wire me',
+      description: 'the work',
+      status: 'pending',
+      owner: '',
+      blockedBy: [],
+      blocks: [],
+      writeScopes: [],
+    }),
+  );
+
+  const worker = new HarnessWorker({
+    python: process.env.PACT_TEST_PYTHON ?? 'python3',
+    pluginRoot,
+    stateRoot,
+    env: workerEnv(pythonRoot),
+    timeoutMs: 60000,
+  });
+  t.after(() => worker.stop());
+
+  const event = { ...emitted, session: { ...emitted.session, cwd: project, project_dir: project } };
+  const fixed = await worker.evaluate(event);
+  assert.match(fixed.meta.hook, /handoff_ordering_gate/, 'the gate must run for the frame');
+  assert.equal(
+    fixed.directives.filter((directive) => directive.kind === 'deny').length,
+    0,
+    'a scoped set_dependencies frame must not produce the dispatch-variety deny',
+  );
+
+  const control = await worker.evaluate({
+    ...event,
+    id: event.id + '-control',
+    tool: { ...event.tool, input: { ...event.tool.input, owner: 'coder-x' } },
+  });
+  assert.ok(
+    control.directives.some(
+      (directive) => directive.kind === 'deny' && /dispatch-variety/.test(String(directive.reason)),
+    ),
+    'the composite control must still be refused',
+  );
 });
