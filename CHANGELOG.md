@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.0 — 2026-12-03 (prepared; residuals close-out)
+## v0.7.0 — 2026-12-04 (released; PR #25 → `129f2ed`; tag `v0.7.0`)
 
 Closes every declared residual in `docs/plans/residuals-close.md` as a fix with
 its named witness, or as a declaration with reproducible evidence.

@@ -1,6 +1,6 @@
 # Residuals close — completion plan for every declared residual
 
-Status: planning input written 2026-12-03 on branch `residuals-close` cut from main `48e7e6a`; no product code, no roadmap flips. This document is the plan; the closing PRs execute it.
+Status: landed 2026-12-04 — executed by PRs #20–#24 and released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`); the row flips and declarations this plan specified are in `docs/roadmap.md`.
 Sources: `docs/roadmap.md` residual rows (lines 110-126, verified on `48e7e6a`); the cited code/tests/lanes re-read on that head; `docs/architecture/p1-event-memory.md` (§3.2 mirror module, §4.5 race table row); `docs/review/p5-platform-generality.md`; `tools/lifecycle-lane.sh`; prior plan docs for format (`docs/plans/p2-enforcement-scope.md`, `p3-state-contract.md`).
 
 ## 1. Method and acceptance rule
