@@ -34,6 +34,28 @@ class JournalBackendError(PactHarnessError):
     """The journal backend refused or failed."""
 
 
+class JournalMissingError(JournalBackendError):
+    """A journal read targeted a session with no journal on disk.
+
+    The vendored ``session_journal.py read`` returns ``[]`` with exit 0 when the
+    session directory or ``session-journal.jsonl`` is absent (its
+    ``read_events_from`` docstring: "Empty list if journal doesn't exist or on
+    any error"). That is a failed read, not an empty journal, so the harness
+    reports it here instead of forwarding the vendor's silent empty list. A
+    journal that exists but holds no events legitimately reads as ``[]``.
+    """
+
+    reason = "journal_missing"
+
+    def __init__(self, session_id: str, session_dir: Path, journal_path: Path) -> None:
+        self.session_id = session_id
+        self.session_dir = Path(session_dir)
+        self.journal_path = Path(journal_path)
+        super().__init__(
+            f"journal_missing: session {session_id!r} has no journal file at {self.journal_path}"
+        )
+
+
 def sanitize_session_id(value: str, fallback: str = "mcp") -> str:
     """Force a session id into a safe path component."""
     text = _SLUG_INVALID.sub("_", str(value or "")).strip("_")[:64]
@@ -125,8 +147,17 @@ class CliJournalBackend:
     def read(
         self, session_id: str, *, event_type: str | None = None, since: str | None = None
     ) -> list[dict[str, Any]]:
-        """Read events through the CLI."""
+        """Read events through the CLI, refusing a missing journal.
+
+        The vendored CLI returns ``[]`` with exit 0 when the journal file is
+        absent, which would mask a failed read as "no events"; the harness
+        reports that case as :class:`JournalMissingError` instead. An existing
+        journal with no matching events still returns ``[]``.
+        """
         directory = self.session_dir(session_id)
+        journal = directory / "session-journal.jsonl"
+        if not directory.is_dir() or not journal.is_file():
+            raise JournalMissingError(sanitize_session_id(session_id), directory, journal)
         argv = ["read", "--session-dir", str(directory)]
         if event_type:
             argv.extend(["--type", event_type])
