@@ -1,6 +1,6 @@
 # Open follow-ups — close-out plan for every remaining item
 
-Status: executing 2026-12-04 on branch `followups-close` cut from origin/main `9b1ad70` (v0.7.0 released). The close-out docs PR (this branch) flips G-15..G-19, applies the v0.7.0 verified clause, the G-32 dsh.md paragraph and the §11 decisions; G-29/G-31 code fixes and the operational cleanups remain as this plan's action items.
+Status: done/landed 2026-12-04 — executed by the follow-ups rollup (`followups-rollup`, the four code PRs #26-#29 integrated) plus the docs flips: G-15..G-19/G-29/G-31/G-32/G-50/G-51 are DONE (G-50/G-51 with mitigation and upstream links), and G-41/G-52 remain declared. The only remaining actions are operational: branch archive+delete with approval and the task-board bookkeeping.
 Sources: docs/roadmap.md rows (verified on `9b1ad70`), the cited code/tests/lanes on that head, docs/plans/dsh-plugin-inventory.md, docs/plans/residuals-close.md, and the session journal at `~/.pact/pact-sessions/pact-harness/9e8b24c7-…/session-journal.jsonl` (25 `session_end` rows; PR #21-#25 each carry `pr_state: MERGED` + `merge_commit`).
 
 ## 1. Verdict definitions
