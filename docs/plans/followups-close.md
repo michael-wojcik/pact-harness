@@ -1,6 +1,6 @@
 # Open follow-ups — close-out plan for every remaining item
 
-Status: audit written 2026-12-04 on branch `followups-close` cut from origin/main `9b1ad70` (v0.7.0 released; the release-close flip is on main). Docs-only plan; no product code, no roadmap flips in this commit.
+Status: executing 2026-12-04 on branch `followups-close` cut from origin/main `9b1ad70` (v0.7.0 released). The close-out docs PR (this branch) flips G-15..G-19, applies the v0.7.0 verified clause, the G-32 dsh.md paragraph and the §11 decisions; G-29/G-31 code fixes and the operational cleanups remain as this plan's action items.
 Sources: docs/roadmap.md rows (verified on `9b1ad70`), the cited code/tests/lanes on that head, docs/plans/dsh-plugin-inventory.md, docs/plans/residuals-close.md, and the session journal at `~/.pact/pact-sessions/pact-harness/9e8b24c7-…/session-journal.jsonl` (25 `session_end` rows; PR #21-#25 each carry `pr_state: MERGED` + `merge_commit`).
 
 ## 1. Verdict definitions

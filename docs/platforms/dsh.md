@@ -567,6 +567,12 @@ explicit adaptation on this platform:
   the board only reassigns to an existing descendant, so the lead creates and spawns
   before assigning; shadow mode records that ordering as `no_task_assigned` without
   blocking bootstrap.
+- **Dependency semantics are not authoritative.** DSH does not resolve a
+  completed blocker: a dependent task can stay `ready:false` with a completed id
+  in `blockedBy`, and reassignment pre-sets `in_progress` regardless of the
+  dependency edges. The bridge therefore treats `blocked_by` as declared intent,
+  scopes it to `team_task_create`/`set_dependencies` (G-42), and never claims the
+  host will resolve the graph.
 
 ## Terminal commands
 

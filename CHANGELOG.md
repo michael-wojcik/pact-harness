@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.0 — 2026-12-04 (released; PR #25 → `129f2ed`; tag `v0.7.0`)
+## v0.7.0 — 2026-12-04 (released; PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm)
 
 Closes every declared residual in `docs/plans/residuals-close.md` as a fix with
 its named witness, or as a declaration with reproducible evidence.
