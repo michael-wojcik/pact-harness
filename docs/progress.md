@@ -112,13 +112,13 @@ reads this and [plan.md](plan.md) before touching code.
   v0.1.7 and onward from a tagged remote under trusted publishing; the release
   line has since reached v0.5.0, then v0.5.1 (PR #13 → `433deac`) with the PACT
   4.8.41 absorption, the P5 release is `v0.6.1` (PR #14 → `ed84298` plus the
-  `0.5.1`→`0.6.1` manifest bump). The PACT 4.8.42 absorption is prepared as
-  v0.6.2 (PR #19).
+  `0.5.1`→`0.6.1` manifest bump). The PACT 4.8.42 absorption is released as
+  v0.6.2 (PR #19 → `d2a04c7`; tag `v0.6.2`).
 
 - **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
   coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
   durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
-  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`), and the PACT 4.8.42 absorption is prepared as v0.6.2 (PR #19). **P5 platform generality** is the last milestone before the D1–D8 close, and it
+  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`), and the PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`). **P5 platform generality** is the last milestone before the D1–D8 close, and it
   is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1`
   manifest bump): G-16 approvals, G-18's ABI contract suite and spec,
   G-15/G-17/G-19, plus the G-47 close among the review fixes.
@@ -210,8 +210,9 @@ The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
 license is in the repository; the current release line is v0.6.1 with both
 artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
-release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), and
-the PACT 4.8.42 absorption is prepared as v0.6.2 (PR #19).
+release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
+PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
+residuals close-out is prepared as `v0.7.0` (this release PR).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -302,9 +303,11 @@ Everything in plan.md is implemented and published; the universalization roadmap
 (v0.2.0–v0.5.0), the PACT 4.8.41 absorption is released as v0.5.1 (PR #13 →
 `433deac`), and **P5 — platform generality and honest docs** (G-15..G-19,
 G-23..G-25) is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
-`0.5.1`→`0.6.1` manifest bump), the PACT 4.8.42 absorption is prepared as
-v0.6.2 (PR #19), completing the universalization roadmap before
-the D1–D8 close.
+`0.5.1`→`0.6.1` manifest bump), the PACT 4.8.42 absorption is released as
+v0.6.2 (PR #19 → `d2a04c7`), and the residuals close-out is prepared as `v0.7.0`:
+every declared residual is fixed with its named witness or declared with
+reproducible evidence (`docs/plans/residuals-close.md`), completing the
+universalization roadmap before the D1–D8 close.
 
 Releases now publish to three places from one tag: GitHub release, PyPI
 (trusted publishing) and npm (trusted publishing). No registry token is stored;

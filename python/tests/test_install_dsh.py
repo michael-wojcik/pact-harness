@@ -14,6 +14,7 @@ from pact_harness.install.dsh import (
     apply_managed_block,
     install_dsh,
     managed_block,
+    resolve_adapter_dir,
     uninstall_dsh,
 )
 from pact_harness.install.modes import (
@@ -47,6 +48,47 @@ def adapter(tmp_path: Path) -> Path:
     directory.mkdir(exist_ok=True)
     (directory / "package.json").write_text("{}")
     return directory
+
+
+def test_a_missing_harness_root_names_the_remedies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # UX (pip/uv-tool-only): the failure is true but used to be a dead end. The
+    # message must name the checkout requirement and the ways out.
+    monkeypatch.setattr("pact_harness.paths.find_harness_root", lambda *args, **kwargs: None)
+    with pytest.raises(InstallError) as caught:
+        install_dsh(profile="pact", dsh_home=tmp_path / "dsh", register=False)
+    message = str(caught.value)
+    for phrase in (
+        "harness root not found",
+        "checkout",
+        "--editable",
+        "pip install -e ./python",
+        "PYTHONPATH=python/src",
+        "install dsh --profile",
+        "dsh plugin --profile",
+        "add @pact-harness/dsh",
+    ):
+        assert phrase in message, f"the refusal does not name the remedy: {phrase!r}"
+
+
+def test_an_incomplete_harness_checkout_names_the_remedies(tmp_path: Path) -> None:
+    # Same checkout-confusion class: a root exists but has no adapters/dsh.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    with pytest.raises(InstallError) as caught:
+        resolve_adapter_dir(checkout)
+    message = str(caught.value)
+    assert "bridge package not found" in message
+    for phrase in (
+        "checkout",
+        "--editable",
+        "pip install -e ./python",
+        "PYTHONPATH=python/src",
+        "dsh plugin --profile",
+        "add @pact-harness/dsh",
+    ):
+        assert phrase in message, f"the refusal does not name the remedy: {phrase!r}"
 
 
 def test_managed_block_is_a_yaml_sequence_entry() -> None:

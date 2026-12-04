@@ -1,6 +1,36 @@
 # Changelog
 
-## v0.6.2: upstream PACT v4.8.42
+## v0.7.0 — 2026-12-03 (prepared; residuals close-out)
+
+Closes every declared residual in `docs/plans/residuals-close.md` as a fix with
+its named witness, or as a declaration with reproducible evidence.
+
+- **Install/mode (G-44, G-45, G-46) — PR #20.** A reinstall preserves the
+  profile block's `mode`/`enforceGates` unless a flag or the new `--reset`
+  changes them; an empty enforce list renders `enforceGates: []` rather than YAML
+  null; and install/uninstall share `pact mode`'s symlink resolver and atomic
+  writer, so a cycle or dangling link is refused cleanly and a read-only refusal
+  names the resolved target.
+- **Proofs (G-48, G-43) — PR #21.** The catalog's enum guards report
+  `catalog_schema_invalid` for non-string values instead of raising `TypeError`,
+  and the real-engine PreToolUse test is hermetic against
+  `PACT_DISPATCH_VARIETY_MODE`.
+- **Mirror (G-49, G-33) — PR #22.** The mirror read path refuses symlinked
+  components and the doctor gains a mirror-integrity check; a board-SSOT
+  merge-on-write makes the task board win a concurrent write.
+- **Sync tooling (G-53) — PR #23.** `sync-upstream.sh` rewrites the pin before
+  regenerating the surface manifest and harvests the corpus baselines, so a sync
+  cannot leave a stale `pact` block or an unharvested baseline.
+- **Gate semantics (G-39, G-40, G-41) — PR #24.** `owner` is scoped to the
+  actions that wire it, the release/reassign statuses are declared with their
+  consumer, and the alias and post-path parity proofs are in place.
+- **Declared residuals (not fixes): G-50, G-51, G-52.** The vendored emitter's
+  suppress-without-retry on an unpersisted session context (G-50), headless
+  SessionEnd's at-most-once delivery (G-51) and the CI bash sandbox's inability
+  to reach the compat-#4 agent-memory address (G-52) are host/vendor limits
+  declared with reproducible evidence; they stay out of the fix set.
+
+## v0.6.2 — 2026-12-03 (released; PR #19 → `d2a04c7`; tag `v0.6.2`)
 
 - Absorbs upstream PACT 4.8.42 (c9aebec0). The surface diff is L1, and this
   release also carries the semantic harness delta the absorb exposed: the 4.8.42

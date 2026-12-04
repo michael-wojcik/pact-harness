@@ -117,6 +117,36 @@ def test_a_plain_reinstall_preserves_the_block_and_reset_restores_defaults(
     assert parsed.enforce_gates == _DEFAULT_GATES
 
 
+def test_install_without_a_harness_checkout_prints_the_remedies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The pip-only failure a user sees on stderr must carry the fix, not just
+    # the diagnosis.
+    monkeypatch.setattr("pact_harness.paths.find_harness_root", lambda *args, **kwargs: None)
+    code = cli.main(
+        [
+            "install",
+            "dsh",
+            "--profile",
+            "pact",
+            "--dsh-home",
+            str(tmp_path / "dsh"),
+            "--no-register",
+        ]
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    for phrase in (
+        "harness root not found",
+        "--editable",
+        "pip install -e ./python",
+        "PYTHONPATH=python/src",
+        "dsh plugin --profile",
+        "add @pact-harness/dsh",
+    ):
+        assert phrase in err, f"the CLI refusal does not name the remedy: {phrase!r}"
+
+
 def test_install_of_a_desktop_profile_says_restart_not_dump(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
