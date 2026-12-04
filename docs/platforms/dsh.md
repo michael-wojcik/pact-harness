@@ -9,6 +9,13 @@ Python; the bridge contains no gate logic.
 
 Requires Python 3.12+ and the `dsh` CLI.
 
+**The full installer needs a harness checkout** (`harness/pact-pin.json` and
+`adapters/dsh`): a pip/uv-tool-only install cannot satisfy `pact install dsh`.
+Run it from a clone (editable install or `PYTHONPATH=python/src`), or install
+the bundle registry-only with `dsh plugin --profile <name> add
+@pact-harness/dsh` and compile the playbook from a clone. When no checkout is
+found the installer names that remedy.
+
 ```sh
 pact install dsh --profile pact
 ```
@@ -162,13 +169,12 @@ bridge now supplies both halves:
   reconciled at the next lead activation rather than claimed as exactly-once. The mirror
   is also a two-writer file: vendored gates rewrite it whole (`task_claim_gate`,
   `task_lifecycle_gate`), which can drop an interleaved update and recreates the file
-  under the hook process umask. That window is roadmap gap G-33.
+  under the hook process umask. That window was closed by PR #22 (G-33, board-SSOT merge-on-write: the writer re-reads, board fields win, hook-added metadata survives via the prior-snapshot rule, and the file modes are restored).
 - **Metadata channel.** `pact_task_metadata` merges the metadata the host board
   cannot carry, and the mirror is what the vendored readers open. The bridge also aliases
   DSH's task arguments (`task_id`→`taskId`, `action`→`status` for the four transition
   actions) to the camelCase vocabulary the vendored gates read, proven by a test that runs
-  the real gate end to end (G-36). `release`/`reassign` status semantics stay deliberately
-  unmapped pending G-41. The vendored advisory that suggests `addBlocks=[…]` has no DSH
+  the real gate end to end (G-36). `release`/`reassign` status semantics are deliberately unmapped (DECLARED, G-41; the only vendored read site keying on the transition is `task_lifecycle_gate.py:3110-3136`). The vendored advisory that suggests `addBlocks=[…]` has no DSH
   spelling: the platform equivalent is to set the dependent task's `blocked_by` before
   reassigning the teachback task, and the mirror's derived `blocks` then satisfies the gate.
   A handoff stored after the task already completed still dispatches, and a
@@ -188,6 +194,10 @@ With those three links in place the chain runs end to end: a teammate's HANDOFF
 lands in the mirrored task file, the completion appends one `agent_handoff` event
 to the lead's journal, the secretary's harvest saves it to pact-memory, and
 wrap-up's consolidation emits `session_consolidated` and propagates Working Memory.
+
+`pact doctor` also reports a `task_mirror` block: the mirror root and each team
+directory must be real directories — absent is normal, a symlink or a
+non-directory is an error (`_task_mirror_report`, G-49).
 
 ## Enforcement mode
 
@@ -501,6 +511,16 @@ services after plugin load, so registrations wait with ctx.inject; and the
 team_task_* tools are per-session opt-in, so the bridge selects Agent Teams for a
 PACT lead (config teamTasks). The profile patch also pins the interpreter that
 can import pact_harness.
+
+### Goal loops and long waits
+
+PACT's bootstrap cadence is **per session and per re-attach** (resume,
+compaction, team-config loss) — it is not re-run per goal round. When the lead
+waits on a long external job (e.g. a CI lane taking 40-50 minutes), it must wait
+on a **structural watcher** that fires on the job's completion; answering each
+goal round with a no-op turn spams the trajectory and burns context without
+advancing the work. When the wait is long, the user-side lever is to **pause the
+goal**.
 
 ## DSH task-board adaptations
 
