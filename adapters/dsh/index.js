@@ -21,6 +21,7 @@ import * as decisions from './lib/decisions.js';
 import * as events from './lib/events.js';
 import * as handoff from './lib/handoff.js';
 import * as lifecycle from './lib/lifecycle.js';
+import * as reconciliation from './lib/reconcile.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
 import { HarnessWorker } from './lib/worker.js';
@@ -869,6 +870,36 @@ function backfillTaskMirror({ ctx, settings, agent, teamName, logger }) {
     logger?.warn?.('pact-dsh: could not backfill the task mirror: ' + (error?.message ?? error));
   }
   return pending;
+}
+
+/**
+ * G-51: reconcile a recent disposed session at adoption.
+ *
+ * Headless DSH delivers SessionEnd at most once, so a disposed session can be
+ * left without its session_end event. Adoption is the reliable point to notice
+ * and repair that: lib/reconcile.js scans the project's recent sibling sessions,
+ * skips live or unreadable ones with a stable report, and writes one
+ * synthesized session_end per disposed session (source=reconciled,
+ * synthesized=true, reason=disposed-without-session_end), idempotent via an
+ * O_EXCL marker. Fire-and-forget: a reconciliation failure must never fail the
+ * session it runs on, so this wrapper never throws.
+ */
+function reconcileAdoptionSessions({ deps, settings, agent }) {
+  try {
+    return reconciliation.reconcileSessions({
+      stateRoot: settings.stateRoot,
+      projectDir: agent?.session?.header?.cwd,
+      currentSessionId: events.sessionIdOf(agent),
+      python: settings.python,
+      pluginRoot: settings.pluginRoot,
+      logger: deps?.logger,
+    });
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: session_end reconciliation failed: ' + (error?.message ?? error),
+    );
+    return null;
+  }
 }
 
 /** The bridge's dependency surface, injectable so it can be tested. */
@@ -1800,6 +1831,10 @@ export function wire(ctx, settings, deps) {
     for (const pending of activationDispatches) {
       void dispatchTaskCompleted({ deps, settings, ...pending });
     }
+    // G-51: recover a recent headless disposal that lost its at-most-once
+    // SessionEnd write. Fire-and-forget: it never blocks the session and is
+    // idempotent via a per-session marker.
+    void reconcileAdoptionSessions({ deps, settings, agent: payload?.agent });
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const messages = decisions
       .injectionsOf(directives)
