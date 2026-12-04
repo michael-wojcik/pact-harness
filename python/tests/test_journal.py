@@ -12,6 +12,7 @@ from pact_harness import paths
 from pact_harness.journal import (
     CliJournalBackend,
     JournalBackendError,
+    JournalMissingError,
     sanitize_session_id,
 )
 from pact_harness.mcp.tools import ToolOptions, call_tool
@@ -128,3 +129,38 @@ def test_a_backend_refusal_becomes_a_tool_error() -> None:
     )
     assert result["isError"] is True
     assert "invalid event schema" in result["content"][0]["text"]
+
+def test_a_missing_session_dir_is_reported_not_empty(tmp_path: Path) -> None:
+    """G-31: a failed journal read is an error, not a silent empty list.
+
+    The vendored CLI returns [] with exit 0 for an absent journal; forwarding
+    that would make "the read failed" indistinguishable from "no events".
+    """
+    backend = CliJournalBackend(plugin_root=plugin_root(), state_root=tmp_path)
+    with pytest.raises(JournalMissingError) as raised:
+        backend.read("never-written")
+    assert raised.value.reason == "journal_missing"
+    assert str(raised.value).startswith("journal_missing:")
+    assert raised.value.session_dir == backend.session_dir("never-written")
+    assert raised.value.journal_path.name == "session-journal.jsonl"
+    assert not raised.value.journal_path.exists()
+
+
+def test_a_present_but_empty_journal_is_not_missing(tmp_path: Path) -> None:
+    backend = CliJournalBackend(plugin_root=plugin_root(), state_root=tmp_path)
+    directory = backend.session_dir("empty")
+    directory.mkdir(parents=True)
+    (directory / "session-journal.jsonl").write_text("", encoding="utf-8")
+    assert backend.read("empty") == []
+
+
+def test_mcp_journal_read_reports_a_missing_journal(tmp_path: Path) -> None:
+    backend = CliJournalBackend(plugin_root=plugin_root(), state_root=tmp_path)
+    result = call_tool(
+        "pact_journal_read",
+        {"session_id": "never-written"},
+        ToolOptions(journal=backend),
+    )
+    assert result["isError"] is True
+    assert "journal_missing" in result["content"][0]["text"]
+
