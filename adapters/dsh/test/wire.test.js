@@ -1315,6 +1315,14 @@ test('lead activation defers the reconciliation dispatch until the session conte
       }
       if (event.kind === 'task.completed') {
         contextSeenAtDispatch = fs.existsSync(contextFile);
+        // The real emitter appends its agent_handoff row on this dispatch. The
+        // fake evaluation mirrors that so the G-50 verification sees the emit
+        // and does not call the retry path; this test is about the deferral
+        // ordering, not the retry.
+        fs.appendFileSync(
+          path.join(path.dirname(contextFile), 'session-journal.jsonl'),
+          JSON.stringify({ v: 1, type: 'agent_handoff', agent: 'architect', task_id: 'task-1' }) + '\n',
+        );
       }
       return envelope([]);
     }, ctx),
