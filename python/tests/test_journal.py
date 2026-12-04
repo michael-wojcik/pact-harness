@@ -163,4 +163,3 @@ def test_mcp_journal_read_reports_a_missing_journal(tmp_path: Path) -> None:
     )
     assert result["isError"] is True
     assert "journal_missing" in result["content"][0]["text"]
-
