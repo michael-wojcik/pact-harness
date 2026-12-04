@@ -52,6 +52,10 @@ const DSH_NAMING_NOTES = [
   '- TaskUpdate(metadata={...}) has no metadata argument on DSH: use',
   '  pact_task_metadata({task_id, metadata, replace?}) to store PACT task metadata',
   '  (teachback_submit, handoff, variety, intentional_wait).',
+  '- The lead is addressable as `lead` on this host (the root agent name). The SessionStart',
+  '  sentence names `team-lead`/`main`; PACT prose uses `{lead_address}`: all of',
+  '  those mean `lead` here, and a send to `team-lead` is refused. Use `lead` in',
+  '  spawn prompts and task text, and tell each teammate to send to `lead`.',
 ].join(String.fromCharCode(10));
 
 const DEFAULTS = Object.freeze({
