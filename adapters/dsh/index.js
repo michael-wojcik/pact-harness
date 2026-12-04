@@ -54,6 +54,8 @@ const DSH_NAMING_NOTES = [
   '- TaskUpdate(metadata={...}) has no metadata argument on DSH: use',
   '  pact_task_metadata({task_id, metadata, replace?}) to store PACT task metadata',
   '  (teachback_submit, handoff, variety, intentional_wait).',
+  '- Agent memory: append to your own compat #4 index with pact_agent_memory_append({text});',
+  '  the bridge writes it in the host process, so no shell or sandbox path is needed.',
   '- The lead is addressable as `lead` on this host (the root agent name). The SessionStart',
   '  sentence names `team-lead`/`main`; PACT prose uses `{lead_address}`: all of',
   '  those mean `lead` here, and a send to `team-lead` is refused. Use `lead` in',
@@ -966,6 +968,26 @@ function rememberChildPersona(deps, key, persona) {
   deps.childPersonas.set(id, name);
 }
 
+/**
+ * The persona whose compat-#4 index the CALLER may append to (G-52).
+ *
+ * Structurally scoped, never guessed: the lead's only alias is
+ * pact-orchestrator, and a teammate must be a mapped child (the promoted,
+ * session-id-keyed map the address injection uses). An unmapped or native
+ * caller returns '' and the tool refuses.
+ */
+function callerPersonaForMemory(ctx, deps, caller) {
+  if (!caller) return '';
+  try {
+    if (events.roleOf(ctx, caller) === 'lead') return 'pact-orchestrator';
+  } catch {
+    return '';
+  }
+  const mapped =
+    deps?.childPersonas instanceof Map ? deps.childPersonas.get(events.sessionIdOf(caller)) : undefined;
+  return typeof mapped === 'string' ? mapped.trim() : '';
+}
+
 /** Provision one persona's agent memory; never throws into an activation. */
 function provisionMemoryFor(deps, logger, persona) {
   const home = memoryHome(deps);
@@ -1259,6 +1281,107 @@ export function registerPactTaskMetadata(ctx, settings, logger, deps = {}) {
     ctx.effect(() => dispose);
   }
   logger?.info?.('pact-dsh: registered pact_task_metadata');
+  return 1;
+}
+
+/**
+ * Register pact_agent_memory_append: the host-process compat-#4 append (G-52).
+ *
+ * The specialist's memory index lives under the operator's home
+ * (.claude/agent-memory/PACT-<persona>), which the CI bash sandbox cannot
+ * reach; the lane had to fall back to a scripted same-address append. This
+ * tool performs the same append from the host process: no shell, no sandbox,
+ * no environment assumptions. Scope is enforced structurally -- the target
+ * persona is resolved from the caller (the lead's only alias is
+ * pact-orchestrator; a teammate must be a mapped child), an unmapped caller is
+ * REFUSED rather than guessed, and the persona segment goes through the same
+ * allowlist the provisioning path uses. The write itself is append-only, so a
+ * foreign entry is never truncated, and the index is provisioned idempotently
+ * first.
+ */
+export function registerPactAgentMemoryAppend(ctx, settings, logger, deps = {}) {
+  const tools = safeService(ctx, 'tools');
+  if (!tools || typeof tools.register !== 'function') {
+    logger?.info?.('pact-dsh: tools service unavailable; pact_agent_memory_append is not registered');
+    return 0;
+  }
+  const definition = {
+    name: 'pact_agent_memory_append',
+    description:
+      'Append one entry to YOUR OWN compat #4 agent-memory index (MEMORY.md) from the host ' +
+      'process; no shell and no sandbox path are involved. Use this where PACT prose says to ' +
+      'append to your agent memory. The bridge refuses an unmapped caller and never writes ' +
+      'another persona index.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        text: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 8192,
+          description: 'The entry to append (a pointer/line). Existing entries are never rewritten.',
+        },
+      },
+      required: ['text'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          created: { type: 'boolean' },
+          appended_bytes: { type: 'number' },
+        },
+        required: ['path', 'created', 'appended_bytes'],
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            'appended ' +
+            String(value?.appended_bytes ?? 0) +
+            ' bytes to ' +
+            String(value?.path ?? ''),
+        },
+      ],
+    },
+    isConcurrencySafe: () => false,
+    execute: async (args, exec) => {
+      const text = String(args?.text ?? '');
+      if (!text.trim()) {
+        throw new Error('pact_agent_memory_append: text is required');
+      }
+      const caller = exec?.agent;
+      if (!caller) {
+        throw new Error('pact_agent_memory_append: no calling agent to resolve an agent-memory index');
+      }
+      const persona = callerPersonaForMemory(ctx, deps, caller);
+      if (!persona) {
+        throw new Error(
+          'pact_agent_memory_append: the caller has no mapped persona; refusing to guess an agent-memory directory',
+        );
+      }
+      // The persona segment is a path component: the same allowlist the
+      // provisioning path uses throws on an unsafe name before any I/O.
+      lifecycle.memoryPersona(persona);
+      const home = memoryHome(deps);
+      if (!home) {
+        throw new Error('pact_agent_memory_append: no agent-memory home is configured for this bridge');
+      }
+      try {
+        return lifecycle.appendAgentMemory(home, persona, text);
+      } catch (error) {
+        throw new Error('pact_agent_memory_append: ' + (error?.message ?? error));
+      }
+    },
+  };
+  const dispose = tools.register(definition);
+  if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
+    ctx.effect(() => dispose);
+  }
+  logger?.info?.('pact-dsh: registered pact_agent_memory_append (compat #4, host-process)');
   return 1;
 }
 
@@ -2118,6 +2241,11 @@ export function apply(ctx, config = {}) {
   runWhenReady(['tools'], 'pact_task_metadata', () => {
     if (registration.pactTaskMetadata) return;
     registration.pactTaskMetadata = registerPactTaskMetadata(ctx, settings, logger, deps);
+    record();
+  });
+  runWhenReady(['tools'], 'pact_agent_memory_append', () => {
+    if (registration.pactAgentMemoryAppend) return;
+    registration.pactAgentMemoryAppend = registerPactAgentMemoryAppend(ctx, settings, logger, deps);
     record();
   });
   runWhenReady(['tools', 'subagents'], 'stop_agent', () => {

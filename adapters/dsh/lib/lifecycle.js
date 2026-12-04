@@ -28,6 +28,9 @@ import path from 'node:path';
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
+/** One appended entry's size cap (an index entry, not a document). */
+export const MAX_MEMORY_ENTRY_BYTES = 64 * 1024;
+
 /**
  * The fixed satellite-naming preamble the agent-teams index rules require
  * (pact-agent-teams/SKILL.md: "these three and no others").
@@ -121,6 +124,59 @@ export function provisionAgentMemory(home, persona) {
     if (error?.code === 'EEXIST') return { path: file, created: false };
     throw error;
   }
+}
+
+/**
+ * Append one entry to a persona's agent-memory index (G-52).
+ *
+ * Host-process only: no shell, no sandbox. The write is APPEND-ONLY -- the
+ * protocol is read-modify-append, so existing entries (including foreign ones
+ * another instance wrote) are never truncated or rewritten; the only read is
+ * for the trailing-newline check. The index is provisioned first (idempotent,
+ * O_EXCL seed) and the FILE itself is lstat-checked: a symlinked MEMORY.md
+ * would redirect the append outside the compat #4 class, so it is refused.
+ *
+ * Returns {path, created, appended_bytes}; throws on an unsafe persona, an
+ * empty/oversized entry, a symlinked index, or an unwritable home.
+ */
+export function appendAgentMemory(home, persona, entry) {
+  const text = String(entry ?? '');
+  if (!text.trim()) {
+    throw new TypeError('pact-dsh: refusing an empty agent-memory entry');
+  }
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_MEMORY_ENTRY_BYTES) {
+    throw new TypeError(
+      'pact-dsh: refusing an agent-memory entry larger than ' + MAX_MEMORY_ENTRY_BYTES + ' bytes',
+    );
+  }
+  const provisioned = provisionAgentMemory(home, persona);
+  let file;
+  try {
+    file = lstatSync(provisioned.path);
+  } catch (error) {
+    throw new TypeError(
+      'pact-dsh: cannot read the agent-memory index ' + provisioned.path + ': ' + (error?.message ?? error),
+    );
+  }
+  if (file.isSymbolicLink()) {
+    throw new TypeError('pact-dsh: refusing a symlinked agent-memory index: ' + provisioned.path);
+  }
+  if (!file.isFile()) {
+    throw new TypeError('pact-dsh: refusing a non-file agent-memory index: ' + provisioned.path);
+  }
+  let existing = '';
+  try {
+    existing = readFileSync(provisioned.path, 'utf8');
+  } catch (error) {
+    throw new TypeError(
+      'pact-dsh: cannot read the agent-memory index ' + provisioned.path + ': ' + (error?.message ?? error),
+    );
+  }
+  const separator = existing && !existing.endsWith('\n') ? '\n' : '';
+  const payload = separator + text + (text.endsWith('\n') ? '' : '\n');
+  appendFileSync(provisioned.path, payload, { mode: FILE_MODE });
+  return { path: provisioned.path, created: provisioned.created, appended_bytes: Buffer.byteLength(payload, 'utf8') };
 }
 
 /** The in-context address message the pact-agent-teams skill requires. */
