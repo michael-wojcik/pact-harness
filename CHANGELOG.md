@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.1 — 2026-12-04 (prepared; G-41/G-52 in-repo close)
+## v0.7.1 — 2026-12-04 (released; PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm)
 
 Closes the two remaining declared residuals in-repo without changing their grade:
 both stay DECLARED, now with a witness (G-41) or a mitigation (G-52).
