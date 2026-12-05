@@ -1681,6 +1681,10 @@ test('the activation-record builder populates the four doctor-facing fields (B2)
     subagents: true,
     tools: true,
     sandboxPolicy: true,
+    // C2 (P6-5): the two bundle services are probed, not assumed; this fake
+    // context does not mount them.
+    pluginMarket: false,
+    pluginManager: false,
   });
   assert.deepEqual(extras.vendorModes, { PACT_DISPATCH_VARIETY_MODE: 'warn' });
 });
@@ -1776,6 +1780,84 @@ test('wire captures the live tool list on agent/created and refreshes the record
     assert.deepEqual(deps.activation.tools.names, ['bash', 'edit']);
     assert.equal(records, 1);
   } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('the capture repair records the agent-scoped set on lead creation (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-scope-'));
+  try {
+    const globalTools = [{ name: 'bash' }];
+    const leadTools = [{ name: 'bash' }, { name: 'exit_plan_mode' }];
+    const ctx = fakeCtx({
+      // The host's scoped view: the lead's agent scope carries the preset tools;
+      // the deployment-global view is the structural subset (probes §2.2).
+      tools: { definitions: (agent) => (agent?.name === 'lead' ? leadTools : globalTools) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, { recordActivation: () => {} });
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash', 'exit_plan_mode']);
+    assert.equal(deps.activation.tools.scope, 'agent');
+
+    // A subagent creation must capture nothing: the shared record would
+    // otherwise flip to the subagent's preset or downgrade to the global view.
+    const child = {
+      session: { id: 'child', header: { cwd: '/tmp', origin: 'subagent' } },
+      name: 'coder-x',
+      inject: () => {},
+    };
+    await ctx.emit('agent/created', { agent: child, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash', 'exit_plan_mode']);
+    assert.equal(deps.activation.tools.scope, 'agent');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a later record() cannot downgrade the agent-scoped capture (P6-0 precedence)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-record-'));
+  const activationFile = path.join(stateRoot, 'pact-harness', 'dsh-activation.json');
+  const previousHome = process.env.HOME;
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-home-'));
+  process.env.HOME = tempHome;
+  try {
+    const globalTools = [{ name: 'bash' }];
+    const leadTools = [{ name: 'bash' }, { name: 'exit_plan_mode' }];
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent?.name === 'lead' ? leadTools : globalTools) },
+    });
+    apply(ctx, { stateRoot, mode: 'shadow', enforceGates: [], python: process.execPath });
+    await new Promise((resolve) => setImmediate(resolve));
+    const initial = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(initial.tools.scope, 'global', 'the init-time fallback captures the deployment view');
+    assert.deepEqual(initial.tools.names, ['bash']);
+
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    await new Promise((resolve) => setImmediate(resolve));
+    // The record() inside the agent/created handler re-runs
+    // buildActivationExtras; without the options.tools precedence it would
+    // re-capture globally here and clobber the richer set.
+    const onDisk = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(onDisk.tools.scope, 'agent');
+    assert.deepEqual(onDisk.tools.names, ['bash', 'exit_plan_mode']);
+
+    const child = {
+      session: { id: 'child', header: { cwd: '/tmp', origin: 'subagent' } },
+      name: 'coder-x',
+      inject: () => {},
+    };
+    await ctx.emit('agent/created', { agent: child, source: 'startup' });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterChild = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(afterChild.tools.scope, 'agent', 'a subagent creation does not recapture');
+    assert.deepEqual(afterChild.tools.names, ['bash', 'exit_plan_mode']);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });

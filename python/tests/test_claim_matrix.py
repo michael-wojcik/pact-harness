@@ -1,0 +1,196 @@
+"""The claim matrix: every DSH capability claim bound to evidence.
+
+P6 §1: `docs/conformance/claim-matrix.json` is the capability-claim SSOT. These
+tests make the matrix falsifiable the same way the catalog tests make the tool
+catalog falsifiable: the committed file is evaluated by the real evaluator against
+the real adapter's claim set, and mutation controls prove each binding bites.
+
+Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
+C (recorded real app run with an artifact path). A class-C claim is not proof
+until its artifact exists, which is why the `unproven` state exists.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.capabilities import Capability
+from pact_harness.conformance.claims import (
+    CLAIM_MATRIX_RELATIVE,
+    CP6_RESERVED,
+    STATUSES,
+    ClaimReport,
+    claim_matrix_path,
+    evaluate_claim_matrix,
+    read_claim_matrix,
+)
+
+
+def harness_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    return root
+
+
+def declared_values() -> set[str]:
+    return {capability.value for capability in DshAdapter.capabilities.capabilities}
+
+
+def unsupported_doc() -> str:
+    path = harness_root() / "docs" / "platforms" / "unsupported.md"
+    assert path.is_file(), f"missing {path}"
+    return path.read_text(encoding="utf-8")
+
+
+def real_payload() -> dict:
+    path = claim_matrix_path(harness_root())
+    assert path.is_file(), f"missing {path}"
+    return dict(read_claim_matrix(path))
+
+
+def evaluate(payload: dict) -> ClaimReport:
+    return evaluate_claim_matrix(
+        payload,
+        declared=declared_values(),
+        repo_root=harness_root(),
+        unsupported_doc=unsupported_doc(),
+    )
+
+
+def _witness_path(entry: str) -> str:
+    path, separator, _ = entry.partition(" (")
+    return path.strip() if separator else entry.strip()
+
+
+def _is_runnable(entry: str) -> bool:
+    path = _witness_path(entry)
+    if path.startswith("python/tests/test_") and path.endswith(".py"):
+        return True
+    return path.startswith("adapters/dsh/test/") and path.endswith(".test.js")
+
+
+def test_every_dsh_claim_has_a_row_with_witness_class_and_limit() -> None:
+    report = evaluate(real_payload())
+    assert report.failures == (), report.failures
+    claimed = [row for row in report.rows if row.status == "claimed"]
+    assert claimed, "the matrix claims nothing"
+    for row in claimed:
+        assert row.honest_limit.strip(), f"{row.capability} has no honest limit"
+        assert row.evidence_class in {"A", "B"}, (
+            f"{row.capability} claims class {row.evidence_class}; a class-C claim is unproven"
+        )
+        assert row.witnesses, f"{row.capability} claims with no witness"
+
+
+def test_the_matrix_is_complete_over_the_enum() -> None:
+    payload = real_payload()
+    keys = set(payload["capabilities"])
+    enum_values = {capability.value for capability in Capability}
+    assert keys == enum_values, {
+        "missing": sorted(enum_values - keys),
+        "unknown": sorted(keys - enum_values),
+    }
+    report = evaluate(payload)
+    assert not any(
+        failure.startswith(
+            ("claim_matrix_unknown_capability:", "claim_matrix_missing_capability:")
+        )
+        for failure in report.failures
+    ), report.failures
+
+
+def test_claimed_rows_carry_a_run_witness() -> None:
+    root = harness_root()
+    report = evaluate(real_payload())
+    for row in report.rows:
+        if row.status != "claimed":
+            continue
+        runnable = [entry for entry in row.witnesses if _is_runnable(entry)]
+        assert runnable, f"{row.capability} has no runnable test witness"
+        for entry in row.witnesses:
+            path = _witness_path(entry)
+            assert (root / path).exists(), f"{row.capability} witness is missing: {path}"
+
+
+def test_no_backfilled_row_exceeds_cp5() -> None:
+    assert CP6_RESERVED is True
+    report = evaluate(real_payload())
+    for row in report.rows:
+        assert row.rung != "CP6", f"{row.capability} is stamped CP6 while CP6 is reserved"
+
+    upgraded = deepcopy(real_payload())
+    first = next(iter(upgraded["capabilities"]))
+    upgraded["capabilities"][first]["rung"] = "CP6"
+    mutated = evaluate(upgraded)
+    assert any(
+        "claim_matrix_invariant" in failure and "CP6" in failure
+        for failure in mutated.failures
+    ), mutated.failures
+
+
+def test_declared_unsupported_rows_are_not_claimed_and_are_documented() -> None:
+    report = evaluate(real_payload())
+    declared = declared_values()
+    declared_unsupported = [row for row in report.rows if row.status == "declared-unsupported"]
+    assert declared_unsupported, "the seven non-claims are missing from the matrix"
+    doc = unsupported_doc()
+    for row in declared_unsupported:
+        assert row.capability not in declared, (
+            f"{row.capability} is declared-unsupported but the adapter claims it"
+        )
+        member = Capability(row.capability)
+        assert f"Capability.{member.name}" in doc, (
+            f"{row.capability} is not declared in docs/platforms/unsupported.md"
+        )
+    # Bidirectional: the claimed subset is exactly the adapter's declared set.
+    claimed = {row.capability for row in report.rows if row.status == "claimed"}
+    assert claimed == declared
+
+
+def test_status_vocabulary_is_exactly_three() -> None:
+    assert STATUSES == {"claimed", "unproven", "declared-unsupported"}
+    payload = deepcopy(real_payload())
+    first = next(iter(payload["capabilities"]))
+    payload["capabilities"][first]["status"] = "unsupported"
+    report = evaluate(payload)
+    assert any(
+        failure.startswith("claim_matrix_bad_enum:") and "status" in failure
+        for failure in report.failures
+    ), report.failures
+
+
+def test_the_adapter_declares_the_matrix_it_ships() -> None:
+    root = harness_root()
+    assert DshAdapter.claim_matrix == str(CLAIM_MATRIX_RELATIVE)
+    assert (root / DshAdapter.claim_matrix).is_file()
+
+
+def test_a_deleted_witness_or_upgraded_rung_is_red() -> None:
+    # Mutation control: deterministic proof the bindings bite (the
+    # test_docs_claims.py precedent), not a matrix that merely parses.
+    deleted = deepcopy(real_payload())
+    claimed_key = next(
+        key
+        for key, row in deleted["capabilities"].items()
+        if row["status"] == "claimed" and row["witnesses"]
+    )
+    ghost = "adapters/dsh/test/witness-that-does-not-exist.test.js"
+    deleted["capabilities"][claimed_key]["witnesses"][0] = f"{ghost} (deleted witness)"
+    mutated = evaluate(deleted)
+    assert f"claim_matrix_witness_missing: {claimed_key} {ghost}" in mutated.failures, (
+        mutated.failures
+    )
+
+    upgraded = deepcopy(real_payload())
+    upgraded["capabilities"][claimed_key]["rung"] = "CP6"
+    mutated = evaluate(upgraded)
+    assert any(
+        failure.startswith(f"claim_matrix_invariant: {claimed_key}")
+        for failure in mutated.failures
+    ), mutated.failures

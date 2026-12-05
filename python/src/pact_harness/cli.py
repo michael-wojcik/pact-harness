@@ -757,13 +757,21 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             if not catalog_file.is_absolute():
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
+            live_scope: str | None = None
             if isinstance(activation_payload, dict):
                 tools_record = activation_payload.get("tools")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
                     live_tools = [str(name) for name in tools_record["names"]]
+                    scope_value = tools_record.get("scope")
+                    # P6 §2.6: a legacy record has no scope field; None keeps
+                    # the old per-row drift behaviour plus a provenance note.
+                    live_scope = scope_value if isinstance(scope_value, str) else None
             try:
                 catalog_report = evaluate_catalog_path(
-                    catalog_file, matrix=matrix_obj, live_tools=live_tools
+                    catalog_file,
+                    matrix=matrix_obj,
+                    live_tools=live_tools,
+                    live_scope=live_scope,
                 )
             except ToolCatalogError as exc:
                 warnings.append(f"tool catalog unavailable: {exc}")
@@ -771,6 +779,62 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
                 warnings.extend(catalog_report.warnings)
+
+    claim_matrix_payload: dict[str, object] | None = None
+    if adapter == "dsh" and root is not None and implemented:
+        from .conformance.claims import ClaimMatrixError, evaluate_claim_matrix
+        from .conformance.claims import read_claim_matrix
+        from .conformance.claims import summarize as summarize_claims
+
+        claim_declaration = getattr(get_adapter(adapter), "claim_matrix", None)
+        if not isinstance(claim_declaration, str) or not claim_declaration.strip():
+            warnings.append("claim matrix unavailable: the adapter declares no claim matrix")
+        else:
+            claim_file = Path(claim_declaration)
+            if not claim_file.is_absolute():
+                claim_file = root / claim_file
+            try:
+                claim_payload = read_claim_matrix(claim_file)
+                declared_values = [
+                    capability.value
+                    for capability in get_adapter(adapter).capabilities.capabilities
+                ]
+                unsupported_file = root / "docs" / "platforms" / "unsupported.md"
+                try:
+                    unsupported_doc = unsupported_file.read_text(encoding="utf-8")
+                except OSError:
+                    unsupported_doc = ""
+                    warnings.append(
+                        f"claim matrix unsupported declaration unavailable: {unsupported_file}"
+                    )
+                claim_report = evaluate_claim_matrix(
+                    claim_payload,
+                    declared=declared_values,
+                    repo_root=root,
+                    unsupported_doc=unsupported_doc,
+                )
+            except ClaimMatrixError as exc:
+                warnings.append(f"claim matrix unavailable: {exc}")
+            else:
+                claim_matrix_payload = summarize_claims(claim_report)
+                errors.extend(claim_report.failures)
+                warnings.extend(claim_report.warnings)
+
+    bundles_payload: dict[str, object] | None = None
+    if adapter == "dsh":
+        services_record = (
+            activation_payload.get("services")
+            if isinstance(activation_payload, dict)
+            else None
+        )
+        services_record = services_record if isinstance(services_record, dict) else {}
+        # C2 (P6 §6): the host owns install/update; the doctor reports whether
+        # the bundle services are mounted. It probes, never invokes.
+        bundles_payload = {
+            "plugin_market": bool(services_record.get("pluginMarket")),
+            "plugin_manager": bool(services_record.get("pluginManager")),
+            "source": "services",
+        }
 
     if adapter == "dsh" and isinstance(activation_payload, dict):
         services = activation_payload.get("services")
@@ -856,6 +920,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "applicability": applicability_payload,
         "event_coverage": event_coverage_payload,
         "tool_catalog": tool_catalog_payload,
+        "claim_matrix": claim_matrix_payload,
+        "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
         "activation": activation_payload,
@@ -1007,6 +1073,43 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         f"  {str(row.get('gate', '')):28} {str(row.get('mode', '')):7} "
                         f"parity {str(row.get('parity', '')):8} {evidence_text}"
                     )
+        if claim_matrix_payload:
+            claim_summary = claim_matrix_payload["summary"]
+            if isinstance(claim_summary, dict):
+                rungs = claim_summary.get("rungs")
+                rung_text = ""
+                if isinstance(rungs, dict):
+                    rung_text = " / ".join(
+                        f"{rung} {count}"
+                        for rung, count in rungs.items()
+                        if isinstance(count, int) and count
+                    )
+                profile = claim_summary.get("evidence_profile")
+                profile_text = ""
+                if isinstance(profile, dict):
+                    profile_text = (
+                        f"{profile.get('profile')} @ {profile.get('dshVersion')}, "
+                        f"{profile.get('captureScope')} capture"
+                    )
+                print(
+                    "claim matrix : "
+                    f"{claim_summary['rows']} rows "
+                    f"({claim_summary['claimed']} claimed, "
+                    f"{claim_summary['unproven']} unproven, "
+                    f"{claim_summary['declared_unsupported']} declared-unsupported); "
+                    f"rungs {rung_text}; evidence profile {profile_text}"
+                )
+            claim_rows = claim_matrix_payload.get("rows")
+            if isinstance(claim_rows, list):
+                for row in claim_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    print(
+                        f"  {str(row.get('capability', '')):28} "
+                        f"{str(row.get('rung', ''))} "
+                        f"{str(row.get('evidenceClass', ''))} "
+                        f"{str(row.get('status', ''))}"
+                    )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
             if activation_payload:
@@ -1016,6 +1119,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
             else:
                 print("activation   : none recorded for this adapter")
+            if bundles_payload is not None:
+                market = (
+                    "mounted"
+                    if bundles_payload.get("plugin_market")
+                    else "declared, not mounted"
+                )
+                manager = (
+                    "mounted"
+                    if bundles_payload.get("plugin_manager")
+                    else "declared, not mounted"
+                )
+                print(
+                    "bundles      : "
+                    f"plugin market {market}; plugin manager {manager} "
+                    "(PACT never invokes it)"
+                )
         if vendor_payload:
             describe = vendor_payload.get("describe") or "no exact tag"
             suffix = "" if vendor_payload.get("at_pin") else ", not at pin"

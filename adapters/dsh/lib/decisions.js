@@ -37,6 +37,40 @@ export const DISPATCH_CHANNELS = Object.freeze([
 ]);
 
 /**
+ * Native tools whose approval ask the host owns (G-16).
+ *
+ * This is the runtime source of truth, not config: the bridge never reads
+ * tool-catalog.json. tool_catalog.test.js binds this constant to the catalog's
+ * `nativeAsk: true` rows in both directions, exactly as DISPATCH_CHANNELS is
+ * bound to the `channel: dispatch` rows, so a one-sided edit is red.
+ */
+export const NATIVE_ASK_TOOLS = Object.freeze(['exit_plan_mode']);
+
+/** True when the host owns the ask for this tool (G-16). */
+export function isNativeAskTool(native) {
+  return typeof native === 'string' && NATIVE_ASK_TOOLS.includes(native);
+}
+
+/**
+ * Defer a PACT ask on a native-ask tool (G-16).
+ *
+ * Returns the "continue to the next listener" outcome (decision: null) plus a
+ * marker for the caller to log. Only an `ask` is deferred: a deny is not an
+ * ask and must never be turned into one, and a shadowed deny (decision null
+ * with a `shadowed` note) is already a "no pre-execute decision". Returning
+ * null means "no defer" -- the caller keeps the decision it already has.
+ *
+ * Pure (no settings, no host), so the W-APR-3 precedence table is a plain unit
+ * test; index.js calls it AFTER decidePre, so an enforced deny has already
+ * returned and cannot be seen here.
+ */
+export function deferNativeAsk(decision, native) {
+  if (decision?.kind !== 'ask') return null;
+  if (!isNativeAskTool(native)) return null;
+  return { decision: null, shadowed: null, deferred: { tool: native, reason: 'native-ask' } };
+}
+
+/**
  * The matrix's hook gate ids (docs/conformance/gate-matrix.json §4).
  *
  * The bridge uses this list only for the harness-failure fail direction

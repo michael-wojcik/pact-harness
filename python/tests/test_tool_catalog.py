@@ -141,7 +141,12 @@ def complete_catalog() -> dict[str, object]:
     ]
     return {
         "schemaVersion": 1,
-        "observed": {"dshVersion": "0.2.2-rc.5", "profile": "pact", "at": "2026-12-02"},
+        "observed": {
+            "dshVersion": "0.2.2-rc.5",
+            "profile": "pact",
+            "at": "2026-12-02",
+            "captureScope": "sdk-bindings",
+        },
         "snapshot": {
             "source": "fixture",
             "tools": ["bash", "write", "edit", "send_message", "team_task_create", "team_task_update"],
@@ -433,3 +438,110 @@ def test_enum_fields_keep_the_allowed_set_and_value_in_the_error(field: str) -> 
         and "one of" in failure
         for failure in report.failures
     ), report.failures
+
+
+def test_native_ask_is_a_boolean_on_a_tool_row() -> None:
+    # P6 §2.2: the catalog row and the bridge constant are one binding; this is
+    # the Python side's shape check (the JS binding test binds the two sets).
+    payload = complete_catalog()
+    for row in payload["tools"]:  # type: ignore[index]
+        if row["native"] == "bash":
+            row["nativeAsk"] = True
+    report = evaluate(payload)
+    assert report.failures == (), report.failures
+    row = next(item for item in report.rows if item.native == "bash")
+    assert row.to_dict()["nativeAsk"] is True
+
+
+def test_native_ask_must_be_a_boolean() -> None:
+    payload = complete_catalog()
+    for row in payload["tools"]:  # type: ignore[index]
+        if row["native"] == "bash":
+            row["nativeAsk"] = "yes"
+    report = evaluate(payload)
+    assert any(
+        "tools[bash].nativeAsk must be a boolean" in failure for failure in report.failures
+    ), report.failures
+
+
+def test_native_ask_requires_the_tool_channel() -> None:
+    # A dispatch-channel row is the bridge calling a host controller, not the
+    # host asking a human: an ask there has no interaction to defer to.
+    payload = complete_catalog()
+    for row in payload["tools"]:  # type: ignore[index]
+        if row["native"] == "pact_agent":
+            row["nativeAsk"] = True
+    report = evaluate(payload)
+    assert any(
+        'tools[pact_agent].nativeAsk requires channel "tool"' in failure
+        for failure in report.failures
+    ), report.failures
+
+
+def test_native_ask_serialises_only_when_true() -> None:
+    report = evaluate(complete_catalog())
+    row = next(item for item in report.rows if item.native == "bash")
+    assert "nativeAsk" not in row.to_dict()
+
+
+def test_observed_capture_scope_is_required_and_enumerated() -> None:
+    payload = complete_catalog()
+    payload["observed"]["captureScope"] = "desktop"  # type: ignore[index]
+    report = evaluate(payload)
+    assert any("observed.captureScope" in failure for failure in report.failures), report.failures
+
+    missing = complete_catalog()
+    missing["observed"].pop("captureScope")  # type: ignore[index]
+    report = evaluate(missing)
+    assert any("observed.captureScope" in failure for failure in report.failures), report.failures
+
+
+def test_observed_agent_preset_must_be_a_string_or_null() -> None:
+    payload = complete_catalog()
+    payload["observed"]["agentPreset"] = 7  # type: ignore[index]
+    report = evaluate(payload)
+    assert any(
+        "observed.agentPreset must be a string or null" in failure
+        for failure in report.failures
+    ), report.failures
+
+
+def test_a_global_capture_is_one_structural_warning_not_a_row_flood() -> None:
+    # P6 §2.6: a deployment-global capture cannot see agent-scoped tools, so the
+    # per-row flood is one defect repeated. The summary names the root cause.
+    report = evaluate(
+        complete_catalog(), live_tools=["bash", "write", "present"], live_scope="global"
+    )
+    assert "live_tool_not_in_catalog: present" in report.warnings
+    structural = [
+        warning
+        for warning in report.warnings
+        if warning.startswith("catalog_capture_global_scope: ")
+    ]
+    assert len(structural) == 1, report.warnings
+    assert "4 catalog row(s) marked live" in structural[0]
+    assert not any(
+        warning.startswith("catalog_tool_not_live: ") for warning in report.warnings
+    )
+
+
+def test_an_agent_capture_keeps_the_per_row_drift_warnings() -> None:
+    # The agent-scope capture is the first composition where the drift signal is
+    # meaningful, so it keeps today's per-row behaviour.
+    report = evaluate(
+        complete_catalog(), live_tools=["bash", "write", "present"], live_scope="agent"
+    )
+    assert "catalog_tool_not_live: edit" in report.warnings
+    assert "catalog_tool_not_live: send_message" in report.warnings
+    assert not any(
+        warning.startswith("catalog_capture_global_scope: ") for warning in report.warnings
+    )
+
+
+def test_a_legacy_record_keeps_the_note_and_the_per_row_warnings() -> None:
+    report = evaluate(complete_catalog(), live_tools=["bash", "write", "present"])
+    assert "catalog_tool_not_live: edit" in report.warnings
+    assert (
+        "catalog_capture_scope_unknown: the activation record predates the scope field"
+        in report.warnings
+    )

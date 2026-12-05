@@ -56,6 +56,11 @@ class DshAdapter:
     #: against the harness checkout; the bridge never reads it (design A8).
     tool_catalog = "adapters/dsh/lib/tool-catalog.json"
 
+    #: The capability-claim SSOT the doctor checks (P6 §1): one row per
+    #: Capability with its evidence rung, class, witnesses and honest limit.
+    #: Resolved against the harness checkout, never read by the bridge.
+    claim_matrix = "docs/conformance/claim-matrix.json"
+
     capabilities = CapabilitySet(
         frozenset(
             {

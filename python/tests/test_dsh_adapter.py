@@ -145,3 +145,65 @@ def test_the_declared_catalog_exists_in_the_checkout() -> None:
     if root is None:
         return
     assert (root / DshAdapter.tool_catalog).is_file()
+
+
+def test_declares_the_claim_matrix_it_ships() -> None:
+    # P6 §1.9: the doctor resolves this declaration against the harness
+    # checkout, so it must be a checkout-relative path, not a package one.
+    assert DshAdapter.claim_matrix == "docs/conformance/claim-matrix.json"
+
+
+def test_the_declared_claim_matrix_exists_in_the_checkout() -> None:
+    from pact_harness import paths
+
+    root = paths.find_harness_root()
+    if root is None:
+        return
+    assert (root / DshAdapter.claim_matrix).is_file()
+
+
+def test_the_bridge_never_invokes_plugin_management() -> None:
+    # C2's standing guarantee: the host owns install/update authority. The
+    # bridge may *probe* the services (buildActivationExtras) but never call
+    # the tools. Tool-name strings must not appear in bridge source at all;
+    # the service probes are exactly one occurrence each.
+    #
+    # Scan-scope note (P6 §6.3): the design's snippet rglobs every *.js under
+    # adapters/dsh, but adapters/dsh/test/tool_catalog.test.js legitimately
+    # asserts on the committed catalog's plugin rows, so that fixture would fail
+    # the "no tool-name string" rule without the bridge changing. "Bridge
+    # source" is the non-test tree; the probe counts below are the allowlist, so
+    # a new invocation path in the bridge moves them and fails this test.
+    from pact_harness import paths
+
+    root = paths.find_harness_root()
+    if root is None:
+        return
+    sources = {
+        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        for path in (root / "adapters" / "dsh").rglob("*.js")
+        if "test" not in path.relative_to(root).parts
+    }
+    files = ", ".join(sorted(sources))
+    joined = "\n".join(sources.values())
+    assert "plugin_manager" not in joined and "plugin_market" not in joined, (
+        f"a bridge source names a plugin-management tool (scanned: {files})"
+    )
+    # Design §6.3's literal count==1 is not reachable by the natural probe:
+    # `pluginManager: Boolean(safeService(ctx, 'pluginManager'))` names the
+    # service twice (property key + probe argument). The allowlist is therefore
+    # "exactly one probe each", which a new invocation path still breaks:
+    # one property key plus one safeService probe argument, counted exactly.
+    assert joined.count("safeService(ctx, 'pluginMarket')") == 1, (
+        "exactly one plugin-market presence probe is allowed "
+        f"(pluginMarket={joined.count('pluginMarket')}; scanned: {files})"
+    )
+    assert joined.count("safeService(ctx, 'pluginManager')") == 1, (
+        "exactly one plugin-manager presence probe is allowed "
+        f"(pluginManager={joined.count('pluginManager')}; scanned: {files})"
+    )
+    assert joined.count("pluginManager") == 2 and joined.count("pluginMarket") == 2, (
+        "the services probe must be the only plugin-management reference "
+        f"(pluginManager={joined.count('pluginManager')}, "
+        f"pluginMarket={joined.count('pluginMarket')}; scanned: {files})"
+    )

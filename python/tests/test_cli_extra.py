@@ -273,6 +273,104 @@ def test_doctor_text_prints_the_catalog_and_gate_matrix(
     assert "  merge_guard_pre" in out
 
 
+def test_doctor_reports_the_claim_matrix(tmp_path: Path, monkeypatch, capsys) -> None:
+    """P6 §1.9: the claim matrix renders as a summary plus one line per row."""
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    claim_matrix = payload["claim_matrix"]
+    assert claim_matrix is not None, payload["warnings"]
+    assert claim_matrix["failures"] == [], claim_matrix["failures"]
+    summary = claim_matrix["summary"]
+    assert summary["rows"] == 30
+    assert summary["claimed"] == 23
+    assert summary["unproven"] == 0
+    assert summary["declared_unsupported"] == 7
+    assert summary["evidence_profile"]["captureScope"] == "sdk-bindings"
+    assert code == 0, payload["errors"]
+
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+    assert code == 0, err
+    assert "claim matrix : 30 rows (23 claimed, 0 unproven, 7 declared-unsupported)" in out
+    assert "evidence profile pact @ 0.2.2-rc.5, sdk-bindings capture" in out
+    assert "  event.session.start" in out
+    assert "  native.transcript" in out
+
+
+def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """C2 (P6 §6): the doctor reports mounted vs declared-not-mounted, never invokes."""
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["bundles"] == {
+        "plugin_market": False,
+        "plugin_manager": False,
+        "source": "services",
+    }
+
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+    assert code == 0, err
+    assert (
+        "bundles      : plugin market declared, not mounted; "
+        "plugin manager declared, not mounted (PACT never invokes it)" in out
+    )
+
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "services": {
+                    "agentTeams": True,
+                    "subagents": True,
+                    "tools": True,
+                    "pluginMarket": True,
+                    "pluginManager": True,
+                },
+            }
+        )
+    )
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["bundles"] == {
+        "plugin_market": True,
+        "plugin_manager": True,
+        "source": "services",
+    }
+
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+    assert code == 0, err
+    assert "plugin market mounted; plugin manager mounted" in out
+
+
 def test_doctor_errors_when_the_task_board_is_not_mounted(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -437,6 +535,12 @@ def test_doctor_reports_live_tool_drift_from_the_activation_record(
     assert "live_tool_not_in_catalog: phantom_tool" in payload["warnings"]
     assert any(
         warning.startswith("catalog_tool_not_live: ") for warning in payload["warnings"]
+    )
+    # P6 §2.6: this record predates the scope field, so the doctor says so
+    # instead of silently treating the capture as global or agent.
+    assert (
+        "catalog_capture_scope_unknown: the activation record predates the scope field"
+        in payload["warnings"]
     )
 
 

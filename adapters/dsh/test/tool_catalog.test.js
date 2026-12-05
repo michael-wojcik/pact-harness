@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { DISPATCH_CHANNELS, GATE_MODES, MATRIX_GATE_IDS, POLICY_RULES } from '../lib/decisions.js';
+import {
+  DISPATCH_CHANNELS,
+  GATE_MODES,
+  MATRIX_GATE_IDS,
+  NATIVE_ASK_TOOLS,
+  POLICY_RULES,
+} from '../lib/decisions.js';
 import { canonicalize } from '../lib/tools.js';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -39,6 +45,17 @@ test('the catalog carries the declared schema and observation block', () => {
   assert.equal(typeof catalog.observed?.dshVersion, 'string');
   assert.equal(typeof catalog.observed?.profile, 'string');
   assert.match(String(catalog.observed?.at), /^\d{4}-\d{2}-\d{2}$/);
+  // The observation block records the composition the snapshot came from: the
+  // capture scope enum is what keeps a live claim from silently describing a
+  // different profile (P6-0 §2.5).
+  assert.ok(
+    ['sdk-bindings', 'global', 'agent'].includes(catalog.observed?.captureScope),
+    'captureScope is one of the documented scopes',
+  );
+  assert.ok(
+    catalog.observed?.agentPreset === null || typeof catalog.observed?.agentPreset === 'string',
+    'agentPreset is null (deployment-scoped) or a preset name',
+  );
   assert.equal(typeof catalog.snapshot?.source, 'string');
   assert.ok(catalog.snapshot.source.length > 0);
 });
@@ -116,6 +133,37 @@ test('the runtime dispatch set is exactly the catalog channel:dispatch rows (A8)
     .map((row) => row.native)
     .sort();
   assert.deepEqual(declared, [...DISPATCH_CHANNELS].sort());
+});
+
+test('the runtime native-ask set is exactly the catalog nativeAsk rows (G-16)', () => {
+  const declared = rows
+    .filter((row) => row.nativeAsk === true)
+    .map((row) => row.native)
+    .sort();
+  assert.deepEqual(declared, [...NATIVE_ASK_TOOLS].sort(), 'no row without runtime rule');
+  for (const name of declared) {
+    assert.equal(rowsByNative.get(name)?.channel, 'tool', name + ' is a tool channel');
+    assert.equal(rowsByNative.get(name)?.canonical !== null, true, name + ' has a canonical mapping');
+  }
+});
+
+test('the exit_plan_mode row declares the native plan-review surface honestly (P6-0)', () => {
+  const row = rowsByNative.get('exit_plan_mode');
+  assert.ok(row, 'the host plan-review tool is rowed');
+  assert.equal(row.native, 'exit_plan_mode');
+  assert.equal(row.canonical, 'ExitPlanMode');
+  assert.equal(row.mutating, false);
+  assert.equal(row.channel, 'tool');
+  assert.equal(row.policy, 'exempt');
+  assert.equal(row.gate, null);
+  assert.deepEqual(row.appliesTo, ['dsh']);
+  // An SDK-binding snapshot cannot witness a preset-scoped host tool, so the
+  // row is packaged until a recorded agent-scope capture exists (design §2.1).
+  assert.equal(row.availability, 'packaged');
+  assert.equal(row.evidence, 'source');
+  assert.equal(row.nativeAsk, true);
+  assert.match(row.reason ?? '', /native plan review/);
+  assert.match(row.reason ?? '', /G-16/);
 });
 
 test('the runtime gate-id list is bound to the in-tree gate matrix', (t) => {
@@ -248,7 +296,7 @@ test('the plugin market and manager host tools are rowed and classified (F1)', (
   // The two installed host tools that had no row before F1. The snapshot stays
   // 52: it is an observation of the pact profile's PTC bindings, not a wish
   // list, so these rows are packaged/source rather than live.
-  assert.equal(rows.length, 63, 'the declared catalog has 63 unique rows');
+  assert.equal(rows.length, 64, 'the declared catalog has 64 unique rows');
   assert.equal(rowsByNative.size, rows.length, 'native names stay unique');
   assert.equal(snapshotNames.length, 52, 'the observed snapshot is unchanged');
   assert.equal(snapshotNames.includes('plugin_market'), false);
