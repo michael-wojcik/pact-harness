@@ -601,7 +601,7 @@ RED-before-GREEN controls (documented in the file header, executed by TEST/QA):
 
 ### 4.7 Honest limits
 
-- Class A proves the bridge's rendering, not the user's experience: the native ask exists only in the host. The class-B lane proves exactly one native ask is attempted and no PACT ask is emitted; the GUI rendering is class C (§5.4 artifact).
+- Class A proves the bridge's rendering, not the user's experience: the native ask exists only in the host. The class-B lane proves one scripted-answerer user-questions-request with `intent.kind=plan-review` and zero `approval/asked`; the GUI rendering is class C (§5.4 artifact).
 - The no-swallow promise is scoped to PACT-originated asks on branches where PACT runs. Under `approval-policy never`, auto-review can deny before the bridge (`p6-lane-design.md` §7 P6) — declared, not a defect.
 - A future native-ask tool needs both a catalog row and a `NATIVE_ASK_TOOLS` entry; the binding test makes a one-sided edit red.
 
@@ -639,9 +639,9 @@ The PACT side uses `decisions.decidePre` + `visibleDirectives` with a real-shape
 | C9-A1a | the reviewer **saw** the pending call (name + arguments recorded before the downstream call) |
 | C9-A1b | a PACT deny **survives** a reviewer allow: pipeline result is PACT's deny text, not the reviewer's |
 | C9-A1c | `approval=never` + reviewer deny ⇒ reviewer's denial shape (`{name:'AutoReviewDeniedError', code:'AUTO_REVIEW_DENIED'}`) and the PACT listener **was never invoked** (call counter === 0) |
-| C9-A1d | optional allow/allow branch: reviewer allow + PACT allow under `never` ⇒ the reviewer's ask is rejected by the approval seam (`APPROVAL_REJECTED` shape), not left hanging |
+| C9-A1d | **synthetic seam unit only**: an isolated approval answerer under `never` rejects an ask (models the seam; NOT co-existence evidence). Observed class B (DSH 0.2.2-rc.5): reviewer allow + PACT allow under approval-policy never EXECUTES with zero approval/asked events; a PACT deny still returns verbatim. The lane found no trigger that emits a host ask in the allow/allow branch. |
 
-The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`; the fixture then models the reviewer's post-downstream ask and the policy-`never` rejection.
+The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`; the fixture models the reviewer's post-downstream ask and the policy-`never` rejection as an isolated seam unit, not as a C9 pipeline claim (class B observed the allow/allow branch executing with zero approval/asked).
 
 ### 5.4 What stays class B / class C
 

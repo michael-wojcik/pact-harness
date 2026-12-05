@@ -1,0 +1,96 @@
+name: p6-host-lane
+
+# Class-B host lane for P6: G-16 native plan-review ask and C9 co-existence.
+#
+# Proves on a throwaway DSH profile (design docs/architecture/p6-design.md
+# sections 4-5; lane design docs/preparation/p6-lane-design.md):
+#   - exit_plan_mode fires exactly ONE host-native plan-review ask and PACT
+#     renders NO ask of its own (the G-16 defer rule);
+#   - with auto-review co-mounted on tools/pre-execute, the reviewer sees the
+#     pending call, a PACT deny survives the reviewer allow, and reviewer-deny +
+#     approval-policy never short-circuits before the bridge.
+#
+# The model is scripted (tools/plan_mode_lane_provider.py); the GUI user is the
+# lane-owned plugin tools/p6_lane_harness/. Everything asserted is a real
+# platform reaction: the DSH runtime, plan-mode admission, the user-questions
+# and approval seams, auto-review ordering, and PACT's real gate chain. An
+# unavailable primitive is a named NOT RUN and a non-zero exit -- never a
+# fabricated pass; the lane also has a completeness guard (each named check
+# exactly once, leg totals) and two self-test seams (PACT_P6_LANE_ABORT_STAGE,
+# PACT_P6_LANE_SKIP_HARNESS).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p6-host-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  p6-host-lane:
+    name: p6-host-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with the vendored tree
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The session log is zstd-framed (session.v4.jsonl.zstd); the lane asserts
+      # from it, and the runner image does not ship zstd.
+      - name: Install zstd
+        run: sudo apt-get update && sudo apt-get install -y zstd
+
+      # npm 11 runs no install-time lifecycle script unless it is allowlisted.
+      # DSH's bash tool needs dsh-subprocess-local's postinstall (it builds
+      # scripts/ensure-spawn-helper.mjs); koffi, node-pty and protobufjs build
+      # native code. Without this the subprocess helper is missing and the C9
+      # legs fail honestly at the bash tool.
+      - name: Install DSH
+        run: >-
+          npm install --global
+          --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+          @deepseek-ai/dsh@0.2.2-rc.5
+
+      # DSH's plugin manager shells out to pnpm; the runner image does not ship it.
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+
+      - name: Install the harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e python
+
+      - name: Drive the P6 host lane
+        run: |
+          PACT_P6_LANE_OUT="${{ github.workspace }}/.p6-host-lane" tools/p6-host-lane.sh
+
+      - name: Keep the run record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p6-host-lane-${{ github.run_id }}
+          path: .p6-host-lane/
+          # .p6-host-lane is a HIDDEN directory and upload-artifact@v4 skips
+          # hidden files by default, so a red run would upload nothing.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

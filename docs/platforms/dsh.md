@@ -153,6 +153,9 @@ declaring code or document reference. DSH does ship a native **plan mode**
 event with a `plan` projection; the `exit_plan_mode` tool presenting a native
 plan-review ask), so the plan-tool seam is observable and drivable — but PACT's
 plan workflow is not bridged to it, and unsupported.md records exactly that gap.
+The seam's behavior and the G-16 no-second-ask guarantee are witnessed end to end
+by `tools/p6-host-lane.sh` (class B, throwaway headless profile; evidence record
+[`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md)).
 
 ## Memory chain
 

@@ -174,7 +174,8 @@
       "witnesses": [
         "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
         "adapters/dsh/test/approval.test.js (enforce-mode veto)",
-        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)"
+        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)",
+        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1: a PACT deny survives a co-mounted reviewer allow; approval=never short-circuits before the bridge)"
       ],
       "honestLimit": "Proven for 2 of 14 gate/policy rows; the rest are parity absent/blocked (gate matrix), and shadow mode never denies. The claim is the capability, not per-gate parity.",
       "status": "claimed"
@@ -184,7 +185,8 @@
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate ask round-trip through the host approval seam)"
+        "adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate ask round-trip through the host approval seam)",
+        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow/allow under approval-policy never executes with zero PACT ask; the synthetic rejection branch is modelled, not reachable on 0.2.2-rc.5)"
       ],
       "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:65-71).",
       "status": "claimed"

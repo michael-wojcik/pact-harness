@@ -1,0 +1,11 @@
+# P6 host-lane harness bundle patch.
+#
+# The lane harness is a DISCLOSED, lane-owned plugin (design docs/architecture/
+# p6-design.md section 7.3, commit 4; lane design docs/preparation/
+# p6-lane-design.md section 4.3): it plays the GUI user -- it enters plan mode
+# at agent/created and answers the host's native plan-review ask -- so the
+# class-B G16 assertions can count a real ask without a GUI. It asserts nothing
+# itself; the lane reads its $P6_LANE_LOG and the durable session log.
+- insert:
+    - id: p6-lane-harness
+      name: p6-lane-harness
