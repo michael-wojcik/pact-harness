@@ -545,3 +545,19 @@ def test_a_legacy_record_keeps_the_note_and_the_per_row_warnings() -> None:
         "catalog_capture_scope_unknown: the activation record predates the scope field"
         in report.warnings
     )
+
+
+def test_an_unknown_capture_scope_warns_instead_of_reading_as_agent() -> None:
+    # N3: a future deployment value must not be silently treated as an agent
+    # capture; the unknown value is named in the warning.
+    report = evaluate(
+        complete_catalog(), live_tools=["bash", "write", "present"], live_scope="deployment"
+    )
+    assert "catalog_tool_not_live: edit" in report.warnings
+    unknown = [
+        warning
+        for warning in report.warnings
+        if warning.startswith("catalog_capture_scope_unknown: ")
+    ]
+    assert len(unknown) == 1, report.warnings
+    assert "deployment" in unknown[0]

@@ -75,7 +75,8 @@ test('G-16 case 3: an enforced deny on a native-ask tool stays a deny', () => {
 
 test('G-16 case 4: an enforced deny outranks a co-present ask (synthetic)', () => {
   // Not host-reachable today: the Python fold drops an ask when a refusal is
-  // present (decisions.js:191-195). The fixture keeps the promise anyway.
+  // present (decisions.js:225-230, the NB-2 guard). The fixture keeps the
+  // promise anyway.
   const outcome = run([deny('merge_guard_pre'), ask], ENFORCED, 'exit_plan_mode');
   assert.deepEqual(outcome.decision, { kind: 'deny', reason: 'hard deny' });
   assert.equal(outcome.deferred, null, 'the deny is not seen by the defer');

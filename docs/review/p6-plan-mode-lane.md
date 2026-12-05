@@ -15,7 +15,7 @@
 
 | Lane | Claim under test |
 |---|---|
-| **G16** | On `exit_plan_mode`, exactly **one** host-native plan-review ask fires, its `callId` matches the tool call, and PACT renders **no ask of its own** on that path (P6-1's defer rule, W-APR-3). |
+| **G16** | On `exit_plan_mode`, exactly **one** host-native plan-review ask fires, its `callId` matches the tool call, it is answered, and no PACT ask is rendered on that path. This is **not** a witness of P6-1's defer rule: no PACT gate asks about `exit_plan_mode` today (gate matrix), so there is no PACT ask the lane could observe being deferred. The defer itself is witnessed class-A at the sink (`adapters/dsh/test/native_ask.test.js` and the `tools/pre-execute` sink case in `adapters/dsh/test/wire.test.js`). |
 | **C9** | With PACT and `dsh-experimental-auto-review` co-mounted on `tools/pre-execute`: the reviewer sees the pending call; a **PACT deny survives** the reviewer's allow; **reviewer-deny + `approval-policy never`** short-circuits before the bridge; the allow/allow branch under `never` resolves without hanging. |
 
 ## 2. Real vs scripted (disclosed, printed by the lane at start)
@@ -42,6 +42,10 @@ The dispatch's names are authoritative (lead ruling): `tools/p6-host-lane.sh`,
 | `docs/review/p6-plan-mode-probe.md` | `docs/review/p6-plan-mode-lane.md` | one record for both legs |
 | `docs/review/p6-c9-auto-preset.md` | (folded into this record, §6) | one lane, one record |
 | `tools/p6-host-lane.sh`, `tools/p6_lane_harness/`, `.github/workflows/p6-host-lane.yml` | same | — |
+
+**Reconciled (remediation round).** Design §7.1 now names the shipped files
+(`tools/plan_mode_lane_provider.py`; one record, `docs/review/p6-plan-mode-lane.md`),
+so the table above is the historical record of the divergence, not a current gap.
 
 ## 4. How to run
 

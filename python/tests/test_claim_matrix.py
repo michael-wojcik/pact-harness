@@ -12,6 +12,7 @@ until its artifact exists, which is why the `unproven` state exists.
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -20,6 +21,8 @@ import pytest
 from pact_harness import paths
 from pact_harness.adapters.dsh import DshAdapter
 from pact_harness.capabilities import Capability
+from pact_harness.conformance import claims as claims_module
+from pact_harness.conformance.catalog import OBSERVED_SCOPES
 from pact_harness.conformance.claims import (
     CLAIM_MATRIX_RELATIVE,
     CP6_RESERVED,
@@ -148,9 +151,15 @@ def test_declared_unsupported_rows_are_not_claimed_and_are_documented() -> None:
         assert f"Capability.{member.name}" in doc, (
             f"{row.capability} is not declared in docs/platforms/unsupported.md"
         )
-    # Bidirectional: the claimed subset is exactly the adapter's declared set.
+    # The adapter's claimed set is covered by claimed + unproven rows: a
+    # declared capability may be unproven (class-C artifact pending) without
+    # violating the claimed subset (F4).
     claimed = {row.capability for row in report.rows if row.status == "claimed"}
-    assert claimed == declared
+    unproven = {row.capability for row in report.rows if row.status == "unproven"}
+    assert claimed <= declared
+    assert unproven <= declared
+    assert claimed.isdisjoint(unproven)
+    assert claimed | unproven == declared
 
 
 def test_status_vocabulary_is_exactly_three() -> None:
@@ -194,3 +203,98 @@ def test_a_deleted_witness_or_upgraded_rung_is_red() -> None:
         failure.startswith(f"claim_matrix_invariant: {claimed_key}")
         for failure in mutated.failures
     ), mutated.failures
+
+
+def test_declared_by_lines_name_the_capability_they_declare() -> None:
+    """B1: a path that exists is not a traceable declaration; the line must name it."""
+    payload = deepcopy(real_payload())
+    key = next(
+        key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
+    )
+    path, _, line = payload["capabilities"][key]["declaredBy"].rpartition(":")
+    payload["capabilities"][key]["declaredBy"] = f"{path}:{int(line) + 1}"
+    report = evaluate(payload)
+    assert any(
+        failure.startswith(f"claim_matrix_declared_by_mismatch: {key}")
+        for failure in report.failures
+    ), report.failures
+
+
+def test_cp6_is_recordable_once_the_reservation_is_lifted(monkeypatch) -> None:
+    """Design §1.6: flipping CP6_RESERVED is the whole change; the rung is then legal."""
+    monkeypatch.setattr(claims_module, "CP6_RESERVED", False)
+    payload = deepcopy(real_payload())
+    key = next(
+        key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
+    )
+    payload["capabilities"][key]["rung"] = "CP6"
+    report = evaluate(payload)
+    assert not any("CP6" in failure for failure in report.failures), report.failures
+
+
+def test_the_unproven_status_is_exercised() -> None:
+    """The class-C state is defined and enforced, not decorative (design §1.4)."""
+    payload = deepcopy(real_payload())
+    key = next(
+        key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
+    )
+    payload["capabilities"][key].update(
+        {
+            "status": "unproven",
+            "evidenceClass": "C",
+            "rung": "CP5",
+            "witnesses": [],
+            "honestLimit": (
+                "No class-C artifact exists yet; the recorded real-app run with a "
+                "screenshot is the missing artifact."
+            ),
+        }
+    )
+    report = evaluate(payload)
+    assert report.failures == (), report.failures
+    assert f"claim_matrix_unproven: {key}" in report.warnings
+    assert f"claim_matrix_class_c_pending: {key}" in report.warnings
+
+    # F4: a declared capability can be unproven; claimed stays a subset of the
+    # adapter declaration and claimed + unproven covers it.
+    declared = declared_values()
+    claimed = {row.capability for row in report.rows if row.status == "claimed"}
+    unproven = {row.capability for row in report.rows if row.status == "unproven"}
+    assert claimed <= declared and unproven <= declared
+    assert claimed.isdisjoint(unproven)
+    assert claimed | unproven == declared
+
+    # Negative: a class-A unproven row is not an honest state.
+    class_a = deepcopy(payload)
+    class_a["capabilities"][key]["evidenceClass"] = "A"
+    assert any(
+        "unproven row must be class C" in failure
+        for failure in evaluate(class_a).failures
+    )
+
+    # Negative: the honest limit must name the missing artifact.
+    no_artifact = deepcopy(payload)
+    no_artifact["capabilities"][key]["honestLimit"] = "Not verified yet."
+    assert any(
+        "must name the missing artifact" in failure
+        for failure in evaluate(no_artifact).failures
+    )
+
+
+def test_the_scope_vocabulary_is_shared_with_the_catalog() -> None:
+    """arch S2: claims.SCOPES and catalog.OBSERVED_SCOPES are one vocabulary."""
+    from pact_harness.conformance.claims import SCOPES
+
+    assert SCOPES == OBSERVED_SCOPES
+
+
+def test_the_evidence_profile_matches_the_catalog_observed_block() -> None:
+    """arch S2: the claim profile describes the composition the catalog observed."""
+    observed = json.loads(
+        (harness_root() / "adapters" / "dsh" / "lib" / "tool-catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )["observed"]
+    profile = real_payload()["evidenceProfile"]
+    for field in ("dshVersion", "profile", "agentPreset", "captureScope", "at"):
+        assert profile.get(field) == observed.get(field), field

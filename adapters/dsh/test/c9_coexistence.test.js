@@ -10,16 +10,20 @@
  * - otherwise the reviewer awaits the downstream decision and returns it
  *   verbatim when the reviewer allows or the downstream is not an allow, so a
  *   PACT deny survives (C9-A1b);
- * - reviewer allow + downstream allow under policy "never" => the reviewer's
- *   own approval ask is rejected by the approval seam (C9-A1d).
+ * - C9-A1d is a SYNTHETIC SEAM UNIT, not co-existence evidence: an isolated
+ *   approval answerer under policy "never" rejects an ask. The observed class-B
+ *   result on DSH 0.2.2-rc.5 is the allow/allow branch EXECUTING with zero
+ *   approval/asked events, so APPROVAL_REJECTED is unreachable for it there
+ *   (design §5.3; lane record §6).
  *
  * The PACT side is the bridge's real rendering path: visibleDirectives ->
  * decidePre over a real-shaped merge_guard_pre deny with settings enforce.
  *
  * Evidence class A (synthetic ordering). The real ordering is the class-B lane
  * (tools/p6-host-lane.sh --leg c9, design §5.4); the reviewer's risk judgment is
- * class C and is NOT asserted here. The denial and APPROVAL_REJECTED shapes are
- * modelled from design §5.1 / lane design §3.3, not captured from the host.
+ * class C and is NOT asserted here. The denial shape is modelled from design
+ * §5.1; the APPROVAL_REJECTED shape is a synthetic seam unit, not captured from
+ * the host.
  */
 
 import assert from 'node:assert/strict';
@@ -80,8 +84,9 @@ function makeReviewer({ verdict, approvalPolicy, seen }) {
     // Reviewer deny under a policy that still asks is not asserted here; the
     // documented short-circuit is the "never" branch above (C9-A1c).
     if (verdict === 'deny') return downstream;
-    // Both allow: the reviewer's own approval ask. Under "never" the seam
-    // rejects it rather than leaving the call hanging (C9-A1d).
+    // Both allow: C9-A1d models ONLY the isolated approval answerer here. On
+    // DSH 0.2.2-rc.5 the allow/allow branch executes with no ask at all, so
+    // this rejection is not reachable there (design §5.3; lane record §6).
     if (approvalPolicy === 'never') {
       return {
         kind: 'rejected',
@@ -147,7 +152,7 @@ test('C9-A1c: approval=never + reviewer deny short-circuits before the bridge', 
   });
 });
 
-test('C9-A1d: reviewer allow + PACT allow under never is rejected, not left hanging', async () => {
+test('C9-A1d (synthetic seam unit): an isolated approval answerer under never rejects an ask; unreachable on 0.2.2-rc.5', async () => {
   const seen = [];
   const calls = { n: 0, seenAtInvocation: [] };
   const result = await runPipeline(EXEC, {
@@ -155,6 +160,9 @@ test('C9-A1d: reviewer allow + PACT allow under never is rejected, not left hang
     reviewer: makeReviewer({ verdict: 'allow', approvalPolicy: 'never', seen }),
     pact: makePactListener({ directives: [], calls, seen }),
   });
+  // Synthetic seam unit only: this case is NOT co-existence evidence; the
+  // co-existence claims are C9-A1a..c. The class-B lane observed the
+  // allow/allow branch executing with zero approval/asked events.
   assert.equal(calls.n, 1, 'PACT allowed the call');
   assert.equal(result.kind, 'rejected');
   assert.equal(result.code, 'APPROVAL_REJECTED');

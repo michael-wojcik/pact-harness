@@ -143,6 +143,13 @@ def evaluate_claim_matrix(
     must agree with); `repo_root` resolves the witness and declaration paths;
     `unsupported_doc` is the canonical declaration text the declared-unsupported
     rows must be bound to.
+
+    Status membership is per-row and subset-shaped: `claimed` and `unproven` are
+    both subsets of `declared` (a declared capability whose evidence is only
+    class-C lands as `unproven` until its artifact exists), and only
+    `declared-unsupported` must be disjoint from it. There is no aggregate
+    "every declared capability is claimed" rule -- that would make the honest
+    unproven state impossible to express.
     """
     repo_root = Path(repo_root)
     declared_set = frozenset(str(value) for value in declared)
@@ -322,7 +329,14 @@ def _enum(
 def _check_declared_by(
     key: str, value: str, repo_root: Path, failures: list[str]
 ) -> None:
-    """A declaredBy is '<repo-relative path>:<line>' or '<path> (section)'."""
+    """A declaredBy is '<repo-relative path>:<line>' or '<path> (section)'.
+
+    A line-bearing declaration must also name the capability it declares: the
+    cited line has to carry "Capability.<NAME>". Path existence plus a positive
+    integer is not enough -- an off-by-N re-baseline resolves to a real line of
+    the right file and would otherwise ship as a dead pointer that no test can
+    catch (the P6 review's B1).
+    """
     path, line = _split_declared_by(value)
     if line is not None and line <= 0:
         failures.append(
@@ -333,9 +347,35 @@ def _check_declared_by(
             f"claim_matrix_schema_invalid: {key}.declaredBy names no path: {value!r}"
         )
         return
-    if not (repo_root / path).exists():
+    target = repo_root / path
+    if not target.exists():
         failures.append(
             f"claim_matrix_schema_invalid: {key}.declaredBy path does not exist: {path}"
+        )
+        return
+    if line is None:
+        return
+    try:
+        member = Capability(key)
+    except ValueError:
+        return
+    token = f"Capability.{member.name}"
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        failures.append(
+            f"claim_matrix_schema_invalid: {key}.declaredBy is unreadable: {path}: {exc}"
+        )
+        return
+    if line > len(lines):
+        failures.append(
+            f"claim_matrix_schema_invalid: {key}.declaredBy line {line} is beyond "
+            f"{path} ({len(lines)} lines)"
+        )
+        return
+    if token not in lines[line - 1]:
+        failures.append(
+            f"claim_matrix_declared_by_mismatch: {key} {path}:{line} does not name {token}"
         )
 
 
@@ -437,9 +477,12 @@ def _check_invariants(
     if row.status == "claimed":
         if row.capability not in declared:
             failures.append(f"claim_matrix_adapter_mismatch: {row.capability}")
-        if not reserved_cp6 and row.rung not in {"CP3", "CP4", "CP5"}:
+        # CP6 is allowed once R2's reservation lifts (design §1.6). While
+        # CP6_RESERVED is True the reservation failure above fires and this
+        # range check is skipped; no further evaluator edit is needed to flip.
+        if not reserved_cp6 and row.rung not in {"CP3", "CP4", "CP5", "CP6"}:
             failures.append(
-                f"claim_matrix_invariant: {row.capability} claimed row must be rung CP3-CP5 "
+                f"claim_matrix_invariant: {row.capability} claimed row must be rung CP3-CP6 "
                 f"(got {row.rung})"
             )
         if row.evidence_class not in {"A", "B"}:

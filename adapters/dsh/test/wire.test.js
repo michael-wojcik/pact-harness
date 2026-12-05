@@ -1862,6 +1862,82 @@ test('a later record() cannot downgrade the agent-scoped capture (P6-0 precedenc
   }
 });
 
+test('an empty agent-scope capture cannot clobber a populated capture (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-empty-'));
+  try {
+    // The scoped view is transiently empty while the deployment view is
+    // populated: the handler must keep the populated capture, not record zero.
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent ? [] : [{ name: 'bash' }]) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, { recordActivation: () => {} });
+    wire(ctx, settings({ stateRoot }), deps);
+    deps.activation = {
+      tools: { capturedAt: new Date().toISOString(), scope: 'global', names: ['bash'] },
+    };
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash'], 'the populated capture survives');
+    assert.equal(deps.activation.tools.scope, 'global', 'it was not relabelled agent-scoped');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('the pre-execute sink defers a PACT ask on exit_plan_mode to the host ask (W-APR-3, G-16)', async () => {
+  const askEnvelope = envelope([
+    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+  ]);
+  const infos = [];
+  const ctx = fakeCtx();
+  const deps = depsFor(async () => askEnvelope, ctx, {
+    logger: { info: (message) => infos.push(String(message)), warn() {}, error() {} },
+  });
+  wire(ctx, settings(), deps);
+  const [deferred] = await ctx.emit(
+    'tools/pre-execute',
+    execFor('exit_plan_mode', {}),
+    nextAllow,
+  );
+  assert.deepEqual(
+    deferred,
+    { kind: 'allow-from-next' },
+    'the ask is not returned to the host; next() runs so the host renders its own ask',
+  );
+  assert.ok(
+    infos.some((line) => line.includes('deferred PACT ask on exit_plan_mode (native ask)')),
+    infos.join('\n'),
+  );
+
+  // Control: the same ask on an ordinary tool still renders at the sink.
+  const controlCtx = fakeCtx();
+  wire(controlCtx, settings(), depsFor(async () => askEnvelope, controlCtx));
+  const [rendered] = await controlCtx.emit(
+    'tools/pre-execute',
+    execFor('web_fetch', { url: 'https://example.com' }),
+    nextAllow,
+  );
+  assert.deepEqual(rendered, { kind: 'ask', reason: 'approval needed' });
+
+  // Control: an enforced deny on the native-ask tool never becomes a defer.
+  const denyCtx = fakeCtx();
+  wire(
+    denyCtx,
+    settings({ mode: 'enforce' }),
+    depsFor(
+      async () =>
+        envelope([{ kind: 'deny', reason: 'hard deny', rule: 'merge_guard_pre' }]),
+      denyCtx,
+    ),
+  );
+  const [denied] = await denyCtx.emit(
+    'tools/pre-execute',
+    execFor('exit_plan_mode', {}),
+    nextAllow,
+  );
+  assert.deepEqual(denied, { kind: 'deny', reason: 'hard deny' });
+});
+
 test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-39)', { skip: !engineAvailable() }, async (t) => {
   // The plan's parity shape: the bridge's own frame for a gated task write must
   // produce the same verdict through the real vendored hook, and the pre-fix

@@ -148,13 +148,15 @@ Values are the inventory's rows (`docs/preparation/p6-claim-inventory.md` §3), 
 
 `honestLimit` is copied from the inventory's "Honest limit" column verbatim in substance, with the three inventory §7 corrections applied: `ui.notify` states it is an in-context message (no host notification channel); `control.tool.ask` states the fail-closed fallback (no answerer ⇒ `unavailable` ⇒ deny; `approval-policy never` ⇒ rejected); `event.session.end` states at-most-once (G-51).
 
+**Evidence-class convention (reconciliation after CODE).** The table's `Class` column records the *witness families present*: `A+B` means the row has a harness-side witness and a class-B lane witness. The row schema carries exactly one `evidenceClass` (§1.2), so every backfilled `claimed` row is stamped **A** — the conservative class, because every one of the 23 rows has a harness-side CI witness — and the class-B family remains named in the row's `witnesses` (the `tools/*-lane.sh` entries). No schema change: one class per row is the contract; the plural-family fact lives in the witness list and in this convention.
+
 #### 1.5.2 The 7 `declared-unsupported` rows
 
 Each row carries `rung: "CP1"`, `evidenceClass: "A"`, `declaredBy: "docs/platforms/unsupported.md (capability row)"`, witnesses `python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)` + `docs/platforms/unsupported.md (canonical declaration)`, and an `honestLimit` naming the consequence the docs row states.
 
 `event.compact.pre`, `ui.compact.instructions`, `native.transcript`, `native.instruction_file`, `control.tool.cancel`, `control.turn.steer`, `control.spawn.inject`.
 
-Test-enforced completeness: the matrix key set **equals** the set of all `Capability` values (30), and the `claimed` subset **equals** `get_adapter("dsh").capabilities.capabilities` bidirectionally (§1.10).
+Test-enforced completeness: the matrix key set **equals** the set of all `Capability` values (30); `claimed` and `unproven` are both **subsets of** `get_adapter("dsh").capabilities.capabilities`, they are disjoint, and their union **equals** the adapter's declared set — a declared capability may be `unproven` while its class-C artifact is pending, and it may not be `declared-unsupported` (§1.10).
 
 ### 1.6 CP6 reserved (R2) — the rejected alternative
 
@@ -172,7 +174,7 @@ Test-enforced completeness: the matrix key set **equals** the set of all `Capabi
 - **B** — real headless DSH runtime, throwaway profile, scripted model (the `tools/lifecycle-lane.sh` precedent). CI-reproducible; the *scripted parts* are disclosed (model, user answers, reviewer verdict) and everything asserted is a real platform reaction.
 - **C** — real app/GUI or an authenticated external service, recorded with an artifact path (`docs/review/p6-*.md`). A class-C row may only be `unproven` until the artifact exists. This is why no row claims C in the backfill and why `unproven` exists at all.
 
-The evaluator checks the *declared* class against the witness paths' shape (§1.8) and refuses `evidenceClass: "C"` on a `claimed` row — a class-C claim is `unproven` by definition until the artifact lands.
+The evaluator enforces the status↔class invariants (§1.4) — a `claimed` row must be class A or B, an `unproven` row class C, a `declared-unsupported` row class A — and refuses `evidenceClass: "C"` on a `claimed` row, which keeps a class-C claim `unproven` until its artifact lands. It does **not** infer a row's class from the shape of its witness paths: the class is a declared, review-audited field, and only the witness *path existence* (plus the runnable-witness rule for `claimed`, §1.8) is machine-checked.
 
 ### 1.8 `conformance/claims.py` — module contract
 
@@ -262,7 +264,7 @@ The plan's requirement, made exact:
 2. `test_the_matrix_is_complete_over_the_enum` — key set == `{c.value for c in Capability}` (30); no unknown keys.
 3. `test_claimed_rows_carry_a_run_witness` — per-row: at least one runnable-test witness exists on disk.
 4. `test_no_backfilled_row_exceeds_cp5` — every rung ≤ CP5 while `CP6_RESERVED`; mutating a row to CP6 yields `claim_matrix_invariant`.
-5. `test_declared_unsupported_rows_are_not_claimed_and_are_documented` — status ⟺ not in adapter claims; `Capability.<NAME>` present in `unsupported.md`.
+5. `test_declared_unsupported_rows_are_not_claimed_and_are_documented` — `declared-unsupported` ⟺ not in adapter claims; `Capability.<NAME>` present in `unsupported.md`; plus the partition of the declared set: `claimed ⊆ declared`, `unproven ⊆ declared`, `claimed ∩ unproven = ∅`, `claimed ∪ unproven = declared`. A declared capability may be `unproven` while its class-C artifact is pending; it must not be dropped or re-labelled `declared-unsupported` to preserve a claimed-equals-declared equality.
 6. `test_status_vocabulary_is_exactly_three` — the enum and the file's values agree (R1); a row with `status: "unsupported"` or `"declared"` fails `claim_matrix_bad_enum`.
 7. `test_the_adapter_declares_the_matrix_it_ships` — `DshAdapter.claim_matrix` path exists in the checkout (mirrors `test_dsh_adapter.py:135-147`).
 8. `test_a_deleted_witness_or_upgraded_rung_is_red` — mutation control on a `deepcopy` of the real payload: deleting one witness path and upgrading one row to CP6 each surface their token. Deterministic proof that the binding bites (the `test_docs_claims.py:214-222` precedent).
@@ -588,7 +590,7 @@ Case 4 is the invariant the plan cares about: "a PACT deny must never become a d
 ### 4.5 Interaction with the existing approval fixtures
 
 - W-APR-1 (gate modes: deny rendered only when enforced) and W-APR-2 (`bootstrap_gate` ask round-trip) are **unchanged**: they exercise non-native tools, so `deferNativeAsk` returns `null`. The rule is additive and its blast radius is the single catalogue member.
-- A real PACT ask on `exit_plan_mode` cannot be produced end-to-end today: no gate's matcher covers `ExitPlanMode`, and the degraded `bootstrap_gate` allowlist *allows* it (`bootstrap_gate.py:145-150`). So the deny leg and the ask leg are both class-A fixtures on `decidePre`+`deferNativeAsk`; the class-B lane (`exit_plan_mode` has no PACT ask; zero `approval/asked` events) is the end-to-end witness that the *deferral premise* holds in a real run.
+- A real PACT ask on `exit_plan_mode` cannot be produced end-to-end today: no gate's matcher covers `ExitPlanMode`, and the degraded `bootstrap_gate` allowlist *allows* it (`bootstrap_gate.py:145-150`). So the deny leg and the ask leg are both class-A fixtures on `decidePre`+`deferNativeAsk` (the ask leg is also exercised at the sink by `wire.test.js`'s W-APR-3 sink case). The class-B lane's zero `approval/asked` result is **not** evidence of the defer — no PACT ask is producible on that path, so there is nothing it could observe being deferred. What the lane witnesses is the *premise*: one real host-native plan-review ask fires and is answered, and PACT renders no ask of its own there.
 
 ### 4.6 W-APR-3 fixture (`adapters/dsh/test/native_ask.test.js`)
 
@@ -646,7 +648,7 @@ The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`
 ### 5.4 What stays class B / class C
 
 - **Class B (lane)**: the real ordering, real listener registration, real reviewer prompt (`tools/p6-host-lane.sh --leg c9`, §7). The fixture is synthetic ordering; the lane is the host's.
-- **Class C**: the reviewer's *risk judgment* is non-deterministic; the recorded real-Auto run names the rubric version and scenario, not a pass/fail (`docs/review/p6-c9-auto-preset.md`).
+- **Class C**: the reviewer's *risk judgment* is non-deterministic; the recorded real-Auto run names the rubric version and scenario, not a pass/fail (`docs/review/p6-plan-mode-lane.md` §6).
 
 ### 5.5 Claim-matrix binding
 
@@ -700,21 +702,35 @@ Declared-but-not-mounted is the honest state the plan asks for: it says "PACT kn
 
 ### 6.3 Static no-invocation test
 
-`python/tests/test_dsh_adapter.py` (or a new small test) asserts the bridge never invokes plugin management:
+`python/tests/test_dsh_adapter.py::test_the_bridge_never_invokes_plugin_management`
+asserts the bridge never invokes plugin management. Two corrections to the
+sketch below were made in CODE and are shipped in that test:
+
+- **Scan scope is the non-test tree.** `adapters/dsh/test/tool_catalog.test.js`
+  legitimately names the catalog's plugin rows, so a whole-tree glob would fail
+  without any bridge change; "bridge source" excludes `test/` parts.
+- **The occurrence count is 2, not 1, per service.** The natural probe names each
+  service twice — the `services` property key and the
+  `safeService(ctx, '<service>')` argument — so the allowlist is exactly one
+  *probe* each plus the total occurrence count 2; a new invocation path moves
+  either and fails with the file list in the message.
 
 ```python
 def test_the_bridge_never_invokes_plugin_management() -> None:
-    # C2's standing guarantee: the host owns install/update authority. The
-    # bridge may *probe* the services (buildActivationExtras) but never call
-    # the tools. Tool-name strings must not appear in bridge source at all;
-    # the service probes are exactly one occurrence each.
-    sources = {p.name: p.read_text() for p in (root / "adapters" / "dsh").rglob("*.js")}
+    sources = {
+        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        for path in (root / "adapters" / "dsh").rglob("*.js")
+        if "test" not in path.relative_to(root).parts
+    }
     joined = "\n".join(sources.values())
-    assert "plugin_manager" not in joined and "plugin_market" not in joined   # no tool invocation by name
-    assert joined.count("pluginManager") == 1 and joined.count("pluginMarket") == 1  # the services probe only
+    assert "plugin_manager" not in joined and "plugin_market" not in joined  # no invocation by name
+    assert joined.count("safeService(ctx, 'pluginMarket')") == 1
+    assert joined.count("safeService(ctx, 'pluginManager')") == 1
+    assert joined.count("pluginManager") == 2 and joined.count("pluginMarket") == 2
 ```
 
-The exact counts are the allowlist: if CODE adds an invocation path, the count moves and the test fails with the file list in the message.
+The counts are the allowlist: if CODE adds an invocation path they move, and the
+test fails with the file list in the message.
 
 ---
 
@@ -744,8 +760,8 @@ The exact counts are the allowlist: if CODE adds an invocation path, the count m
 | P6-2 | `adapters/dsh/test/c9_coexistence.test.js` | **new** — W-C9-1 (§5) |
 | P6-2 | `docs/conformance/claim-matrix.json` | witness additions only (§5.5) |
 | P6-2 | `docs/platforms/dsh.md` | Auto-preset cost / approval=never / root `run_code` exemption |
-| P6-3 | `tools/p6-host-lane.sh`, `tools/p6_lane_provider.py`, `tools/p6_lane_harness/`, `.github/workflows/p6-host-lane.yml` | **new** — one lane, legs `g16` and `c9` (§7.3) |
-| P6-3 | `docs/review/p6-plan-mode-probe.md`, `docs/review/p6-c9-auto-preset.md` | **new** — class-B/C artifacts |
+| P6-3 | `tools/p6-host-lane.sh`, `tools/plan_mode_lane_provider.py`, `tools/p6_lane_harness/`, `.github/workflows/p6-host-lane.yml` | **new** — one lane, legs `g16` and `c9` (§7.3) |
+| P6-3 | `docs/review/p6-plan-mode-lane.md` | **new** — one class-B/C evidence record for both legs (§6 carries the C9 correction) |
 | P6-3 | `python/src/pact_harness/playbook/compile.py` | DSH platform notes: plan-review no-second-ask, Auto-preset caveat |
 | P6-4 | `vendor/pact-plugin` (submodule) + upstream PACT-Plugin agent file | C3 prose + pin bump + conformance (cross-repo; conditional) |
 | P6-5 | `adapters/dsh/index.js`, `python/src/pact_harness/cli.py`, `python/tests/test_dsh_adapter.py`, `docs/platforms/dsh.md` | C2 services + bundles row + static test |
@@ -777,6 +793,14 @@ P6-0 (catalog row + nativeAsk + capture repair + DSH-only validator + docs/pins)
 | 5 | `feat(upstream): C3 prose + chore: pin bump` | submodule bump + conformance + binding test **only after upstream acceptance** | `pytest python/tests/test_upstream.py`, conformance suite |
 | 6 | `feat(cli): C2 doctor bundle row` | services flags, bundles render, static test, docs | Doctor text/JSON tests |
 | 7 | `docs: C1 forge probe record` | `docs/review/p6-forge-probe.md`, throwaway-repo deletion note | none (docs only) |
+
+**As landed (reconciliation after CODE).** The table above is the intended split;
+the shipped history bundles it: `38b3b82` carries rows 1, 2, 3 and 6 (P6-0 +
+P6-0b + P6-1 + P6-2 + P6-5), and `eb3e562` carries rows 4 and 7 (the host lane,
+its evidence record and the C1 probe record). Row 5 (P6-4/C3) is not in this
+tree: it is upstream-gated on PACT-Plugin acceptance (§7.1; plan Q4). Per-row
+gate evidence is therefore not recorded per commit; the landed tree is verified
+as a whole by `docs/review/p6-test-report.md`.
 
 ### 7.4 Parallelization and write scopes
 

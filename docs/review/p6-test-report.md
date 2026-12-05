@@ -93,7 +93,9 @@ pnpm 10.26.2, zstd 1.6.0, node, populated `vendor/pact-plugin/pact-plugin/hooks`
 ## 3. Mutation log (RED-before-GREEN)
 
 Each mutation was applied to the working tree, the targeted test(s) were run, then
-the file was restored from a `/tmp` backup and `git diff`/status re-checked.
+the file was restored from a `/tmp` backup and `git diff`/status re-checked. M6 was
+added during peer review (`review-test-p6`) and executed on a copy in the reviewer's
+scratch lane, so it is the one row whose mutation never touched this working tree.
 
 | ID | Mutation (temporary) | Command | Observed result | Restore |
 |---|---|---|---|---|
@@ -103,6 +105,10 @@ the file was restored from a `/tmp` backup and `git diff`/status re-checked.
 | M3 | `captureToolCatalog` ignores `agent` → `tools.definitions()` only | `node --test wire.test.js` | **2 failed** (capture-repair + precedence tests) | clean diff |
 | M4 | `deferNativeAsk` fires on `deny` too | `node --test native_ask.test.js` | **2 failed** (case 3, synthetic case 4) | clean diff |
 | M5 | drop the `isNativeAskTool` check (defer every ask) | `node --test native_ask.test.js` | **1 failed** (case 2, web_fetch ask swallowed) | clean diff |
+| M6 | C9 fixture passthrough downgrade: the reviewer returns its own allow instead of the downstream deny (`adapters/dsh/test/c9_coexistence.test.js:79`) | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/c9_coexistence.test.js` | **2 failed** (C9-A1a, C9-A1b) — the plan's C9 RED-before-GREEN control ("downgrade PACT deny when another listener allows ⇒ fails", `docs/plans/p6-dsh-integration-plan.md:147`) bites | no worktree change (copy-only, reviewer scratch lane) |
+
+The M6 row closes the C9 RED-before-GREEN gap noted in peer review (S2); it was run by
+the reviewer on a scratch-lane copy and does not alter this report's measured verdicts.
 
 Path check: gate-matrix hash `6b4549e5…` in the working tree equals the `HEAD` blob
 hash; no commit in `38b3b82..HEAD` touches it, and the range `9948504..HEAD` diff for

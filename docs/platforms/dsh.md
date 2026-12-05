@@ -153,9 +153,15 @@ declaring code or document reference. DSH does ship a native **plan mode**
 event with a `plan` projection; the `exit_plan_mode` tool presenting a native
 plan-review ask), so the plan-tool seam is observable and drivable — but PACT's
 plan workflow is not bridged to it, and unsupported.md records exactly that gap.
-The seam's behavior and the G-16 no-second-ask guarantee are witnessed end to end
-by `tools/p6-host-lane.sh` (class B, throwaway headless profile; evidence record
-[`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md)).
+The host seam is witnessed end to end by `tools/p6-host-lane.sh` (class B,
+throwaway headless profile; evidence record
+[`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md)): exactly one
+native plan-review ask fires, it is answered, and no PACT ask is rendered on that
+path. That lane is **not** evidence of P6-1's defer rule — no PACT gate asks about
+`exit_plan_mode` today (gate matrix), so there is no PACT ask it could observe being
+deferred. The defer itself is witnessed class-A at the sink
+(`adapters/dsh/test/native_ask.test.js` and the `tools/pre-execute` sink case in
+`adapters/dsh/test/wire.test.js`).
 
 ## Memory chain
 
@@ -313,9 +319,12 @@ and policy rows know about and declare rather than hide:
   stay authoritative: a PACT deny survives a reviewer allow (the result is PACT's
   refusal), and a reviewer deny under `--approval-policy never` short-circuits
   before the bridge, so PACT's gates do not run for that call — declared, not a
-  defect. The reviewer's own approval ask under `never` is rejected by the
-  approval seam (`APPROVAL_REJECTED`), not left hanging, and root `run_code` is
-  exempted from the reviewer by the host, so `run_code_capability` still sees it.
+  defect. In the allow/allow branch under `never` the call executes with zero
+  `approval/asked` events on DSH 0.2.2-rc.5: the reviewer's ask branch is
+  unreachable there, so `APPROVAL_REJECTED` is not observed (recorded in
+  [`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md) §6). Root
+  `run_code` is exempted from the reviewer by the host, so `run_code_capability`
+  still sees it.
   `adapters/dsh/test/c9_coexistence.test.js` witnesses this ordering
   synthetically (class A); the real-runtime ordering remains a host-lane witness.
 

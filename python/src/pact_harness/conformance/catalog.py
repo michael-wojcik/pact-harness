@@ -342,15 +342,27 @@ def evaluate_catalog(
                     f"deployment-global view; {len(missing_live)} catalog row(s) marked live "
                     "are agent-scoped in a preset-based profile"
                 )
-        else:
-            # scope == "agent" is the honest drift signal; None is a legacy
-            # record that predates the scope field.
+        elif scope == "agent":
+            # The honest drift signal: an agent-scoped capture can see the
+            # preset tools, so a live row missing from it is real drift.
             for native in missing_live:
                 warnings.append(f"catalog_tool_not_live: {native}")
-            if scope is None:
-                warnings.append(
-                    "catalog_capture_scope_unknown: the activation record predates the scope field"
-                )
+        elif scope is None:
+            for native in missing_live:
+                warnings.append(f"catalog_tool_not_live: {native}")
+            warnings.append(
+                "catalog_capture_scope_unknown: the activation record predates the scope field"
+            )
+        else:
+            # N3: an unrecognised scope (a future deployment value, or a corrupt
+            # record) must not be silently read as the agent branch. Keep the
+            # per-row drift signal, but name the unknown value.
+            for native in missing_live:
+                warnings.append(f"catalog_tool_not_live: {native}")
+            warnings.append(
+                "catalog_capture_scope_unknown: the activation record carries an "
+                f"unrecognised capture scope {scope!r} (expected 'agent' or 'global')"
+            )
         # Both blocks say which composition they observed: when both are known
         # and differ, a re-stamp must not silently describe a different mount
         # (design P6 §2.5; today the catalog is sdk-bindings, so this cannot fire).

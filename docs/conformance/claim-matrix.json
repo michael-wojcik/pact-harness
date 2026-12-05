@@ -10,7 +10,7 @@
   },
   "capabilities": {
     "event.session.start": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:62",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:67",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -18,22 +18,22 @@
         "adapters/dsh/test/lifecycle.test.js (SessionStart adopted from the host session)",
         "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
       ],
-      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (role filter in index.js:1848-1890).",
+      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (role filter in index.js:1885-1894).",
       "status": "claimed"
     },
     "event.session.end": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:63",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:68",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/adoption_reconcile.test.js (G-51 at-most-once delivery and next-adoption reconciliation)",
         "tools/lifecycle-lane.sh (cleanup summary phase)"
       ],
-      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:386-400, adapters/dsh/test/adoption_reconcile.test.js:1-8).",
+      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:510-514, adapters/dsh/test/adoption_reconcile.test.js:1-8).",
       "status": "claimed"
     },
     "event.prompt.submit": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:64",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:69",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -44,7 +44,7 @@
       "status": "claimed"
     },
     "event.tool.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:65",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:70",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -56,18 +56,18 @@
       "status": "claimed"
     },
     "event.tool.post": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:66",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:71",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/handoff_verify.test.js (real handoff-verification engine through post-execute)",
         "adapters/dsh/test/tasks.test.js (task-mirror path after the tool result)"
       ],
-      "honestLimit": "Post hooks are advisory unless the sink renders a block (index.js:1807-1821); a host-side discard is invisible.",
+      "honestLimit": "Post hooks are advisory unless the sink renders a block (index.js:1834-1852); a host-side discard is invisible.",
       "status": "claimed"
     },
     "event.tool.fail": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:67",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:72",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -78,7 +78,7 @@
       "status": "claimed"
     },
     "event.agent.spawn.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:68",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:73",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -88,7 +88,7 @@
       "status": "claimed"
     },
     "event.agent.start": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:69",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:74",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -100,7 +100,7 @@
       "status": "claimed"
     },
     "event.agent.stop": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:70",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:75",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -109,29 +109,29 @@
         "tools/lifecycle-lane.sh (stop phase)",
         "docs/conformance/gate-matrix.json (validate_handoff parity blocked: no control channel at subagent/end)"
       ],
-      "honestLimit": "No control channel: DSH discards directives at 'subagent/end', so a SubagentStop block cannot render; validate_handoff parity is blocked (gate matrix; docs/platforms/dsh.md:256).",
+      "honestLimit": "No control channel: DSH discards directives at 'subagent/end', so a SubagentStop block cannot render; validate_handoff parity is blocked (gate matrix; docs/platforms/dsh.md:265).",
       "status": "claimed"
     },
     "event.agent.idle": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:71",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:76",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (agent/status emitted)",
         "tools/lifecycle-lane.sh (wake-ledger consumption, W-L2)"
       ],
-      "honestLimit": "Derived from running/idle status transitions; the status payload carries an empty agent.name on this host, so the bridge falls back to subagents.namesOf (index.js:1574-1592).",
+      "honestLimit": "Derived from running/idle status transitions; the status payload carries an empty agent.name on this host, so the bridge falls back to subagents.namesOf (index.js:1594-1608).",
       "status": "claimed"
     },
     "event.task.completed": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:72",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:77",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/tasks.test.js (mirror + transition ledger)",
         "tools/lifecycle-lane.sh (G-41 phase transitions)"
       ],
-      "honestLimit": "Once per observed transition from the mirrored file; a crash between claim and emit is reconciled at the next lead activation, not exactly-once (docs/platforms/dsh.md:157-180).",
+      "honestLimit": "Once per observed transition from the mirrored file; a crash between claim and emit is reconciled at the next lead activation, not exactly-once (docs/platforms/dsh.md:177-179).",
       "status": "claimed"
     },
     "event.compact.pre": {
@@ -146,7 +146,7 @@
       "status": "declared-unsupported"
     },
     "event.compact.post": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:73",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:78",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -157,18 +157,18 @@
       "status": "claimed"
     },
     "event.turn.stop": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:74",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:79",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate block)",
         "tools/lifecycle-lane.sh (pause / stop loop)"
       ],
-      "honestLimit": "Delivered as steering (index.js:2040) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
+      "honestLimit": "Delivered as steering (index.js:2086) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
       "status": "claimed"
     },
     "control.tool.veto": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:75",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:80",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -181,11 +181,12 @@
       "status": "claimed"
     },
     "control.tool.ask": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:76",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:81",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate ask round-trip through the host approval seam)",
+        "adapters/dsh/test/native_ask.test.js (W-APR-3: a PACT ask on the native-ask tool defers to the host ask; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
         "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow/allow under approval-policy never executes with zero PACT ask; the synthetic rejection branch is modelled, not reachable on 0.2.2-rc.5)"
       ],
       "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:65-71).",
@@ -203,7 +204,7 @@
       "status": "declared-unsupported"
     },
     "control.turn.block": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:77",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:82",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -236,7 +237,7 @@
       "status": "declared-unsupported"
     },
     "ui.context.inject": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:78",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:83",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -247,7 +248,7 @@
       "status": "claimed"
     },
     "ui.notify": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:79",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:84",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -269,7 +270,7 @@
       "status": "declared-unsupported"
     },
     "native.task.board": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:80",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:85",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -280,7 +281,7 @@
       "status": "claimed"
     },
     "native.messaging": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:81",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:86",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -291,7 +292,7 @@
       "status": "claimed"
     },
     "native.skills": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:82",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:87",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -302,7 +303,7 @@
       "status": "claimed"
     },
     "native.commands": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:83",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:88",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -312,7 +313,7 @@
       "status": "claimed"
     },
     "native.subagents.named": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:84",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:89",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
