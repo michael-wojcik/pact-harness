@@ -653,7 +653,7 @@ The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`
 W-C9-1 is evidence for two existing rows, and the matrix records it there (no rung change):
 
 - `control.tool.veto`: witnesses += `adapters/dsh/test/c9_coexistence.test.js (W-C9-1: a PACT deny survives a co-mounted reviewer allow; approval=never short-circuits before the bridge)`.
-- `control.tool.ask`: witnesses += `adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: the reviewer's approval ask is rejected under approval-policy never)`.
+- `control.tool.ask`: witnesses += `adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow/allow under approval-policy never executes with zero PACT ask; the synthetic rejection branch is modelled, not reachable on 0.2.2-rc.5)`.
 
 Both rows stay at their recorded rungs (CP3): C9 is co-existence evidence, not the missing parity/degradation evidence their honest limits name. No gate-matrix row is added or changed (§9).
 
