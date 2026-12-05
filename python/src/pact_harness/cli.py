@@ -501,6 +501,15 @@ def _lifecycle_report() -> dict[str, str]:
     }
 
 
+def _bundle_state(value: object) -> str:
+    """One bundle-service state; None means the record never probed it."""
+    if value is True:
+        return "mounted"
+    if value is False:
+        return "declared, not mounted"
+    return "not probed by this record"
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-17: normalise before the implemented check, so `--adapter generic` and
     # `--adapter mcp` report the same platform rather than one claiming the
@@ -812,6 +821,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     declared=declared_values,
                     repo_root=root,
                     unsupported_doc=unsupported_doc,
+                    adapter_id=adapter,
                 )
             except ClaimMatrixError as exc:
                 warnings.append(f"claim matrix unavailable: {exc}")
@@ -827,14 +837,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             if isinstance(activation_payload, dict)
             else None
         )
-        services_record = services_record if isinstance(services_record, dict) else {}
         # C2 (P6 §6): the host owns install/update; the doctor reports whether
-        # the bundle services are mounted. It probes, never invokes.
-        bundles_payload = {
-            "plugin_market": bool(services_record.get("pluginMarket")),
-            "plugin_manager": bool(services_record.get("pluginManager")),
-            "source": "services",
-        }
+        # the bundle services are mounted. It probes, never invokes. A record
+        # that predates the bundle probe (or carries no services block) never
+        # observed these mounts: its flags are null and the source is legacy,
+        # so the text can say "not probed by this record" rather than assert a
+        # non-mounting the record never witnessed.
+        market = services_record.get("pluginMarket") if isinstance(services_record, dict) else None
+        manager = services_record.get("pluginManager") if isinstance(services_record, dict) else None
+        if isinstance(market, bool) and isinstance(manager, bool):
+            bundles_payload = {
+                "plugin_market": market,
+                "plugin_manager": manager,
+                "source": "services",
+            }
+        else:
+            bundles_payload = {
+                "plugin_market": None,
+                "plugin_manager": None,
+                "source": "legacy",
+            }
 
     if adapter == "dsh" and isinstance(activation_payload, dict):
         services = activation_payload.get("services")
@@ -1119,22 +1141,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
             else:
                 print("activation   : none recorded for this adapter")
-            if bundles_payload is not None:
-                market = (
-                    "mounted"
-                    if bundles_payload.get("plugin_market")
-                    else "declared, not mounted"
-                )
-                manager = (
-                    "mounted"
-                    if bundles_payload.get("plugin_manager")
-                    else "declared, not mounted"
-                )
-                print(
-                    "bundles      : "
-                    f"plugin market {market}; plugin manager {manager} "
-                    "(PACT never invokes it)"
-                )
+        if bundles_payload is not None:
+            print(
+                "bundles      : "
+                f"plugin market {_bundle_state(bundles_payload.get('plugin_market'))}; "
+                f"plugin manager {_bundle_state(bundles_payload.get('plugin_manager'))} "
+                "(PACT never invokes it)"
+            )
         if vendor_payload:
             describe = vendor_payload.get("describe") or "no exact tag"
             suffix = "" if vendor_payload.get("at_pin") else ", not at pin"

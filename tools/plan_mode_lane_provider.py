@@ -41,7 +41,6 @@ Usage:
 
 import argparse
 import json
-import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ARGS = None

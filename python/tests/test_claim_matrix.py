@@ -63,6 +63,7 @@ def evaluate(payload: dict) -> ClaimReport:
         declared=declared_values(),
         repo_root=harness_root(),
         unsupported_doc=unsupported_doc(),
+        adapter_id=DshAdapter.id,
     )
 
 
@@ -178,6 +179,16 @@ def test_the_adapter_declares_the_matrix_it_ships() -> None:
     root = harness_root()
     assert DshAdapter.claim_matrix == str(CLAIM_MATRIX_RELATIVE)
     assert (root / DshAdapter.claim_matrix).is_file()
+
+
+def test_the_matrix_declares_the_adapter_it_is_evaluated_for() -> None:
+    """N5: an evidence matrix for another adapter must not evaluate clean."""
+    payload = deepcopy(real_payload())
+    payload["adapter"] = "claude-code"
+    report = evaluate(payload)
+    assert any(
+        failure.startswith("claim_matrix_adapter_id_mismatch:") for failure in report.failures
+    ), report.failures
 
 
 def test_a_deleted_witness_or_upgraded_rung_is_red() -> None:

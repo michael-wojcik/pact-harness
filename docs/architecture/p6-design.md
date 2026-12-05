@@ -76,7 +76,7 @@ Row schema — exactly these six keys:
 
 | Key | Type | Rule |
 |---|---|---|
-| `declaredBy` | string | `<repo-relative path>:<line>` (or `<path> (section)` for docs-declared rows). Path must exist; the line must be a positive integer when present. |
+| `declaredBy` | string | `<repo-relative path>:<line>` (or `<path> (section)` for docs-declared rows). Path must exist; the line must be a positive integer when present; and for a line-bearing row the cited line must carry the capability's content token `Capability.<NAME>` — path existence alone is not a traceable declaration (`claim_matrix_declared_by_mismatch`, §1.8). |
 | `rung` | string | one of `CP1`…`CP6`; CP6 rejected while reserved (§1.6). |
 | `evidenceClass` | string | one of `A`, `B`, `C`. |
 | `witnesses` | array of strings | each entry `"<repo-relative path> (<what it proves>)"`; the path must exist. May be empty only for `unproven`. |
@@ -118,7 +118,7 @@ The rung is the **highest tier whose witness exists**, not a score. CP2 is curre
 
 #### 1.5.1 The 23 `claimed` rows
 
-Values are the inventory's rows (`docs/preparation/p6-claim-inventory.md` §3), re-expressed in the exact schema. `declaredBy` is the adapter declaration line in `python/src/pact_harness/adapters/dsh.py:62-84`; witnesses are the families the inventory names, each written as `path (what it proves)`.
+Values are the inventory's rows (`docs/preparation/p6-claim-inventory.md` §3), re-expressed in the exact schema. `declaredBy` is the adapter declaration line in `python/src/pact_harness/adapters/dsh.py:67-89`; witnesses are the families the inventory names, each written as `path (what it proves)`.
 
 | # | Capability | Rung | Class | Witness families (paths) |
 |---|---|---|---|---|
@@ -207,6 +207,7 @@ def evaluate_claim_matrix(
     declared: Collection[str],        # the adapter's claimed capability values
     repo_root: Path,
     unsupported_doc: str,             # docs/platforms/unsupported.md text
+    adapter_id: str,                  # the adapter this matrix is evaluated for
 ) -> ClaimReport: ...
 
 def summarize(report: ClaimReport) -> dict[str, object]: ...
@@ -220,10 +221,12 @@ Failure tokens (stable; the doctor prints them and the test asserts them):
 | `claim_matrix_unknown_capability: <key>` | key is not a `Capability` value |
 | `claim_matrix_missing_capability: <key>` | a `Capability` value has no row |
 | `claim_matrix_adapter_mismatch: <key>` | `claimed`/`unproven` for a capability the adapter does not claim; or `declared-unsupported` for one it does |
+| `claim_matrix_adapter_id_mismatch: <declared> != <evaluated>` | the matrix's `adapter` field does not name the adapter it is evaluated for (N5) |
 | `claim_matrix_unknown_field: <key>.<field>` | a row carries a key outside `_ROW_KEYS` (this is also the anti-gate-matrix-duplication guard) |
 | `claim_matrix_bad_enum: <key>.<field>=<value>` | status/rung/class/scope outside its enum |
 | `claim_matrix_invariant: <key> <detail>` | R1/R2 cross-field rules (§1.4, §1.6) |
 | `claim_matrix_witness_missing: <key> <path>` | a witness path does not resolve inside the repo |
+| `claim_matrix_declared_by_mismatch: <key> <path>:<line>` | the cited declaration line does not carry the capability's content token `Capability.<NAME>` — the pointer resolves but names a different declaration |
 | `claim_matrix_declared_unsupported_unbound: <key>` | the capability text form is not in `unsupported.md` |
 
 Warnings (never errors): `claim_matrix_unproven: <key>` (honest state, not a defect), `claim_matrix_class_c_pending: <key>` (a row whose honestLimit names a missing artifact).
@@ -689,13 +692,14 @@ No registration, no invocation, no capability change. The catalog rows for `plug
 In the doctor text block (next to `activation`, `cli.py:1010-1018`):
 
 ```text
-bundles      : plugin market <mounted | declared, not mounted>; plugin manager <mounted | declared, not mounted> (PACT never invokes it)
+bundles      : plugin market <mounted | declared, not mounted | not probed by this record>; plugin manager <mounted | declared, not mounted | not probed by this record> (PACT never invokes it)
 ```
 
-Derivation (JSON payload gains `"bundles": {"plugin_market": bool, "plugin_manager": bool, "source": "services"}`):
+Derivation (JSON payload gains `"bundles": {"plugin_market": bool | null, "plugin_manager": bool | null, "source": "services" | "legacy"}`):
 
 - `mounted` — the corresponding service is present in the activation record's `services`.
 - `declared, not mounted` — the catalog declares the row but the service is absent (expected in a base-only profile). This is a **note**, not a warning: the host's absence is normal, and the declaration already says PACT does not gate these.
+- `not probed by this record` — the activation record predates the bundle probe (no `pluginMarket`/`pluginManager` booleans, or no `services` block at all). Both flags are `null` and `source` is `"legacy"`: the doctor reports ignorance instead of asserting a non-mounting the record never observed.
 - Neither mounted nor declared cannot happen (the rows are committed); if the catalog is unreadable, the existing catalog warning covers it.
 
 Declared-but-not-mounted is the honest state the plan asks for: it says "PACT knows this host surface exists, declares it exempt, and is not using it here".

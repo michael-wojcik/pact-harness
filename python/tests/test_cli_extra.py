@@ -312,7 +312,7 @@ def test_doctor_reports_the_claim_matrix(tmp_path: Path, monkeypatch, capsys) ->
 def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """C2 (P6 §6): the doctor reports mounted vs declared-not-mounted, never invokes."""
+    """C2 (P6 §6): mounted vs declared-not-mounted; a legacy record is unknown."""
     from pact_harness.paths import StateRoot
 
     isolate_doctor_home(monkeypatch, tmp_path)
@@ -326,23 +326,68 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
     monkeypatch.setattr(
         "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
     )
-    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
-    payload = json.loads(out)
-    assert payload["bundles"] == {
-        "plugin_market": False,
-        "plugin_manager": False,
-        "source": "services",
-    }
+    def assert_bundles(expected: dict, text: str) -> None:
+        code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+        payload = json.loads(out)
+        assert payload["bundles"] == expected
+        code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
+        assert code == 0, err
+        assert text in out
 
-    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
-    assert code == 0, err
-    assert (
-        "bundles      : plugin market declared, not mounted; "
-        "plugin manager declared, not mounted (PACT never invokes it)" in out
+    # 1. No activation record: nothing was probed, so nothing is asserted.
+    assert_bundles(
+        {"plugin_market": None, "plugin_manager": None, "source": "legacy"},
+        "bundles      : plugin market not probed by this record; "
+        "plugin manager not probed by this record (PACT never invokes it)",
     )
 
     record = state / "pact-harness" / "dsh-activation.json"
     record.parent.mkdir(parents=True, exist_ok=True)
+
+    # 2. A record from a bridge that predates the bundle probe: legacy, null flags.
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "services": {
+                    "agentTeams": True,
+                    "subagents": True,
+                    "tools": True,
+                    "sandboxPolicy": True,
+                },
+            }
+        )
+    )
+    assert_bundles(
+        {"plugin_market": None, "plugin_manager": None, "source": "legacy"},
+        "bundles      : plugin market not probed by this record; "
+        "plugin manager not probed by this record (PACT never invokes it)",
+    )
+
+    # 3. A probed record marking both declared-but-not-mounted.
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "services": {
+                    "agentTeams": True,
+                    "subagents": True,
+                    "tools": True,
+                    "pluginMarket": False,
+                    "pluginManager": False,
+                },
+            }
+        )
+    )
+    assert_bundles(
+        {"plugin_market": False, "plugin_manager": False, "source": "services"},
+        "bundles      : plugin market declared, not mounted; "
+        "plugin manager declared, not mounted (PACT never invokes it)",
+    )
+
+    # 4. A probed record marking both mounted.
     record.write_text(
         json.dumps(
             {
@@ -358,17 +403,10 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
             }
         )
     )
-    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
-    payload = json.loads(out)
-    assert payload["bundles"] == {
-        "plugin_market": True,
-        "plugin_manager": True,
-        "source": "services",
-    }
-
-    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
-    assert code == 0, err
-    assert "plugin market mounted; plugin manager mounted" in out
+    assert_bundles(
+        {"plugin_market": True, "plugin_manager": True, "source": "services"},
+        "bundles      : plugin market mounted; plugin manager mounted",
+    )
 
 
 def test_doctor_errors_when_the_task_board_is_not_mounted(

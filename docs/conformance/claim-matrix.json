@@ -6,7 +6,7 @@
     "profile": "pact",
     "agentPreset": null,
     "captureScope": "sdk-bindings",
-    "at": "2026-12-05"
+    "at": "2026-12-02"
   },
   "capabilities": {
     "event.session.start": {
@@ -135,11 +135,11 @@
       "status": "claimed"
     },
     "event.compact.pre": {
-      "declaredBy": "docs/platforms/unsupported.md (capability row)",
+      "declaredBy": "docs/platforms/unsupported.md (event-coverage row)",
       "rung": "CP1",
       "evidenceClass": "A",
       "witnesses": [
-        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "python/tests/test_docs_unsupported.py (event-coverage row bound to the capability and to the bridge declared event)",
         "docs/platforms/unsupported.md (canonical declaration)"
       ],
       "honestLimit": "Not claimed on DSH: precompact_state_reminder.py is disabled and pact doctor prints the declaration; recovery is journal-based (P4), not pre-compaction instruction injection.",
@@ -175,7 +175,7 @@
         "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
         "adapters/dsh/test/approval.test.js (enforce-mode veto)",
         "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)",
-        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1: a PACT deny survives a co-mounted reviewer allow; approval=never short-circuits before the bridge)"
+        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1: the documented waterfall modelled, not the sink itself — a PACT deny survives a reviewer allow; approval=never short-circuits before the bridge; the real listener ordering is the class-B lane c9-b1..b3)"
       ],
       "honestLimit": "Proven for 2 of 14 gate/policy rows; the rest are parity absent/blocked (gate matrix), and shadow mode never denies. The claim is the capability, not per-gate parity.",
       "status": "claimed"
@@ -186,8 +186,10 @@
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate ask round-trip through the host approval seam)",
-        "adapters/dsh/test/native_ask.test.js (W-APR-3: a PACT ask on the native-ask tool defers to the host ask; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
-        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow/allow under approval-policy never executes with zero PACT ask; the synthetic rejection branch is modelled, not reachable on 0.2.2-rc.5)"
+        "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
+        "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
+        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: the synthetic rejection branch is modelled; it is NOT reachable on 0.2.2-rc.5, where the allow/allow branch does not ask at all)",
+        "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
       ],
       "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:65-71).",
       "status": "claimed"

@@ -202,6 +202,7 @@ def test_product_scope_rows_cite_a_file_that_states_them() -> None:
                 f"{source!r} does not contain {literal!r}"
             )
 
+
 def test_availability_directions_are_exhaustive() -> None:
     # Every capability row classifies into one of the three directions. The
     # qualifier after ';' is prose; the leading family decides.
@@ -259,4 +260,3 @@ def test_a_claude_only_row_cannot_be_claimed_on_dsh(monkeypatch) -> None:
     monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
     with pytest.raises(AssertionError, match="absent on DSH"):
         _assert_availability(Capability.NATIVE_TRANSCRIPT, "Claude Code only")
-

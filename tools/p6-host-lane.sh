@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # p6-host-lane.sh -- throwaway-profile host lane for P6 (G-16 plan review + C9 co-existence).
 #
-# THE CLAIM (design docs/architecture/p6-design.md sections 4-5, commit 4;
-# lane design docs/preparation/p6-lane-design.md sections 1-6):
-#   G16  On exit_plan_mode exactly ONE host-native plan-review ask fires and PACT
-#        renders NO ask of its own on that path (P6-1's defer rule, W-APR-3).
+# THE CLAIM (design docs/architecture/p6-design.md sections 4-5; lane design
+# docs/preparation/p6-lane-design.md sections 1-6):
+#   G16  On exit_plan_mode exactly ONE host-native plan-review ask fires and is
+#        answered (the native-ask premise). This lane does NOT witness the G-16
+#        defer: no PACT gate asks about exit_plan_mode, so there is no PACT ask
+#        the lane could observe being deferred. The defer is witnessed class-A
+#        at the sink (adapters/dsh/test/wire.test.js).
 #   C9   With PACT and dsh-experimental-auto-review both mounted on
 #        tools/pre-execute, the reviewer sees the pending call, a PACT deny
 #        SURVIVES the reviewer's allow, and reviewer-deny + approval-policy never
@@ -574,15 +577,19 @@ def check_g16(facts, checks):
             bad(checks, 'g16-b2', 'result is not the approved text: isError=%r text=%r'
                 % (message.get('isError'), text[:120]))
 
-    # G16-B3: PACT rendered no ask of its own on exit_plan_mode.
+    # G16-B3: the native-ask premise -- no approval/asked event fires for
+    # exit_plan_mode. This is NOT defer evidence: no PACT gate asks about
+    # exit_plan_mode today, so the absence is a premise check, not a witness
+    # that PACT's ask was suppressed. The G-16 defer itself is witnessed
+    # class-A at the sink (adapters/dsh/test/wire.test.js).
     plan_approval_asks = [row for row in approval_asks
                           if row.get('toolName') == 'exit_plan_mode']
     if plan_approval_asks:
         bad(checks, 'g16-b3', 'an approval ask fired for exit_plan_mode %d time(s): %r'
             % (len(plan_approval_asks), plan_approval_asks[:1]))
     else:
-        ok(checks, 'g16-b3', 'zero approval/asked events for exit_plan_mode (the approval '
-           'seam is PACT ask path); %d approval/asked event(s) total' % len(approval_asks))
+        ok(checks, 'g16-b3', 'zero approval/asked events for exit_plan_mode (native-ask '
+           'premise, not defer evidence); %d approval/asked event(s) total' % len(approval_asks))
 
     # G16-B4: plan mode was genuinely active before the call.
     call_seq = None

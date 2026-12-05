@@ -136,13 +136,16 @@ def evaluate_claim_matrix(
     declared: Collection[str],
     repo_root: Path,
     unsupported_doc: str,
+    adapter_id: str,
 ) -> ClaimReport:
     """Validate the matrix's schema, completeness and evidence invariants.
 
     `declared` is the adapter's claimed capability values (the SSOT the matrix
     must agree with); `repo_root` resolves the witness and declaration paths;
     `unsupported_doc` is the canonical declaration text the declared-unsupported
-    rows must be bound to.
+    rows must be bound to; `adapter_id` is the adapter this evaluation belongs
+    to, and the matrix's `adapter` field must name it (an evidence matrix
+    evaluated against the wrong adapter must not pass).
 
     Status membership is per-row and subset-shaped: `claimed` and `unproven` are
     both subsets of `declared` (a declared capability whose evidence is only
@@ -170,6 +173,11 @@ def evaluate_claim_matrix(
     adapter = payload.get("adapter")
     if not isinstance(adapter, str) or not adapter.strip():
         failures.append("claim_matrix_schema_invalid: adapter must be a non-empty string")
+    elif adapter != adapter_id:
+        failures.append(
+            "claim_matrix_adapter_id_mismatch: "
+            f"{adapter!r} != {adapter_id!r} (the evaluated adapter)"
+        )
 
     profile: dict[str, object] = {}
     profile_raw = payload.get("evidenceProfile")

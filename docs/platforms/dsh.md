@@ -356,7 +356,9 @@ both directions by `adapters/dsh/test/tool_catalog.test.js`.
 The `observed` block records the composition the snapshot came from, not the
 last time the doctor ran: `dshVersion`, `profile`, `agentPreset` (null means
 deployment-scoped mounting) and `captureScope` (`sdk-bindings`, `global` or
-`agent`). The bridge pairs it with the activation record's `tools.scope`: the
+`agent`). `at` is the date the committed snapshot was observed
+(2026-12-02); P6 recorded no post-repair agent-scope capture, so the block is
+not re-stamped. The bridge pairs it with the activation record's `tools.scope`: the
 lead's `agent/created` capture reads the agent-scoped definitions view, the
 `apply()` write falls back to the deployment-global view, and a later record
 write never downgrades a richer capture. The scope is what lets the doctor

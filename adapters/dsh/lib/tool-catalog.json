@@ -5,7 +5,7 @@
     "profile": "pact",
     "agentPreset": null,
     "captureScope": "sdk-bindings",
-    "at": "2026-12-05"
+    "at": "2026-12-02"
   },
   "snapshot": {
     "source": "PTC SDK bindings (Object.keys(tools))",

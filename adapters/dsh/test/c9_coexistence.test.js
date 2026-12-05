@@ -16,8 +16,13 @@
  *   approval/asked events, so APPROVAL_REJECTED is unreachable for it there
  *   (design §5.3; lane record §6).
  *
- * The PACT side is the bridge's real rendering path: visibleDirectives ->
- * decidePre over a real-shaped merge_guard_pre deny with settings enforce.
+ * The PACT side reuses the bridge's real rendering functions in the sink's
+ * order -- visibleDirectives -> decidePre -- over a real-shaped merge_guard_pre
+ * deny with settings enforce. It is NOT the sink itself: this fixture wires
+ * those functions as the sink wires them. The class-A sink drive through wire()
+ * is adapters/dsh/test/wire.test.js ("the tools/pre-execute sink defers a PACT
+ * ask ..."), and the real listener ordering is the class-B lane
+ * (tools/p6-host-lane.sh --leg c9).
  *
  * Evidence class A (synthetic ordering). The real ordering is the class-B lane
  * (tools/p6-host-lane.sh --leg c9, design §5.4); the reviewer's risk judgment is
