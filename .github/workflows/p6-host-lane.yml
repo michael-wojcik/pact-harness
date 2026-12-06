@@ -82,6 +82,30 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e python
 
+      # Guard regression self-test: abort after the install stage. The abort
+      # seam runs completeness_guard || true then exit 1, so a regressed guard
+      # would exit 1 silently; this step requires BOTH exit 1 and the
+      # completeness marker in the output.
+      - name: Self-test the lane completeness guard
+        run: |
+          set +e
+          PACT_P6_LANE_OUT="${{ github.workspace }}/.p6-lane-abort" \
+          PACT_P6_LANE_ABORT_STAGE=install tools/p6-host-lane.sh --leg g16 \
+            > "$RUNNER_TEMP/lane-abort.log" 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "abort seam: expected exit 1, got $rc"
+            cat "$RUNNER_TEMP/lane-abort.log"
+            exit 1
+          fi
+          if ! grep -Eq 'check-completeness|leg-completeness' "$RUNNER_TEMP/lane-abort.log"; then
+            echo "abort seam: exit 1 but no completeness marker in the output"
+            cat "$RUNNER_TEMP/lane-abort.log"
+            exit 1
+          fi
+          echo "abort seam: exit 1 and completeness marker present"
+
       - name: Drive the P6 host lane
         run: |
           PACT_P6_LANE_OUT="${{ github.workspace }}/.p6-host-lane" tools/p6-host-lane.sh

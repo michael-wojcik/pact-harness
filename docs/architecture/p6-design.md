@@ -655,10 +655,10 @@ The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`
 
 ### 5.5 Claim-matrix binding
 
-W-C9-1 is evidence for two existing rows, and the matrix records it there (no rung change). The matrix is the SSOT for the witness strings; the pre-round-3 spec text quoted here earlier is superseded (round 3's evidence split rewrote both rows and added the sink and lane entries). In substance:
+The C9 waterfall is a test-local replica, not class-A evidence, and the matrix records that limitation in the two rows' honestLimit (no rung change). The matrix is the SSOT for the witness strings; the pre-round-3 spec text quoted here earlier is superseded (round 3's evidence split rewrote both rows and added the sink and lane entries). In substance:
 
-- `control.tool.veto` carries the W-C9-1 entry: the documented waterfall is modelled (not the sink itself) — a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane (c9-b1..b3).
-- `control.tool.ask` carries the W-APR-3/W-C9-1d entries split by mechanism: the unit case (`native_ask.test.js`), the class-A sink defer (`wire.test.js`), the real allow/allow passthrough (`c9_coexistence.test.js`: the downstream allow is returned verbatim and the approval policy is not consulted), and the class-B lane executes-half (`tools/p6-host-lane.sh`, c9-b4).
+- `control.tool.veto`'s class-A witnesses are `worker.test.js`, `approval.test.js` and the gate matrix; its honestLimit names the c9 replica — the documented waterfall is modelled by a test-local replica (not the sink itself): a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane (c9-b1..b3).
+- `control.tool.ask` carries the W-APR-3/W-C9-1d entries split by mechanism: the unit case (`native_ask.test.js`), the class-A sink defer (`wire.test.js`), the gate-less decoded ask (`approval.test.js`), and the class-B lane executes-half (`tools/p6-host-lane.sh`, c9-b4); the c9 replica is named in the honestLimit, not listed as a class-A witness (its downstream allow is returned verbatim and the approval policy is not consulted).
 
 Both rows stay at their recorded rungs (CP3): C9 is co-existence evidence, not the missing parity/degradation evidence their honest limits name. No gate-matrix row is added or changed (§9).
 

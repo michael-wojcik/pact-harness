@@ -9,6 +9,12 @@
 > Scope note: this is an inventory of CLAIMS, not of gates. `docs/conformance/gate-matrix.json` owns
 > gate rows and their parity; the claim matrix must not duplicate that semantics (plan:67, :86).
 
+> **Historical record — pre-change line numbers.** This inventory was measured on the pre-change tree
+> (2026-12-05, base `9948504`); P6's diff then shifted `adapters/dsh.py` — the `CapabilitySet` is now at
+> `:64-90` (first declaration `:67`) and the `claim_matrix` attribute at `:59-62`. Treat this file's
+> `:59-87` and per-row `:62`..`:84` citations as historical references; the capability names are the
+> durable contract.
+
 ## 1. What is claimed
 
 `python/src/pact_harness/adapters/dsh.py:59-87` declares 23 capabilities. The enum has 30 members

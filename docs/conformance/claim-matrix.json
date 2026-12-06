@@ -174,10 +174,9 @@
       "witnesses": [
         "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
         "adapters/dsh/test/approval.test.js (enforce-mode veto)",
-        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)",
-        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1: the documented waterfall modelled, not the sink itself — a PACT deny survives a reviewer allow; approval=never short-circuits before the bridge; the real listener ordering is the class-B lane c9-b1..b3)"
+        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)"
       ],
-      "honestLimit": "Proven for 2 of 14 gate/policy rows; the rest are parity absent/blocked (gate matrix), and shadow mode never denies. The claim is the capability, not per-gate parity.",
+      "honestLimit": "Proven for 2 of 14 gate/policy rows; the rest are parity absent/blocked (gate matrix), and shadow mode never denies. The claim is the capability, not per-gate parity. The c9 waterfall is a test-local replica, not a class-A witness: a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane c9-b1..b3.",
       "status": "claimed"
     },
     "control.tool.ask": {
@@ -188,10 +187,9 @@
         "adapters/dsh/test/approval.test.js (W-APR-2: the gate-less decoded ask survives visibleDirectives and the sink returns it as {kind:'ask'}; per-gate entries cannot target it)",
         "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
         "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
-        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: the documented waterfall modelled, not the sink itself — reviewer allow + PACT allow under approval-policy never returns the downstream allow verbatim without consulting the approval policy; the real sink is adapters/dsh/test/wire.test.js; the class-B executes-half is c9-b4)",
         "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
       ],
-      "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:64).",
+      "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:64). The c9 waterfall is a test-local replica, not a class-A witness: its downstream allow is returned verbatim without consulting the approval policy, the real sink is wire.test.js and the class-B executes-half is lane c9-b4.",
       "status": "claimed"
     },
     "control.tool.cancel": {
