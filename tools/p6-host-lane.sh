@@ -145,6 +145,9 @@ cleanup() {
     cp -f "$ART"/*.txt "$OUT"/ 2>/dev/null
     cp -f "$ART"/*.log "$OUT"/ 2>/dev/null
     cp -f "$ART"/*.err "$OUT"/ 2>/dev/null
+    # g16-b5's raw evidence: the post-g16 activation record (and facts), so a
+    # red CI artifact carries the captured scope/names, not just the check line.
+    cp -f "$ART"/*.json "$OUT"/ 2>/dev/null
   fi
   # The durable session log the checker asserts from lives under DSH_HOME, not
   # under ART: copy it into the artifact dir so a red CI run is self-contained.
