@@ -79,3 +79,24 @@ Blocker task-64 resolved: the systematic claim-to-witness audit found 4 unbound 
 
 ## Merge readiness
 **Ready from the review lanes at b2c081d.** No correctness blocker in any round; the remaining items are hardening, wording and unproven class-C/CI surfaces. Merge requires explicit user authorization.
+
+## Round 5 (0863e4e) - minor-fix verification
+Warm lanes: impl 5/5 closed with mutation-backed evidence (gated-row probe, always-write capture mutation, synthetic-restore A1d mutation); test PASS with RED controls on the real catalog (gated exit_plan_mode row -> 2 failed) and the reverted capture guard -> 2 failed; the doctor's two bundle branches confirmed by CLI.
+Cold round 5: NO blocking findings. S1 - the doctor can crash with a raw UnicodeDecodeError on a corrupted claim-matrix JSON: claims.py catches OSError/JSONDecodeError but not decode errors, and _check_declared_by catches only OSError. S2 - the control.tool.ask matrix witness cites the c9 cases without the synthetic-waterfall qualifier the veto row carries. N1 - the native_ask test header claims the real pipeline order while the fixture calls the three functions directly. N2 - two honestLimit pointers drifted by about three lines. N3 - unsupported.md says an unrecognised availability phrase is a test failure, but product-scope rows are not checked. N4 - the lane harness's plan-mode-service-missing record is unreachable because the service is injected. O2 - the probe record still names the throwaway repo (already deleted) and records that the live activation file was rewritten. O3 pre-existing AF_UNIX failures; O4 the 23 declaredBy line pins are a recurring re-baseline cost (intended B1 behavior); O5 witness parentheticals are review-audited, not machine-bound.
+Merge-block: none. External only: the CI lane on a real runner (the p6-host-lane check already passed on an earlier head and re-runs on each push).
+
+## Remaining post-P6 candidates (none blocking, pending user)
+| Item | Severity | Proposal |
+|---|---|---|
+| doctor crashes on a corrupted matrix (S1) | suggestion | catch UnicodeDecodeError -> ClaimMatrixError/row failure |
+| ask witness lacks synthetic qualifier (S2) | suggestion | add the qualifier like the veto row |
+| native_ask header pipeline-order claim (N1) | nitpick | reword or add the sink case |
+| two honestLimit pointers drifted (N2) | nitpick | re-baseline |
+| availability breadth vs product-scope rows (N3) | nitpick | extend the test or narrow the sentence |
+| lane harness dead service-missing path (N4) | nitpick | remove or exercise |
+| probe record names a deleted repo / rewritten activation file (O2) | record note | annotate as historical |
+| declaredBy line-pin maintenance cost (O4) | accepted | intended B1 behavior |
+| witness parentheticals review-audited only (O5) | accepted | evaluator checks existence only |
+
+## Merge readiness
+**Ready at 0863e4e.** All warm lanes PASS; cold round 5 no blocking; CI checks green on the prior head (p6-host-lane included). Merge awaits explicit user authorization; the merge prompt has timed out twice.
