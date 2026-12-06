@@ -447,6 +447,9 @@ def test_native_ask_is_a_boolean_on_a_tool_row() -> None:
     for row in payload["tools"]:  # type: ignore[index]
         if row["native"] == "bash":
             row["nativeAsk"] = True
+            row["policy"] = "exempt"
+            row["gate"] = None
+            row["reason"] = "native-ask binding test row"
     report = evaluate(payload)
     assert report.failures == (), report.failures
     row = next(item for item in report.rows if item.native == "bash")
@@ -474,6 +477,27 @@ def test_native_ask_requires_the_tool_channel() -> None:
     report = evaluate(payload)
     assert any(
         'tools[pact_agent].nativeAsk requires channel "tool"' in failure
+        for failure in report.failures
+    ), report.failures
+
+
+def test_native_ask_requires_an_exempt_gateless_row() -> None:
+    # S1: the host owns the ask on a native-ask tool, so a gated row would
+    # silently drop a gate's approval. Mutate an ordinary row into a gated
+    # native-ask row and assert both invariants fire.
+    payload = complete_catalog()
+    for row in payload["tools"]:  # type: ignore[index]
+        if row["native"] == "bash":
+            row["nativeAsk"] = True
+            row["policy"] = "gated"
+            row["gate"] = "merge_guard_pre"
+    report = evaluate(payload)
+    assert any(
+        'tools[bash].nativeAsk requires policy "exempt"' in failure
+        for failure in report.failures
+    ), report.failures
+    assert any(
+        "tools[bash].nativeAsk requires a null gate" in failure
         for failure in report.failures
     ), report.failures
 

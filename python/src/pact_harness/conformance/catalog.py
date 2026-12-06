@@ -478,6 +478,14 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
         failures.append(
             f'catalog_schema_invalid: {where}.nativeAsk requires channel "tool"'
         )
+    if native_ask and policy != "exempt":
+        failures.append(
+            f'catalog_schema_invalid: {where}.nativeAsk requires policy "exempt"'
+        )
+    if native_ask and gate is not None:
+        failures.append(
+            f"catalog_schema_invalid: {where}.nativeAsk requires a null gate"
+        )
     return CatalogRow(
         native=native,
         canonical=canonical,

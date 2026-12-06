@@ -383,8 +383,8 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
     )
     assert_bundles(
         {"plugin_market": False, "plugin_manager": False, "source": "services"},
-        "bundles      : plugin market declared, not mounted; "
-        "plugin manager declared, not mounted (PACT never invokes it)",
+        "bundles      : plugin market not mounted (probed); "
+        "plugin manager not mounted (probed) (PACT never invokes it)",
     )
 
     # 4. A probed record marking both mounted.

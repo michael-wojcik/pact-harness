@@ -1895,6 +1895,34 @@ test('an empty agent-scope capture cannot clobber a populated capture (P6-0)', a
   }
 });
 
+test('an empty agent-scope capture is not recorded as an empty record (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-empty-record-'));
+  try {
+    let recorded = 0;
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent ? [] : [{ name: 'bash' }]) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, {
+      recordActivation: () => {
+        recorded += 1;
+      },
+    });
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.equal(deps.activation?.tools, undefined, 'an empty agent capture is not recorded');
+    assert.equal(recorded, 0, 'no record write is pinned to the empty capture');
+    // Because nothing was pinned, the later deployment-global capture still lands.
+    const extras = buildActivationExtras(ctx, settings({ stateRoot }), {
+      tools: deps.activation?.tools,
+    });
+    assert.equal(extras.tools.scope, 'global');
+    assert.deepEqual(extras.tools.names, ['bash']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('the pre-execute sink defers the PACT ask (next() runs); the host ask is the lane class-B evidence (W-APR-3, G-16)', async () => {
   const askEnvelope = envelope([
     { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },

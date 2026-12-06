@@ -316,7 +316,7 @@ Insert into `adapters/dsh/lib/tool-catalog.json` `tools[]` (alphabetical positio
   - `_ROW_KEYS` (`:42-56`) gains `"nativeAsk"`; otherwise `_row_from_dict` reports `catalog_schema_invalid: tools[exit_plan_mode] has unknown field(s) nativeAsk` (`:363-368`).
   - `CatalogRow` (`:66-98`) gains `native_ask: bool = False`; `to_dict()` includes `"nativeAsk": True` **only when true** (the `declaredOnly` precedent, `:97`).
   - `_row_from_dict` validates the type exactly like `declaredOnly` (`:393-396`): non-boolean ⇒ `catalog_schema_invalid: tools[<native>].nativeAsk must be a boolean`.
-  - Invariant: `nativeAsk == true` requires `channel == "tool"` ⇒ else `catalog_schema_invalid: tools[<native>].nativeAsk requires channel "tool"`. A dispatch channel or the PTC transport cannot be a native-ask surface; the host ask is a user interaction inside a tool call. No other cross-field restriction is encoded (a gated native-ask tool is legal: its deny still renders, its ask defers — §4.4).
+  - Invariant: `nativeAsk == true` requires `channel == "tool"`, `policy == "exempt"` and a null `gate` ⇒ else `catalog_schema_invalid: tools[<native>].nativeAsk requires channel "tool"` / `requires policy "exempt"` / `requires a null gate`. A dispatch channel or the PTC transport cannot be a native-ask surface, and a gated row would silently drop the gate's ask: the host owns the interaction, so a native-ask row is exempt and gateless. The JS binding test asserts both properties next to the two-way set bind.
 - **JS binding:** `NATIVE_ASK_TOOLS` in `adapters/dsh/lib/decisions.js` is the runtime source of truth; `adapters/dsh/test/tool_catalog.test.js` binds it to the catalog in **both directions**, exactly as `DISPATCH_CHANNELS` is bound (`:130-136`, constant at `decisions.js:31-37`):
 
 ```js
@@ -644,9 +644,9 @@ The PACT side uses `decisions.decidePre` + `visibleDirectives` with a real-shape
 | C9-A1a | the reviewer **saw** the pending call (name + arguments recorded before the downstream call) |
 | C9-A1b | a PACT deny **survives** a reviewer allow: pipeline result is PACT's deny text, not the reviewer's |
 | C9-A1c | `approval=never` + reviewer deny ⇒ reviewer's denial shape (`{name:'AutoReviewDeniedError', code:'AUTO_REVIEW_DENIED'}`) and the PACT listener **was never invoked** (call counter === 0) |
-| C9-A1d | **synthetic seam unit only**: an isolated approval answerer under `never` rejects an ask (models the seam; NOT co-existence evidence). Observed class B (DSH 0.2.2-rc.5): reviewer allow + PACT allow under approval-policy never EXECUTES with zero approval/asked events; a PACT deny still returns verbatim. The lane found no trigger that emits a host ask in the allow/allow branch. |
+| C9-A1d | reviewer allow + PACT allow under `never` returns the **downstream allow verbatim**; the approval policy is never consulted on this branch. Observed class B (DSH 0.2.2-rc.5): that branch EXECUTES with zero approval/asked events; a PACT deny still returns verbatim. The lane found no trigger that emits a host ask in the allow/allow branch. |
 
-The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`; the fixture models the reviewer's post-downstream ask and the policy-`never` rejection as an isolated seam unit, not as a C9 pipeline claim (class B observed the allow/allow branch executing with zero approval/asked).
+The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`; the reviewer returns the downstream allow verbatim and never consults the approval policy. The class-B lane (c9-b4) observes the same branch executing with zero approval/asked events. `APPROVAL_REJECTED` is not reachable on this host build.
 
 ### 5.4 What stays class B / class C
 
@@ -658,7 +658,7 @@ The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`
 W-C9-1 is evidence for two existing rows, and the matrix records it there (no rung change). The matrix is the SSOT for the witness strings; the pre-round-3 spec text quoted here earlier is superseded (round 3's evidence split rewrote both rows and added the sink and lane entries). In substance:
 
 - `control.tool.veto` carries the W-C9-1 entry: the documented waterfall is modelled (not the sink itself) — a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane (c9-b1..b3).
-- `control.tool.ask` carries the W-APR-3/W-C9-1d entries split by mechanism: the unit case (`native_ask.test.js`), the class-A sink defer (`wire.test.js`), the synthetic seam unit (`c9_coexistence.test.js`, not reachable on 0.2.2-rc.5), and the class-B lane executes-half (`tools/p6-host-lane.sh`, c9-b4).
+- `control.tool.ask` carries the W-APR-3/W-C9-1d entries split by mechanism: the unit case (`native_ask.test.js`), the class-A sink defer (`wire.test.js`), the real allow/allow passthrough (`c9_coexistence.test.js`: the downstream allow is returned verbatim and the approval policy is not consulted), and the class-B lane executes-half (`tools/p6-host-lane.sh`, c9-b4).
 
 Both rows stay at their recorded rungs (CP3): C9 is co-existence evidence, not the missing parity/degradation evidence their honest limits name. No gate-matrix row is added or changed (§9).
 
@@ -692,17 +692,17 @@ No registration, no invocation, no capability change. The catalog rows for `plug
 In the doctor text block (next to `activation`, `cli.py:1010-1018`):
 
 ```text
-bundles      : plugin market <mounted | declared, not mounted | not probed by this record>; plugin manager <mounted | declared, not mounted | not probed by this record> (PACT never invokes it)
+bundles      : plugin market <mounted | not mounted (probed) | not probed by this record>; plugin manager <mounted | not mounted (probed) | not probed by this record> (PACT never invokes it)
 ```
 
 Derivation (JSON payload gains `"bundles": {"plugin_market": bool | null, "plugin_manager": bool | null, "source": "services" | "legacy"}`):
 
 - `mounted` — the corresponding service is present in the activation record's `services`.
-- `declared, not mounted` — the catalog declares the row but the service is absent (expected in a base-only profile). This is a **note**, not a warning: the host's absence is normal, and the declaration already says PACT does not gate these.
+- `not mounted (probed)` — the record probed the service and it is absent (expected in a base-only profile). This is a **note**, not a warning: the host's absence is normal, and the declaration already says PACT does not gate these.
 - `not probed by this record` — the activation record predates the bundle probe (no `pluginMarket`/`pluginManager` booleans, or no `services` block at all). Both flags are `null` and `source` is `"legacy"`: the doctor reports ignorance instead of asserting a non-mounting the record never observed.
 - Neither mounted nor declared cannot happen (the rows are committed); if the catalog is unreadable, the existing catalog warning covers it.
 
-Declared-but-not-mounted is the honest state the plan asks for: it says "PACT knows this host surface exists, declares it exempt, and is not using it here".
+The probed-not-mounted note is the honest state the plan asks for: the catalog declares the host surface exempt and the record shows it is not mounted here.
 
 ### 6.3 Static no-invocation test
 

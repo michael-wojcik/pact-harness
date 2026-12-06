@@ -172,6 +172,9 @@ def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:
         assert capability not in _claims("dsh"), (
             f"{capability.value} is declared unsupported on DSH but the DSH adapter claims it"
         )
+        # N3: the availability directions are enforced for event-coverage rows
+        # too, not only capability rows (the docs sentence says both directions).
+        _assert_availability(capability, row["Availability"])
         for part in row["Declared where"].split(" + "):
             if "::" not in part:
                 continue
@@ -207,7 +210,7 @@ def test_availability_directions_are_exhaustive() -> None:
     # Every capability row classifies into one of the three directions. The
     # qualifier after ';' is prose; the leading family decides.
     for row in _table_rows():
-        if row["Kind"] != "capability":
+        if row["Kind"] not in {"capability", "event-coverage"}:
             continue
         assert _availability_direction(row["Availability"]) in {
             "absent",

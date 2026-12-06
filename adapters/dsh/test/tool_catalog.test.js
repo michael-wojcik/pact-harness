@@ -144,6 +144,10 @@ test('the runtime native-ask set is exactly the catalog nativeAsk rows (G-16)', 
   for (const name of declared) {
     assert.equal(rowsByNative.get(name)?.channel, 'tool', name + ' is a tool channel');
     assert.equal(rowsByNative.get(name)?.canonical !== null, true, name + ' has a canonical mapping');
+    // A gated native-ask row would silently drop a gate's approval ask: the
+    // host owns the ask, so the row must be exempt and gateless.
+    assert.equal(rowsByNative.get(name)?.policy, 'exempt', name + ' is exempt');
+    assert.equal(rowsByNative.get(name)?.gate, null, name + ' is gateless');
   }
 });
 

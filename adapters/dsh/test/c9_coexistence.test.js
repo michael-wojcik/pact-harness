@@ -10,11 +10,10 @@
  * - otherwise the reviewer awaits the downstream decision and returns it
  *   verbatim when the reviewer allows or the downstream is not an allow, so a
  *   PACT deny survives (C9-A1b);
- * - C9-A1d is a SYNTHETIC SEAM UNIT, not co-existence evidence: an isolated
- *   approval answerer under policy "never" rejects an ask. The observed class-B
- *   result on DSH 0.2.2-rc.5 is the allow/allow branch EXECUTING with zero
- *   approval/asked events, so APPROVAL_REJECTED is unreachable for it there
- *   (design §5.3; lane record §6).
+ * - C9-A1d: reviewer allow + PACT allow under policy "never" returns the
+ *   downstream allow verbatim; the approval policy is never consulted on this
+ *   branch. The observed class-B result on DSH 0.2.2-rc.5 is that branch
+ *   EXECUTING with zero approval/asked events (design §5.3; lane record §6).
  *
  * The PACT side reuses the bridge's real rendering functions in the sink's
  * order -- visibleDirectives -> decidePre -- over a real-shaped merge_guard_pre
@@ -28,8 +27,8 @@
  * (tools/p6-host-lane.sh --leg c9, design §5.4); the reviewer's risk judgment is
  * class C and is NOT asserted here. The denial shape follows the host
  * denied() PreToolDecision ({kind:'deny', reason, info:{name, code}}), not the
- * downstream tool-result shape; the APPROVAL_REJECTED shape remains a synthetic
- * seam unit, not captured from the host.
+ * downstream tool-result shape; the approval-rejection branch is not modelled
+ * because it is unreachable on this host build.
  */
 
 import assert from 'node:assert/strict';
@@ -89,16 +88,10 @@ function makeReviewer({ verdict, approvalPolicy, seen }) {
     // Reviewer deny under a policy that still asks is not asserted here; the
     // documented short-circuit is the "never" branch above (C9-A1c).
     if (verdict === 'deny') return downstream;
-    // Both allow: C9-A1d models ONLY the isolated approval answerer here. On
-    // DSH 0.2.2-rc.5 the allow/allow branch executes with no ask at all, so
-    // this rejection is not reachable there (design §5.3; lane record §6).
-    if (approvalPolicy === 'never') {
-      return {
-        kind: 'rejected',
-        code: 'APPROVAL_REJECTED',
-        reason: 'approval-policy never rejects the reviewer ask',
-      };
-    }
+    // Both allow: the host returns the downstream decision verbatim; under
+    // "never" the approval policy is never consulted on this branch (DSH
+    // 0.2.2-rc.5 executes it with zero approval/asked events).
+    if (approvalPolicy === 'never') return downstream;
     return { kind: 'allow', source: 'reviewer-approved-after-ask' };
   };
 }
@@ -155,7 +148,7 @@ test('C9-A1c: approval=never + reviewer deny short-circuits before the bridge', 
   });
 });
 
-test('C9-A1d (synthetic seam unit): an isolated approval answerer under never rejects an ask; unreachable on 0.2.2-rc.5', async () => {
+test('C9-A1d: reviewer allow + PACT allow under never returns the downstream allow', async () => {
   const seen = [];
   const calls = { n: 0, seenAtInvocation: [] };
   const result = await runPipeline(EXEC, {
@@ -163,11 +156,11 @@ test('C9-A1d (synthetic seam unit): an isolated approval answerer under never re
     reviewer: makeReviewer({ verdict: 'allow', approvalPolicy: 'never', seen }),
     pact: makePactListener({ directives: [], calls, seen }),
   });
-  // Synthetic seam unit only: this case is NOT co-existence evidence; the
-  // co-existence claims are C9-A1a..c. The class-B lane observed the
-  // allow/allow branch executing with zero approval/asked events.
+  // The host's real branch: the reviewer returns the downstream allow verbatim
+  // and never consults the approval policy (the class-B lane observes zero
+  // approval/asked events on this branch on DSH 0.2.2-rc.5).
   assert.equal(calls.n, 1, 'PACT allowed the call');
-  assert.equal(result.kind, 'rejected');
-  assert.equal(result.code, 'APPROVAL_REJECTED');
-  assert.equal('info' in result, false, 'the synthetic seam unit is not a host PreToolDecision');
+  assert.deepEqual(result, { kind: 'allow', source: 'terminal' });
+  assert.notEqual(result.kind, 'rejected');
+  assert.equal('APPROVAL_REJECTED' in result, false);
 });

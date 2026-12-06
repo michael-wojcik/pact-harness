@@ -1894,15 +1894,12 @@ export function wire(ctx, settings, deps) {
     // the deployment-global view, which would downgrade the richer record.
     if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       const capturedTools = captureToolCatalog(ctx, payload.agent);
-      // An empty agent-scoped view must not clobber a populated capture: a
-      // transient empty/non-array definitions(agent) result would otherwise
-      // flip the doctor's live set to zero and report the whole catalog as
-      // drift. Only a record that is still empty may be written empty.
-      const existingNames = Array.isArray(deps.activation?.tools?.names)
-        ? deps.activation.tools.names
-        : [];
+      // An empty agent-scoped view is treated as no capture, not as an empty
+      // record: writing it would pin a zero-tool record that the precedence
+      // below then preserves, so a later deployment-global capture could never
+      // land and the doctor would report the whole catalog as drift.
       const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
-      if (capturedTools && (capturedNames.length > 0 || existingNames.length === 0)) {
+      if (capturedTools && capturedNames.length > 0) {
         deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
         try {
           deps.recordActivation?.();

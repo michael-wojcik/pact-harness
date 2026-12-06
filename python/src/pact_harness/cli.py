@@ -506,7 +506,7 @@ def _bundle_state(value: object) -> str:
     if value is True:
         return "mounted"
     if value is False:
-        return "declared, not mounted"
+        return "not mounted (probed)"
     return "not probed by this record"
 
 
