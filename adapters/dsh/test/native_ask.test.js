@@ -1,11 +1,12 @@
 /**
  * W-APR-3 (G-16, P6-1) — native-ask defer vs ask-render, and deny precedence.
  *
- * The seven cases are docs/architecture/p6-design.md §4.4. The pipeline under
- * test is the real one: visibleDirectives -> decidePre -> deferNativeAsk, in
- * exactly the order index.js runs at the tools/pre-execute sink. The fixture
- * synthesises envelopes (the Python fold's output) rather than host calls, so
- * it is evidence class A: it proves the bridge's rendering decision.
+ * The seven cases are docs/architecture/p6-design.md §4.4. The fixture calls
+ * the same three functions in the sink's order (visibleDirectives -> decidePre
+ * -> deferNativeAsk); it is NOT the sink itself. The real tools/pre-execute
+ * sink case is adapters/dsh/test/wire.test.js. The fixture synthesises
+ * envelopes (the Python fold's output) rather than host calls, so it is
+ * evidence class A: it proves the bridge's rendering decision.
  *
  * RED-before-GREEN controls (documented here; TEST/QA executes them):
  * - return {decision: null} for every ask (drop the tool check) => case 2

@@ -4,7 +4,7 @@
 > Inputs read: `docs/plans/p6-dsh-integration-plan.md`, `docs/plans/dsh-plugin-inventory.md`, `docs/plans/p6-plan-mode-control-feasibility.md`, `adapters/dsh/index.js` + `lib/{tools,decisions,tool-catalog}.*`.
 > Host sources read from the installed DSH 0.2.2-rc.5 `app.asar` (read-only extraction; package paths below are relative to `dsh/node_modules/@deepseek-ai/`).
 > Evidence classes (plan §Architecture): **A** harness-side CI unit/fake · **B** host-side but CI-reproducible through the real headless DSH runtime · **C** host-internal, recorded real-app/manual lane with an artifact (this file).
-> Declared side effects: one private throwaway GitHub repo (marked for deletion below), and the bridge's own diagnostic `~/.pact/pact-harness/dsh-activation.json` was rewritten by a controlled agent-creation probe (same 27 names; disclosed in §3.3).
+> Declared side effects: one private throwaway GitHub repo (marked for deletion below), and the bridge's own diagnostic `~/.pact/pact-harness/dsh-activation.json` was rewritten by a controlled agent-creation probe (same 27 names; disclosed in §3.3). **Historical — resolved:** the repository was deleted after this probe and the deletion verified with three independent reads (`docs/review/p6-forge-probe.md` §4); the activation-file rewrite was a probing side effect only and is not part of the P6 artifact.
 
 ## Verdict table
 
@@ -89,6 +89,9 @@ All of these commands exited 0. This exercises the provider's credential path (s
   gh repo delete michael-wojcik/p6-probe-20261205-2128 --yes
   ```
   This repo's remotes and this checkout were never touched.
+  **Historical — resolved:** the repository was deleted after this probe and the
+  deletion verified with three independent reads (`docs/review/p6-forge-probe.md`
+  §4); the command above is retained as the recorded action history.
 
 ---
 

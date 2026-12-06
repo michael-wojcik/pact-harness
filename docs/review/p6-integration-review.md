@@ -100,3 +100,20 @@ Merge-block: none. External only: the CI lane on a real runner (the p6-host-lane
 
 ## Merge readiness
 **Ready at 0863e4e.** All warm lanes PASS; cold round 5 no blocking; CI checks green on the prior head (p6-host-lane included). Merge awaits explicit user authorization; the merge prompt has timed out twice.
+
+## Open-question rulings (merge-readiness)
+Each review open question is closed here with the ruling and its evidence. None is deferred.
+
+| # | Question | Ruling | Evidence |
+|---|---|---|---|
+| R1 | Pre-existing AF_UNIX worker failures under the long review TMPDIR (rounds 3-5) | Environment-induced, not attributable to the diff. Closed. | Reproduced identically at merge base 9948504 with the same TMPDIR/interpreter; all suites pass with CLAUDE_CONFIG_DIR unset and a short TMPDIR. |
+| R2 | The new CI lane had never run on a GitHub runner (round 4 O2) | Resolved: it ran and passed. Closed. | The p6-host-lane required check shows SUCCESS on GitHub for the pushed heads (b2c081d and later); it re-runs on every push. |
+| R3 | Cross-composition doctor comparison (agent-scope live record vs sdk-bindings catalog -> 24 drift warnings) (round 4 O3) | Intended behavior. The catalog observed block declares the sdk-bindings composition; a live record from a different composition legitimately shows per-row drift, and the structural-warning collapse exists only for the global-capture case by design. A structural cross-composition warning is a post-P6 improvement. Closed. | catalog.py scope handling; docs/platforms/dsh.md 6.2; the committed catalog observed block. |
+| R4 | The G-16 defer has no production trigger today (round 4 O4) | Declared future-proofing, not a defect: no vendored hook emits an ask for ExitPlanMode, and the lane header, the claim matrix and the design all say so. The rule is witnessed class-A at the sink (wire.test.js) and the defer branch is exercised by that sink test. Closed. | tools/p6-host-lane.sh header; claim-matrix control.tool.ask; adapters/dsh/test/wire.test.js sink case. |
+| R5 | Linux/npm composition of the lane (round 5 O1) | Resolved by the GitHub runner run under R2. Closed. | p6-host-lane required check SUCCESS. |
+| R6 | The probe record names a deleted throwaway repo and a rewritten live activation file (round 5 O2) | Fixed: the record is annotated as historical/resolved. Closed. | docs/preparation/p6-probes.md annotation (this round). |
+| R7 | AF_UNIX failures (round 5 O3) | See R1. Closed. | Same evidence. |
+| R8 | 23 declaredBy line pins are a recurring re-baseline cost (round 5 O4) | Intended fail-closed behavior: traceability beats convenience, and the evaluator now asserts the cited line names the capability, so drift fails loudly. Closed. | claims.py declaredBy content check; test_claim_matrix mutation control. |
+| R9 | Witness parentheticals are review-audited only (round 5 O5) | Accepted with a binding record: the evaluator binds existence and the declaredBy line content; the parentheticals were exhaustively audited in docs/review/p6-claim-audit.md and every audit fix is closed. Future drift is caught by review, as intended for prose. Closed. | docs/review/p6-claim-audit.md; this review record. |
+| R10 | Corresponding GitHub issue link | No open issue corresponds to P6 (the only issues, #1/#7/#18, are closed upstream-release trackers). Nothing to link; the PR body states this. Closed. | gh issue list. |
+| R11 | Bugbot summary | Bugbot is not enabled for this repository (no bot reviews or comments on the PR, no bot configuration). No summary is expected. Closed. | PR reviews/comments empty; repo config. |

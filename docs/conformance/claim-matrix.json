@@ -17,7 +17,7 @@
         "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
         "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
       ],
-      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (agent/created emitter in index.js:1991; subagent-session branch in index.js:1935-1954).",
+      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (agent/created emitter in index.js:1988; subagent-session branch in index.js:1932-1951).",
       "status": "claimed"
     },
     "event.session.end": {
@@ -164,7 +164,7 @@
         "adapters/dsh/test/approval.test.js (the stop_background_gate block rendering generally)",
         "tools/lifecycle-lane.sh (pause / stop loop)"
       ],
-      "honestLimit": "Delivered as steering (index.js:2087) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
+      "honestLimit": "Delivered as steering (index.js:2084) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
       "status": "claimed"
     },
     "control.tool.veto": {
@@ -188,7 +188,7 @@
         "adapters/dsh/test/approval.test.js (W-APR-2: the gate-less decoded ask survives visibleDirectives and the sink returns it as {kind:'ask'}; per-gate entries cannot target it)",
         "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
         "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
-        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow + PACT allow under approval-policy never returns the downstream allow verbatim without consulting the approval policy; the observed branch never asks)",
+        "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: the documented waterfall modelled, not the sink itself — reviewer allow + PACT allow under approval-policy never returns the downstream allow verbatim without consulting the approval policy; the real sink is adapters/dsh/test/wire.test.js; the class-B executes-half is c9-b4)",
         "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
       ],
       "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:64).",

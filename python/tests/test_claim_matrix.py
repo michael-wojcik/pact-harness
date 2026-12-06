@@ -28,6 +28,7 @@ from pact_harness.conformance.claims import (
     CLAIM_MATRIX_RELATIVE,
     CP6_RESERVED,
     STATUSES,
+    ClaimMatrixError,
     ClaimReport,
     _is_runnable_witness,
     claim_matrix_path,
@@ -167,6 +168,29 @@ def test_status_vocabulary_is_exactly_three() -> None:
     assert any(
         failure.startswith("claim_matrix_bad_enum:") and "status" in failure
         for failure in report.failures
+    ), report.failures
+
+
+def test_read_claim_matrix_reports_a_non_utf8_file(tmp_path: Path) -> None:
+    """S1: a corrupted matrix is unreadable evidence (ClaimMatrixError), not a crash."""
+    broken = tmp_path / "claim-matrix.json"
+    broken.write_bytes(b'{"schemaVersion": 1, "adapter": "' + bytes([255]) + b'"}')
+    with pytest.raises(ClaimMatrixError, match="unreadable"):
+        read_claim_matrix(broken)
+
+
+def test_a_non_utf8_declaration_target_is_a_row_failure(tmp_path: Path) -> None:
+    """S1: a non-UTF-8 declaration file becomes a row failure, never a traceback."""
+    target = tmp_path / "bad.py"
+    target.write_bytes(b"Capability.EVENT_SESSION_START  # " + bytes([255]) + bytes([10]))
+    payload = deepcopy(real_payload())
+    key = next(
+        key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
+    )
+    payload["capabilities"][key]["declaredBy"] = f"{target}:1"
+    report = evaluate(payload)
+    assert any(
+        "declaredBy is unreadable" in failure for failure in report.failures
     ), report.failures
 
 

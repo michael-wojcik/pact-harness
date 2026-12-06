@@ -309,6 +309,36 @@ def test_doctor_reports_the_claim_matrix(tmp_path: Path, monkeypatch, capsys) ->
     assert "  native.transcript" in out
 
 
+def test_doctor_reports_an_unreadable_claim_matrix_as_a_warning(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """S1: a non-UTF-8 matrix is the documented warning, not a traceback."""
+    from pact_harness.adapters.dsh import DshAdapter
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    broken = tmp_path / "claim-matrix.json"
+    broken.write_bytes(b'{"schemaVersion": 1, "adapter": "' + bytes([255]) + b'"}')
+    monkeypatch.setattr(DshAdapter, "claim_matrix", str(broken))
+
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert payload["claim_matrix"] is None
+    assert any(
+        warning.startswith("claim matrix unavailable:") for warning in payload["warnings"]
+    ), payload["warnings"]
+    assert code == 0, payload["errors"]
+
+
 def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:

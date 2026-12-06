@@ -41,9 +41,10 @@ export const name = 'p6-lane-harness';
 /**
  * The harness needs the public plan-mode service. Declaring it (rather than
  * reading `ctx.get('planMode')` opportunistically at apply) defers apply until
- * the service is actually provided by @deepseek-ai/dsh-plan-mode: the probe's
- * first build recorded `plan-mode-service-missing` because the plan-mode
- * plugin's own apply had not yet run when this bundle mounted.
+ * the service is actually provided by @deepseek-ai/dsh-plan-mode. The probe's
+ * first build read it opportunistically and found it absent because the
+ * plan-mode plugin's own apply had not yet run; declaring the dependency
+ * removes that race (and the old record is gone, not merely unreachable).
  */
 export const inject = ['planMode'];
 
@@ -95,12 +96,11 @@ function findPlanReview(request) {
 }
 
 export function apply(ctx) {
+  // The `inject` declaration above means apply runs only after planMode is
+  // provided, so a service-missing record here would be unreachable. A
+  // composition without the plugin never reaches apply; the lane then sees no
+  // log entries and reports its named NOT RUN checks.
   const service = planModeOf(ctx);
-  if (!service) {
-    // Recorded once, at apply, so a composition without the public planMode
-    // service is an explicit lane finding (NOT RUN), not an empty log.
-    record({ kind: 'plan-mode-service-missing', at: 'apply' });
-  }
 
   ctx.on('agent/created', (payload) => {
     enterPlanMode(service, payload?.agent, 'agent/created');

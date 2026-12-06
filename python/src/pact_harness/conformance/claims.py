@@ -123,7 +123,9 @@ def read_claim_matrix(path: Path) -> Mapping[str, Any]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ClaimMatrixError(f"claim matrix missing: {path}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # A corrupted (non-UTF-8) file is unreadable evidence, not a crash: the
+        # doctor converts ClaimMatrixError to its documented warning.
         raise ClaimMatrixError(f"claim matrix unreadable: {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ClaimMatrixError(f"claim matrix is not a JSON object: {path}")
@@ -370,7 +372,7 @@ def _check_declared_by(
     token = f"Capability.{member.name}"
     try:
         lines = target.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         failures.append(
             f"claim_matrix_schema_invalid: {key}.declaredBy is unreadable: {path}: {exc}"
         )

@@ -101,6 +101,12 @@ AVAILABILITY_DIRECTIONS = {
     "No adapter claims it": "absent",
     "Claude Code only": "claude-only",
     "DSH only": "dsh-only",
+    # Product-scope rows carry their own availability phrases. They are
+    # classified so an unrecognised leading phrase on ANY row fails the test;
+    # only the three claim directions are passed to _assert_availability.
+    "Not shipped on any host": "not-shipped",
+    "Native plan mode on both hosts": "native-plan-mode",
+    "Human step on DSH": "human-step",
 }
 
 
@@ -210,12 +216,13 @@ def test_availability_directions_are_exhaustive() -> None:
     # Every capability row classifies into one of the three directions. The
     # qualifier after ';' is prose; the leading family decides.
     for row in _table_rows():
-        if row["Kind"] not in {"capability", "event-coverage"}:
-            continue
         assert _availability_direction(row["Availability"]) in {
             "absent",
             "claude-only",
             "dsh-only",
+            "not-shipped",
+            "native-plan-mode",
+            "human-step",
         }
     assert _availability_direction("Claude Code only; DSH declared unsupported") == "claude-only"
     # Mutation control: an unknown leading family is an error naming the phrase.
