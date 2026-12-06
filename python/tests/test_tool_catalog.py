@@ -520,6 +520,9 @@ def test_a_global_capture_is_one_structural_warning_not_a_row_flood() -> None:
     ]
     assert len(structural) == 1, report.warnings
     assert "4 catalog row(s) marked live" in structural[0]
+    assert "expected cause" in structural[0]
+    assert "not a determined per-row cause" in structural[0]
+    assert "edit" in structural[0] and "send_message" in structural[0]
     assert not any(
         warning.startswith("catalog_tool_not_live: ") for warning in report.warnings
     )

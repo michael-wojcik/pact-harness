@@ -15,10 +15,9 @@
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
-        "adapters/dsh/test/lifecycle.test.js (SessionStart adopted from the host session)",
         "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
       ],
-      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (role filter in index.js:1885-1894).",
+      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (agent/created emitter in index.js:1991; subagent-session branch in index.js:1935-1954).",
       "status": "claimed"
     },
     "event.session.end": {
@@ -29,7 +28,7 @@
         "adapters/dsh/test/adoption_reconcile.test.js (G-51 at-most-once delivery and next-adoption reconciliation)",
         "tools/lifecycle-lane.sh (cleanup summary phase)"
       ],
-      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:510-514, adapters/dsh/test/adoption_reconcile.test.js:1-8).",
+      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:517, adapters/dsh/test/adoption_reconcile.test.js:1-8).",
       "status": "claimed"
     },
     "event.prompt.submit": {
@@ -60,10 +59,12 @@
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/handoff_verify.test.js (real handoff-verification engine through post-execute)",
-        "adapters/dsh/test/tasks.test.js (task-mirror path after the tool result)"
+        "adapters/dsh/test/approval.test.js (W-APR-1 block rows render at the post-execute sink)",
+        "adapters/dsh/test/wire.test.js (post-execute attaches injected context)",
+        "adapters/dsh/test/handoff_verify.test.js (G-50 dispatch verification after a completion, not the sink)",
+        "adapters/dsh/test/tasks.test.js (the claimCompletion mirror path the post-execute sink calls)"
       ],
-      "honestLimit": "Post hooks are advisory unless the sink renders a block (index.js:1834-1852); a host-side discard is invisible.",
+      "honestLimit": "Post hooks are advisory unless the sink renders a block (index.js:1835-1853); a host-side discard is invisible.",
       "status": "claimed"
     },
     "event.tool.fail": {
@@ -71,8 +72,7 @@
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/event_coverage.test.js (emitted failure kind)",
-        "adapters/dsh/test/approval.test.js (gate rows driven through the error result)"
+        "adapters/dsh/test/event_coverage.test.js (emitted failure kind)"
       ],
       "honestLimit": "Failure is the host's isError boolean (normalizeToolResult, tools.js); no finer failure taxonomy is available to the hooks.",
       "status": "claimed"
@@ -93,7 +93,6 @@
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (subagent/start emitted)",
-        "tools/lifecycle-lane.sh (spawn phases)",
         "tools/orchestration-lane.sh (spawns the secretary through the real host)"
       ],
       "honestLimit": "Carries host agent identity; lead/teammate classification is bridge-side (index.js roleOf / persona map) and can degrade to a name heuristic.",
@@ -118,7 +117,7 @@
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (agent/status emitted)",
-        "tools/lifecycle-lane.sh (wake-ledger consumption, W-L2)"
+        "tools/lifecycle-lane.sh (wake-ledger-dispatch-consumed)"
       ],
       "honestLimit": "Derived from running/idle status transitions; the status payload carries an empty agent.name on this host, so the bridge falls back to subagents.namesOf (index.js:1594-1608).",
       "status": "claimed"
@@ -161,10 +160,11 @@
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate block)",
+        "adapters/dsh/test/wire.test.js (turn-stop honours the per-gate table: shadow/enforce/off vectors)",
+        "adapters/dsh/test/approval.test.js (the stop_background_gate block rendering generally)",
         "tools/lifecycle-lane.sh (pause / stop loop)"
       ],
-      "honestLimit": "Delivered as steering (index.js:2086) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
+      "honestLimit": "Delivered as steering (index.js:2087) or a stop refusal; control.turn.steer (true mid-turn steering) is unclaimed.",
       "status": "claimed"
     },
     "control.tool.veto": {
@@ -185,13 +185,13 @@
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate ask round-trip through the host approval seam)",
+        "adapters/dsh/test/approval.test.js (W-APR-2: the gate-less decoded ask survives visibleDirectives and the sink returns it as {kind:'ask'}; per-gate entries cannot target it)",
         "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
         "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
         "adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: the synthetic rejection branch is modelled; it is NOT reachable on 0.2.2-rc.5, where the allow/allow branch does not ask at all)",
         "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
       ],
-      "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:65-71).",
+      "honestLimit": "An ask is not a guaranteed prompt: no answerer resolves 'unavailable' and fails closed to deny (dsh-tools/src/pipeline.ts:476-477); approval-policy never resolves 'rejected' (dsh-user-approval/src/index.ts:64).",
       "status": "claimed"
     },
     "control.tool.cancel": {
@@ -254,8 +254,8 @@
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/approval.test.js (additive directive rows)",
-        "adapters/dsh/test/wire.test.js (notice directives rendered as in-context messages)"
+        "adapters/dsh/test/approval.test.js (additive directives never become a pre decision)",
+        "adapters/dsh/test/wire.test.js (post-execute renders a notify directive as additionalContexts)"
       ],
       "honestLimit": "DSH has no notification channel: this is an injected model message, not a user-visible notification; the claim name overstates delivery.",
       "status": "claimed"
@@ -276,8 +276,9 @@
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/tasks.test.js (team_task_* mirror + metadata channel)",
-        "tools/lifecycle-lane.sh (G-41 transitions; task mirror)"
+        "adapters/dsh/test/tasks.test.js (mirror + metadata handling)",
+        "adapters/dsh/test/wire.test.js (team_task_* mirror path)",
+        "tools/lifecycle-lane.sh (G-41 host transitions)"
       ],
       "honestLimit": "Host board carries no metadata (the bridge adds pact_task_metadata); 'release'/'reassign' statuses are deliberately unmapped (G-41); one team = one trust domain.",
       "status": "claimed"
@@ -298,7 +299,7 @@
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
-        "adapters/dsh/test/wire.test.js (skills.registerProvider over the vendored tree)",
+        "adapters/dsh/test/wire.test.js (skills.registerProvider over an installed-playbook fixture)",
         "tools/orchestration-lane.sh (the model calls the pact-bootstrap skill)"
       ],
       "honestLimit": "Skill bodies are read from the vendored tree; the host renders them as tool/context, so 'the skill exists' is not 'the host executed it'.",

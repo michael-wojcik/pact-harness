@@ -335,12 +335,15 @@ def evaluate_catalog(
         if scope == "global":
             # P6 §2.6: a deployment-global capture cannot see agent-scoped
             # tools, so the per-row flood is one defect repeated, not N
-            # findings. One structural warning names the root cause.
+            # findings. One structural warning names the missing rows and the expected cause.
             if missing_live:
+                names = ", ".join(missing_live)
                 warnings.append(
                     "catalog_capture_global_scope: the activation record captured the "
                     f"deployment-global view; {len(missing_live)} catalog row(s) marked live "
-                    "are agent-scoped in a preset-based profile"
+                    "are absent from the deployment-global capture (agent-scoped in a "
+                    "preset-based profile is the expected cause, not a determined per-row "
+                    f"cause): {names}"
                 )
         elif scope == "agent":
             # The honest drift signal: an agent-scoped capture can see the

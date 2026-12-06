@@ -288,7 +288,7 @@ export function buildActivationExtras(ctx, settings = {}, options = {}) {
     // C2 (P6-5): presence probes only. The host owns plugin install/update
     // authority; the bridge records whether the services are mounted so the
     // doctor can report declared-but-not-mounted honestly, and never invokes
-    // them (the static no-invocation test pins exactly one occurrence each).
+    // them (the static no-invocation test pins one safeService probe each and two occurrences).
     services: {
       agentTeams: Boolean(safeService(ctx, 'agentTeams')),
       subagents: Boolean(safeService(ctx, 'subagents')),
@@ -1802,10 +1802,11 @@ export function wire(ctx, settings, deps) {
     if (shadowed) deps.logger?.warn?.(`pact-dsh: ${shadowed}`);
     // G-16: the host owns the approval interaction on a native-ask tool, and a
     // PACT ask would be resolved by the approval seam -- swallowing the host's
-    // own plan review. The defer runs AFTER decidePre, so an enforced deny has
-    // already returned and can never become a defer; only an actual ask is
-    // rewritten to "no pre-execute decision" and the tool body renders the
-    // host's ask. A defer is the designed behaviour, hence info, not warn.
+    // own plan review. The defer runs AFTER decidePre, so an enforced deny is
+    // already a deny decision (not an ask) and cannot become a defer; only an
+    // actual ask is rewritten to "no pre-execute decision" and the tool body
+    // renders the host's ask. A defer is the designed behaviour, hence info,
+    // not warn.
     const deferred = decisions.deferNativeAsk(decision, event?.tool?.native);
     if (deferred) {
       deps.logger?.info?.(

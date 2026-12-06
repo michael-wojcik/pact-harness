@@ -26,9 +26,10 @@
  *
  * Evidence class A (synthetic ordering). The real ordering is the class-B lane
  * (tools/p6-host-lane.sh --leg c9, design §5.4); the reviewer's risk judgment is
- * class C and is NOT asserted here. The denial shape is modelled from design
- * §5.1; the APPROVAL_REJECTED shape is a synthetic seam unit, not captured from
- * the host.
+ * class C and is NOT asserted here. The denial shape follows the host
+ * denied() PreToolDecision ({kind:'deny', reason, info:{name, code}}), not the
+ * downstream tool-result shape; the APPROVAL_REJECTED shape remains a synthetic
+ * seam unit, not captured from the host.
  */
 
 import assert from 'node:assert/strict';
@@ -74,12 +75,11 @@ function makeReviewer({ verdict, approvalPolicy, seen }) {
     seen.push({ name: exec.name, arguments: exec.arguments, callId: exec.callId });
     // Reviewer deny under policy "never" short-circuits without next().
     if (verdict === 'deny' && approvalPolicy === 'never') {
+      // The host denied() returns a PreToolDecision, not a tool result.
       return {
-        error: {
-          name: 'AutoReviewDeniedError',
-          code: 'AUTO_REVIEW_DENIED',
-          reason: 'reviewer denies',
-        },
+        kind: 'deny',
+        reason: 'reviewer denies',
+        info: { name: 'AutoReviewDeniedError', code: 'AUTO_REVIEW_DENIED' },
       };
     }
     const downstream = await next();
@@ -149,11 +149,9 @@ test('C9-A1c: approval=never + reviewer deny short-circuits before the bridge', 
   });
   assert.equal(calls.n, 0, 'the PACT listener was never invoked');
   assert.deepEqual(result, {
-    error: {
-      name: 'AutoReviewDeniedError',
-      code: 'AUTO_REVIEW_DENIED',
-      reason: 'reviewer denies',
-    },
+    kind: 'deny',
+    reason: 'reviewer denies',
+    info: { name: 'AutoReviewDeniedError', code: 'AUTO_REVIEW_DENIED' },
   });
 });
 
@@ -171,4 +169,5 @@ test('C9-A1d (synthetic seam unit): an isolated approval answerer under never re
   assert.equal(calls.n, 1, 'PACT allowed the call');
   assert.equal(result.kind, 'rejected');
   assert.equal(result.code, 'APPROVAL_REJECTED');
+  assert.equal('info' in result, false, 'the synthetic seam unit is not a host PreToolDecision');
 });

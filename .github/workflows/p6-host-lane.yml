@@ -2,10 +2,13 @@ name: p6-host-lane
 
 # Class-B host lane for P6: G-16 native plan-review ask and C9 co-existence.
 #
-# Proves on a throwaway DSH profile (design docs/architecture/p6-design.md
+# Witnesses on a throwaway DSH profile (design docs/architecture/p6-design.md
 # sections 4-5; lane design docs/preparation/p6-lane-design.md):
-#   - exit_plan_mode fires exactly ONE host-native plan-review ask and PACT
-#     renders NO ask of its own (the G-16 defer rule);
+#   - exit_plan_mode fires exactly ONE host-native plan-review ask and is
+#     answered (the native-ask premise: one host ask fires and is answered; zero
+#     approval/asked for exit_plan_mode on a path where no PACT gate asks). It
+#     does NOT witness the G-16 defer -- that is class-A at the sink
+#     (adapters/dsh/test/wire.test.js);
 #   - with auto-review co-mounted on tools/pre-execute, the reviewer sees the
 #     pending call, a PACT deny survives the reviewer allow, and reviewer-deny +
 #     approval-policy never short-circuits before the bridge.

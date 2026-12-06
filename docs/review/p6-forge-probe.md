@@ -52,9 +52,11 @@ here so a later reader is not surprised by the extra grant.
 - That bundle's patch mounts the registry and the GitHub provider unconditionally
   (`dsh-experimental-forge-bundle/cordis.patch.yml` → `@deepseek-ai/dsh-experimental-forge`,
   `@deepseek-ai/dsh-experimental-forge-github`).
-- The registry registers a provider and announces `forge/providers-changed`
-  (`dsh-experimental-forge/src/index.ts:29`); `readiness(repository, signal)`
-  delegates to the provider by forge family (`:193-195`).
+- The registry registers a provider (`dsh-experimental-forge/src/index.ts:113`)
+  and announces `forge/providers-changed` (`:121` registers the listener; `:564`
+  emits `ctx.parallel('forge/providers-changed', …)`; `:29` is the event-type
+  declaration); `readiness(repository, signal)` delegates to the provider by
+  forge family (`:193-195`).
 
 **Honest limit:** a subagent has no seam to introspect the live `ctx.forge` instance
 in the app process (the activation record's `services` block covers only

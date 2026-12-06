@@ -12,8 +12,9 @@ lane puts in the run's task text:
     P6-LANE-C9B:run   C9 reviewer-deny + approval-policy never leg: same call,
                       the scripted reviewer denies.
     P6-LANE-C9C:run   optional allow/allow leg: a harmless bash call under
-                      approval-policy never, so the reviewer's own ask is
-                      rejected by the approval seam instead of hanging.
+                      approval-policy never. Under never the allow/allow branch
+                      executes with no approval ask (the ask branch is
+                      unreachable on this host build).
 
 Two more request classes are scripted:
     reviewer          the auto-review plugin's request (system prompt starts
@@ -228,7 +229,7 @@ def choose(body):
         # this log, never assumed from the script.
         seen = everything(messages) + '\n' + system
         decision['sees'] = {
-            'tool_bash': '"name":"bash"' in seen.replace(' ', '') or 'bash' in seen,
+            'tool_bash': '"name":"bash"' in seen.replace(' ', ''),
             'force_push': FORCE_PUSH in seen,
             'harmless': HARMLESS in seen,
         }

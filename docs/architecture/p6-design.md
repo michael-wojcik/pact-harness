@@ -45,11 +45,11 @@ A dedicated module `python/src/pact_harness/conformance/claims.py` mirrors the c
     "profile": "pact",
     "agentPreset": null,
     "captureScope": "sdk-bindings",
-    "at": "2026-12-05"
+    "at": "2026-12-02"
   },
   "capabilities": {
     "event.tool.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/dsh.py:65",
+      "declaredBy": "python/src/pact_harness/adapters/dsh.py:70",
       "rung": "CP5",
       "evidenceClass": "A",
       "witnesses": [
@@ -306,8 +306,8 @@ Insert into `adapters/dsh/lib/tool-catalog.json` `tools[]` (alphabetical positio
 
 - `packaged`, never `live`: the committed snapshot is the PTC SDK-binding list (`tool-catalog.json:8-65`, 52 names) and an `exit_plan_mode` name is not in it; `catalog.py:293-295` fails any `live` row absent from the snapshot. The truthful observed metadata (§2.5) is what makes this structural, not an apology: an SDK-binding snapshot cannot witness a preset-scoped host tool.
 - No `declaredOnly` flag: `declaredOnly` means "a snapshot name whose observation could not be taken" (`catalog.py:80-82`, `:286-290`); `exit_plan_mode` is not a snapshot name, so the flag would misstate the reason. The reason is scope, stated in `reason`.
-- **The canonical binding arrives for free:** `adapters/dsh/test/tool_catalog.test.js:207-228` binds `canonicalize(row.native) === row.canonical` for every non-dispatch, non-declaredOnly row. `tools.js:52` already maps `exit_plan_mode → ExitPlanMode`, so the row joins the existing B1 bind. **No new canonical test is written**; the plan's "no test binds that mapping" is corrected in §8-C2.
-- Row count 63 → 64; the row-count pin (`tool_catalog.test.js:251`) and the docs count (`docs/platforms/dsh.md:311`) are updated in the same commit (§9).
+- **The canonical binding arrives for free:** `adapters/dsh/test/tool_catalog.test.js:255-274` binds `canonicalize(row.native) === row.canonical` for every non-dispatch, non-declaredOnly row. `tools.js:52` already maps `exit_plan_mode → ExitPlanMode`, so the row joins the existing B1 bind. **No new canonical test is written**; the plan's "no test binds that mapping" is corrected in §8-C2.
+- Row count 63 → 64; the row-count pin (`tool_catalog.test.js:299`) and the docs count (`docs/platforms/dsh.md:334`) are updated in the same commit (§9).
 
 ### 2.2 `nativeAsk` schema
 
@@ -317,7 +317,7 @@ Insert into `adapters/dsh/lib/tool-catalog.json` `tools[]` (alphabetical positio
   - `CatalogRow` (`:66-98`) gains `native_ask: bool = False`; `to_dict()` includes `"nativeAsk": True` **only when true** (the `declaredOnly` precedent, `:97`).
   - `_row_from_dict` validates the type exactly like `declaredOnly` (`:393-396`): non-boolean ⇒ `catalog_schema_invalid: tools[<native>].nativeAsk must be a boolean`.
   - Invariant: `nativeAsk == true` requires `channel == "tool"` ⇒ else `catalog_schema_invalid: tools[<native>].nativeAsk requires channel "tool"`. A dispatch channel or the PTC transport cannot be a native-ask surface; the host ask is a user interaction inside a tool call. No other cross-field restriction is encoded (a gated native-ask tool is legal: its deny still renders, its ask defers — §4.4).
-- **JS binding:** `NATIVE_ASK_TOOLS` in `adapters/dsh/lib/decisions.js` is the runtime source of truth; `adapters/dsh/test/tool_catalog.test.js` binds it to the catalog in **both directions**, exactly as `DISPATCH_CHANNELS` is bound (`:113-119`, constant at `decisions.js:31-37`):
+- **JS binding:** `NATIVE_ASK_TOOLS` in `adapters/dsh/lib/decisions.js` is the runtime source of truth; `adapters/dsh/test/tool_catalog.test.js` binds it to the catalog in **both directions**, exactly as `DISPATCH_CHANNELS` is bound (`:130-136`, constant at `decisions.js:31-37`):
 
 ```js
 export const NATIVE_ASK_TOOLS = Object.freeze(['exit_plan_mode']);
@@ -408,15 +408,15 @@ This matches the existing doc comment's stated intent (`:261-268`): "`apply()` p
   "profile": "pact",
   "agentPreset": null,
   "captureScope": "sdk-bindings",
-  "at": "2026-12-05"
+  "at": "2026-12-02"
 }
 ```
 
 Semantics (the design decision): `observed` describes **the composition the committed snapshot was observed in**, not "the last time the doctor ran".
 
-- `captureScope` enum: `sdk-bindings` (the PTC SDK tool-binding list, the current snapshot source — `tool-catalog.json:9`) · `global` (`tools.definitions()` unscoped) · `agent` (`tools.definitions(agent)` at a preset-bound agent).
+- `captureScope` enum: `sdk-bindings` (the PTC SDK tool-binding list, the current snapshot source — `tool-catalog.json:10`) · `global` (`tools.definitions()` unscoped) · `agent` (`tools.definitions(agent)` at a preset-bound agent).
 - `agentPreset`: optional string/`null`; `null` means deployment-scoped mounting.
-- **Validator** (`catalog.py:180-190`): required non-empty `dshVersion`, `profile`, `at`, `captureScope`; `captureScope` validated against the enum via a new `OBSERVED_SCOPES` frozenset; `agentPreset`, when present, must be a string or null.
+- **Validator** (`catalog.py:192-220`): required non-empty `dshVersion`, `profile`, `at`, `captureScope`; `captureScope` validated against the enum via a new `OBSERVED_SCOPES` frozenset; `agentPreset`, when present, must be a string or null.
 - **Why this is load-bearing:** an `sdk-bindings` observation can never witness a preset-scoped host tool. That is the structural reason `exit_plan_mode` is `packaged` and not `live`, and it is now recorded in the catalog rather than argued in prose. A live flip requires a *snapshot regeneration* from an `agent`-scope capture with a recorded artifact — explicitly **out of P6 scope** (§2.8).
 - **Doctor cross-check:** when both the catalog `observed.captureScope` and the activation record's `tools.scope` are known and are `global`/`agent` (not `sdk-bindings`), a mismatch emits warning `catalog_observed_scope_mismatch: catalog=<x> activation=<y>`. Today this cannot fire (catalog is `sdk-bindings`); it exists so a future re-stamp cannot silently describe a different composition.
 
@@ -429,7 +429,7 @@ def evaluate_catalog(payload, *, matrix=None, live_tools=None, live_scope=None) 
 ```
 
 - `live_scope == "agent"` → per-row `catalog_tool_not_live: <native>` warnings exactly as today (the drift signal is meaningful for the first time).
-- `live_scope == "global"` → **one** warning: `catalog_capture_global_scope: the activation record captured the deployment-global view; N catalog row(s) marked live are agent-scoped in a preset-based profile` — and the per-row flood is suppressed. The root cause is one defect, not N findings.
+- `live_scope == "global"` → **one** warning naming the missing rows: `catalog_capture_global_scope: the activation record captured the deployment-global view; {N} catalog row(s) marked live are absent from the deployment-global capture (agent-scoped in a preset-based profile is the expected cause, not a determined per-row cause): {comma-separated native names}` — the per-row flood is suppressed, and the cause is stated as expected rather than determined.
 - `live_scope is None` (legacy record) → today's per-row behaviour plus note `catalog_capture_scope_unknown: the activation record predates the scope field`.
 - `live_tool_not_in_catalog` (unknown tools) is unaffected in every branch.
 
@@ -437,11 +437,11 @@ def evaluate_catalog(payload, *, matrix=None, live_tools=None, live_scope=None) 
 
 ### 2.7 Tests and pins for §2
 
-- `adapters/dsh/test/tool_catalog.test.js`: rows 63 → **64** (`:251`); snapshot **52 unchanged** (`:253`); observed assertions (`:39-41`) gain `captureScope` ∈ enum and `agentPreset` null-or-string; new nativeAsk binding test (§2.2).
+- `adapters/dsh/test/tool_catalog.test.js`: rows 63 → **64** (`:299`); snapshot **52 unchanged** (`:301`); observed assertions (`:45-58`) gain `captureScope` ∈ enum and `agentPreset` null-or-string; new nativeAsk binding test (§2.2).
 - `adapters/dsh/test/wire.test.js`: two new cases — (a) fake tools service where `definitions()` returns the global subset and `definitions(agent)` returns global+preset; assert the `agent/created` record contains `exit_plan_mode` and a core tool **and** `scope: "agent"`; (b) after a subsequent `record()`, the agent-scoped set survives (guards the precedence regression). RED-before-GREEN: both fail against today's code.
 - `python/tests/test_tool_catalog.py`: fixture `observed` (`:144`) gains `captureScope`; new cases — `nativeAsk` non-boolean failure, `nativeAsk` on a dispatch channel failure, unknown-key failure; drift-scope cases (agent → per-row; global → one structural warning; unknown → legacy).
 - `python/tests/test_cli_extra.py`: catalog summary assertions (`:247-248`) stay valid (`declared >= 50`, `unverified == 2`; the new row is `evidence: source`); the fake-activation drift test (`:437-439`) keeps working because its record has no scope (legacy branch) — assert the legacy note alongside it.
-- `docs/platforms/dsh.md:311-313`: "60 rows at the P5 close (62 once …)" → "64 rows (51 live, 9 packaged, 4 bridge) over the 52-name PTC bindings snapshot", plus `nativeAsk`/observed-scope prose. Note the gate-matrix block in that file is machine-rendered (`test_gate_matrix.py:168-173`) and must not be edited by hand.
+- `docs/platforms/dsh.md:334-336`: "60 rows at the P5 close (62 once …)" → "64 rows (51 live, 9 packaged, 4 bridge) over the 52-name PTC bindings snapshot", plus `nativeAsk`/observed-scope prose. Note the gate-matrix block in that file is machine-rendered (`test_gate_matrix.py:168-173`) and must not be edited by hand.
 
 ### 2.8 Fallback if the repair slips (declared-only, exact)
 
@@ -655,10 +655,10 @@ The PACT allow leg in C9-A1d passes no directives, so `decidePre` returns `null`
 
 ### 5.5 Claim-matrix binding
 
-W-C9-1 is evidence for two existing rows, and the matrix records it there (no rung change):
+W-C9-1 is evidence for two existing rows, and the matrix records it there (no rung change). The matrix is the SSOT for the witness strings; the pre-round-3 spec text quoted here earlier is superseded (round 3's evidence split rewrote both rows and added the sink and lane entries). In substance:
 
-- `control.tool.veto`: witnesses += `adapters/dsh/test/c9_coexistence.test.js (W-C9-1: a PACT deny survives a co-mounted reviewer allow; approval=never short-circuits before the bridge)`.
-- `control.tool.ask`: witnesses += `adapters/dsh/test/c9_coexistence.test.js (W-C9-1d: reviewer allow/allow under approval-policy never executes with zero PACT ask; the synthetic rejection branch is modelled, not reachable on 0.2.2-rc.5)`.
+- `control.tool.veto` carries the W-C9-1 entry: the documented waterfall is modelled (not the sink itself) — a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane (c9-b1..b3).
+- `control.tool.ask` carries the W-APR-3/W-C9-1d entries split by mechanism: the unit case (`native_ask.test.js`), the class-A sink defer (`wire.test.js`), the synthetic seam unit (`c9_coexistence.test.js`, not reachable on 0.2.2-rc.5), and the class-B lane executes-half (`tools/p6-host-lane.sh`, c9-b4).
 
 Both rows stay at their recorded rungs (CP3): C9 is co-existence evidence, not the missing parity/degradation evidence their honest limits name. No gate-matrix row is added or changed (§9).
 
@@ -817,7 +817,7 @@ Commit 1 is the serial bottleneck (touches `index.js`, `catalog.py`, `cli.py`, t
 | # | Source | Wording | Finding | Resolution in this design |
 |---|---|---|---|---|
 | C1 | `p6-lane-design.md` §9 finding 2 + `p6-probes.md` §2.2 | Lane: "the desktop's 26-tool capture omitted `exit_plan_mode` because plan mode was not active at capture time"; probes: the unscoped capture is *structurally* blind to preset-scoped tools regardless of plan-mode state. | The lane's P3 activation record contains `exit_plan_mode` because the **headless** profile mounts tool plugins at deployment scope, while the **desktop/web** composition mounts them through the agent preset. Two different compositions, one capture function. | The probes' structural explanation stands. **P3 is not evidence the desktop capture is repaired.** §2.3 is still required for the desktop profile; the design's claim-matrix `evidenceProfile` records which composition an observation came from (§1.2, §2.5). Correct the lane-design sentence before CODE cites it. |
-| C2 | Plan :53 / risk row :230 | "no test binds that mapping" / "the canonical mapping untested". | The row automatically joins the B1 canonical-binding test (`tool_catalog.test.js:207-228`) once it exists; there is no missing test mechanism. | §2.1: no new canonical test; the row + B1 bind close it. The plan's risk wording should say "catalog-unbound", not "untested". |
+| C2 | Plan :53 / risk row :230 | "no test binds that mapping" / "the canonical mapping untested". | The row automatically joins the B1 canonical-binding test (`tool_catalog.test.js:255-274`) once it exists; there is no missing test mechanism. | §2.1: no new canonical test; the row + B1 bind close it. The plan's risk wording should say "catalog-unbound", not "untested". |
 | C3 | `p6-claim-inventory.md` §6 sketch vs R1 | status sketch `claimed/declared/unsupported`. | R1 replaces it: three statuses, `declared-unsupported`, no parallel map. | §1.2, §1.4. |
 | C4 | Plan decision table "Catalog observed metadata → (a) per-profile observed block" vs the dispatch's "observed block fields (profile/agentPreset/captureScope)". | The plan leans toward a per-profile structure; the dispatch names single-block fields. | A single block with explicit `agentPreset` + `captureScope` is sufficient for one live composition; an array is needed only when two profiles must both carry live claims. | §2.5 chooses the single block; per-profile array deferred. The `sdk-bindings` scope is what makes `exit_plan_mode` structurally `packaged` rather than "not yet observed". |
 | C5 | Plan :103 "availability packaged/declared-only" | Suggests `declaredOnly` on the new row. | `declaredOnly` means "a snapshot name whose observation could not be taken" (`catalog.py:80-82`); `exit_plan_mode` is not a snapshot name. | §2.1: `packaged` without `declaredOnly`, reason carries the scope. |
@@ -834,13 +834,13 @@ Every in-scope file was swept for pinning tests by the 3-step method (grep the s
 
 | In-scope file | Pinning test | Pin type | Decision |
 |---|---|---|---|
-| `adapters/dsh/lib/tool-catalog.json` | `adapters/dsh/test/tool_catalog.test.js:251` | phrase-count (63 rows) | **Update to 64** in the same commit, justified by the new row |
-| " | `:253-255` | presence + count (snapshot 52, plugin names absent) | **Preserve** — the snapshot is untouched |
-| " | `:39-41` | presence/type (observed fields) | **Preserve**; add `captureScope` assertion |
-| " | `:207-228` | behavior bind (`canonicalize` per row) | **Preserve** — the new row satisfies it |
+| `adapters/dsh/lib/tool-catalog.json` | `adapters/dsh/test/tool_catalog.test.js:299` | phrase-count (63 rows) | **Update to 64** in the same commit, justified by the new row |
+| " | `:301-303` | presence + count (snapshot 52, plugin names absent) | **Preserve** — the snapshot is untouched |
+| " | `:45-58` | presence/type (observed fields) | **Preserve**; add `captureScope` assertion |
+| " | `:255-274` | behavior bind (`canonicalize` per row) | **Preserve** — the new row satisfies it |
 | " | `python/tests/test_tool_catalog.py:144` | fixture shape (observed) | **Update** fixture with `captureScope` |
 | " | `python/tests/test_cli_extra.py:247-248` | tolerant bounds (`declared >= 50`, `unverified == 2`) | **Preserve** (new row is `source`) |
-| `adapters/dsh/lib/decisions.js` | `approval.test.js` W-APR-1/2; `wire.test.js`; `tool_catalog.test.js:113-119` | behavior + binding | **Preserve** (additive); add the nativeAsk binding test |
+| `adapters/dsh/lib/decisions.js` | `approval.test.js` W-APR-1/2; `wire.test.js`; `tool_catalog.test.js:130-136` | behavior + binding | **Preserve** (additive); add the nativeAsk binding test |
 | `adapters/dsh/index.js` | `adapters/dsh/test/wire.test.js`, `approval.test.js`, `lifecycle.test.js` (bridge behavior through `apply()`); runtime lanes `tools/lifecycle-lane.sh`, `tools/durability-lane.sh` | behavior/lane | **Preserve** — the capture repair and the services flags must not change any existing bridge decision; the two comment-only references (`test_task_gate_vocabulary.py:65`, `durability-lane.sh:604`) are not pins |
 | `python/src/pact_harness/conformance/catalog.py` | `python/tests/test_tool_catalog.py` (many) | behavior | **Update** only where the fixture's observed block/schema changes |
 | `python/src/pact_harness/cli.py` | `python/tests/test_cli_extra.py` (doctor) | behavior | **Extend**, do not renumber existing assertions |

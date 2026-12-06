@@ -3,7 +3,8 @@
 P6 §1: `docs/conformance/claim-matrix.json` is the capability-claim SSOT. These
 tests make the matrix falsifiable the same way the catalog tests make the tool
 catalog falsifiable: the committed file is evaluated by the real evaluator against
-the real adapter's claim set, and mutation controls prove each binding bites.
+the real adapter's claim set. The mutation controls prove the schema, rung and
+witness-path bindings bite; witness parentheticals are review-audited (design §1.11).
 
 Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
 C (recorded real app run with an artifact path). A class-C claim is not proof
@@ -28,6 +29,7 @@ from pact_harness.conformance.claims import (
     CP6_RESERVED,
     STATUSES,
     ClaimReport,
+    _is_runnable_witness,
     claim_matrix_path,
     evaluate_claim_matrix,
     read_claim_matrix,
@@ -72,13 +74,6 @@ def _witness_path(entry: str) -> str:
     return path.strip() if separator else entry.strip()
 
 
-def _is_runnable(entry: str) -> bool:
-    path = _witness_path(entry)
-    if path.startswith("python/tests/test_") and path.endswith(".py"):
-        return True
-    return path.startswith("adapters/dsh/test/") and path.endswith(".test.js")
-
-
 def test_every_dsh_claim_has_a_row_with_witness_class_and_limit() -> None:
     report = evaluate(real_payload())
     assert report.failures == (), report.failures
@@ -115,7 +110,7 @@ def test_claimed_rows_carry_a_run_witness() -> None:
     for row in report.rows:
         if row.status != "claimed":
             continue
-        runnable = [entry for entry in row.witnesses if _is_runnable(entry)]
+        runnable = [entry for entry in row.witnesses if _is_runnable_witness(entry)]
         assert runnable, f"{row.capability} has no runnable test witness"
         for entry in row.witnesses:
             path = _witness_path(entry)

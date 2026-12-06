@@ -27,8 +27,9 @@
 | The **reviewer's verdict** (one closed-protocol JSON object, allow or deny). | The auto-review listener registration/ordering, the approval seam, PACT's real gate chain (`merge_guard_pre` enforced). |
 
 Nothing asserted is a self-fulfilling scripted value: the ask, the plan/mode
-sequence, the PACT deny text and the `AUTO_REVIEW_DENIED` error are all read back
-from the durable session log or the lane log, not from the script.
+sequence, the PACT deny text and the `AUTO_REVIEW_DENIED` error are read back from
+the durable session log or the lane log, and `c9-b1` reads the provider's record of
+the host-assembled reviewer request — not a scripted value.
 
 ## 3. Files (authoritative names, and divergences from design §7.1)
 
@@ -67,6 +68,12 @@ completeness guard FAIL; `PACT_P6_LANE_SKIP_HARNESS=1` makes the g16 checks name
 NOT RUN (and the lane exit non-zero).
 
 ## 5. Evidence — the recorded run
+
+> **Recorded before the round-3 evidence split.** Behavior is unchanged. The
+> quoted `g16-b3` detail is the pre-split parenthetical (current: "native-ask
+> premise, not defer evidence"), and `g16-b4` is shown truncated (the current
+> detail ends "absence is informational" for the not-recorded exit row). The
+> split changes no check's verdict.
 
 `PACT_P6_LANE_OUT=/tmp/p6lane-out tools/p6-host-lane.sh` on the base tree, one
 fresh throwaway profile per leg (`p6-lane-plan` with the lane harness;
@@ -206,9 +213,11 @@ an approval ask; the `APPROVAL_REJECTED` branch is unreachable under `never`".
 - **CI reproducibility** is wired in `.github/workflows/p6-host-lane.yml` (same
   install shape as the lifecycle lane, plus `zstd`). It has not run on a fresh
   Linux runner in this record; the run recorded here is macOS, host 0.2.2-rc.5.
-- The lane's artifacts (`checks.txt`, session/model logs) are copied to
-  `PACT_P6_LANE_OUT`; `PACT_P6_LANE_KEEP=1` keeps the `/tmp` workdir for debugging.
-  Live `~/.dsh` and `~/.pact` are never the run's stores.
+- The lane's artifacts (`checks.txt`) are copied to `PACT_P6_LANE_OUT`; the
+  session `*.zstd` logs are copied into `PACT_P6_LANE_OUT/session-logs/` by
+  `cleanup` (imPACT fix round), flattened as `<slug>__<id>__<filename>`, so an
+  uploaded artifact is self-contained. `PACT_P6_LANE_KEEP=1` keeps the `/tmp`
+  workdir for debugging. Live `~/.dsh` and `~/.pact` are never the run's stores.
 
 ## 10. Reproduction index
 

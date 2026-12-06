@@ -154,7 +154,8 @@ event with a `plan` projection; the `exit_plan_mode` tool presenting a native
 plan-review ask), so the plan-tool seam is observable and drivable — but PACT's
 plan workflow is not bridged to it, and unsupported.md records exactly that gap.
 The host seam is witnessed end to end by `tools/p6-host-lane.sh` (class B,
-throwaway headless profile; evidence record
+throwaway headless profile; the GUI panel stays class C, so the claim ends at the
+host seam; evidence record
 [`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md)): exactly one
 native plan-review ask fires, it is answered, and no PACT ask is rendered on that
 path. That lane is **not** evidence of P6-1's defer rule — no PACT gate asks about

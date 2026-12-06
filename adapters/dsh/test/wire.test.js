@@ -201,6 +201,17 @@ test('post-execute attaches injected context', async () => {
   assert.equal(result.additionalContexts[0].content[0].text, 'remember the handoff');
 });
 
+test('post-execute renders a notify directive as injected context (ui.notify)', async () => {
+  const ctx = fakeCtx();
+  wire(ctx, settings(), depsFor(async () => envelope([
+    { kind: 'notify', level: 'info', text: 'handoff received' },
+  ]), ctx));
+  const [result] = await ctx.emit('tools/post-execute', execFor('edit', {}), { isError: false }, nextAllow);
+  assert.equal(result.kind, 'accept');
+  assert.equal(result.additionalContexts.length, 1);
+  assert.equal(result.additionalContexts[0].content[0].text, 'handoff received');
+});
+
 test('post-execute can block with corrective feedback', async () => {
   const ctx = fakeCtx();
   wire(ctx, settings({ mode: 'enforce' }), depsFor(async () => envelope([
@@ -1884,7 +1895,7 @@ test('an empty agent-scope capture cannot clobber a populated capture (P6-0)', a
   }
 });
 
-test('the pre-execute sink defers a PACT ask on exit_plan_mode to the host ask (W-APR-3, G-16)', async () => {
+test('the pre-execute sink defers the PACT ask (next() runs); the host ask is the lane class-B evidence (W-APR-3, G-16)', async () => {
   const askEnvelope = envelope([
     { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
   ]);
@@ -1902,7 +1913,7 @@ test('the pre-execute sink defers a PACT ask on exit_plan_mode to the host ask (
   assert.deepEqual(
     deferred,
     { kind: 'allow-from-next' },
-    'the ask is not returned to the host; next() runs so the host renders its own ask',
+    'the ask is not returned; next() runs (the host ask itself is the lane class-B evidence)',
   );
   assert.ok(
     infos.some((line) => line.includes('deferred PACT ask on exit_plan_mode (native ask)')),

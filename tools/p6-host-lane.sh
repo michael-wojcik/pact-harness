@@ -13,7 +13,7 @@
 #        SURVIVES the reviewer's allow, and reviewer-deny + approval-policy never
 #        short-circuits before the bridge.
 #
-# REAL vs SCRIPTED (lane design section 2; the lane prints this table at start).
+# REAL vs SCRIPTED (lane design section 2; the lane prints this disclosure at start).
 #   SCRIPTED  the model (tools/plan_mode_lane_provider.py) decides every tool
 #             call and answer; the GUI user is the lane-owned plugin
 #             tools/p6_lane_harness/ (enters plan mode at agent/created, answers
@@ -23,17 +23,21 @@
 #             plan-mode plugin and its admission rule, the user-questions
 #             waterfall, plan/mode + tool + approval session events, the approval
 #             seam, the auto-review listener ordering, and PACT's real gate chain.
-#             Nothing asserted below is a self-fulfilling scripted value.
+#             Observables are read back from the durable session log or from the
+#             provider's record of the host-assembled request, never from the
+#             script's decisions.
 #
 # CHECKS (15 total). Each named check appears exactly once; a stage that aborts
-# before emitting becomes a leg-completeness FAIL, never a short green run.
+# after a guard checkpoint becomes a leg-completeness FAIL; prerequisite
+# failures exit non-zero, never a short green run.
 #   install      profile-install, provider-start
 #   g16          dsh-run:g16, g16-b1, g16-b2, g16-b3, g16-b4
 #   c9           dsh-run:c9a, dsh-run:c9b, dsh-run:c9c,
 #                c9-b1, c9-b2, c9-b3, c9-b4
 #   isolation    isolation-live-state
-# Evidence classes: every assertion below is class B (real host, CI-reproducible
-# through the headless runtime with a scripted model/profile). The class-A
+# Evidence classes: every assertion below is class B (real host, CI-wired
+# through the headless runtime with a scripted model/profile; the workflow has
+# not yet run on a Linux runner -- record section 9). The class-A
 # counterparts are adapters/dsh/test/native_ask.test.js (G16-A1/A2) and
 # adapters/dsh/test/c9_coexistence.test.js (C9-A1a..d), already committed. The
 # GUI plan-review panel (G16-C1) and the live-reviewer judgment (C9-C1) stay
@@ -141,6 +145,16 @@ cleanup() {
     cp -f "$ART"/*.txt "$OUT"/ 2>/dev/null
     cp -f "$ART"/*.log "$OUT"/ 2>/dev/null
     cp -f "$ART"/*.err "$OUT"/ 2>/dev/null
+  fi
+  # The durable session log the checker asserts from lives under DSH_HOME, not
+  # under ART: copy it into the artifact dir so a red CI run is self-contained.
+  # The relative path is flattened so the four legs cannot collide.
+  if [ -n "${DSH_HOME:-}" ] && [ -d "$DSH_HOME/sessions" ]; then
+    mkdir -p "$OUT/session-logs"
+    while IFS= read -r -d '' session_log; do
+      rel="${session_log#"$DSH_HOME/sessions/"}"
+      cp -f "$session_log" "$OUT/session-logs/$(printf '%s' "$rel" | tr '/' '__')" 2>/dev/null
+    done < <(find "$DSH_HOME/sessions" -type f -name '*.zstd' -print0 2>/dev/null)
   fi
   if [ "${PACT_P6_LANE_KEEP:-}" = "1" ]; then echo "p6-host-lane: kept $WORK" >&2; else rm -rf "$WORK"; fi
   exit "$rc"
@@ -338,7 +352,7 @@ if [ "$INSTALL_OK" = "1" ] && { [ "$LEG" = "all" ] || [ "$LEG" = "c9" ]; }; then
   esac
 fi
 if [ "$INSTALL_OK" = "1" ]; then
-  ok "profile-install  throwaway profiles installed (leg $LEG; PACT bundle + declared bundles verified)"
+  ok "profile-install  throwaway profiles installed (leg $LEG; install rc + declared bundles verified)"
 else
   bad "profile-install  the throwaway profile install failed (see install-*.log / plugin-add-*.log)"
   tail -5 "$ART"/install-*.log 2>/dev/null >&2 || true
@@ -387,7 +401,7 @@ fi
 # --- Post snapshot ------------------------------------------------------------
 LIVE_POST="$(snapshot 2>/dev/null || true)"
 if [ -n "$LIVE_PRE" ] && [ "$LIVE_PRE" = "$LIVE_POST" ]; then
-  ok "isolation-live-state  the live DSH/PACT stores are unchanged ($LIVE_PRE)"
+  ok "isolation-live-state  the sampled live stores (activation record, ~/.dsh/profiles, ~/.claude/pact-sessions) are unchanged ($LIVE_PRE)"
 else
   bad "isolation-live-state  the live state changed during the run (pre=$LIVE_PRE post=$LIVE_POST)"
 fi

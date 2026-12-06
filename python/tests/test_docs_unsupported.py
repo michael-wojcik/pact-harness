@@ -220,15 +220,19 @@ def test_availability_directions_are_exhaustive() -> None:
         _availability_direction("Windows only")
 
 
-def test_dsh_only_rows_are_bound_both_ways() -> None:
+def test_dsh_only_rows_are_bound_both_ways_if_present() -> None:
     # The DSH-only state is infrastructure with an empty row set in P6 (plan Q1:
-    # no new capability claim). The loop is the binding a future row lands in;
-    # the direction predicate itself is proven non-vacuously below.
-    for row in _table_rows():
-        if row["Kind"] != "capability":
-            continue
-        if _availability_direction(row["Availability"]) != "dsh-only":
-            continue
+    # no new capability claim). This is the explicit landing pad: the current row
+    # set must be empty, and the first row to land here is bound both ways. The
+    # direction predicate itself is proven non-vacuously by the sibling test.
+    rows = [
+        row
+        for row in _table_rows()
+        if row["Kind"] == "capability"
+        and _availability_direction(row["Availability"]) == "dsh-only"
+    ]
+    assert rows == [], "a DSH-only row landed; the binding below now applies to it"
+    for row in rows:
         _assert_availability(_capability(row["Declared where"]), row["Availability"])
 
 
