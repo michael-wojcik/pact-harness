@@ -216,17 +216,27 @@ export function safeService(ctx, name) {
   }
 }
 
-/** Capture the host's live tool-definition names for the activation record. */
-export function captureToolCatalog(ctx) {
+/**
+ * Capture the host's live tool-definition names for the activation record.
+ *
+ * With an agent (P6-0 capture repair), the agent's own scope is inspected:
+ * `definitions(agent)` lists the registered definitions reachable from that
+ * agent, including preset-scoped tools, without evaluating admission
+ * conditions. Without an agent the deployment-global view is captured -- the
+ * init-time fallback the record always has. The scope travels with the capture
+ * so the doctor can qualify drift instead of treating a structural subset as
+ * many per-row findings.
+ */
+export function captureToolCatalog(ctx, agent = null) {
   const tools = safeService(ctx, 'tools');
   if (!tools || typeof tools.definitions !== 'function') return null;
   try {
-    const definitions = tools.definitions();
+    const definitions = agent ? tools.definitions(agent) : tools.definitions();
     const names = (Array.isArray(definitions) ? definitions : [])
       .map((definition) => definition?.name)
       .filter((name) => typeof name === 'string' && name !== '')
       .sort();
-    return { capturedAt: new Date().toISOString(), names };
+    return { capturedAt: new Date().toISOString(), scope: agent ? 'agent' : 'global', names };
   } catch {
     return null;
   }
@@ -267,15 +277,25 @@ export function resolveSandboxPolicy(ctx, exec) {
  * unmounted service at plugin load cannot erase a later, richer capture.
  */
 export function buildActivationExtras(ctx, settings = {}, options = {}) {
+  // The supplied capture wins over this fresh global one: a caller that passed
+  // a richer (agent-scoped) capture must not see it erased because the tools
+  // service happened to be mounted at record() time. That is the precedence the
+  // doc comment above has always promised (P6-0 capture repair).
   const capturedTools = captureToolCatalog(ctx);
   return {
     gates: { ...(settings.gates ?? {}) },
-    tools: capturedTools ?? options.tools ?? null,
+    tools: options.tools ?? capturedTools ?? null,
+    // C2 (P6-5): presence probes only. The host owns plugin install/update
+    // authority; the bridge records whether the services are mounted so the
+    // doctor can report declared-but-not-mounted honestly, and never invokes
+    // them (the static no-invocation test pins one safeService probe each and two occurrences).
     services: {
       agentTeams: Boolean(safeService(ctx, 'agentTeams')),
       subagents: Boolean(safeService(ctx, 'subagents')),
       tools: Boolean(safeService(ctx, 'tools')),
       sandboxPolicy: Boolean(safeService(ctx, 'sandboxPolicy')),
+      pluginMarket: Boolean(safeService(ctx, 'pluginMarket')),
+      pluginManager: Boolean(safeService(ctx, 'pluginManager')),
     },
     vendorModes: vendorModeEnv(options.env ?? process.env),
     pluginRoot: settings.pluginRoot ?? null,
@@ -1780,6 +1800,20 @@ export function wire(ctx, settings, deps) {
       settings,
     );
     if (shadowed) deps.logger?.warn?.(`pact-dsh: ${shadowed}`);
+    // G-16: the host owns the approval interaction on a native-ask tool, and a
+    // PACT ask would be resolved by the approval seam -- swallowing the host's
+    // own plan review. The defer runs AFTER decidePre, so an enforced deny is
+    // already a deny decision (not an ask) and cannot become a defer; only an
+    // actual ask is rewritten to "no pre-execute decision" and the tool body
+    // renders the host's ask. A defer is the designed behaviour, hence info,
+    // not warn.
+    const deferred = decisions.deferNativeAsk(decision, event?.tool?.native);
+    if (deferred) {
+      deps.logger?.info?.(
+        `pact-dsh: deferred PACT ask on ${deferred.deferred.tool} (native ask)`,
+      );
+      return next();
+    }
     return decision ?? next();
   });
 
@@ -1853,17 +1887,27 @@ export function wire(ctx, settings, deps) {
       leadSessionId = events.sessionIdOf(payload.agent);
     }
     // The activation record is the doctor's live-state witness (F8): capture the
-    // host's tool definitions when an agent is created so catalog drift and a
-    // mounted-service change are visible without a model.
-    const capturedTools = captureToolCatalog(ctx);
-    if (capturedTools) {
-      deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
-      try {
-        deps.recordActivation?.();
-      } catch (error) {
-        deps.logger?.warn?.(
-          'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
-        );
+    // host's tool definitions when the LEAD agent is created so catalog drift and
+    // a mounted-service change are visible without a model. Lead-only by design
+    // (P6-0): the record is one shared file and a subagent's preset can differ,
+    // so a non-lead creation captures nothing -- in particular it must NOT take
+    // the deployment-global view, which would downgrade the richer record.
+    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      const capturedTools = captureToolCatalog(ctx, payload.agent);
+      // An empty agent-scoped view is treated as no capture, not as an empty
+      // record: writing it would pin a zero-tool record that the precedence
+      // below then preserves, so a later deployment-global capture could never
+      // land and the doctor would report the whole catalog as drift.
+      const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
+      if (capturedTools && capturedNames.length > 0) {
+        deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
+        try {
+          deps.recordActivation?.();
+        } catch (error) {
+          deps.logger?.warn?.(
+            'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
+          );
+        }
       }
     }
     // G-34: reconciliation dispatches are collected here and fired only after

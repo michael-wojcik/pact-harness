@@ -3,6 +3,8 @@
   "observed": {
     "dshVersion": "0.2.2-rc.5",
     "profile": "pact",
+    "agentPreset": null,
+    "captureScope": "sdk-bindings",
     "at": "2026-12-02"
   },
   "snapshot": {
@@ -888,6 +890,21 @@
       "evidence": "unverified",
       "reason": "no bridge canonical mapping exists (the frame carries the native name); the returned temp artifact is copied into place by a gated Bash call, and A10's Write mapping is catalog-declared only",
       "declaredOnly": true
+    },
+    {
+      "native": "exit_plan_mode",
+      "canonical": "ExitPlanMode",
+      "mutating": false,
+      "channel": "tool",
+      "policy": "exempt",
+      "gate": null,
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "nativeAsk": true,
+      "reason": "native plan review: the host asks the human for approval and owns the interaction, so PACT must not render a second ask (G-16); the tool is registered unconditionally but admitted only while host plan mode is active (dsh-plan-mode/src/index.ts:280, :375)"
     },
     {
       "native": "pact_task_metadata",

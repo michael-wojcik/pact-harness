@@ -155,6 +155,44 @@ ratified declare-unsupported ruling. Record it as the known escape hatch, not a 
    The catalog's `observed.profile: "pact"` therefore describes a profile that does not carry the optional
    bundles whose tools it catalogues — check this before trusting `availability: live` on an optional-bundle row.
 
+## 6a. P6 re-stamp — findings 1–5 and the capture correction (2026-12-05)
+
+Milestone P6 closes or corrects the §6 findings. This note records the verdict per
+finding rather than rewriting the research record.
+
+1. **Catalog gap — closed before P6.** `plugin_market` and `plugin_manager` now have
+   catalog rows (`availability: packaged`, `policy: exempt` with a reason). P6 adds
+   `pluginMarket`/`pluginManager` to the activation record's `services` probe and a
+   doctor `bundles` row that reports mounted vs declared-not-mounted; the bridge
+   still never invokes either tool (bound by `python/tests/test_dsh_adapter.py`).
+2. **Doc drift — closed.** `docs/platforms/dsh.md` no longer states a stale count: it
+   states 64 rows (51 live, 9 packaged, 4 bridge) over the 52-name PTC bindings
+   snapshot, with provenance.
+3. **Same-hook co-existence — witnessed.** `adapters/dsh/test/c9_coexistence.test.js`
+   (W-C9-1) covers the reviewer-prepend ordering, PACT's deny surviving a reviewer
+   allow, `--approval-policy never` short-circuiting before the bridge, the
+   reviewer's rejected ask, and the root `run_code` exemption. Class A synthetic
+   witness; the real-runtime ordering remains a host-lane (class B/C) run.
+4. **PACT is already a bundle — unchanged and confirmed.** The desktop profile still
+   symlinks `@pact-harness/dsh` to `adapters/dsh`; the distribution seam remains an
+   upgrade path, not a redesign.
+5. **The `pact` profile is base-only — corrected by provenance, not by argument.**
+   The catalog's `observed` block now records the composition explicitly:
+   `captureScope: "sdk-bindings"` (the committed snapshot is the PTC SDK-binding
+   list) and `agentPreset: null` — it is not an observation of "the pact profile". A
+   `live` row can no longer be inferred from a profile-scoped observation; a live
+   re-stamp requires a recorded agent-scope capture.
+
+**Capture correction (design §8-C1).** The lane's P3 activation record contains
+`exit_plan_mode` because the headless profile mounts tool plugins at deployment
+scope, while the desktop/web composition mounts them through the agent preset. The
+P3 record is therefore **not** evidence that the desktop capture is repaired: the
+unscoped `captureToolCatalog(ctx)` is structurally blind to preset-scoped tools
+regardless of plan-mode state. P6 repairs the capture by reading
+`tools.definitions(agent)` at the lead's `agent/created` and by making a supplied
+capture win over the global fallback; `adapters/dsh/test/wire.test.js` proves the
+agent-scoped set and `scope: "agent"` survive a later record write.
+
 ## 7. Top 3 and next actions
 
 1. **session-search** — cheapest real gain: wire the secretary/context skill to the already-present tools.

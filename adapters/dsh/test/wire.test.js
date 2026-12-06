@@ -201,6 +201,17 @@ test('post-execute attaches injected context', async () => {
   assert.equal(result.additionalContexts[0].content[0].text, 'remember the handoff');
 });
 
+test('post-execute renders a notify directive as injected context (ui.notify)', async () => {
+  const ctx = fakeCtx();
+  wire(ctx, settings(), depsFor(async () => envelope([
+    { kind: 'notify', level: 'info', text: 'handoff received' },
+  ]), ctx));
+  const [result] = await ctx.emit('tools/post-execute', execFor('edit', {}), { isError: false }, nextAllow);
+  assert.equal(result.kind, 'accept');
+  assert.equal(result.additionalContexts.length, 1);
+  assert.equal(result.additionalContexts[0].content[0].text, 'handoff received');
+});
+
 test('post-execute can block with corrective feedback', async () => {
   const ctx = fakeCtx();
   wire(ctx, settings({ mode: 'enforce' }), depsFor(async () => envelope([
@@ -1681,6 +1692,10 @@ test('the activation-record builder populates the four doctor-facing fields (B2)
     subagents: true,
     tools: true,
     sandboxPolicy: true,
+    // C2 (P6-5): the two bundle services are probed, not assumed; this fake
+    // context does not mount them.
+    pluginMarket: false,
+    pluginManager: false,
   });
   assert.deepEqual(extras.vendorModes, { PACT_DISPATCH_VARIETY_MODE: 'warn' });
 });
@@ -1778,6 +1793,188 @@ test('wire captures the live tool list on agent/created and refreshes the record
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
+});
+
+test('the capture repair records the agent-scoped set on lead creation (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-scope-'));
+  try {
+    const globalTools = [{ name: 'bash' }];
+    const leadTools = [{ name: 'bash' }, { name: 'exit_plan_mode' }];
+    const ctx = fakeCtx({
+      // The host's scoped view: the lead's agent scope carries the preset tools;
+      // the deployment-global view is the structural subset (probes §2.2).
+      tools: { definitions: (agent) => (agent?.name === 'lead' ? leadTools : globalTools) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, { recordActivation: () => {} });
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash', 'exit_plan_mode']);
+    assert.equal(deps.activation.tools.scope, 'agent');
+
+    // A subagent creation must capture nothing: the shared record would
+    // otherwise flip to the subagent's preset or downgrade to the global view.
+    const child = {
+      session: { id: 'child', header: { cwd: '/tmp', origin: 'subagent' } },
+      name: 'coder-x',
+      inject: () => {},
+    };
+    await ctx.emit('agent/created', { agent: child, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash', 'exit_plan_mode']);
+    assert.equal(deps.activation.tools.scope, 'agent');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a later record() cannot downgrade the agent-scoped capture (P6-0 precedence)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-record-'));
+  const activationFile = path.join(stateRoot, 'pact-harness', 'dsh-activation.json');
+  const previousHome = process.env.HOME;
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-home-'));
+  process.env.HOME = tempHome;
+  try {
+    const globalTools = [{ name: 'bash' }];
+    const leadTools = [{ name: 'bash' }, { name: 'exit_plan_mode' }];
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent?.name === 'lead' ? leadTools : globalTools) },
+    });
+    apply(ctx, { stateRoot, mode: 'shadow', enforceGates: [], python: process.execPath });
+    await new Promise((resolve) => setImmediate(resolve));
+    const initial = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(initial.tools.scope, 'global', 'the init-time fallback captures the deployment view');
+    assert.deepEqual(initial.tools.names, ['bash']);
+
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    await new Promise((resolve) => setImmediate(resolve));
+    // The record() inside the agent/created handler re-runs
+    // buildActivationExtras; without the options.tools precedence it would
+    // re-capture globally here and clobber the richer set.
+    const onDisk = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(onDisk.tools.scope, 'agent');
+    assert.deepEqual(onDisk.tools.names, ['bash', 'exit_plan_mode']);
+
+    const child = {
+      session: { id: 'child', header: { cwd: '/tmp', origin: 'subagent' } },
+      name: 'coder-x',
+      inject: () => {},
+    };
+    await ctx.emit('agent/created', { agent: child, source: 'startup' });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterChild = JSON.parse(fs.readFileSync(activationFile, 'utf8'));
+    assert.equal(afterChild.tools.scope, 'agent', 'a subagent creation does not recapture');
+    assert.deepEqual(afterChild.tools.names, ['bash', 'exit_plan_mode']);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an empty agent-scope capture cannot clobber a populated capture (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-empty-'));
+  try {
+    // The scoped view is transiently empty while the deployment view is
+    // populated: the handler must keep the populated capture, not record zero.
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent ? [] : [{ name: 'bash' }]) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, { recordActivation: () => {} });
+    wire(ctx, settings({ stateRoot }), deps);
+    deps.activation = {
+      tools: { capturedAt: new Date().toISOString(), scope: 'global', names: ['bash'] },
+    };
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.deepEqual(deps.activation.tools.names, ['bash'], 'the populated capture survives');
+    assert.equal(deps.activation.tools.scope, 'global', 'it was not relabelled agent-scoped');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('an empty agent-scope capture is not recorded as an empty record (P6-0)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-empty-record-'));
+  try {
+    let recorded = 0;
+    const ctx = fakeCtx({
+      tools: { definitions: (agent) => (agent ? [] : [{ name: 'bash' }]) },
+    });
+    const deps = depsFor(async () => envelope([]), ctx, {
+      recordActivation: () => {
+        recorded += 1;
+      },
+    });
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.equal(deps.activation?.tools, undefined, 'an empty agent capture is not recorded');
+    assert.equal(recorded, 0, 'no record write is pinned to the empty capture');
+    // Because nothing was pinned, the later deployment-global capture still lands.
+    const extras = buildActivationExtras(ctx, settings({ stateRoot }), {
+      tools: deps.activation?.tools,
+    });
+    assert.equal(extras.tools.scope, 'global');
+    assert.deepEqual(extras.tools.names, ['bash']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('the pre-execute sink defers the PACT ask (next() runs); the host ask is the lane class-B evidence (W-APR-3, G-16)', async () => {
+  const askEnvelope = envelope([
+    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+  ]);
+  const infos = [];
+  const ctx = fakeCtx();
+  const deps = depsFor(async () => askEnvelope, ctx, {
+    logger: { info: (message) => infos.push(String(message)), warn() {}, error() {} },
+  });
+  wire(ctx, settings(), deps);
+  const [deferred] = await ctx.emit(
+    'tools/pre-execute',
+    execFor('exit_plan_mode', {}),
+    nextAllow,
+  );
+  assert.deepEqual(
+    deferred,
+    { kind: 'allow-from-next' },
+    'the ask is not returned; next() runs (the host ask itself is the lane class-B evidence)',
+  );
+  assert.ok(
+    infos.some((line) => line.includes('deferred PACT ask on exit_plan_mode (native ask)')),
+    infos.join('\n'),
+  );
+
+  // Control: the same ask on an ordinary tool still renders at the sink.
+  const controlCtx = fakeCtx();
+  wire(controlCtx, settings(), depsFor(async () => askEnvelope, controlCtx));
+  const [rendered] = await controlCtx.emit(
+    'tools/pre-execute',
+    execFor('web_fetch', { url: 'https://example.com' }),
+    nextAllow,
+  );
+  assert.deepEqual(rendered, { kind: 'ask', reason: 'approval needed' });
+
+  // Control: an enforced deny on the native-ask tool never becomes a defer.
+  const denyCtx = fakeCtx();
+  wire(
+    denyCtx,
+    settings({ mode: 'enforce' }),
+    depsFor(
+      async () =>
+        envelope([{ kind: 'deny', reason: 'hard deny', rule: 'merge_guard_pre' }]),
+      denyCtx,
+    ),
+  );
+  const [denied] = await denyCtx.emit(
+    'tools/pre-execute',
+    execFor('exit_plan_mode', {}),
+    nextAllow,
+  );
+  assert.deepEqual(denied, { kind: 'deny', reason: 'hard deny' });
 });
 
 test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-39)', { skip: !engineAvailable() }, async (t) => {

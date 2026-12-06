@@ -153,6 +153,16 @@ declaring code or document reference. DSH does ship a native **plan mode**
 event with a `plan` projection; the `exit_plan_mode` tool presenting a native
 plan-review ask), so the plan-tool seam is observable and drivable — but PACT's
 plan workflow is not bridged to it, and unsupported.md records exactly that gap.
+The host seam is witnessed end to end by `tools/p6-host-lane.sh` (class B,
+throwaway headless profile; the GUI panel stays class C, so the claim ends at the
+host seam; evidence record
+[`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md)): exactly one
+native plan-review ask fires, it is answered, and no PACT ask is rendered on that
+path. That lane is **not** evidence of P6-1's defer rule — no PACT gate asks about
+`exit_plan_mode` today (gate matrix), so there is no PACT ask it could observe being
+deferred. The defer itself is witnessed class-A at the sink
+(`adapters/dsh/test/native_ask.test.js` and the `tools/pre-execute` sink case in
+`adapters/dsh/test/wire.test.js`).
 
 ## Memory chain
 
@@ -304,12 +314,25 @@ and policy rows know about and declare rather than hide:
 - **`cua`.** Desktop input can drive a terminal or editor that runs commands;
   the catalog marks the row exempt with that reason. Do not treat a PACT gate as
   a bound on desktop automation.
+- **Auto preset co-existence (C9).** `dsh-experimental-auto-review` registers
+  `tools/pre-execute` with `{prepend: true}` and runs PACT inside its `next()`.
+  The reviewer's tokens are paid before PACT's gates decide, but the verdicts
+  stay authoritative: a PACT deny survives a reviewer allow (the result is PACT's
+  refusal), and a reviewer deny under `--approval-policy never` short-circuits
+  before the bridge, so PACT's gates do not run for that call — declared, not a
+  defect. In the allow/allow branch under `never` the call executes with zero
+  `approval/asked` events on DSH 0.2.2-rc.5: the reviewer's ask branch is
+  unreachable there, so `APPROVAL_REJECTED` is not observed (recorded in
+  [`docs/review/p6-plan-mode-lane.md`](../review/p6-plan-mode-lane.md) §6). Root
+  `run_code` is exempted from the reviewer by the host, so `run_code_capability`
+  still sees it.
+  `adapters/dsh/test/c9_coexistence.test.js` witnesses this ordering
+  synthetically (class A); the real-runtime ordering remains a host-lane witness.
 
 ## Tool catalog
 
 `adapters/dsh/lib/tool-catalog.json` declares every host tool the bridge sees:
-60 rows at the P5 close (62 once the tracked F1 rows for `plugin_market` and
-`plugin_manager` land), over the 52-name PTC bindings snapshot plus packaged,
+64 rows (51 live, 9 packaged, 4 bridge) over the 52-name PTC bindings snapshot plus packaged,
 bridge and unsupported entries. Each row records `native`, the canonical Claude tool it
 maps to (or null), whether it mutates, its channel (`tool`, `dispatch`,
 `ptc-transport`, `bridge`), and its policy: **gated** (some named gate's matcher
@@ -319,6 +342,56 @@ artifact are catalog-declared only (the copy into place is a gated Bash call)
 and are the unverified rows a fresh `pact doctor` warns about. `pact doctor`
 fails when a mutating canonical is neither mapped nor exempt, and warns on live
 drift between the catalog and the tool definitions the bridge actually saw.
+
+The row set also carries the native-ask surface. `exit_plan_mode` is declared
+with `canonical: ExitPlanMode`, `mutating: false`, `channel: tool`,
+`policy: exempt` and `nativeAsk: true`: the host owns the plan-review ask, so
+PACT must not render a second one (G-16). It is `availability: packaged` and
+`evidence: source` because the committed snapshot is the PTC SDK-binding list,
+which structurally cannot observe a preset-scoped host tool; a `live` re-stamp
+requires a recorded agent-scope capture. `nativeAsk` is a binding artifact, not
+runtime config — the bridge never reads the catalog. The runtime source of truth
+is `NATIVE_ASK_TOOLS` in `adapters/dsh/lib/decisions.js`, bound to these rows in
+both directions by `adapters/dsh/test/tool_catalog.test.js`.
+
+The `observed` block records the composition the snapshot came from, not the
+last time the doctor ran: `dshVersion`, `profile`, `agentPreset` (null means
+deployment-scoped mounting) and `captureScope` (`sdk-bindings`, `global` or
+`agent`). `at` is the date the committed snapshot was observed
+(2026-12-02); P6 recorded no post-repair agent-scope capture, so the block is
+not re-stamped. The bridge pairs it with the activation record's `tools.scope`: the
+lead's `agent/created` capture reads the agent-scoped definitions view, the
+`apply()` write falls back to the deployment-global view, and a later record
+write never downgrades a richer capture. The scope is what lets the doctor
+qualify drift — an `agent` capture makes per-row `catalog_tool_not_live`
+findings meaningful, a `global` capture is reported as one structural
+`catalog_capture_global_scope` warning rather than N row findings, and a legacy
+record without a scope keeps the old per-row behaviour with a
+`catalog_capture_scope_unknown` note.
+
+## Claim matrix
+
+`docs/conformance/claim-matrix.json` is the capability-claim SSOT: one row per
+member of the `Capability` enum, recording the rung its evidence reaches
+(CP1–CP6), the evidence class, the witness paths that exist today, the honest
+limit, and one of three statuses — `claimed`, `unproven` or
+`declared-unsupported`. It records capabilities, not gates: a row key that named
+a gate, a parity value or a gate mode is rejected by the evaluator
+(`python/src/pact_harness/conformance/claims.py`), so the file cannot drift into
+a second `docs/conformance/gate-matrix.json`.
+
+The committed backfill is 30 rows: 23 claimed (18 at CP5, 5 at CP3) and 7
+`declared-unsupported` at CP1. The `unproven` state is defined and enforced but
+empty today, because every current claim has a class-A or class-B witness run;
+CP6 is reserved for the first *new* claim, so the doctor render is that rung's
+mechanism while no backfilled row is stamped CP6.
+
+`pact doctor` prints a `claim matrix` header — row counts, the rung spread, and
+the evidence-profile condition the claims hold in (`pact @ 0.2.2-rc.5,
+sdk-bindings capture`) — followed by one line per row, and `--json` carries the
+full `claim_matrix` payload with its `rows`, `failures`, `warnings` and
+`summary`. Evaluator failures are doctor errors and evaluator warnings stay
+warnings; an unreadable matrix is a warning, never a crash.
 
 ## State neutrality
 

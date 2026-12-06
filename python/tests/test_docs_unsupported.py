@@ -19,6 +19,7 @@ exist, or a product-scope row loses its citation).
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,21 +94,77 @@ def _claims(adapter_id: str) -> set[Capability]:
     return set(get_adapter(adapter_id).capabilities.capabilities)
 
 
+#: The availability directions a capability row may state (P6 §3). The leading
+#: family decides; a qualifier after the first ';' is prose. An unknown leading
+#: family is a test failure, never a silent pass.
+AVAILABILITY_DIRECTIONS = {
+    "No adapter claims it": "absent",
+    "Claude Code only": "claude-only",
+    "DSH only": "dsh-only",
+    # Product-scope rows carry their own availability phrases. They are
+    # classified so an unrecognised leading phrase on ANY row fails the test;
+    # only the three claim directions are passed to _assert_availability.
+    "Not shipped on any host": "not-shipped",
+    "Native plan mode on both hosts": "native-plan-mode",
+    "Human step on DSH": "human-step",
+}
+
+
+def _availability_direction(availability: str) -> str:
+    """Map an availability phrase to the direction it enforces."""
+    leading = availability.split(";", 1)[0].strip()
+    direction = AVAILABILITY_DIRECTIONS.get(leading)
+    if direction is None:
+        raise AssertionError(
+            f"unknown availability phrase {availability!r} (leading {leading!r}); "
+            f"known: {sorted(AVAILABILITY_DIRECTIONS)}"
+        )
+    return direction
+
+
 def _assert_availability(capability: Capability, availability: str) -> None:
+    direction = _availability_direction(availability)
     claude = _claims("claude-code")
     dsh = _claims("dsh")
-    if "No adapter claims it" in availability:
+    if direction == "absent":
         for adapter_id in available_adapters():
             assert capability not in _claims(adapter_id), (
                 f"{capability.value} is declared unclaimed but {adapter_id} claims it"
             )
         return
-    assert capability in claude, (
-        f"{capability.value} is declared Claude-only but the Claude adapter does not claim it"
+    if direction == "claude-only":
+        assert capability in claude, (
+            f"{capability.value} is declared Claude-only but the Claude adapter does not claim it"
+        )
+        assert capability not in dsh, (
+            f"{capability.value} is declared absent on DSH but the DSH adapter claims it"
+        )
+        return
+    if direction == "dsh-only":
+        # The third claim direction, infrastructure with an empty row set in P6.
+        assert capability in dsh, (
+            f"{capability.value} is declared DSH-only but the DSH adapter does not claim it"
+        )
+        assert capability not in claude, (
+            f"{capability.value} is declared DSH-only but Claude Code claims it"
+        )
+        return
+    # S2: product-scope labels are not claim directions. Falling through to the
+    # DSH-only branch would validate a product-scope phrase as a capability claim.
+    raise AssertionError(
+        f"{capability.value}: availability {availability!r} is a product-scope phrase "
+        "and cannot be validated as a claim direction"
     )
-    assert capability not in dsh, (
-        f"{capability.value} is declared absent on DSH but the DSH adapter claims it"
-    )
+
+
+def test_a_product_scope_phrase_cannot_validate_as_a_claim_direction() -> None:
+    for phrase in (
+        "Not shipped on any host",
+        "Native plan mode on both hosts; no PACT integration on either",
+        "Human step on DSH",
+    ):
+        with pytest.raises(AssertionError, match="product-scope phrase"):
+            _assert_availability(Capability.NATIVE_TRANSCRIPT, phrase)
 
 
 def test_every_row_has_a_known_kind() -> None:
@@ -139,6 +196,9 @@ def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:
         assert capability not in _claims("dsh"), (
             f"{capability.value} is declared unsupported on DSH but the DSH adapter claims it"
         )
+        # N3: the availability directions are enforced for event-coverage rows
+        # too, not only capability rows (the docs sentence says both directions).
+        _assert_availability(capability, row["Availability"])
         for part in row["Declared where"].split(" + "):
             if "::" not in part:
                 continue
@@ -168,3 +228,68 @@ def test_product_scope_rows_cite_a_file_that_states_them() -> None:
             assert literal in target.read_text(encoding="utf-8"), (
                 f"{source!r} does not contain {literal!r}"
             )
+
+
+def test_availability_directions_are_exhaustive() -> None:
+    # Every row (capability, event-coverage and product-scope) classifies into a
+    # recognised availability label: the three claim directions or a
+    # product-scope phrase. The qualifier after ';' is prose; the leading
+    # family decides.
+    for row in _table_rows():
+        assert _availability_direction(row["Availability"]) in {
+            "absent",
+            "claude-only",
+            "dsh-only",
+            "not-shipped",
+            "native-plan-mode",
+            "human-step",
+        }
+    assert _availability_direction("Claude Code only; DSH declared unsupported") == "claude-only"
+    # Mutation control: an unknown leading family is an error naming the phrase.
+    with pytest.raises(AssertionError, match="Windows only"):
+        _availability_direction("Windows only")
+
+
+def test_dsh_only_rows_are_bound_both_ways_if_present() -> None:
+    # The DSH-only state is infrastructure with an empty row set in P6 (plan Q1:
+    # no new capability claim). The direction predicate itself is proven
+    # non-vacuously by test_the_dsh_only_direction_is_enforced; when the first
+    # DSH-only row lands, this binds it rather than leaving a dead loop.
+    rows = [
+        row
+        for row in _table_rows()
+        if row["Kind"] == "capability"
+        and _availability_direction(row["Availability"]) == "dsh-only"
+    ]
+    for row in rows:
+        _assert_availability(_capability(row["Declared where"]), row["Availability"])
+
+
+def test_the_dsh_only_direction_is_enforced(monkeypatch) -> None:
+    module = sys.modules[__name__]
+    fake: dict[str, set[Capability]] = {"dsh": {Capability.NATIVE_TRANSCRIPT}, "claude-code": set()}
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
+
+    # Positive branch: claimed on DSH and not on Claude Code.
+    _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
+
+    # Negative branch: Claude Code also claims it, so the row lies.
+    fake["claude-code"] = {Capability.NATIVE_TRANSCRIPT}
+    with pytest.raises(AssertionError, match="Claude Code claims it"):
+        _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
+
+    # Negative branch: DSH does not claim it, so the row lies the other way.
+    fake["dsh"] = set()
+    with pytest.raises(AssertionError, match="DSH adapter does not claim it"):
+        _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
+
+
+def test_a_claude_only_row_cannot_be_claimed_on_dsh(monkeypatch) -> None:
+    module = sys.modules[__name__]
+    fake = {
+        "dsh": {Capability.NATIVE_TRANSCRIPT},
+        "claude-code": {Capability.NATIVE_TRANSCRIPT},
+    }
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
+    with pytest.raises(AssertionError, match="absent on DSH"):
+        _assert_availability(Capability.NATIVE_TRANSCRIPT, "Claude Code only")

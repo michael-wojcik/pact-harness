@@ -85,3 +85,8 @@ pact doctor --adapter claude-code
 This adapter is the reference tier and claims the most surfaces, not all of
 them. Everything PACT does not claim on any host is declared canonically in
 [unsupported.md](unsupported.md), with its declaring code or document reference.
+
+Claude Code does not claim every surface the harness supports. A surface that is
+claimed on DSH but not here is stated as **DSH only** in
+[unsupported.md](unsupported.md), and that statement is bound by
+`python/tests/test_docs_unsupported.py`. There are no such surfaces today.

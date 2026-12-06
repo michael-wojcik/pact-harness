@@ -23,6 +23,14 @@ event list in `adapters/dsh/lib/events.js` (`UNSUPPORTED_EVENTS`); and the produ
   the plan/roadmap or a platform document, and the row cites the file and the literal
   text it depends on. **No code binding is fabricated for these rows.**
 
+**Availability directions.** The Availability column states which way the claim
+difference points, in three directions: `Claude Code only` (claimed by Claude Code,
+not DSH), `No adapter claims it` (absent everywhere), and `DSH only` (claimed on DSH,
+not Claude Code). Each direction is enforced in both directions by
+`python/tests/test_docs_unsupported.py`; an unrecognised leading phrase is a test
+failure, not a silent pass. There are no `DSH only` rows today — the direction exists
+so the first honest row has a place to land.
+
 `python/tests/test_docs_unsupported.py` parses this file and asserts each row's
 declaration kind and binding, and fails if a capability row names a capability that
 does not exist, or a product-scope row loses its citation.

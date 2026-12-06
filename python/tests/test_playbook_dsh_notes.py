@@ -93,3 +93,24 @@ def test_lead_is_addressable_by_the_host_root_name(dsh_notes: str) -> None:
     assert "`{lead_address}`" in dsh_notes
     assert "a send to `team-lead` is refused" in dsh_notes
     assert "tell each teammate to send to `lead`" in dsh_notes
+
+
+def test_plan_review_note_is_conditioned_on_host_plan_mode(dsh_notes: str) -> None:
+    # S4 (P6 review): the host owns the plan review, but PACT cannot enter plan
+    # mode (docs/plans/p6-plan-mode-control-feasibility.md: no enter tool is
+    # registered), so the note must be conditional rather than an unconditional
+    # "use the host plan surface".
+    assert "while the host is in plan mode" in dsh_notes
+    assert "The model cannot enter plan mode itself" in dsh_notes
+    assert "never add a second plan-review ask" in dsh_notes
+
+
+def test_auto_preset_coexistence_caveat_is_stated(dsh_notes: str) -> None:
+    # S3 (P6 review; design section 7.1): the Auto-preset caveat is a required
+    # generated note, not docs-only. It names the reviewer-before-PACT ordering,
+    # the approval=never short-circuit, the unreachable reviewer ask branch and
+    # the root run_code exemption.
+    assert "Under the Auto preset" in dsh_notes
+    assert "PACT's deny still wins over a reviewer allow" in dsh_notes
+    assert "approval-policy `never` returns before the bridge" in dsh_notes
+    assert "root run_code is exempted from the reviewer" in dsh_notes

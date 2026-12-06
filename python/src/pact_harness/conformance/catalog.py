@@ -38,6 +38,11 @@ POLICIES = frozenset({"gated", "exempt"})
 EVIDENCE = frozenset({"witness", "source", "unverified"})
 AVAILABILITY = frozenset({"live", "packaged", "bridge"})
 
+#: The compositions an observation can come from. The committed snapshot is the
+#: PTC SDK-binding list, so it can never witness a preset-scoped host tool; the
+#: scope is recorded rather than argued (design P6 §2.5).
+OBSERVED_SCOPES = frozenset({"sdk-bindings", "global", "agent"})
+
 #: The exact keys a catalog row may carry (FIX 9: a typo fails, not drops).
 _ROW_KEYS = frozenset(
     {
@@ -52,6 +57,7 @@ _ROW_KEYS = frozenset(
         "evidence",
         "reason",
         "declaredOnly",
+        "nativeAsk",
     }
 )
 
@@ -80,6 +86,10 @@ class CatalogRow:
     #: True when the row is a declared-only channel whose observation could not
     #: be taken (S2's documented exception to the snapshot-must-be-live rule).
     declared_only: bool = False
+    #: True when the host renders the approval ask itself, so PACT must not
+    #: render a second one (G-16). A documentation/binding artifact: the bridge
+    #: never reads the catalog (design A8, P6 §2.2).
+    native_ask: bool = False
 
     def to_dict(self) -> dict[str, object]:
         """A JSON-shaped view for the doctor."""
@@ -95,6 +105,7 @@ class CatalogRow:
             "evidence": self.evidence,
             "reason": self.reason,
             **({"declaredOnly": True} if self.declared_only else {}),
+            **({"nativeAsk": True} if self.native_ask else {}),
         }
 
 
@@ -153,6 +164,7 @@ def evaluate_catalog(
     *,
     matrix: GateMatrix | None = None,
     live_tools: Iterable[str] | None = None,
+    live_scope: str | None = None,
 ) -> CatalogReport:
     """Validate the catalog's schema, its completeness and (optionally) live drift."""
     failures: list[str] = []
@@ -179,6 +191,7 @@ def evaluate_catalog(
 
     observed = payload.get("observed")
     observed_payload: dict[str, str] | None = None
+    observed_scope: str | None = None
     if not isinstance(observed, dict):
         failures.append("catalog_schema_invalid: observed must be an object")
     else:
@@ -188,6 +201,23 @@ def evaluate_catalog(
         for key, value in observed_payload.items():
             if not value:
                 failures.append(f"catalog_schema_invalid: observed.{key} must be a non-empty string")
+        # P6 §2.5: the observed block describes the composition the committed
+        # snapshot came from, not the last doctor run. captureScope is required
+        # so a claim cannot silently describe a different mount.
+        scope = observed.get("captureScope")
+        if not isinstance(scope, str) or scope not in OBSERVED_SCOPES:
+            failures.append(
+                "catalog_schema_invalid: observed.captureScope must be one of "
+                f"{sorted(OBSERVED_SCOPES)} (got {scope!r})"
+            )
+        else:
+            observed_scope = scope
+            observed_payload["captureScope"] = scope
+        preset = observed.get("agentPreset")
+        if preset is not None and not isinstance(preset, str):
+            failures.append(
+                "catalog_schema_invalid: observed.agentPreset must be a string or null"
+            )
 
     unsupported_raw = payload.get("unsupportedCanonical", [])
     unsupported: list[dict[str, Any]] = []
@@ -295,12 +325,58 @@ def evaluate_catalog(
             failures.append(f"live_row_not_observed: {row.native}")
 
     live = tuple(live_tools) if live_tools is not None else ()
+    scope = live_scope if isinstance(live_scope, str) else None
     if live_tools is not None:
         for name in sorted(set(live) - rowed):
             warnings.append(f"live_tool_not_in_catalog: {name}")
-        for row in rows:
-            if row.availability == "live" and row.native not in live:
-                warnings.append(f"catalog_tool_not_live: {row.native}")
+        missing_live = [
+            row.native for row in rows if row.availability == "live" and row.native not in live
+        ]
+        if scope == "global":
+            # P6 §2.6: a deployment-global capture cannot see agent-scoped
+            # tools, so the per-row flood is one defect repeated, not N
+            # findings. One structural warning names the missing rows and the expected cause.
+            if missing_live:
+                names = ", ".join(missing_live)
+                warnings.append(
+                    "catalog_capture_global_scope: the activation record captured the "
+                    f"deployment-global view; {len(missing_live)} catalog row(s) marked live "
+                    "are absent from the deployment-global capture (agent-scoped in a "
+                    "preset-based profile is the expected cause, not a determined per-row "
+                    f"cause): {names}"
+                )
+        elif scope == "agent":
+            # The honest drift signal: an agent-scoped capture can see the
+            # preset tools, so a live row missing from it is real drift.
+            for native in missing_live:
+                warnings.append(f"catalog_tool_not_live: {native}")
+        elif scope is None:
+            for native in missing_live:
+                warnings.append(f"catalog_tool_not_live: {native}")
+            warnings.append(
+                "catalog_capture_scope_unknown: the activation record predates the scope field"
+            )
+        else:
+            # N3: an unrecognised scope (a future deployment value, or a corrupt
+            # record) must not be silently read as the agent branch. Keep the
+            # per-row drift signal, but name the unknown value.
+            for native in missing_live:
+                warnings.append(f"catalog_tool_not_live: {native}")
+            warnings.append(
+                "catalog_capture_scope_unknown: the activation record carries an "
+                f"unrecognised capture scope {scope!r} (expected 'agent' or 'global')"
+            )
+        # Both blocks say which composition they observed: when both are known
+        # and differ, a re-stamp must not silently describe a different mount
+        # (design P6 §2.5; today the catalog is sdk-bindings, so this cannot fire).
+        if (
+            observed_scope in {"global", "agent"}
+            and scope in {"global", "agent"}
+            and observed_scope != scope
+        ):
+            warnings.append(
+                f"catalog_observed_scope_mismatch: catalog={observed_scope} activation={scope}"
+            )
 
     mutating = sum(1 for row in rows if row.mutating)
     gated = sum(1 for row in rows if row.policy == "gated")
@@ -394,6 +470,22 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
     if not isinstance(declared_only, bool):
         failures.append(f"catalog_schema_invalid: {where}.declaredOnly must be a boolean")
         declared_only = False
+    native_ask = item.get("nativeAsk", False)
+    if not isinstance(native_ask, bool):
+        failures.append(f"catalog_schema_invalid: {where}.nativeAsk must be a boolean")
+        native_ask = False
+    if native_ask and channel != "tool":
+        failures.append(
+            f'catalog_schema_invalid: {where}.nativeAsk requires channel "tool"'
+        )
+    if native_ask and policy != "exempt":
+        failures.append(
+            f'catalog_schema_invalid: {where}.nativeAsk requires policy "exempt"'
+        )
+    if native_ask and gate is not None:
+        failures.append(
+            f"catalog_schema_invalid: {where}.nativeAsk requires a null gate"
+        )
     return CatalogRow(
         native=native,
         canonical=canonical,
@@ -406,6 +498,7 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
         evidence=evidence,
         reason=reason,
         declared_only=declared_only,
+        native_ask=native_ask,
     )
 
 
@@ -414,10 +507,13 @@ def evaluate_catalog_path(
     *,
     matrix: GateMatrix | None = None,
     live_tools: Iterable[str] | None = None,
+    live_scope: str | None = None,
 ) -> CatalogReport:
     """Read and evaluate one catalog file (the doctor's entry point)."""
     payload = read_catalog(path)
-    return evaluate_catalog(payload, matrix=matrix, live_tools=live_tools)
+    return evaluate_catalog(
+        payload, matrix=matrix, live_tools=live_tools, live_scope=live_scope
+    )
 
 
 def summarize(report: CatalogReport) -> dict[str, object]:
@@ -433,6 +529,7 @@ __all__ = [
     "POLICIES",
     "CatalogReport",
     "CatalogRow",
+    "OBSERVED_SCOPES",
     "ToolCatalogError",
     "catalog_path",
     "evaluate_catalog",
