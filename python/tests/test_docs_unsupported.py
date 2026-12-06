@@ -213,8 +213,10 @@ def test_product_scope_rows_cite_a_file_that_states_them() -> None:
 
 
 def test_availability_directions_are_exhaustive() -> None:
-    # Every capability row classifies into one of the three directions. The
-    # qualifier after ';' is prose; the leading family decides.
+    # Every row (capability, event-coverage and product-scope) classifies into a
+    # recognised availability label: the three claim directions or a
+    # product-scope phrase. The qualifier after ';' is prose; the leading
+    # family decides.
     for row in _table_rows():
         assert _availability_direction(row["Availability"]) in {
             "absent",
