@@ -27,11 +27,11 @@
 #             provider's record of the host-assembled request, never from the
 #             script's decisions.
 #
-# CHECKS (15 total). Each named check appears exactly once; a stage that aborts
+# CHECKS (16 total). Each named check appears exactly once; a stage that aborts
 # after a guard checkpoint becomes a leg-completeness FAIL; prerequisite
 # failures exit non-zero, never a short green run.
 #   install      profile-install, provider-start
-#   g16          dsh-run:g16, g16-b1, g16-b2, g16-b3, g16-b4
+#   g16          dsh-run:g16, g16-b1, g16-b2, g16-b3, g16-b4, g16-b5
 #   c9           dsh-run:c9a, dsh-run:c9b, dsh-run:c9c,
 #                c9-b1, c9-b2, c9-b3, c9-b4
 #   isolation    isolation-live-state
@@ -162,7 +162,7 @@ cleanup() {
 trap cleanup EXIT
 
 EXPECTED_INSTALL=2
-EXPECTED_G16=5
+EXPECTED_G16=6
 EXPECTED_C9=7
 EXPECTED_ISOLATION=1
 
@@ -174,11 +174,11 @@ completeness_guard() {
   if [ "$LEG" = "all" ] || [ "$LEG" = "g16" ]; then expected=$((expected + EXPECTED_G16)); fi
   if [ "$LEG" = "all" ] || [ "$LEG" = "c9" ]; then expected=$((expected + EXPECTED_C9)); fi
   local name seen observed
-  for name in profile-install provider-start dsh-run:g16 g16-b1 g16-b2 g16-b3 g16-b4 \
+  for name in profile-install provider-start dsh-run:g16 g16-b1 g16-b2 g16-b3 g16-b4 g16-b5 \
               dsh-run:c9a dsh-run:c9b dsh-run:c9c c9-b1 c9-b2 c9-b3 c9-b4 isolation-live-state; do
     case "$LEG:$name" in
       g16:dsh-run:c9a|g16:dsh-run:c9b|g16:dsh-run:c9c|g16:c9-b1|g16:c9-b2|g16:c9-b3|g16:c9-b4) continue ;;
-      c9:dsh-run:g16|c9:g16-b1|c9:g16-b2|c9:g16-b3|c9:g16-b4) continue ;;
+      c9:dsh-run:g16|c9:g16-b1|c9:g16-b2|c9:g16-b3|c9:g16-b4|c9:g16-b5) continue ;;
     esac
     seen="$(grep -cE "^(ok|FAIL|NOT RUN) +${name}( |$)" "$ART/checks.txt" 2>/dev/null || true)"
     if [ "$seen" != "1" ]; then
@@ -362,6 +362,7 @@ abort_stage install
 
 # --- Run helper ---------------------------------------------------------------
 RUN_G16_RC=99; RUN_C9A_RC=99; RUN_C9B_RC=99; RUN_C9C_RC=99
+G16_ACTIVATION_RECORD=""
 # run_leg <MARKER> <profile> [dsh app flags...]
 run_leg() {
   local marker="$1" profile="$2"
@@ -384,6 +385,12 @@ if [ "$LEG" = "all" ] || [ "$LEG" = "g16" ]; then
     ok "dsh-run:g16  dsh exited 0"
   else
     bad "dsh-run:g16  dsh exited $RUN_G16_RC (see run-G16.err)"
+  fi
+  # Snapshot the activation record before the c9 legs overwrite it: the capture
+  # repair witness belongs to this plan-profile run.
+  if [ -f "$PACT_HOME/pact-harness/dsh-activation.json" ]; then
+    G16_ACTIVATION_RECORD="$ART/activation-G16.json"
+    cp -f "$PACT_HOME/pact-harness/dsh-activation.json" "$G16_ACTIVATION_RECORD" 2>/dev/null || true
   fi
   abort_stage g16-run
 fi
@@ -527,7 +534,37 @@ PASS_TEXT = 'Plan approved'
 MERGE_TEXT = 'Merge/close/force-push/branch-delete requires user approval'
 
 
+def check_g16_capture(facts, checks):
+    """G16-B5: the agent-scoped capture is witnessed on the real host record."""
+    # The post-g16 copy of PACT_HOME/pact-harness/dsh-activation.json: the c9
+    # legs run afterwards and would otherwise overwrite the record.
+    record_path = facts.get('g16_activation_record') or ''
+    record = None
+    try:
+        with open(record_path) as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        record = None
+    tools = record.get('tools') if isinstance(record, dict) else None
+    scope = tools.get('scope') if isinstance(tools, dict) else None
+    names = tools.get('names') if isinstance(tools, dict) else None
+    if not isinstance(names, list):
+        notrun(checks, 'g16-b5', 'no activation record with a tools.names list at %s '
+               '(the capture repair is not witnessed by this run)' % record_path)
+    elif scope != 'agent':
+        bad(checks, 'g16-b5', 'activation record tools.scope=%r, expected %r (%s); the '
+            'agent-scoped capture did not land' % (scope, 'agent', record_path))
+    elif 'exit_plan_mode' not in names:
+        bad(checks, 'g16-b5', 'activation record tools.scope=agent but the preset tool '
+            'exit_plan_mode is missing from %d captured names (%s)'
+            % (len(names), record_path))
+    else:
+        ok(checks, 'g16-b5', 'activation record captured scope=agent with %d names, '
+           'including the preset tool exit_plan_mode (%s)' % (len(names), record_path))
+
+
 def check_g16(facts, checks):
+    check_g16_capture(facts, checks)
     rows = session_rows(facts.get('g16_session_log') or '')
     lane_rows = read_jsonl(facts.get('g16_lane_log') or '')
     if not rows:
@@ -785,6 +822,7 @@ fi
 
 FACTS="$ART/p6-lane-facts.json"
 P6_ART="$ART" P6_LEG="$LEG" P6_WORK="$WORK" P6_DSH_HOME="$DSH_HOME" \
+P6_PACT_HOME="$PACT_HOME" P6_G16_ACTIVATION="$G16_ACTIVATION_RECORD" \
 P6_G16_DIR="$G16_SESSION_DIR" P6_G16_LOG="$G16_SESSION_LOG" \
 P6_G16_RC="$RUN_G16_RC" P6_C9A_RC="$RUN_C9A_RC" P6_C9B_RC="$RUN_C9B_RC" \
 P6_C9C_RC="$RUN_C9C_RC" \
@@ -797,6 +835,8 @@ facts = {
     'art': art,
     'work': os.environ['P6_WORK'],
     'dsh_home': os.environ['P6_DSH_HOME'],
+    'pact_home': os.environ['P6_PACT_HOME'],
+    'g16_activation_record': os.environ['P6_G16_ACTIVATION'],
     'model_log': os.path.join(art, 'model.log'),
     'g16_session_dir': os.environ['P6_G16_DIR'],
     'g16_session_log': os.environ['P6_G16_LOG'],

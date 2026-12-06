@@ -31,6 +31,7 @@ from pact_harness.conformance.claims import (
     ClaimMatrixError,
     ClaimReport,
     _is_runnable_witness,
+    _split_witness,
     claim_matrix_path,
     evaluate_claim_matrix,
     read_claim_matrix,
@@ -68,11 +69,6 @@ def evaluate(payload: dict) -> ClaimReport:
         unsupported_doc=unsupported_doc(),
         adapter_id=DshAdapter.id,
     )
-
-
-def _witness_path(entry: str) -> str:
-    path, separator, _ = entry.partition(" (")
-    return path.strip() if separator else entry.strip()
 
 
 def test_every_dsh_claim_has_a_row_with_witness_class_and_limit() -> None:
@@ -114,7 +110,7 @@ def test_claimed_rows_carry_a_run_witness() -> None:
         runnable = [entry for entry in row.witnesses if _is_runnable_witness(entry)]
         assert runnable, f"{row.capability} has no runnable test witness"
         for entry in row.witnesses:
-            path = _witness_path(entry)
+            path, _ = _split_witness(entry)
             assert (root / path).exists(), f"{row.capability} witness is missing: {path}"
 
 
@@ -181,17 +177,51 @@ def test_read_claim_matrix_reports_a_non_utf8_file(tmp_path: Path) -> None:
 
 def test_a_non_utf8_declaration_target_is_a_row_failure(tmp_path: Path) -> None:
     """S1: a non-UTF-8 declaration file becomes a row failure, never a traceback."""
+    from pact_harness.conformance.claims import _check_declared_by
+
     target = tmp_path / "bad.py"
     target.write_bytes(b"Capability.EVENT_SESSION_START  # " + bytes([255]) + bytes([10]))
+    failures: list[str] = []
+    _check_declared_by("event.session.start", "bad.py:1", tmp_path, failures)
+    assert any("declaredBy is unreadable" in failure for failure in failures), failures
+
+
+def test_a_witness_outside_the_repository_is_rejected() -> None:
+    """S1: absolute paths and traversal are not evidence for this repository."""
     payload = deepcopy(real_payload())
     key = next(
         key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
     )
-    payload["capabilities"][key]["declaredBy"] = f"{target}:1"
+    for outside in ("/etc/passwd (outside the repo)", "../outside.test.js (traversal)"):
+        mutated = deepcopy(payload)
+        mutated["capabilities"][key]["witnesses"] = [outside]
+        report = evaluate(mutated)
+        assert any(
+            "witnesses path escapes the repository" in failure for failure in report.failures
+        ), report.failures
+
+
+def test_a_declared_by_target_outside_the_repository_is_rejected() -> None:
+    """S1: a declaration pointer may not escape the checkout either."""
+    payload = deepcopy(real_payload())
+    key = next(
+        key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
+    )
+    for outside in ("/etc/passwd:1", "../outside.py:1"):
+        mutated = deepcopy(payload)
+        mutated["capabilities"][key]["declaredBy"] = outside
+        report = evaluate(mutated)
+        assert any(
+            "declaredBy path escapes the repository" in failure for failure in report.failures
+        ), report.failures
+
+
+def test_the_evidence_profile_rejects_unknown_keys() -> None:
+    """N2: evidenceProfile is exact-key like rows and the top level."""
+    payload = deepcopy(real_payload())
+    payload["evidenceProfile"]["gate"] = "merge_guard_pre"
     report = evaluate(payload)
-    assert any(
-        "declaredBy is unreadable" in failure for failure in report.failures
-    ), report.failures
+    assert "claim_matrix_unknown_field: evidenceProfile.gate" in report.failures, report.failures
 
 
 def test_the_adapter_declares_the_matrix_it_ships() -> None:

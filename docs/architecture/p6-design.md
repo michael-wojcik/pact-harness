@@ -764,7 +764,7 @@ test fails with the file list in the message.
 | P6-2 | `adapters/dsh/test/c9_coexistence.test.js` | **new** — W-C9-1 (§5) |
 | P6-2 | `docs/conformance/claim-matrix.json` | witness additions only (§5.5) |
 | P6-2 | `docs/platforms/dsh.md` | Auto-preset cost / approval=never / root `run_code` exemption |
-| P6-3 | `tools/p6-host-lane.sh`, `tools/plan_mode_lane_provider.py`, `tools/p6_lane_harness/`, `.github/workflows/p6-host-lane.yml` | **new** — one lane, legs `g16` and `c9` (§7.3) |
+| P6-3 | `tools/p6-host-lane.sh`, `tools/plan_mode_lane_provider.py`, `tools/p6_lane_harness/`, `.github/workflows/p6-host-lane.yml` | **new** — one lane, 16 checks: legs `g16` (9, incl. `g16-b5` activation-record `scope: agent` + `exit_plan_mode`) and `c9` (10) (§7.3) |
 | P6-3 | `docs/review/p6-plan-mode-lane.md` | **new** — one class-B/C evidence record for both legs (§6 carries the C9 correction) |
 | P6-3 | `python/src/pact_harness/playbook/compile.py` | DSH platform notes: plan-review no-second-ask, Auto-preset caveat |
 | P6-4 | `vendor/pact-plugin` (submodule) + upstream PACT-Plugin agent file | C3 prose + pin bump + conformance (cross-repo; conditional) |

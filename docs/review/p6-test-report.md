@@ -30,9 +30,9 @@ No commits were created (HEAD unchanged); no product edits were left behind.
 | 6 | Capture repair (class A) | `wire.test.js` "capture repair records the agent-scoped set on lead creation (P6-0)" and "a later record() cannot downgrade the agent-scoped capture (P6-0 precedence)" green; mutation M3 makes both red | **PASS** | test run + mutation log |
 | 7 | G-16 defer rule (class A) | `native_ask.test.js` 7/7 cases green; `NATIVE_ASK_TOOLS` ↔ catalog `nativeAsk` binding green both directions; mutations M2/M4/M5 make the intended cases red | **PASS** | test run + mutation log |
 | 8 | C9 co-existence (class A) | `c9_coexistence.test.js` C9-A1a..d green | **PASS** | test run |
-| 9 | Class-B host lane (both legs) | `tools/p6-host-lane.sh` → **15 checks — 15 ok, 0 failed, 0 NOT RUN; PASS**; live-state isolation hash unchanged (`f3d5a0a4…`) | **PASS** | `/tmp/p6-test-lane-out/checks.txt`, kept workdir `/tmp/pact-p6-lane.U2yxD8` |
-| 10 | Lane self-test seam 1 (completeness guard) | `PACT_P6_LANE_ABORT_STAGE=g16-run … --leg g16` → `FAIL check-completeness` ×5 + `FAIL leg-completeness: expected 8 checks, observed 3`, **exit 1** | **PASS (guard bites)** | `/tmp/p6-seam1-out/checks.txt` |
-| 11 | Lane self-test seam 2 (NOT RUN honesty) | `PACT_P6_LANE_SKIP_HARNESS=1 … --leg g16` → 4 named `NOT RUN` g16 checks, `8 checks -- 4 ok, 0 failed, 4 NOT RUN`, `FAIL`, **exit 1** | **PASS (never a fabricated pass)** | `/tmp/p6-seam2-out/checks.txt` |
+| 9 | Class-B host lane (both legs) | `tools/p6-host-lane.sh` → **15 checks — 15 ok, 0 failed, 0 NOT RUN; PASS** at this record's head; the lane now has **16 checks** (`g16-b5`: activation record `scope: agent` + `exit_plan_mode`, added in the merge-readiness round; final run PASS); live-state isolation hash unchanged (`f3d5a0a4…`) | **PASS** | `/tmp/p6-test-lane-out/checks.txt`, kept workdir `/tmp/pact-p6-lane.U2yxD8` |
+| 10 | Lane self-test seam 1 (completeness guard) | `PACT_P6_LANE_ABORT_STAGE=g16-run … --leg g16` → `FAIL check-completeness` ×5 + `FAIL leg-completeness: expected 8 checks, observed 3`, **exit 1** (measured on the 15-check lane; the g16 leg is now 9 checks) | **PASS (guard bites)** | `/tmp/p6-seam1-out/checks.txt` |
+| 11 | Lane self-test seam 2 (NOT RUN honesty) | `PACT_P6_LANE_SKIP_HARNESS=1 … --leg g16` → 4 named `NOT RUN` g16 checks, `8 checks -- 4 ok, 0 failed, 4 NOT RUN`, `FAIL`, **exit 1** (measured on the 15-check lane; the g16 leg is now 9 checks) | **PASS (never a fabricated pass)** | `/tmp/p6-seam2-out/checks.txt` |
 | 12 | Mutation controls (RED-before-GREEN) | M1a, M2, M3, M4, M5 each turn the intended test(s) red; all restored (see §3). M1b (delete a redundant witness entry) does **not** turn red — honest limit F2 | **PASS with F2** | §3 |
 | 13 | No-touch: gate matrix | `docs/conformance/gate-matrix.json` untouched by `38b3b82..HEAD`; range diff `9948504..HEAD` empty; working-tree sha256 == `HEAD` blob sha256 (`6b4549e52d1ddc6ccc5611230845ef91752c6c902cc7052e11841a7b13e25de1`) | **PASS** | commands in §5 |
 | 14 | No-touch: rendered gate block / tiers / unsupported | `test_gate_matrix.py` + `test_tier_declarations.py` + `test_docs_unsupported.py` → **50 passed** | **PASS** | run output |
@@ -53,6 +53,11 @@ No commits were created (HEAD unchanged); no product edits were left behind.
 p6-host-lane: 15 checks -- 15 ok, 0 failed, 0 NOT RUN
 p6-host-lane: PASS
 ```
+
+> This is the TEST-phase 15-check run. The final lane has 16 checks: `g16-b5`
+> asserts the activation record (`scope: agent`, `exit_plan_mode` among the
+> captured names) on the real host; the final fix-round run passed with 0 failed
+> and 0 NOT RUN.
 
 Per-check evidence (`checks.txt`; the four dsh runs are real headless runs on
 0.2.2-rc.5 with a throwaway DSH_HOME/PACT_HOME/HOME and a scripted model):
@@ -75,8 +80,9 @@ ok   c9-b4 -- allow/allow under never resolves without an ask (call executed, ze
 Corroborating artifact from the kept throwaway run: the activation record written
 by the g16 leg (`/tmp/pact-p6-lane.U2yxD8/state/pact-harness/dsh-activation.json`)
 is `mode: shadow`, `tools.scope: "agent"`, **33 names including `exit_plan_mode`** —
-the P6-0 capture repair working in the headless composition. This is **not** a
-desktop re-stamp and is not used to upgrade any desktop claim (§4 U2).
+the P6-0 capture repair working in the headless composition. This is exactly the
+record `g16-b5` asserts on future runs. It is **not** a desktop re-stamp and is
+not used to upgrade any desktop claim (§4 U2).
 
 Self-test seams (both run in this environment):
 

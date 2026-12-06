@@ -15,6 +15,9 @@ returns the doctor JSON block. Malformed rows are reported, never raised, so one
 bad row cannot hide the rest of the matrix; only a missing or unparseable file is
 a "could not read the evidence" condition.
 
+`evidenceClass` is the strongest class of a committed CI artifact witness; a
+class-B lane script named in `witnesses` does not upgrade the row (design §1.5.1).
+
 Used by `pact doctor` (`cli.py`) and `python/tests/test_claim_matrix.py`; both
 share this one evaluator so the doctor and the test cannot disagree.
 """
@@ -61,6 +64,9 @@ _TOP_KEYS = frozenset({"schemaVersion", "adapter", "evidenceProfile", "capabilit
 
 #: Keys the evidence profile must carry as non-empty strings.
 _PROFILE_REQUIRED = ("dshVersion", "profile", "at")
+
+#: The exact keys the evidence profile may carry (exact-key discipline, N2).
+_PROFILE_KEYS = frozenset({"dshVersion", "profile", "agentPreset", "captureScope", "at"})
 
 
 class ClaimMatrixError(PactHarnessError):
@@ -186,6 +192,8 @@ def evaluate_claim_matrix(
     if not isinstance(profile_raw, dict):
         failures.append("claim_matrix_schema_invalid: evidenceProfile must be an object")
     else:
+        for field in sorted(set(profile_raw) - _PROFILE_KEYS):
+            failures.append(f"claim_matrix_unknown_field: evidenceProfile.{field}")
         for field in _PROFILE_REQUIRED:
             value = profile_raw.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -336,6 +344,29 @@ def _enum(
     return value
 
 
+def _contained_path(repo_root: Path, value: str) -> Path | None:
+    """Resolve a repo-relative evidence path inside the repository.
+
+    Absolute paths and upward traversal are rejected, and symlinks are resolved
+    before the check: evidence that resolves outside the checkout is not
+    evidence for this repository (the S1 gate bypass). Returns None when the
+    path escapes.
+    """
+    candidate = Path(value)
+    if candidate.is_absolute():
+        return None
+    root = repo_root.resolve()
+    try:
+        resolved = (root / candidate).resolve()
+    except (OSError, RuntimeError):
+        return None
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        return None
+    return resolved
+
+
 def _check_declared_by(
     key: str, value: str, repo_root: Path, failures: list[str]
 ) -> None:
@@ -357,7 +388,12 @@ def _check_declared_by(
             f"claim_matrix_schema_invalid: {key}.declaredBy names no path: {value!r}"
         )
         return
-    target = repo_root / path
+    target = _contained_path(repo_root, path)
+    if target is None:
+        failures.append(
+            f"claim_matrix_schema_invalid: {key}.declaredBy path escapes the repository: {path}"
+        )
+        return
     if not target.exists():
         failures.append(
             f"claim_matrix_schema_invalid: {key}.declaredBy path does not exist: {path}"
@@ -436,7 +472,14 @@ def _witnesses(
         if status == "unproven":
             entries.append(entry)
             continue
-        if not (repo_root / path).exists():
+        target = _contained_path(repo_root, path)
+        if target is None:
+            failures.append(
+                f"claim_matrix_schema_invalid: {key}.witnesses path escapes the "
+                f"repository: {path}"
+            )
+            continue
+        if not target.exists():
             failures.append(f"claim_matrix_witness_missing: {key} {path}")
             continue
         if not what:

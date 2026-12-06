@@ -140,13 +140,31 @@ def _assert_availability(capability: Capability, availability: str) -> None:
             f"{capability.value} is declared absent on DSH but the DSH adapter claims it"
         )
         return
-    # dsh-only: the third direction, infrastructure with an empty row set in P6.
-    assert capability in dsh, (
-        f"{capability.value} is declared DSH-only but the DSH adapter does not claim it"
+    if direction == "dsh-only":
+        # The third claim direction, infrastructure with an empty row set in P6.
+        assert capability in dsh, (
+            f"{capability.value} is declared DSH-only but the DSH adapter does not claim it"
+        )
+        assert capability not in claude, (
+            f"{capability.value} is declared DSH-only but Claude Code claims it"
+        )
+        return
+    # S2: product-scope labels are not claim directions. Falling through to the
+    # DSH-only branch would validate a product-scope phrase as a capability claim.
+    raise AssertionError(
+        f"{capability.value}: availability {availability!r} is a product-scope phrase "
+        "and cannot be validated as a claim direction"
     )
-    assert capability not in claude, (
-        f"{capability.value} is declared DSH-only but Claude Code claims it"
-    )
+
+
+def test_a_product_scope_phrase_cannot_validate_as_a_claim_direction() -> None:
+    for phrase in (
+        "Not shipped on any host",
+        "Native plan mode on both hosts; no PACT integration on either",
+        "Human step on DSH",
+    ):
+        with pytest.raises(AssertionError, match="product-scope phrase"):
+            _assert_availability(Capability.NATIVE_TRANSCRIPT, phrase)
 
 
 def test_every_row_has_a_known_kind() -> None:
@@ -234,16 +252,15 @@ def test_availability_directions_are_exhaustive() -> None:
 
 def test_dsh_only_rows_are_bound_both_ways_if_present() -> None:
     # The DSH-only state is infrastructure with an empty row set in P6 (plan Q1:
-    # no new capability claim). This is the explicit landing pad: the current row
-    # set must be empty, and the first row to land here is bound both ways. The
-    # direction predicate itself is proven non-vacuously by the sibling test.
+    # no new capability claim). The direction predicate itself is proven
+    # non-vacuously by test_the_dsh_only_direction_is_enforced; when the first
+    # DSH-only row lands, this binds it rather than leaving a dead loop.
     rows = [
         row
         for row in _table_rows()
         if row["Kind"] == "capability"
         and _availability_direction(row["Availability"]) == "dsh-only"
     ]
-    assert rows == [], "a DSH-only row landed; the binding below now applies to it"
     for row in rows:
         _assert_availability(_capability(row["Declared where"]), row["Availability"])
 

@@ -6,7 +6,10 @@
 > [`docs/architecture/p6-design.md`](../architecture/p6-design.md) §4-§5, §7.3;
 > lane design: [`docs/preparation/p6-lane-design.md`](../preparation/p6-lane-design.md).
 >
-> **Status: RUN — 15/15 checks, 0 failed, 0 NOT RUN.** The class-A witnesses stay
+> **Status: RUN — the final 16-check lane passes 16/16 (0 failed, 0 NOT RUN);
+> the run quoted in §5 is the earlier 15-check run, recorded before `g16-b5` was
+> added, and its lines remain accurate evidence for the checks it lists.** The
+> class-A witnesses stay
 > `adapters/dsh/test/native_ask.test.js` (G16-A1/A2) and
 > `adapters/dsh/test/c9_coexistence.test.js` (C9-A1a..d), already committed. The
 > class-C items (GUI plan-review panel; live-reviewer judgment) are **not** claimed.
@@ -17,6 +20,11 @@
 |---|---|
 | **G16** | On `exit_plan_mode`, exactly **one** host-native plan-review ask fires, its `callId` matches the tool call, it is answered, and no PACT ask is rendered on that path. This is **not** a witness of P6-1's defer rule: no PACT gate asks about `exit_plan_mode` today (gate matrix), so there is no PACT ask the lane could observe being deferred. The defer itself is witnessed class-A at the sink (`adapters/dsh/test/native_ask.test.js` and the `tools/pre-execute` sink case in `adapters/dsh/test/wire.test.js`). |
 | **C9** | With PACT and `dsh-experimental-auto-review` co-mounted on `tools/pre-execute`: the reviewer sees the pending call; a **PACT deny survives** the reviewer's allow; **reviewer-deny + `approval-policy never`** short-circuits before the bridge; the allow/allow branch under `never` resolves without hanging. |
+
+The G16 leg also carries **g16-b5**: the headless run's activation record shows
+`tools.scope: "agent"` with `exit_plan_mode` among the captured names — the P6-0
+capture repair witnessed on the real host record (the record is copied after the
+g16 leg, before the c9 legs can overwrite it).
 
 ## 2. Real vs scripted (disclosed, printed by the lane at start)
 
@@ -51,8 +59,8 @@ so the table above is the historical record of the divergence, not a current gap
 ## 4. How to run
 
 ```sh
-tools/p6-host-lane.sh                 # both legs: 15 checks
-tools/p6-host-lane.sh --leg g16       # plan-mode ask: 8 checks
+tools/p6-host-lane.sh                 # both legs: 16 checks
+tools/p6-host-lane.sh --leg g16       # plan-mode ask + capture: 9 checks
 tools/p6-host-lane.sh --leg c9        # co-existence: 10 checks
 PACT_P6_LANE_KEEP=1 tools/p6-host-lane.sh   # keep the /tmp workdir + artifacts
 ```
@@ -64,8 +72,8 @@ Prerequisites fail loudly (exit 2): `dsh` on PATH or the macOS app bundle,
 host version pinned to `0.2.2-rc.5`.
 
 Self-test seams (both exercised, §7): `PACT_P6_LANE_ABORT_STAGE=g16-run` makes the
-completeness guard FAIL; `PACT_P6_LANE_SKIP_HARNESS=1` makes the g16 checks named
-NOT RUN (and the lane exit non-zero).
+completeness guard FAIL; `PACT_P6_LANE_SKIP_HARNESS=1` makes the plan-review g16
+checks (b1-b4) named NOT RUN (and the lane exit non-zero).
 
 ## 5. Evidence — the recorded run
 
@@ -98,6 +106,12 @@ ok   c9-b4 -- allow/allow under never resolves without an ask (the call executed
 p6-host-lane: 15 checks -- 15 ok, 0 failed, 0 NOT RUN
 p6-host-lane: PASS
 ```
+
+> **The block above is the 15-check run**, recorded before `g16-b5` was added; each
+> line is that run's output and remains evidence for b1-b4. The final 16-check
+> lane adds **g16-b5**: the activation record shows `tools.scope: "agent"` with
+> `exit_plan_mode` among the captured names; the final fix-round run of the
+> 16-check lane passed with 0 failed and 0 NOT RUN.
 
 Durable session-log excerpts from the same run (`session.v4.jsonl.zstd`, `seq` is
 the log sequence; `zstd -dc` then one JSON object per line):
@@ -223,7 +237,7 @@ an approval ask; the `APPROVAL_REJECTED` branch is unreachable under `never`".
 
 | Command | Purpose |
 |---|---|
-| `tools/p6-host-lane.sh` | both legs (15 checks) |
+| `tools/p6-host-lane.sh` | both legs (16 checks) |
 | `tools/p6-host-lane.sh --leg g16` / `--leg c9` | one leg each |
 | `PACT_P6_LANE_ABORT_STAGE=g16-run tools/p6-host-lane.sh --leg g16` | completeness guard must FAIL |
 | `PACT_P6_LANE_SKIP_HARNESS=1 tools/p6-host-lane.sh --leg g16` | NOT RUN honesty path (exit non-zero) |
