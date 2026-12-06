@@ -57,20 +57,25 @@ Warm verify: all round-1 findings resolved (impl 9/9, arch all, test PASS). Cold
 Fixes: lint gate, G-16 evidence split (lane header + claim-matrix witnesses: native-ask premise vs defer; executes-half -> lane c9-b4; synthetic branch -> c9 test), c9 sink-replica disclosure, observed.at reverted to 2026-12-02, legacy activation records render null/legacy/'not probed by this record', whitespace, declaration-kind, bundles text/JSON parity, adapter binding; docs V1-V4.
 Verify: all three warm lanes PASS (10/10 impl items, all V-items, evidence split complete). Cold round 3: NO blocking findings; both lane legs 15/15 on the real host; capture repair confirmed **in the headless lane** (scope agent, 33 names incl. exit_plan_mode); a desktop activation re-stamp remains unproven (U2 in the lane record) and is not claimed here; conformance 0; lint PASS; only environment-induced test failures (AF_UNIX under the long review TMPDIR, reproduced at the merge base).
 
-## Remaining minor items (non-blocking, pending user decision)
-| Item | Severity | Source | Proposal |
-|---|---|---|---|
-| CI workflow header still says the lane proves the G-16 defer rule | suggestion | cold r3 S1 | one-comment fix |
-| doctor global-scope branch collapses per-row drift and asserts the cause | suggestion | cold r3 S2 | name the rows inside the structural warning |
-| defer comment misstates the sink control flow | nitpick | cold r3 N1 | comment fix |
-| lane tool_bash check is near-tautological | nitpick | cold r3 N2 | drop the or-bash clause |
-| c9 fixture deny shape differs from the host PreToolDecision | nitpick | cold r3 N3 | align the fixture |
-| a test reimplements the production predicate | nitpick | cold r3 N4 | call the production function |
-| design example values (2026-12-05, dsh.py:65) stale | suggestion | arch r3 | three value edits |
-| lane record :85 quotes the pre-split run detail | nitpick | test r3 | re-stamp/annotate the line |
+## Round 4 (scoped re-verify at b2c081d) - imPACT resolution
+Warm lanes: all three PASS. Impl: all audit section-8 items resolved with mutation-backed evidence (ui.notify sink test RED when the notify branch is removed; c9 deny-shape RED on old shape; U4 two-leg .zstd retention). Arch: all design/record items resolved, O15 string verified against the shipped evaluator on the real catalog. Test: 10/10 matrix witness rewrites spot-checked against the named tests, ui.notify RED control, a full lane run retained 4 *.zstd session logs, lane 15/15.
+Cold round 4: NO blocking findings. S1 - nativeAsk should require policy exempt and gate None, else a future gated native-ask row could silently drop a gate's approval (evaluator accepts a gated row today). S2 - an empty agent-scope capture can be recorded when the record is empty and is then pinned by the new precedence; the claim asserts zero tools and the doctor reports all live rows as drift. N1 - the c9 A1d synthetic rejection branch is disclosed but still counted as a C9 case. N2 - the doctor text 'declared, not mounted' invents a declaration the record never stored (it stores only the probe boolean). N3 - unsupported.md says the direction check runs 'in both directions' while the test only iterates capability rows. O1 pre-existing AF_UNIX failures under the long TMPDIR; O2 the new CI workflow has never run on a GitHub runner; O3 with an agent-scope live record and the committed sdk-bindings catalog the doctor emits 24 drift warnings (intent unsettled); O4 the G-16 defer has no production trigger today (future-proofing, declared).
+Merge-block: none. A merge would only be blocked by the CI lane failing on its first real GitHub-runner execution, or by maintainers deciding S2 is required.
 
-## Protocol state
-Two remediation cycles have each been followed by a verify re-review that raised a finding in the same evidence-overclaim class. The review protocol's failed-cycle rule therefore triggers an imPACT blocker escalation rather than a third cycle. The user was asked to choose between (a) a scoped fix round by explicit authorization, (b) imPACT escalation, and (c) merging with follow-ups; no answer was received before the review paused.
+## imPACT resolution
+Blocker task-64 resolved: the systematic claim-to-witness audit found 4 unbound claims, 17 overstated statements and 13 false witness entries; one fix round bound them; the scoped re-verify closed all warm items and the cold lane found no blocking issue. imPACT cycle count reset to 0.
+
+## Remaining items (post-P6 candidates, pending user decision; none blocking)
+| Item | Severity | Proposal |
+|---|---|---|
+| nativeAsk accepts a gated row (S1) | suggestion | require policy exempt + gate None in the evaluator and the JS binding test |
+| empty agent-scope capture can be recorded and pinned (S2) | suggestion | treat an empty capture as null / do not write when the record is also empty |
+| c9 A1d asserts an unreachable host branch (N1) | nitpick | delete A1d (the lane covers the real allow/allow) or assert the real downstream allow |
+| doctor 'declared, not mounted' invents a declaration (N2) | nitpick | say 'not mounted (probed)' |
+| unsupported.md direction breadth vs test (N3) | nitpick | extend the test to event-coverage rows or narrow the doc |
+| CI workflow never run on a GitHub runner (O2) | unproven | first real run |
+| cross-composition doctor comparison (O3) | open question | decide whether the 24 drift warnings are expected |
+| G-16 defer has no production trigger today (O4) | unproven | future-proofing; declared in lane header/matrix |
 
 ## Merge readiness
-**Not merge-ready.** No correctness blocker was found by any lane at 704bea4; the remaining items are comments, wording, and doctor-detail. Merge requires explicit user authorization, and the cycle-resolution choice above must be recorded first.
+**Ready from the review lanes at b2c081d.** No correctness blocker in any round; the remaining items are hardening, wording and unproven class-C/CI surfaces. Merge requires explicit user authorization.
