@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "pactVersion": "4.8.42",
-  "commit": "c9aebec0fc55f0f705230f383aae8ea0af914f57",
-  "tag": "v4.8.42",
+  "pactVersion": "4.9.1",
+  "commit": "664a0e33062b450bd4453af91637da0224d8418b",
+  "tag": "v4.9.1",
   "submodulePath": "vendor/pact-plugin",
   "repository": "https://github.com/Synaptic-Labs-AI/PACT-Plugin.git"
 }

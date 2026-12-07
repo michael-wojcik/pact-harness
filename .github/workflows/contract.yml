@@ -79,6 +79,52 @@ jobs:
             echo "no committed upstream corpus for PACT $PIN; replay skipped"
           fi
 
+      # UPSTREAM'S SUITE NEEDS A WARM EMBEDDING MODEL, AND UPSTREAM WARMS IT
+      # ITSELF (.github/workflows/tests.yml, "Warm and verify the embedding
+      # model"). The vendored suite carries the same dependency:
+      # `TestArchivePin_RealCLI` is marked `requires_embedding_backend`, and
+      # tests/fixtures/embedding_model_cache.py refuses that test at setup when
+      # scripts.embeddings._cache_snapshot_for finds no snapshot of MODEL_NAME in
+      # the HuggingFace cache -- which is exactly how this lane went red on the
+      # v4.9.1 absorb. Upstream splits the cache into a restore/save action pair
+      # for speed; this lane takes no new action versions, so it only warms.
+      #
+      # ONE CACHE PATH FOR THE WHOLE JOB. `runner` is not an allowed context at
+      # `jobs.<job_id>.env` (GitHub lists contexts per workflow key, and
+      # `runner` appears only from `steps.*.env` down), so the path is computed
+      # at runtime and exported through `$GITHUB_ENV`. Every later step -- the
+      # suite and the doctor's tier check included -- then inherits this one
+      # path, and the suite's conftest, which sets HF_HOME only when it is
+      # UNSET, leaves it alone instead of resolving a second, contradictory cache.
+      - name: Pin the embedding model cache to the job's scratch space
+        run: |
+          set -euo pipefail
+          [ -n "$RUNNER_TEMP" ] || {
+            echo "RUNNER_TEMP is empty; refusing to pin HF_HOME to a guess" >&2
+            exit 1
+          }
+          echo "HF_HOME=$RUNNER_TEMP/hf-cache" >> "$GITHUB_ENV"
+
+      # THE LOAD IS THE POINT, NOT JUST THE DOWNLOAD. A completed fetch and a
+      # loadable model are different claims; `from_pretrained` failing here fails
+      # the job loudly, before the suite can trip over a half-filled cache.
+      # MODEL_NAME is read from the source rather than retyped: a literal would
+      # be a second copy free to drift from the one the embedding service loads.
+      - name: Warm and verify the embedding model
+        working-directory: vendor/pact-plugin/pact-plugin
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "skills/pact-memory")
+          from scripts.embeddings import MODEL_NAME
+          from model2vec import StaticModel
+          print(f"loading {MODEL_NAME}")
+          m = StaticModel.from_pretrained(MODEL_NAME, force_download=False)
+          v = m.encode(["warm the cache"])
+          assert v.shape[0] == 1, v.shape
+          print(f"model loaded and encoded, dim={v.shape[1]}")
+          PY
+
       # The pin is only meaningful if the pinned tree satisfies its own tests.
       # This runs the suite against a copy, so the checkout stays clean.
       - name: Upstream suite, unmodified

@@ -59,6 +59,44 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes \
             -r "$RUNNER_TEMP/upstream/constraints-ci.txt"
 
+      # THE SUITE READS THE EMBEDDING MODEL FROM A LOCAL CACHE, AND A COLD ONE IS
+      # A HARD FAILURE HERE, NOT A SLOW TEST: the tag's
+      # tests/fixtures/embedding_model_cache.py refuses the first
+      # `requires_embedding_backend` test (`TestArchivePin_RealCLI` is one) when
+      # scripts.embeddings._cache_snapshot_for finds no snapshot of MODEL_NAME.
+      # Upstream warms the model in its own untimed step; this lane runs the suite
+      # out of a clone, so both the cache pin and the warm happen inside that
+      # clone. Full rationale -- including why the path is exported through
+      # `$GITHUB_ENV` instead of set at job level, where `runner` is not an
+      # allowed context -- is in `.github/workflows/contract.yml`.
+      - name: Pin the embedding model cache to the job's scratch space
+        run: |
+          set -euo pipefail
+          [ -n "$RUNNER_TEMP" ] || {
+            echo "RUNNER_TEMP is empty; refusing to pin HF_HOME to a guess" >&2
+            exit 1
+          }
+          echo "HF_HOME=$RUNNER_TEMP/hf-cache" >> "$GITHUB_ENV"
+
+      # LOAD, NOT JUST FETCH: `from_pretrained` failing here fails the job before
+      # the suite can trip over a half-filled cache. MODEL_NAME is read from the
+      # clone's own source rather than retyped, and the clone is the tag under
+      # qualification, so this loads exactly the model that suite will load.
+      - name: Warm and verify the embedding model
+        run: |
+          cd "$RUNNER_TEMP/upstream/pact-plugin"
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "skills/pact-memory")
+          from scripts.embeddings import MODEL_NAME
+          from model2vec import StaticModel
+          print(f"loading {MODEL_NAME}")
+          m = StaticModel.from_pretrained(MODEL_NAME, force_download=False)
+          v = m.encode(["warm the cache"])
+          assert v.shape[0] == 1, v.shape
+          print(f"model loaded and encoded, dim={v.shape[1]}")
+          PY
+
       - name: Upstream suite, unmodified
         env:
           PACT_CORPUS_OUT: ${{ inputs.record_corpus && format('{0}/recorded.jsonl', runner.temp) || '' }}

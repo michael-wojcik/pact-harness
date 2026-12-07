@@ -61,10 +61,10 @@
       "sha256": "e7297f7ed05d37cbc025c1626d8d4684c300ba28d7755a1e405050f45d93458e"
     },
     {
-      "bytes": 33738,
+      "bytes": 41437,
       "kind": "agents",
       "path": "agents/pact-secretary.md",
-      "sha256": "ff3184807c16e2bf0ae06802f14a4a5cdeecfd7c3bfcaf1532dd88b7ae60bdaa"
+      "sha256": "2e69b6efc898d67bb8d3a575ebbc269d508b25f3e31da83e0e0ce59b739ac485"
     },
     {
       "bytes": 6682,
@@ -133,10 +133,10 @@
       "sha256": "de8a18362fd08897048b21f2d5d2de2e2f30e086235145e9e7eb4b6c197c815f"
     },
     {
-      "bytes": 29907,
+      "bytes": 30356,
       "kind": "commands",
       "path": "commands/prune-memory.md",
-      "sha256": "bec0576c6c7fd06f40f8ad522d70344982698079326466613a41d7ea2799b56a"
+      "sha256": "030cd29b5e8030dffd9c9efba69852fb812d782553aedf7d4d010062f2ca5cc4"
     },
     {
       "bytes": 25542,
@@ -211,10 +211,10 @@
       "sha256": "a9880867cbbab0264760b7cb39b6d2f11753151309ae0004fd023e7ab4cc227f"
     },
     {
-      "bytes": 187597,
+      "bytes": 187841,
       "kind": "protocols",
       "path": "protocols/pact-protocols.md",
-      "sha256": "f33b92df7ee86964b3eb7957217a26c84c859c913d5757660d80fe080f31fb06"
+      "sha256": "ff67ea910a2adbf9f311648e69a34042495aaf73e95d87ac5b7977be60fcfc78"
     },
     {
       "bytes": 3245,
@@ -271,10 +271,10 @@
       "sha256": "772675e1892a9fa12818f7b51eeb25b44ef92bdb4ea76e98e68ec6ed21c50dad"
     },
     {
-      "bytes": 16011,
+      "bytes": 16255,
       "kind": "protocols",
       "path": "protocols/pact-state-recovery.md",
-      "sha256": "0ceb1a3e3b78e6e6b30e34e6b9be40422485cf83bf5976fe151c3a8c749b0108"
+      "sha256": "46d3940b18e8fd25dfa9feed8fe36e99aa02e27791aae900102dc969243ddafd"
     },
     {
       "bytes": 6148,
@@ -295,10 +295,10 @@
       "sha256": "5c7e3154f336814b1feb1920b91f3c9359d0e7106be5e70bd7bd128399d6ecf6"
     },
     {
-      "bytes": 8277,
+      "bytes": 8521,
       "kind": "reference",
       "path": "reference/config.md",
-      "sha256": "adaac2d8fa19c9f37ab5945abfdfcd4917facb32b001dfdeac27a30b42c596ca"
+      "sha256": "282afd9dec12020b166b46b245daad7a7e3b43f043c33243afde09e9c1903f58"
     },
     {
       "bytes": 3499,
@@ -373,16 +373,16 @@
       "sha256": "05bdc7ebf2cec62bb3524156228a35eba7fe58569f5c62cd95157d1ef1446310"
     },
     {
-      "bytes": 105113,
+      "bytes": 106549,
       "kind": "skills",
       "path": "skills/pact-handoff-harvest/SKILL.md",
-      "sha256": "18d11426a78c649495030cf24f45a3665f92b3ee2e443f262bddb824e8e8faaf"
+      "sha256": "2c5aa64acafe5e7994539ef5e1a95044a024711cb47d029fe79235b8303d2236"
     },
     {
-      "bytes": 33497,
+      "bytes": 57498,
       "kind": "skills",
       "path": "skills/pact-memory/SKILL.md",
-      "sha256": "7010fe7c2542d55b42f8f57bd27548c9e00720306a081a500f252869cefa336a"
+      "sha256": "d534a914398b50d51b07a6f34b0f15035c63b6d65e5f16088601caa85b1a6301"
     },
     {
       "bytes": 8434,
@@ -451,17 +451,17 @@
   "env_reads": [
     {
       "file": "hooks/shared/pact_context.py",
-      "line": 1704,
+      "line": 1960,
       "name": "CLAUDE_CODE_REMOTE"
     },
     {
-      "file": "hooks/shared/project_scope.py",
-      "line": 1108,
+      "file": "hooks/shared/backlog.py",
+      "line": 264,
       "name": "CLAUDE_CODE_SESSION_ID"
     },
     {
       "file": "hooks/session_end.py",
-      "line": 1288,
+      "line": 1758,
       "name": "CLAUDE_CODE_TASK_LIST_ID"
     },
     {
@@ -471,17 +471,17 @@
     },
     {
       "file": "hooks/session_init.py",
-      "line": 1382,
+      "line": 1422,
       "name": "CLAUDE_ENV_FILE"
     },
     {
       "file": "hooks/shared/pact_context.py",
-      "line": 1079,
+      "line": 1082,
       "name": "CLAUDE_PID"
     },
     {
       "file": "hooks/session_init.py",
-      "line": 310,
+      "line": 315,
       "name": "CLAUDE_PLUGIN_ROOT"
     },
     {
@@ -491,17 +491,17 @@
     },
     {
       "file": "hooks/shared/backlog.py",
-      "line": 1288,
+      "line": 1530,
       "name": "GH_REPO"
     },
     {
       "file": "hooks/shared/project_scope.py",
-      "line": 291,
+      "line": 237,
       "name": "GIT_CEILING_DIRECTORIES"
     },
     {
       "file": "hooks/shared/project_scope.py",
-      "line": 334,
+      "line": 267,
       "name": "GIT_DISCOVERY_ACROSS_FILESYSTEM"
     },
     {
@@ -511,12 +511,12 @@
     },
     {
       "file": "hooks/shared/project_scope.py",
-      "line": 1301,
+      "line": 1401,
       "name": "PWD"
     },
     {
       "file": "hooks/shared/project_scope.py",
-      "line": 1106,
+      "line": 1206,
       "name": "PYTEST_CURRENT_TEST"
     }
   ],
@@ -617,11 +617,11 @@
     },
     {
       "path": "hooks/session_end.py",
-      "sha256": "a96413657f96166b566dee27d82eb6e109ed289e419d1ae12e88273800fbd562"
+      "sha256": "fc154fda0d57e0bfd4e81c18be865b4b880614221d75c89c2e8a95c81e6b5f34"
     },
     {
       "path": "hooks/session_init.py",
-      "sha256": "d0aef388d0df1cfef255a3c8e93f474f80b2e74e2298e60fabfcc1cb1cfe0ecc"
+      "sha256": "bd0c676e56ab28d4c6887b55a0e0eb96faa807a3fa1ab568e902b81d3518d5c0"
     },
     {
       "path": "hooks/staleness.py",
@@ -681,11 +681,11 @@
     },
     {
       "path": "hooks/shared/backlog.py",
-      "sha256": "77ca3574296b7e4b7d6fabff70aa073389fe7195a923d01c64727b335c6536cd"
+      "sha256": "a39312c5aadfce70b136b26485120872a43102f375f6388fe81cb1e6cee16c40"
     },
     {
       "path": "hooks/shared/backlog_store.py",
-      "sha256": "d1fedda7d2f0fd9937e8b0276f1ebf76c6d59d1f48bf6c1eae915e36b669f706"
+      "sha256": "ad96eb65e8a8d6b2211311f8eddaabf14ce293e7ef54f95ad377cb3f85f84625"
     },
     {
       "path": "hooks/shared/canonical_json.py",
@@ -697,7 +697,7 @@
     },
     {
       "path": "hooks/shared/claude_md_manager.py",
-      "sha256": "9adf2d3d9a2ea93c8c469bd0aa0a336325dcdc0246e124ed059c1418fa121453"
+      "sha256": "1e525b1b17747922481cb46640630af9ee3906711fc17f1f66c08a6ceddcfa5f"
     },
     {
       "path": "hooks/shared/claude_md_markers.py",
@@ -741,7 +741,7 @@
     },
     {
       "path": "hooks/shared/git_helpers.py",
-      "sha256": "cb6c7e4d75da28158217cee33732854bba1fbc200e1a2a56ed50397c1f8b6e69"
+      "sha256": "af36933ca4d98ad54f0e454c260adc4b294fce613effea05f29ae3fd01d17121"
     },
     {
       "path": "hooks/shared/handoff_merge.py",
@@ -753,7 +753,7 @@
     },
     {
       "path": "hooks/shared/hook_infra_classifier.py",
-      "sha256": "3b9ed911f47aadc71146950630ed20d6ea427882d4656192b503a86f25b98e54"
+      "sha256": "ebb7be706d591e7a754c63323b53119bb41b6ea14e0bbb3fe9b792a1e71df6b9"
     },
     {
       "path": "hooks/shared/intentional_wait.py",
@@ -773,11 +773,11 @@
     },
     {
       "path": "hooks/shared/pact_context.py",
-      "sha256": "baf7694c0db6c3d57230251e61b733527176f974c7647c1aa7e53277c6994d1b"
+      "sha256": "0e1a43bda9b5df419fc437b732259c2c15c31c0cf4308975fb7c76bb2eadec7e"
     },
     {
       "path": "hooks/shared/pact_harvest.py",
-      "sha256": "59092cd0d25c7539f49619cc3e6cdf3b406f77d268284252f4dd8b140cfc9280"
+      "sha256": "077bc2c2fb80d5b6a14d6049f629074f95f512f56eb2f881b80f39bb565553be"
     },
     {
       "path": "hooks/shared/paths.py",
@@ -805,7 +805,7 @@
     },
     {
       "path": "hooks/shared/project_scope.py",
-      "sha256": "28a7eae92f3794562435e2bfcd89942f31a35f6a691dcd21ca575464f40a4681"
+      "sha256": "1ebcfd4f9a2075146419e98aa69af35b5810196e8d4781768c5a449cc2f8497d"
     },
     {
       "path": "hooks/shared/realign_team.py",
@@ -821,7 +821,7 @@
     },
     {
       "path": "hooks/shared/session_resume.py",
-      "sha256": "e623f66a6644d5ddbf31ef855ba032348ee58ea40a497230ea9a4fa61904997a"
+      "sha256": "1d676c56344e6665ce370dc239a2c9a7fd56b7b6a82905ea6526b20335107511"
     },
     {
       "path": "hooks/shared/session_state.py",
@@ -885,13 +885,13 @@
     },
     {
       "path": "hooks/shared/wrap_up_record.py",
-      "sha256": "fc2486edd1e5fdff8640e1e58c0c7efdb57d19303245f3b576a108f8b295e72f"
+      "sha256": "a44b136153ac36589d657355efb3f240aad5dda83fac01f3171914d8bd9f8eab"
     }
   ],
   "pact": {
-    "commit": "c9aebec0fc55f0f705230f383aae8ea0af914f57",
-    "tag": "v4.8.42",
-    "version": "4.8.42"
+    "commit": "664a0e33062b450bd4453af91637da0224d8418b",
+    "tag": "v4.9.1",
+    "version": "4.9.1"
   },
   "plugin_root": "<plugin>",
   "registry": {

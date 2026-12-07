@@ -461,12 +461,21 @@ def test_no_release_tags_is_reported() -> None:
 def test_the_check_command_prints_json(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     from pact_harness import cli
     from pact_harness.upstream import check as check_module
+    from pact_harness.upstream.check import parse_release_tags
+    from pact_harness.vendor import load_pin
 
+    # Derive the distance from the real pin so a pin bump does not edit this test.
+    root = paths.find_harness_root()
+    assert root is not None
+    pinned = tuple(int(part) for part in load_pin(root).pact_version.split("."))
+    expected_behind = sum(
+        1 for version, _ref, _sha in parse_release_tags(SAMPLE_TAGS) if version > pinned
+    )
     monkeypatch.setattr(check_module, "fetch_tags", lambda repository, **kwargs: SAMPLE_TAGS)
     code = cli.main(["upstream", "check", "--json"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["behind"] == 2
+    assert payload["behind"] == expected_behind
     assert payload["latest_tag"] == "v4.10.0"
 
 
