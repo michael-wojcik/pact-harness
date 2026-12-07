@@ -1,5 +1,52 @@
 # Changelog
 
+## v0.8.0 — 2026-12-07 (prepared; PR #33 → `c127aea`, PR #34 → `aec75af`; release pending tag)
+
+P6 — DSH plugin integration, and the PACT v4.9.1 absorption. Both are merged
+into `main`; this commit prepares the release, and the tag follows the merge.
+
+- **P6 — DSH plugin integration (PR #33 → `c127aea`).** The milestone is
+  evidence-first. The evidence base is corrected before anything is claimed:
+  `exit_plan_mode` gains a catalog row bound to the runtime, `nativeAsk` is
+  declared in the schema, the observed block captures
+  `captureScope`/`agentPreset`, and the tool catalog pin moves 63 → 64. Claim
+  evidence becomes a single source of truth: `docs/conformance/claim-matrix.json`
+  (30 rows: 23 claimed, 7 declared-unsupported) with the `conformance/claims.py`
+  evaluator, a doctor render (text and JSON) and both mutation controls. G-16's
+  native-ask defer moves into `NATIVE_ASK_TOOLS` plus a pure `deferNativeAsk`
+  after `decidePre` (ask-only: a deny never becomes a defer), witnessed at the
+  wire sink and by the W-APR-3 seven-case fixture; the capture repair covers
+  `definitions(agent)`, lead-only `agent`/`created` capture and `options.tools`
+  precedence, with a class-B activation-record witness (`g16-b5`). C9 gets its
+  two-listener witness (a PACT deny survives a reviewer allow; `approval=never`
+  short-circuits) and the enforcement-residual note. C2 adds the
+  `pluginMarket`/`pluginManager` presence probes and the doctor bundles row
+  (declared or mounted, never guessed). The plan-mode evidence lane is the
+  throwaway-profile lane that settles G-16 end-to-end and the C9 ordering, with
+  its completeness guard self-tested in CI. Measured at merge: Node 247,
+  Python 818, conformance 48/0, import hygiene pass, doctor 0 errors, claim
+  matrix 30 rows (23 claimed / 0 unproven / 7 declared-unsupported).
+
+- **PACT v4.9.1 absorption (PR #34 → `aec75af`).** The vendored pin moves
+  `c9aebec` (v4.8.42) → `664a0e3` (v4.9.1), an L2 surface move with nineteen
+  classified differences (twelve hook modules and seven artifact texts) that
+  absorbs PACT-Plugin#1749 (the host session-retrieval guidance), #1724
+  (project memory keyed by repository identity) and #1742. The regenerated
+  surface manifest and the harvested verdict corpus
+  (`harness/corpus/pact-4.9.1.json`, 48 cells) follow the pin; the upstream
+  parity corpus remains a CI/recorder artifact (G-53). A new C3 test binds the
+  vendored secretary's capability-keyed Host Session-Retrieval section, refuses
+  the reclaimed "Claude Code has none" wording, and checks the manifest
+  persona's on-disk sha256 and byte count. The contract and qualify lanes now
+  warm and verify the embedding model before the upstream suite, so a cold
+  runner fails loudly in an untimed step instead of racing a download inside a
+  test child. Measured at merge: Python 821, conformance 48/0, import hygiene
+  pass.
+
+Release state: the manifests in this commit are `0.8.0`. The tag, the
+GitHub/PyPI/npm verification and the docs' prepared → released flip are the
+next commit, after the merge.
+
 ## v0.7.1 — 2026-12-04 (released; PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm)
 
 Closes the two remaining declared residuals in-repo without changing their grade:
