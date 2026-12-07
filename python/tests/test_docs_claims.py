@@ -129,7 +129,9 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
         "P3 state neutrality (v0.4.0)",
         "P3b dispatch durability (v0.4.1)",
         "P4 lifecycle parity (v0.5.0)",
-        f"The PACT {pin.pact_version} absorption is released as v0.6.2 "
+        # The release line is static history, not the current pin: v0.6.2
+        # absorbed 4.8.42, and a pin bump must not rewrite that claim.
+        "The PACT 4.8.42 absorption is released as v0.6.2 "
         "(PR #19 → `d2a04c7`; tag `v0.6.2`)",
         "v0.6.2 (PR #19 → `d2a04c7`)",
         "v0.5.1 (PR #13 → `433deac`)",
@@ -145,6 +147,13 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
     ]
     missing = _missing(_page("docs/progress.md"), claims)
     assert missing == [], f"progress.md lost milestone/release claims: {missing}"
+    # The page records released history only. A pin bump is not a release, so
+    # the current pin must not be described as released before its tag exists.
+    released = _normalise(f"The PACT {pin.pact_version} absorption is released as")
+    assert released not in _normalise(_page("docs/progress.md")), (
+        f"progress.md claims the PACT {pin.pact_version} absorption is released; "
+        "the current pin has no release line yet"
+    )
 
 
 def test_the_progress_page_names_the_acceptance_lanes_and_their_scripts_exist() -> None:

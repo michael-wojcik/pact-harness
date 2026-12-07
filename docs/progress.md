@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.8.42.json` (48 cells, 28 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.1.json` (48 cells, 28 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 34
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.8.42).
+  (the pin now follows upstream's latest, 4.9.1).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -229,7 +229,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.8.42 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.1 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -249,15 +249,23 @@ changes). v4.8.42 is an L1 surface change with a semantic harness delta: the
 command prose adds four direct `python3` invocations, so the pinned prose count
 moves 131 → 135 and the declaration, its tests, `docs/plan.md`, the P5 design
 record and this page follow. The surface manifest is re-inspected after the pin
-rewrite because its `pact` block is filled from the pin. The 4.8.42 **verdict**
-corpus is harvested and committed (`harness/corpus/pact-4.8.42.json`, 48 cells);
-the **upstream parity corpus is a CI/recorder artifact not committed for this
-pin** (`harness/corpus/upstream/` has no `pact-4.8.42.json`), with G-53 covering
-the sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors
-and replay is unchanged.
+rewrite because its `pact` block is filled from the pin.
 
-Pin-dependent tests and the corpus baseline filename now follow the pin of
-record, so the next upstream bump needs no test edits.
+v4.9.1 is an L2 surface change with 19 classified differences: twelve hook
+modules change and seven artifact texts (the secretary persona gains the C3
+host-retrieval guidance, #1749; the remainder are text changes in one command,
+two protocols, the reference and two skills). Nothing new is registered (still
+34), so no decoder work is needed. The 4.9.1 **verdict** corpus is harvested and
+committed (`harness/corpus/pact-4.9.1.json`, 48 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for this pin**
+(`harness/corpus/upstream/` has no `pact-4.9.1.json`), with G-53 covering the
+sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors and
+replay shows 0 changed cells against the 4.9.1 baseline. The 4.9.1 absorption is
+committed on the P6 line and is not released yet.
+
+Pin-dependent tests and the corpus baseline filename follow the pin of record,
+so the next upstream bump needs no test edits; the release history stays static
+on this page and a new release line is written only when the tag exists.
 
 The DSH adapter now translates the orchestration vocabulary as well as the hook
 ABI: command bodies are skills, the persona carries the tool-name map, and the
