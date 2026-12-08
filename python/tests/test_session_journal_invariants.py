@@ -29,6 +29,12 @@ store, not guessed):
   absence from the sample is NOT evidence it is non-canonical; the documented
   branch is the authority here.
 
+Normal wrap-up ALSO writes bookkeeping between the step-5 wrap-up end and the
+SessionEnd hook's canonical bare end: /PACT:wrap-up steps 6-7 (Worktree Cleanup,
+Task Audit) update tasks, which appends `lifecycle_decision` and
+`task_metadata_snapshot`. Those two `BOOKKEEPING` types are canonical wrap-up
+tail inside that gap; every other type there is work.
+
 So the trailing set after a close is `{cleanup_summary, session_consolidated,
 session_paused}` plus at most ONE bare `session_end` following a wrap-up end.
 Trailing events are never findings. `session_paused` is tolerated after ANY
@@ -49,15 +55,24 @@ Rules emitted (the exact strings `check_lifecycle` returns):
   `unknown`, or otherwise undocumented source while an interval is open remains
   a violation.
 - `work_outside_session` -- a WORK event (not a lifecycle event, not in the
-  trailing set) before any `session_start`, or after a terminal
-  `source=wrap-up` close with no new `session_start`. The wrap-up gap is
-  terminal: work in it is the 8d763b06 defect even when the SessionEnd hook later
-  writes its canonical bare end.
+  trailing set, not in `BOOKKEEPING`) before any `session_start`, or after a
+  terminal `source=wrap-up` close with no new `session_start`. The wrap-up gap
+  is terminal: work in it is the 8d763b06 defect even when the SessionEnd hook
+  later writes its canonical bare end. Inside that gap, only the two
+  `BOOKKEEPING` types below are canonical tail; commits, reviews, handoffs,
+  artifacts, variety assessments and dispatches stay work.
 - `duplicate_session_end` -- a close that is not the canonical single bare end
   following a wrap-up end: a second bare end for one start, a second wrap-up end,
   or any close after the interval already closed.
 - `session_end_without_start` -- a `session_end` before any `session_start`;
   no canonical vendor sequence opens with an end (defensive rule).
+
+SCOPE LIMIT -- LEAD-OWNED JOURNALS ONLY: the pinned vendor writes
+`session_start` only for a lead session (`hooks/session_init.py:2222-2228`,
+"#877 lead-only write": a teammate/plain frame would append a phantom anchor to
+a session journal it does not own). A child or teammate journal may therefore
+legitimately contain no start, and this monitor does not treat that as a defect;
+its start/work rules target lead-owned session journals.
 
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics and run
@@ -102,6 +117,14 @@ LIFECYCLE = frozenset({"session_start", "session_end"})
 #: a compaction or crash-resume opens a start while the previous interval is
 #: still open. See protocols/pact-state-recovery.md (session_start row).
 RECOVERY_SOURCES = frozenset({"resume", "compact", "clear", "fork", "prompt"})
+
+#: BOOKKEEPING event types the vendor writes INSIDE the terminal wrap-up gap,
+#: i.e. after the wrap-up `session_end` and before the SessionEnd hook's
+#: canonical bare end: /PACT:wrap-up steps 6-7 (Worktree Cleanup, Task Audit)
+#: update tasks, which appends `lifecycle_decision` and `task_metadata_snapshot`.
+#: They are canonical wrap-up tail. ONLY these two are -- dispatch/handoff/commit
+#: types in the same gap remain work.
+BOOKKEEPING = frozenset({"lifecycle_decision", "task_metadata_snapshot"})
 
 
 @dataclass(frozen=True)
@@ -255,6 +278,10 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
                     f"{kind!r} before any session_start",
                 )
             )
+        elif terminal and not canonical_bare_after_wrap_up and kind in BOOKKEEPING:
+            # Steps 6-7 of the vendor's wrap-up update tasks before SessionEnd
+            # writes its bare end; that bookkeeping is canonical wrap-up tail.
+            continue
         elif terminal:
             findings.append(
                 Finding(
@@ -344,15 +371,36 @@ def test_branch_c_wrap_up_with_open_pr_passes() -> None:
     assert check_lifecycle(events) == []
 
 
-def test_known_8d763b06_shape_is_detected() -> None:
-    # Committed synthetic reproduction of the historical defect: work resumes
-    # after a terminal wrap-up end with no new start, before the later bare end.
+def test_vendor_wrap_up_bookkeeping_in_the_terminal_gap_passes() -> None:
+    # Vendor order: the step-5 wrap-up end is followed by steps 6-7 (Worktree
+    # Cleanup, Task Audit), whose TaskUpdate calls append lifecycle_decision and
+    # task_metadata_snapshot BEFORE the SessionEnd hook's canonical bare end.
     events = [
         _event("session_start", "2026-12-07T17:00:00Z"),
         _event("lifecycle_decision", "2026-12-07T17:10:00Z"),
         _event("session_end", "2026-12-07T17:23:49Z", source=WRAP_UP),
         _event("session_consolidated", "2026-12-07T17:23:50Z"),
-        _event("lifecycle_decision", "2026-12-08T17:50:00Z"),
+        _event("lifecycle_decision", "2026-12-07T17:24:00Z"),
+        _event("task_metadata_snapshot", "2026-12-07T17:24:05Z"),
+        _event("session_end", "2026-12-07T17:24:10Z"),
+        _event("cleanup_summary", "2026-12-07T17:24:11Z"),
+    ]
+
+    assert check_lifecycle(events) == []
+
+
+def test_known_8d763b06_shape_is_detected() -> None:
+    # Committed synthetic reproduction of the historical defect: WORK resumes
+    # after a terminal wrap-up end with no new start, before the later bare end.
+    # The gap uses WORK types, not bookkeeping -- steps 6-7 bookkeeping is
+    # canonical tail and must not mask the defect.
+    events = [
+        _event("session_start", "2026-12-07T17:00:00Z"),
+        _event("lifecycle_decision", "2026-12-07T17:10:00Z"),
+        _event("session_end", "2026-12-07T17:23:49Z", source=WRAP_UP),
+        _event("session_consolidated", "2026-12-07T17:23:50Z"),
+        _event("commit", "2026-12-08T17:50:00Z"),
+        _event("review_dispatch", "2026-12-08T17:51:00Z"),
         _event("session_end", "2026-12-08T17:56:36Z"),
         _event("cleanup_summary", "2026-12-08T17:56:37Z"),
     ]
@@ -360,9 +408,11 @@ def test_known_8d763b06_shape_is_detected() -> None:
     findings = check_lifecycle(events)
 
     assert [(finding.rule, finding.index) for finding in findings] == [
-        ("work_outside_session", 4)
+        ("work_outside_session", 4),
+        ("work_outside_session", 5),
     ]
-    # The canonical trailing bare end is NOT a duplicate.
+    # The canonical trailing bare end is NOT a duplicate, and the gap work is
+    # not excused by the bookkeeping allowance.
     assert "duplicate_session_end" not in {finding.rule for finding in findings}
 
 

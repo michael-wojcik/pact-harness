@@ -243,6 +243,33 @@ def test_clean_stderr_refusal_reason_stays_clean() -> None:
     assert reason == f"{STDERR_UNTRUSTED_MARKER}\nsecret detected"
 
 
+def test_traceback_before_escape_padding_survives_sanitize_then_bound() -> None:
+    # The useful line comes FIRST and escape padding follows. Under
+    # sanitize-then-bound the padding vanishes and the traceback is retained; a
+    # bound-then-sanitize implementation would keep only escape bytes, sanitize
+    # them to nothing and lose the diagnostic entirely.
+    stderr = (
+        b"Traceback (most recent call last):\n"
+        b"RuntimeError: real-error-xyz\n"
+        + b"\x1b[0m" * 3000
+    )
+    decoded = decode_hook_output(
+        hook="session_init",
+        exit_code=1,
+        stdout=b"",
+        stderr=stderr,
+    )
+
+    assert decoded.problem == "hook exited 1"
+    message = decoded.directives[0].message or ""
+    assert "RuntimeError: real-error-xyz" in message
+    assert "\x1b" not in message
+    assert STDERR_UNTRUSTED_MARKER in message
+    # The sanitized text is short, so nothing was cut: the absence is asserted,
+    # not tolerated.
+    assert STDERR_TRUNCATION_MARKER not in message
+
+
 def test_problem_stays_bare_while_the_diagnostic_carries_the_tail() -> None:
     # The gate-skip classifier's only input is `problem` (engine.py:229-233);
     # a traceback quoting the classifier's phrase must not poison it.
