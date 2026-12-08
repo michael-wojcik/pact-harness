@@ -23,17 +23,17 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   block and is not a superset, so no catalog value is edited.
 - **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded,
   unredacted stderr tail reaches the `hook_error` diagnostics (no vendor edit;
-  untrusted input — see G-62), and a journal lifecycle checker **monitors**
-  end-without-start and double-end as a test-side check, not as enforcement of
-  the vendor write path; fixtures cover both RED cases plus the valid
-  start/end/start/end shape, and the real-journal leg asserts a known historical
-  defect — repairing the store is not a failure of the checker (ledger §6).
+  untrusted input — see G-62), and a four-rule journal lifecycle **monitor**
+  (`session_start_while_open`, `work_outside_session`, `duplicate_session_end`,
+  `session_end_without_start`) runs test-side, not as enforcement of the vendor
+  write path; a committed fixture reproduces the 8d763b06 terminal-gap shape and
+  the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`, default skip).
 - **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
   progress, this changelog, the two stale P6 baseline citations (818→821 and
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
   catalog sentence.
 
-Baselines: pre-slice 821 (`922e89e`); slice +22 tests; **843 passed**; Node 247; conformance 48/0; release line `v0.9.0` (tag created after merge).
+Baselines: pre-slice 821; slice +25 collected tests; 846 collected / 845 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)

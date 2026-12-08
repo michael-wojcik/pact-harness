@@ -19,9 +19,9 @@ This module therefore binds, per U-row (U1-U7):
 * every repo-relative artifact path named by a U-row exists (./ forms, any
   top-level prefix and bare root files included);
 * the re-pinned baselines agree across the ledger, the P6 test report and the P6
-  integration review; the ledger and CHANGELOG carry the measured delivered line
-  (pre-slice 821 / slice +K / N passed / release line v0.9.0, never a commit sha);
-  the U2 sha256 appears exactly once and the catalog keeps
+  integration review; the ledger and CHANGELOG carry the measured delivered tuple
+  (pre-slice 821 / +K collected / collected / passed / 1 skipped / release line
+  v0.9.0, never a commit sha); the U2 sha256 appears exactly once and the catalog keeps
   `exit_plan_mode` at `availability: packaged` (a recorded decision, no flip).
 
 The capture artifact is machine-local and is rewritten on every activation: this
@@ -60,9 +60,19 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 22  # 843 - 821, pinned after collecting the final tree
-SLICE_MEASURED_COUNT = 843  # pinned after collecting the final tree
+SLICE_TEST_DELTA = 25  # 846 - 821, pinned after collecting the final tree
+COLLECTED = 846  # collected by default at the measured tree (one env-gated skip)
+PASSED = 845  # default run; the skip is the opt-in live-journal leg
+SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
+
+#: The delivered tuple, phrased identically on the ledger and CHANGELOG pages.
+DELIVERED_TUPLE = (
+    f"pre-slice {PRE_SLICE_BASELINE}; slice +{SLICE_TEST_DELTA} collected tests; "
+    f"{COLLECTED} collected / {PASSED} passed + {SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {COLLECTED} passed; "
+    f"release line `{RELEASE_LINE}`"
+)
 
 EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
 
@@ -222,23 +232,34 @@ def _identity_problems(row_id: str, artifact: str, root: Path) -> list[str]:
 
 
 def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
-    """The delivered evidence line: 821 / +K / N / v0.9.0, and no stale claim."""
+    """The delivered tuple: 821 / +K collected / collected / passed / 1 skipped /
+    v0.9.0, identical on the ledger and CHANGELOG pages, and no stale claim."""
     problems: list[str] = []
-    expected_delta = SLICE_MEASURED_COUNT - PRE_SLICE_BASELINE
+    expected_delta = COLLECTED - PRE_SLICE_BASELINE
     if SLICE_TEST_DELTA != expected_delta:
         problems.append(
-            f"delivered_constant:delta {SLICE_TEST_DELTA} != count - baseline {expected_delta}"
+            f"delivered_constant:delta {SLICE_TEST_DELTA} != collected - baseline {expected_delta}"
+        )
+    if COLLECTED - PASSED != SKIPPED:
+        problems.append(
+            f"delivered_constant:skip {COLLECTED - PASSED} != {SKIPPED}"
         )
     for label, page in (("ledger", ledger), ("changelog", changelog)):
+        if DELIVERED_TUPLE not in page:
+            problems.append(f"delivered_{label}:tuple")
         if f"pre-slice {PRE_SLICE_BASELINE}" not in page:
             problems.append(f"delivered_{label}:pre_slice")
-        if f"slice +{SLICE_TEST_DELTA} tests" not in page:
+        if f"slice +{SLICE_TEST_DELTA} collected tests" not in page:
             problems.append(f"delivered_{label}:delta")
-        if f"{SLICE_MEASURED_COUNT} passed" not in page:
-            problems.append(f"delivered_{label}:count")
+        if f"{COLLECTED} collected" not in page:
+            problems.append(f"delivered_{label}:collected")
+        if f"{PASSED} passed" not in page:
+            problems.append(f"delivered_{label}:passed")
+        if f"+ {SKIPPED} skipped by default" not in page:
+            problems.append(f"delivered_{label}:skip")
         if f"release line `{RELEASE_LINE}`" not in page:
             problems.append(f"delivered_{label}:release")
-        for stale in ("837", "841"):
+        for stale in ("837", "841", "843"):
             if stale in page:
                 problems.append(f"stale_token:{label}:{stale}")
     if "841 at `1adeb30`" in roadmap:
@@ -513,7 +534,17 @@ def test_the_checker_bites() -> None:
     changelog = _page(root, "CHANGELOG.md")
     roadmap = _page(root, "docs/roadmap.md")
     assert _delivered_problems(text, changelog, roadmap) == []
-    broken = text.replace(f"{SLICE_MEASURED_COUNT} passed", "999999 passed")
+    broken = text.replace(f"{PASSED} passed", "999999 passed")
     _assert_problem(
-        _delivered_problems(broken, changelog, roadmap), "delivered_ledger:count"
+        _delivered_problems(broken, changelog, roadmap), "delivered_ledger:passed"
+    )
+    # A stale old count in the ledger must red.
+    stale = text.replace(f"{COLLECTED} collected", "843 collected")
+    _assert_problem(
+        _delivered_problems(stale, changelog, roadmap), "stale_token:ledger:843"
+    )
+    # The skip statement must be present, not just the right numbers.
+    no_skip = text.replace(f" + {SKIPPED} skipped by default", "")
+    _assert_problem(
+        _delivered_problems(no_skip, changelog, roadmap), "delivered_ledger:skip"
     )

@@ -70,7 +70,7 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +22 tests; 843 passed; release line `v0.9.0`** — measured after the final evidence edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 843 passed, 1 warning; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +25 collected tests; 846 collected / 845 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; release line `v0.9.0`** — measured after the round-4 journal rework at `31a5ff6` on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 845 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -94,29 +94,54 @@ is a new artifact with a new identity, not a silent re-stamp.
 
 ## 5. Journal lifecycle (G-57 input)
 
-Invariant: every non-lifecycle journal event sits inside a `session_start`..
-`session_end` interval; there is at most one `session_end` per `session_start`;
-`source: wrap-up` is terminal.
+The lifecycle model follows the pinned vendor's real completion shapes, not naive
+start..end containment. The full model and its evidence live in the docstring of
+`python/tests/test_session_journal_invariants.py`; this section records the
+claims the ledger makes.
 
-Observed 2026-12-08 (read from the session journal, file order):
+**Canonical trailing set.** After a close the vendor's SessionEnd hook writes one
+bare `session_end` (`hooks/session_end.py:1695-1697`) and then
+`cleanup_summary` (`:1779-1790`); `/PACT:wrap-up` writes
+`session_end(source=wrap-up)` then `session_consolidated`
+(`commands/wrap-up.md:161-171`), and the later SessionEnd hook writes its own bare
+end. The vendor's own test calls `start -> wrap-up end -> bare end` "ends
+cleanly". So the canonical trailing set is `{cleanup_summary,
+session_consolidated}` plus at most ONE bare `session_end` after a wrap-up end.
+These are normal completion, not defects, and trailing events are never findings.
 
-- `8d763b06-2970-477c-bff9-40d61e856854`: 3 starts / 5 ends. A
-  `session_end{source: wrap-up, pr_number: 35, pr_state: MERGED}` at
-  `2026-12-08T17:56:36Z` follows the `2026-12-07T17:23:49Z` end with **no
-  session_start in between**, and a second `session_end` appears at
-  `2026-12-06T10:22:02Z` after that day's wrap-up end.
-- `6e06297b-9419-452f-a30b-3d71f121fcc4` (today's session): 128 events had
-  been written on 2026-12-08 **at the time of writing** (a live count — the
-  journal keeps growing) with **0 starts today**; its last lifecycle pair is
-  `session_start` 2026-12-05T21:34:07Z / `session_end` 2026-12-06T10:22:01Z.
+**The real anomaly.** `8d763b06-2970-477c-bff9-40d61e856854`: WORK events appear
+in the terminal gap after a `session_end{source: wrap-up, pr_number: 35,
+pr_state: MERGED}` at `2026-12-08T17:56:36Z` with **no new session_start** — the
+release session resumed activity before its own bare end. It is detected as
+`work_outside_session`, and the identical shape is committed as a synthetic
+fixture, so the FAIL path runs on CI rather than only against the live store.
+
+**Superseded claim.** An earlier revision called the two-end pattern (a wrap-up
+end followed by the SessionEnd hook's bare end) a defect. That is canonical
+vendor behavior; the claim is withdrawn.
+
+**Rules (four).** `session_start_while_open` — a `session_start` arrived while
+the previous interval had no `session_end` yet; `work_outside_session` — a work
+event before any start, or after a terminal wrap-up close with no new start;
+`duplicate_session_end` — anything but the canonical single bare end after a
+wrap-up end (a second bare end for one start, a second wrap-up end, any close
+after the interval already closed); `session_end_without_start` — an end before
+any start (defensive; no canonical vendor sequence opens with an end).
+
+**Honest limits.** Work after a plain (non-wrap-up) close is not flagged until
+vendor evidence justifies extending the model; the live-store leg is opt-in
+(`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
+excludes it (opt-in: 846 passed) and it asserts the known anomaly's presence,
+never that a live journal is clean; a vendor update that adds a canonical
+post-close event type requires widening the trailing set with evidence.
 
 Writers: `session_init.py:2246-2256` (skipped when the hook fails) and
 `session_end.py:1695-1699` (unconditional). Consumers: `wrap_up_closed`,
 `check_unpaused_pr`, state recovery and the backlog anchor. G-57 delivers the
-journal lifecycle checker as a **test helper** (no production consumer: `pact
-doctor` and state recovery do not report it) and the bounded hook-stderr
-diagnostics, which are harness-side; the journal writer ordering itself is
-vendor-owned and is not changed here.
+journal lifecycle checker as a **four-rule test-side monitor** (no production
+consumer: `pact doctor` and state recovery do not report it) and the bounded
+hook-stderr diagnostics, which are harness-side; the journal writer ordering
+itself is vendor-owned and is not changed here.
 
 ## 6. Honest limits
 
@@ -130,10 +155,10 @@ vendor-owned and is not changed here.
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
-- **The journal invariant is a test-side monitor, not enforcement.** It does not
-  guard the vendor write path; `pact doctor` and state recovery do not report a
-  journal that starts mid-activity or ends twice, and the real-journal leg asserts
-  a known historical defect — repairing the store is not a failure of the checker.
+- **The journal invariant is a four-rule test-side monitor, not enforcement.** It
+  does not guard the vendor write path; `pact doctor` and state recovery do not
+  report it, and the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and
+  asserts the known anomaly's presence, never that a live journal is clean.
   Wiring it into a consumer is registered as G-61.
 
 ## 7. What P7 does not claim
