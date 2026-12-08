@@ -6,6 +6,12 @@ catalog falsifiable: the committed file is evaluated by the real evaluator again
 the real adapter's claim set. The mutation controls prove the schema, rung and
 witness-path bindings bite; witness parentheticals are review-audited (design §1.11).
 
+G-54 adds a second committed file: `docs/conformance/witness-bindings.json` names
+the evidence the matrix must keep. The binding is ONE-DIRECTIONAL, never a two-file
+equality: every bound entry must appear verbatim in its row and every witnessed row
+must be bound, so deleting or rewording a bound entry reds and requires the reviewed
+two-file edit, while a witness added to a matrix row stays green on both surfaces.
+
 Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
 C (recorded real app run with an artifact path). A class-C claim is not proof
 until its artifact exists, which is why the `unproven` state exists.
@@ -324,36 +330,61 @@ def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
     assert absent == [], "a missing sidecar reports once, not once per row"
 
 
-def test_the_bindings_are_verbatim_and_complete() -> None:
-    """G-54 positive honest pair: the sidecar and the matrix agree exactly.
+def _assert_one_directional_binding(payload: dict, sidecar: dict) -> None:
+    """G-54: the sidecar names evidence the matrix must keep, not its exact list.
 
-    Each bound string is the matrix's own string (rewording is not a binding),
-    every witnessed row is bound, and the committed key order is deterministic.
-    An addition is the honest limit, not a second binding: a fabricated entry
-    still has to name an existing path and pass the witness schema, so the check
-    is one-directional by design.
+    One-directional by design: every sidecar entry must appear verbatim in its
+    row's witnesses and every witnessed row must be bound, so a deletion or a
+    rewording reds; a witness ADDED to the matrix row is not a binding change and
+    stays green. The key rule is two subset checks -- witness coverage, and "a
+    binding names a real matrix row" -- never key-set equality: the evaluator
+    tolerates a known row with an empty binding, and a demoted row drops its
+    binding in the same reviewed diff.
+    """
+    capabilities = payload["capabilities"]
+    witnessed = {
+        key: row["witnesses"] for key, row in capabilities.items() if row["witnesses"]
+    }
+    assert set(witnessed) <= set(sidecar), (
+        "a witnessed matrix row has no sidecar binding"
+    )
+    assert set(sidecar) <= set(capabilities), (
+        "a sidecar binding names a capability the matrix does not carry"
+    )
+    for key, entries in sidecar.items():
+        present = witnessed.get(key, ())
+        for entry in entries:
+            assert entry in present, (
+                f"{key} bound entry is not in the matrix row: {entry!r}"
+            )
+
+
+def test_the_bindings_are_verbatim_and_complete() -> None:
+    """G-54 committed-pair control: one-directional bindings, not file equality.
+
+    The sidecar names evidence the matrix must keep: every bound entry must
+    appear verbatim in its row's witnesses (a deleted or reworded bound entry
+    reds and needs the reviewed two-file edit), and every witnessed row must be
+    bound. A witness ADDED to a matrix row is green on both surfaces -- probe E
+    appends one to control.tool.veto and re-runs the same committed-pair rule --
+    because the sidecar records what must remain, never the exact witness list.
+    Key order stays deterministic.
     """
     root = harness_root()
     sidecar = json.loads(witness_bindings_path(root).read_text(encoding="utf-8"))
     payload = real_payload()
-    witnessed = {
-        key: row["witnesses"]
-        for key, row in payload["capabilities"].items()
-        if row["witnesses"]
-    }
     assert list(sidecar) == sorted(sidecar), "committed key order is not deterministic"
-    assert set(sidecar) == set(witnessed)
-    for key, entries in sidecar.items():
-        assert entries == witnessed[key], f"{key} is not the matrix's verbatim entries"
-    assert evaluate(real_payload()).failures == (), (
-        "the committed pair must evaluate clean"
-    )
+    _assert_one_directional_binding(payload, sidecar)
+    assert evaluate(payload).failures == (), "the committed pair must evaluate clean"
 
+    # Probe E: an added matrix witness is not a binding change; both surfaces
+    # must stay green. The entry names an existing path, and is not a verbatim
+    # duplicate of a witness already on the row.
     addition = deepcopy(real_payload())
-    key = next(iter(sorted(witnessed)))
-    addition["capabilities"][key]["witnesses"].append(
+    addition["capabilities"]["control.tool.veto"]["witnesses"].append(
         "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
     )
+    _assert_one_directional_binding(addition, sidecar)
     assert evaluate(addition).failures == (), "the binding must stay one-directional"
 
 
