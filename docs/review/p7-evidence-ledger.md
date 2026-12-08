@@ -70,7 +70,7 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +25 collected tests; 846 collected / 845 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; release line `v0.9.0`** — measured after the round-4 journal rework at `31a5ff6` on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 845 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +29 collected tests; 850 collected / 849 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; release line `v0.9.0`** — measured after the round-5 journal rework at `3587532` on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 849 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -106,8 +106,17 @@ bare `session_end` (`hooks/session_end.py:1695-1697`) and then
 (`commands/wrap-up.md:161-171`), and the later SessionEnd hook writes its own bare
 end. The vendor's own test calls `start -> wrap-up end -> bare end` "ends
 cleanly". So the canonical trailing set is `{cleanup_summary,
-session_consolidated}` plus at most ONE bare `session_end` after a wrap-up end.
-These are normal completion, not defects, and trailing events are never findings.
+session_consolidated, session_paused}` plus at most ONE bare `session_end` after a
+wrap-up end. These are normal completion, not defects, and trailing events are
+never findings.
+
+**Branch C (open PR).** `/PACT:wrap-up` branch C writes `session_paused` AFTER
+the wrap-up end (vendor `commands/wrap-up.md:241`; event schema
+`commands/pause.md:60-95`). `session_paused` is in the canonical trailing set
+unconditionally as a deliberately conservative superset: only branch C is
+documented, and plain-close pause tolerance is a superset, not a canonicality
+claim. The branch-C fixture PASS and the 8d763b06 terminal-gap WORK FAIL are the
+two poles of the model.
 
 **The real anomaly.** `8d763b06-2970-477c-bff9-40d61e856854`: WORK events appear
 in the terminal gap after a `session_end{source: wrap-up, pr_number: 35,
@@ -131,9 +140,16 @@ any start (defensive; no canonical vendor sequence opens with an end).
 **Honest limits.** Work after a plain (non-wrap-up) close is not flagged until
 vendor evidence justifies extending the model; the live-store leg is opt-in
 (`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
-excludes it (opt-in: 846 passed) and it asserts the known anomaly's presence,
+excludes it (opt-in: 850 passed) and it asserts the known anomaly's presence,
 never that a live journal is clean; a vendor update that adds a canonical
-post-close event type requires widening the trailing set with evidence.
+post-close event type requires widening the trailing set with evidence. Further
+limits: a non-string journal `type` is recorded malformed at `read_journal`
+(`check_lifecycle` assumes strings for synthetic callers); the real-child timeout
+stderr tail is platform-dependent — it passes on this macOS/py3.14 and the
+contract falls back to `timed_out` plus a bare problem if a platform drops
+partial stderr; in-tree symlinks for the witness sidecar are allowed under
+containment semantics, while out-of-tree escapes are
+`claim_matrix_schema_invalid` and are never read.
 
 Writers: `session_init.py:2246-2256` (skipped when the hook fails) and
 `session_end.py:1695-1699` (unconditional). Consumers: `wrap_up_closed`,

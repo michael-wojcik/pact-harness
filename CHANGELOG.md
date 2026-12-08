@@ -33,7 +33,7 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
   catalog sentence.
 
-Baselines: pre-slice 821; slice +25 collected tests; 846 collected / 845 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 846 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Baselines: pre-slice 821; slice +29 collected tests; 850 collected / 849 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)

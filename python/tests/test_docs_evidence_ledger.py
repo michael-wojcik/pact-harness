@@ -60,9 +60,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 25  # 846 - 821, pinned after collecting the final tree
-COLLECTED = 846  # collected by default at the measured tree (one env-gated skip)
-PASSED = 845  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 29  # 850 - 821, pinned after collecting the final tree
+COLLECTED = 850  # collected by default at the measured tree (one env-gated skip)
+PASSED = 849  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 
@@ -264,6 +264,22 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
                 problems.append(f"stale_token:{label}:{stale}")
     if "841 at `1adeb30`" in roadmap:
         problems.append("stale_token:roadmap:841 at 1adeb30")
+    for line in roadmap.splitlines():
+        lowered = line.lower()
+        if not line.startswith("|") or (
+            "delivered" not in lowered and "prepare" not in lowered
+        ):
+            continue
+        historical = "dispatch-time" in lowered or "superseded" in lowered
+        stale = [token for token in ("843", "+22") if token in line]
+        if stale and not historical:
+            problems.append(f"stale_roadmap_claim:{','.join(stale)}")
+        if (
+            "delivered tuple" in lowered
+            and not historical
+            and f"+{SLICE_TEST_DELTA} collected" not in line
+        ):
+            problems.append("roadmap_delivered_row:delta")
     return problems
 
 
@@ -547,4 +563,32 @@ def test_the_checker_bites() -> None:
     no_skip = text.replace(f" + {SKIPPED} skipped by default", "")
     _assert_problem(
         _delivered_problems(no_skip, changelog, roadmap), "delivered_ledger:skip"
+    )
+    # B2: a stale 843 in the roadmap DELIVERED row must red (no marker there).
+    stale_roadmap = roadmap.replace(
+        "the delivered tuple (pre-slice 821",
+        "the delivered tuple 843 (pre-slice 821",
+        1,
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_roadmap), "stale_roadmap_claim:"
+    )
+    # B2 tolerance: the historical prepare row may keep 843/+22 when it is
+    # explicitly labelled dispatch-time and superseded - and the control is green.
+    prepare_line = next(
+        line
+        for line in roadmap.splitlines()
+        if line.startswith("| 2026-12-08 | v0.9.0 (prepared)")
+    )
+    assert "843" in prepare_line and "+22" in prepare_line
+    assert "dispatch-time" in prepare_line.lower()
+    assert "superseded" in prepare_line.lower()
+    assert _delivered_problems(text, changelog, roadmap) == []
+    # The delivered row must carry the CURRENT collected delta, not an old one.
+    stale_delta_row = roadmap.replace(
+        f"+{SLICE_TEST_DELTA} collected", "+22 collected", 1
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_delta_row),
+        "stale_roadmap_claim:",
     )
