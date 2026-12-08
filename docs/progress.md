@@ -118,10 +118,17 @@ reads this and [plan.md](plan.md) before touching code.
 - **P1–P5 (universalization).** P1 event/memory truth (v0.2.0), P2 tool/agent
   coverage and enforcement (v0.3.0), P3 state neutrality (v0.4.0), P3b dispatch
   durability (v0.4.1) and P4 lifecycle parity (v0.5.0) are closed and released;
-  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`), and the PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`). **P5 platform generality** is the last milestone before the D1–D8 close, and it
-  is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1`
-  manifest bump): G-16 approvals, G-18's ABI contract suite and spec,
-  G-15/G-17/G-19, plus the G-47 close among the review fixes.
+  The PACT 4.8.41 absorption is released as v0.5.1 (PR #13 → `433deac`), and the
+  PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`). **P5 platform
+  generality** is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
+  `0.5.1`→`0.6.1` manifest bump): G-16 approvals, G-18's ABI contract suite and
+  spec, G-15/G-17/G-19, plus the G-47 close among the review fixes.
+- **P6 — DSH plugin integration** is the last milestone before the D1–D8 close:
+  merged as PR #33 → `c127aea` (corrected evidence base, the 30-row claim-matrix
+  SSOT with its doctor render, the G-16 native-ask defer, the C9 two-listener
+  witness, the C2 bundle row and the plan-mode evidence lane) and, with the PACT
+  v4.9.1 absorption (PR #34 → `aec75af`), prepared for release as `v0.8.0`; the
+  tag is pending.
 ### DSH end-to-end evidence (current)
 
 - The session-start ritual is proven twice: the keyless orchestration lane
@@ -212,7 +219,7 @@ artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
 PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
-residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm).
+residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and prepared for release as `v0.8.0`; the tag is pending.
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -315,7 +322,7 @@ G-23..G-25) is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
 v0.6.2 (PR #19 → `d2a04c7`), and the residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm):
 every declared residual is fixed with its named witness or declared with
 reproducible evidence (`docs/plans/residuals-close.md`), completing the
-universalization roadmap before the D1–D8 close. The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm), keeping both declared (G-41 witnessed, G-52 mitigated).
+universalization roadmap before the D1–D8 close. The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm), keeping both declared (G-41 witnessed, G-52 mitigated). **P6 — DSH plugin integration** (PR #33 → `c127aea`) and the **PACT v4.9.1 absorption** (PR #34 → `aec75af`) are merged and prepared for release as `v0.8.0`; the tag is pending.
 
 Releases now publish to three places from one tag: GitHub release, PyPI
 (trusted publishing) and npm (trusted publishing). No registry token is stored;
