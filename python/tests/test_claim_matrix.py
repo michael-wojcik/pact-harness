@@ -11,6 +11,8 @@ the evidence the matrix must keep. The binding is ONE-DIRECTIONAL, never a two-f
 equality: every bound entry must appear verbatim in its row and every witnessed row
 must be bound, so deleting or rewording a bound entry reds and requires the reviewed
 two-file edit, while a witness added to a matrix row stays green on both surfaces.
+The sidecar is read through the module's containment gate, so a committed symlink
+that escapes the checkout is a named failure and its target is never read.
 
 Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
 C (recorded real app run with an artifact path). A class-C claim is not proof
@@ -298,7 +300,7 @@ def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
     ), report.failures
 
     missing: list[str] = []
-    assert _read_witness_bindings(tmp_path / "absent.json", missing) is None
+    assert _read_witness_bindings(tmp_path, missing) is None
     assert missing == [
         f"claim_matrix_schema_invalid: witness bindings missing: {WITNESS_BINDINGS_RELATIVE}"
     ], missing
@@ -328,6 +330,41 @@ def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
     absent: list[str] = []
     _check_witness_bindings([row], None, known, absent)
     assert absent == [], "a missing sidecar reports once, not once per row"
+
+
+def test_a_symlinked_sidecar_cannot_escape_the_checkout(tmp_path: Path) -> None:
+    """S1: the sidecar read is containment-checked before it reads anything.
+
+    git tracks symlinks, so a committed docs/conformance/witness-bindings.json
+    could point outside the checkout and feed the binding out-of-tree evidence.
+    The reader resolves the path through the module's containment helper first:
+    an escaping sidecar reports the named failure and its target is NEVER read --
+    the outside target is a directory, so a read would report "unreadable"
+    instead. The committed normal sidecar still reads through the same gate.
+    """
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    outside = tmp_path / "outside-bindings"
+    outside.mkdir()
+    link = repo / "docs" / "conformance" / "witness-bindings.json"
+    try:
+        link.symlink_to(outside)
+    except OSError:  # pragma: no cover - platform without symlink support
+        pytest.skip("symlinks are not available on this platform")
+
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) is None
+    escaped = (
+        "claim_matrix_schema_invalid: witness bindings path escapes the "
+        f"repository: {WITNESS_BINDINGS_RELATIVE}"
+    )
+    assert failures == [escaped], failures
+    assert not any("unreadable" in failure for failure in failures), (
+        "the escaping target must never be read"
+    )
+
+    # A normal committed sidecar still passes the same containment gate.
+    assert _read_witness_bindings(harness_root(), []) is not None
 
 
 def _assert_one_directional_binding(payload: dict, sidecar: dict) -> None:
@@ -443,7 +480,7 @@ def test_cp6_is_recordable_once_the_reservation_is_lifted(monkeypatch) -> None:
     assert not any("CP6" in failure for failure in report.failures), report.failures
 
 
-def test_the_unproven_status_is_exercised(monkeypatch, tmp_path: Path) -> None:
+def test_the_unproven_status_is_exercised(monkeypatch) -> None:
     """The class-C state is defined and enforced, not decorative (design §1.4)."""
     payload = deepcopy(real_payload())
     key = next(
@@ -469,9 +506,13 @@ def test_the_unproven_status_is_exercised(monkeypatch, tmp_path: Path) -> None:
         witness_bindings_path(harness_root()).read_text(encoding="utf-8")
     )
     bindings.pop(key, None)
-    sidecar = tmp_path / "witness-bindings.json"
-    sidecar.write_text(json.dumps(bindings, indent=2) + "\n", encoding="utf-8")
-    monkeypatch.setattr(claims_module, "witness_bindings_path", lambda root: sidecar)
+    # The reviewed sidecar content feeds the evaluator directly: the reader's
+    # own containment and file-read path is covered by the committed-pair and
+    # symlink tests, not re-tested through this status fixture.
+    reviewed = {name: tuple(entries) for name, entries in bindings.items()}
+    monkeypatch.setattr(
+        claims_module, "_read_witness_bindings", lambda repo_root, failures: reviewed
+    )
     report = evaluate(payload)
     assert report.failures == (), report.failures
     assert f"claim_matrix_unproven: {key}" in report.warnings

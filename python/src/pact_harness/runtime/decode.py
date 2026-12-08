@@ -25,8 +25,9 @@ the decoder does not understand is a value whose refusal semantics are unknown,
 and silently allowing it is the one failure direction a security gate must not
 take.
 
-A hook that exits non-zero or times out yields a hook_error whose message carries
-the tail of that hook's stderr, bounded and marked when cut. The exit code alone
+A hook that exits non-zero other than 2 (a refusal), or times out, yields a
+hook_error whose message carries the tail of that hook's stderr, bounded and
+marked when cut. The exit code alone
 does not say why a gate failed; the child's own stderr usually does, and when a
 child is killed for exceeding its timeout that tail is the only evidence left.
 

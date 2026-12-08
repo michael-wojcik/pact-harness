@@ -267,7 +267,7 @@ def evaluate_claim_matrix(
             warnings=warnings,
         )
 
-    bindings = _read_witness_bindings(witness_bindings_path(repo_root), failures)
+    bindings = _read_witness_bindings(repo_root, failures)
     _check_witness_bindings(rows, bindings, known, failures)
 
     summary = _summary(rows, profile)
@@ -516,18 +516,29 @@ def _witnesses(
 
 
 def _read_witness_bindings(
-    path: Path, failures: list[str]
+    repo_root: Path, failures: list[str]
 ) -> Mapping[str, tuple[str, ...]] | None:
-    """Read the committed identity sidecar; a structural problem is a failure.
+    """Read the committed identity sidecar through the containment gate.
 
-    Returns None when there is no sidecar to check against (missing, unreadable,
-    or not an object); the caller then skips the per-row binding check instead of
-    reporting one "no binding" failure per row, which would bury the real cause.
-    A malformed per-capability value is reported and that binding is skipped.
+    The sidecar is an evidence path like any witness path: it is resolved by
+    `_contained_path` before the read, so a committed symlink that points outside
+    the checkout is a named failure and its target is never read (the S1 gate
+    bypass). Returns None when there is no sidecar to check against (escaped,
+    missing, unreadable, or not an object); the caller then skips the per-row
+    binding check instead of reporting one "no binding" failure per row, which
+    would bury the real cause. A malformed per-capability value is reported and
+    that binding is skipped.
     """
     relative = WITNESS_BINDINGS_RELATIVE
+    target = _contained_path(repo_root, str(relative))
+    if target is None:
+        failures.append(
+            "claim_matrix_schema_invalid: witness bindings path escapes the "
+            f"repository: {relative}"
+        )
+        return None
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
         failures.append(
             f"claim_matrix_schema_invalid: witness bindings missing: {relative}"

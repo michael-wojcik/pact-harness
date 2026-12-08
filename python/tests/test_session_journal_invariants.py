@@ -17,17 +17,26 @@ store, not guessed):
   hook writes its own bare `session_end`. The vendor's own test calls
   `start -> wrap-up end -> bare end` "ends cleanly"
   (`tests/test_session_consolidated_integration.py:801-804`).
+- `/PACT:wrap-up` branch C (PR exists but is not merged) writes
+  `session_paused` AFTER the wrap-up `session_end` (`commands/wrap-up.md`
+  branch C; event schema in `commands/pause.md:60-95`), and the later SessionEnd
+  hook still writes its bare end plus `cleanup_summary`.
 - Survey of the local store (11 session journals; the event type immediately
   after any `session_end`): `cleanup_summary` 28, `session_consolidated` 12,
   bare `session_end` 5, and exactly two singleton WORK events
   (`lifecycle_decision`, `task_metadata_snapshot`) -- the historical defect.
-  No `session_paused` appears after an end in that store.
+  No `session_paused` appears after an end in that store: branch C is rare, so
+  absence from the sample is NOT evidence it is non-canonical; the documented
+  branch is the authority here.
 
-So the canonical trailing set after a close is `{cleanup_summary,
-session_consolidated}` plus at most ONE bare `session_end` following a wrap-up
-end. Trailing events are never findings. Widen that set only with evidence from
-the pinned vendor or the store; do not relax the work rule to absorb an unknown
-event.
+So the trailing set after a close is `{cleanup_summary, session_consolidated,
+session_paused}` plus at most ONE bare `session_end` following a wrap-up end.
+Trailing events are never findings. `session_paused` is tolerated after ANY
+close, not only a terminal one: that is a deliberately conservative superset --
+ONLY branch C is documented, and the unconditional tolerance is chosen to avoid
+false positives. It is NOT a claim that a pause after a plain close is
+vendor-canonical. Widen the trailing set only with evidence from the pinned
+vendor or the store; do not relax the work rule to absorb an unknown event.
 
 Rules emitted (the exact strings `check_lifecycle` returns):
 
@@ -76,8 +85,10 @@ _LIVE_STORE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 WRAP_UP = "wrap-up"
 
 #: Event types the vendor writes AFTER a close as part of normal completion.
-#: Measured, not guessed -- see the module docstring's survey numbers.
-TRAILING = frozenset({"cleanup_summary", "session_consolidated"})
+#: `session_paused` covers wrap-up branch C (open PR), documented in the vendor
+#: commands and tolerated after any close as a conservative superset -- see the
+#: module docstring; this is not a claim that a plain-close pause is canonical.
+TRAILING = frozenset({"cleanup_summary", "session_consolidated", "session_paused"})
 
 LIFECYCLE = frozenset({"session_start", "session_end"})
 
@@ -108,9 +119,12 @@ def read_journal(path: Path) -> tuple[list[dict[str, Any]], list[MalformedLine]]
     file is read as BYTES and each physical line is decoded strictly, so a torn
     multi-byte sequence becomes a recorded `MalformedLine` here instead of
     raising `UnicodeDecodeError` out of `read_text()` before the JSON handling
-    ever runs. Every skipped line is returned as a `MalformedLine` (with a
-    replacement-decoded preview when the bytes are not valid UTF-8) so the
-    caller can report it; skipping is recorded, never silent.
+    ever runs. A parsed object is only an event when its `type` is a STRING:
+    `check_lifecycle` classifies by that field, and a list/dict type would raise
+    on set membership. Every skipped line is returned as a `MalformedLine`
+    (with a replacement-decoded preview when the bytes are not valid UTF-8) so
+    the caller can report it -- blank lines are skipped silently, every other
+    skip is recorded.
     """
     events: list[dict[str, Any]] = []
     malformed: list[MalformedLine] = []
@@ -129,7 +143,7 @@ def read_journal(path: Path) -> tuple[list[dict[str, Any]], list[MalformedLine]]
         except json.JSONDecodeError:
             malformed.append(MalformedLine(lineno, line[:120]))
             continue
-        if isinstance(parsed, dict):
+        if isinstance(parsed, dict) and isinstance(parsed.get("type"), str):
             events.append(parsed)
         else:
             malformed.append(MalformedLine(lineno, line[:120]))
@@ -302,6 +316,22 @@ def test_normal_wrap_up_passes() -> None:
     assert check_lifecycle(still_open) == []
 
 
+def test_branch_c_wrap_up_with_open_pr_passes() -> None:
+    # Vendor branch C (/PACT:wrap-up, PR not merged) writes session_paused AFTER
+    # the wrap-up end (commands/wrap-up.md branch C; schema commands/pause.md:60-95).
+    events = [
+        _event("session_start", "2026-12-07T00:00:00Z"),
+        _event("lifecycle_decision", "2026-12-07T00:00:01Z"),
+        _event("session_end", "2026-12-07T00:00:02Z", source=WRAP_UP, pr_state="OPEN"),
+        _event("session_consolidated", "2026-12-07T00:00:03Z"),
+        _event("session_paused", "2026-12-07T00:00:04Z", pr_number=42),
+        _event("session_end", "2026-12-07T00:00:05Z"),
+        _event("cleanup_summary", "2026-12-07T00:00:06Z"),
+    ]
+
+    assert check_lifecycle(events) == []
+
+
 def test_known_8d763b06_shape_is_detected() -> None:
     # Committed synthetic reproduction of the historical defect: work resumes
     # after a terminal wrap-up end with no new start, before the later bare end.
@@ -417,6 +447,23 @@ def test_torn_utf8_line_is_recorded_as_malformed(tmp_path: Path) -> None:
     assert len(malformed) == 1
     assert malformed[0].lineno == 2
     assert "\ufffd" in malformed[0].preview
+    assert check_lifecycle(events) == []
+
+
+def test_non_string_type_line_is_recorded_as_malformed(tmp_path: Path) -> None:
+    journal = tmp_path / "session-journal.jsonl"
+    journal.write_text(
+        '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}\n'
+        '{"type": ["session_start"], "ts": "2026-12-07T00:00:01Z"}\n'
+        '{"type": "session_end", "ts": "2026-12-07T00:00:02Z"}\n',
+        encoding="utf-8",
+    )
+
+    events, malformed = read_journal(journal)
+
+    assert [event["type"] for event in events] == ["session_start", "session_end"]
+    assert len(malformed) == 1
+    assert malformed[0].lineno == 2
     assert check_lifecycle(events) == []
 
 

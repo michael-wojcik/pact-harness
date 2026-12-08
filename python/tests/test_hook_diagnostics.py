@@ -44,7 +44,7 @@ _ENV = {
 _EXIT_PREFIX = "hook exited 1: "
 
 
-def _registration(script: Path) -> HookRegistration:
+def _registration(script: Path, timeout_s: float | None = None) -> HookRegistration:
     return HookRegistration(
         event="SessionStart",
         group_index=0,
@@ -52,7 +52,7 @@ def _registration(script: Path) -> HookRegistration:
         matcher=None,
         script=script,
         hook="session_init",
-        timeout_s=None,
+        timeout_s=timeout_s,
         async_=False,
     )
 
@@ -152,6 +152,34 @@ def test_problem_stays_bare_while_the_diagnostic_carries_the_tail() -> None:
     assert timed_out.problem == "hook timed out"
     assert "no file_path" not in timed_out.problem
     assert poisoned in (timed_out.directives[0].message or "")
+
+
+def test_a_real_timed_out_child_carries_its_stderr_tail(tmp_path: Path) -> None:
+    # End-to-end through the launcher: the child writes a marker, flushes, then
+    # sleeps past timeout_s, so subprocess.TimeoutExpired hands back partial
+    # stderr and the decoder must carry it. Contract: timed_out is True,
+    # problem stays BARE, the tail rides the directive message.
+    script = tmp_path / "sleepy_hook.py"
+    script.write_text(
+        "import sys\n"
+        "import time\n"
+        "sys.stderr.write('TimeoutError: frame-slept-1b2\\n')\n"
+        "sys.stderr.flush()\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    run = run_hook(
+        _registration(script, timeout_s=0.3),
+        b"{}",
+        env=_ENV,
+        python=sys.executable,
+    )
+
+    assert run.result.timed_out is True
+    assert run.decoded.problem == "hook timed out"
+    message = run.decoded.directives[0].message or ""
+    assert "TimeoutError: frame-slept-1b2" in message
 
 
 def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
