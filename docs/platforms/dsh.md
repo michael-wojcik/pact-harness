@@ -367,7 +367,10 @@ qualify drift — an `agent` capture makes per-row `catalog_tool_not_live`
 findings meaningful, a `global` capture is reported as one structural
 `catalog_capture_global_scope` warning rather than N row findings, and a legacy
 record without a scope keeps the old per-row behaviour with a
-`catalog_capture_scope_unknown` note.
+`catalog_capture_scope_unknown` note. P7 records a real desktop agent-scope
+capture (60 names incl. `exit_plan_mode`) in `docs/review/p7-catalog-capture.md`;
+`exit_plan_mode` stays `packaged` by decision, so the committed observed block is
+unchanged.
 
 ## Claim matrix
 

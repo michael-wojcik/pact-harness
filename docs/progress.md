@@ -314,6 +314,8 @@ instead of going unnoticed.
 
 ## Next
 
+**P7 — evidence integrity** (G-54..G-57) is the current milestone: it binds each claim-matrix witness to its identity, re-pins the class-C evidence ledger and baselines at the v0.8.0 head (`docs/review/p7-evidence-ledger.md`), records the desktop agent-scope catalog capture decision without a flip (`docs/review/p7-catalog-capture.md`), and makes a failing hook diagnosable with a journal lifecycle checker. It prepares `v0.9.0`; nothing is released yet.
+
 Everything in plan.md is implemented and published; the universalization roadmap
 (docs/roadmap.md) is the live plan from here. P1–P4 are closed and released
 (v0.2.0–v0.5.0), the PACT 4.8.41 absorption is released as v0.5.1 (PR #13 →

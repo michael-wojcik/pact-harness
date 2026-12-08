@@ -1,0 +1,120 @@
+# P7 evidence ledger — class-C re-pin at v0.8.0 HEAD
+
+Status: evidence record (docs only; no product change). Written 2026-12-08 in
+milestone **P7 — evidence integrity** (gap G-55). It re-pins the class-C ledger of
+`docs/review/p6-test-report.md` §4 and the P6 review baselines, and binds both to
+`python/tests/test_docs_evidence_ledger.py`.
+
+Scope rule: a row moves off class C only when its named artifact exists and is
+observable. A plan, a decision, or a machine-local record is not an observation of
+the thing claimed. Nothing here edits a catalog value, a claim row, or a product
+behavior.
+
+## 1. U-row ledger
+
+| ID | Item | Status at P7 | Artifact / date |
+|---|---|---|---|
+| U1 | GUI plan-review panel as the human experiences it (G16-C1: exactly one panel, one approval) | class C (not claimed) | No new run. Requirement at `docs/review/p6-test-report.md:129`; named artifact: recorded real-app plan-review run with app build, profile, session-log excerpt and a screenshot of the single panel (2026-12-08: still missing) |
+| U2 | Desktop activation re-record showing an agent-scope capture (catalog `live` flip for `exit_plan_mode`) | record-level CLOSED; catalog flip DEFERRED | `/Users/mj/.pact/pact-harness/dsh-activation.json` — activatedAt `2026-12-08T18:20:06.708Z`, pid 57493, scope `agent`, 60 names incl. `exit_plan_mode`, sha256 `ba90840d…` (full identity in §4; point-in-time; 2026-12-08). Decision: `docs/review/p7-catalog-capture.md` |
+| U3 | Live reviewer's risk judgment (C9-C1) | class C (not claimed) | No new run. Requirement at `docs/review/p6-test-report.md:131`; named artifact: real Auto-preset run recording provider/model route, rubric version, prompt and verdict (2026-12-08: still missing) |
+| U4 | Lane CI reproducibility on a fresh Linux runner | CLOSED | `docs/review/p6-test-report.md:132`; p6-host-lane run `48123952830` (success, headSha `922e89e`, created `2026-12-08T17:54:57Z`) and run `48116878465` (success, headSha `f3cea0b`, created `2026-12-08T17:19:31Z`) — GitHub Actions records, read 2026-12-08 |
+| U5 | Host-line citations after any host bump | pinned + gate (class C after a bump) | Pin `0.2.2-rc.5` at `tools/p6-host-lane.sh:88`; manual recheck rule at `docs/architecture/p6-design.md:872` (2026-12-08: pin unchanged, no automated re-run) |
+| U6 | C9-M1 product mutation (remove `prepend: true` / downgrade a PACT deny in host code) | OUT OF SCOPE (class C) | Not attempted in P7: mutating the host auto-review bundle stays out of scope, recorded at `docs/plans/p7-post-p6-heads-plan.md:105` (2026-12-08) |
+| U7 | Claim-matrix detection of a deleted redundant witness | CLOSED by G-54 in this slice | `docs/conformance/witness-bindings.json` + `python/src/pact_harness/conformance/claims.py` (`claim_matrix_bound_witness_missing`) + the bound-deletion RED case and M1b replay in `python/tests/test_claim_matrix.py` (2026-12-08) |
+
+Notes on the rows that stay class C:
+
+- **U1** needs a human-experienced run of the real desktop app. Nothing in this
+  slice produces one; a screenshot from a scripted lane would not be that artifact.
+- **U3** needs a non-deterministic reviewer run recorded with its provider/model
+  route, rubric version, prompt and verdict. The scripted lane verdict is not it.
+- **U5** stays class C for the *next* host bump: the pin and the manual recheck are
+  a mechanism, not an observation of a future pin. The rule is below.
+- **U6** is out of scope by decision; there is no substitute artifact.
+
+## 2. Drift measurement
+
+Definition (repeatable): with a committed catalog of `live`, `packaged` and
+`bridge` rows, and one recorded agent-scope capture:
+
+- **live-row absence** = catalog rows with `availability: live` whose `native`
+  name is absent from the capture, divided by the number of live catalog rows;
+- **packaged-present** = packaged rows present in the capture, over packaged rows;
+- **capture-not-catalog** = capture names with no catalog row, over capture names.
+
+Measured 2026-12-08 against the capture identified in §4 (catalog: 64 rows =
+51 live + 9 packaged + 4 bridge; capture: 60 names):
+
+- **live-row absence: 1/51 = 1.96%** — the absent row is `cua`.
+- **packaged-present: 4/9** — `exit_plan_mode` and the three `office_*` rows.
+- **bridge-present: 4/4** — `pact_agent`, `pact_agent_memory_append`,
+  `pact_task_metadata`, `stop_agent`.
+- **capture-not-catalog: 2/60** — `propose_action`, `pua_reference`.
+
+The measurement is honest only with its composition: the capture is a desktop
+agent-scope record, not the committed `sdk-bindings` snapshot, so the numbers
+qualify drift; they do not authorize a catalog re-stamp. The full argument and the
+flip path are in `docs/review/p7-catalog-capture.md`.
+
+## 3. Re-pinned baselines
+
+Re-pinned baseline at the v0.8.0 head: **Python 821 / Node 247 / conformance 48/0 /
+class-B 16/16**.
+
+| Suite | Command | Measured | Where / when |
+|---|---|---|---|
+| Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; P7 adds one binding test on top |
+| Node | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/` | tests 247, pass 247, fail 0 (3.77 s) | `4cab773` on 2026-12-08 |
+| Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
+| Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
+
+History: the P6 test report recorded **801 passed** and the P6 integration review
+recorded **818**; both were stale by the merge round. Those two pages now carry the
+re-pinned 821 with the original counts noted, so a reader is not asked to trust a
+number that the tree no longer produces.
+
+## 4. Capture identity (U2)
+
+- Path: `/Users/mj/.pact/pact-harness/dsh-activation.json` (machine-local; the
+  bridge rewrites it on every activation — this is a point-in-time identity, not a
+  stable artifact).
+- `activatedAt`: `2026-12-08T18:20:06.708Z`; `pid`: 57493; mode `shadow`;
+  playbook `/Users/mj/.dsh/profiles/desktop/pact-playbook.json`.
+- `tools.scope`: `agent`; 60 names, including `exit_plan_mode`; `pluginRoot`
+  null; registrations: persona true, 13 commands, 34 skills.
+- sha256: `ba90840d17e100b7fecd48891317ede5326eb732880bdc2e687f8f864debdc65`.
+
+The binding test asserts this literal identity from the ledger and **does not read
+or recompute the machine-local file**. If the file is rewritten differently, that
+is a new artifact with a new identity, not a silent re-stamp.
+
+## 5. Journal lifecycle (G-57 input)
+
+Invariant: every non-lifecycle journal event sits inside a `session_start`..
+`session_end` interval; there is at most one `session_end` per `session_start`;
+`source: wrap-up` is terminal.
+
+Observed 2026-12-08 (read from the session journal, file order):
+
+- `8d763b06-2970-477c-bff9-40d61e856854`: 3 starts / 5 ends. A
+  `session_end{source: wrap-up, pr_number: 35, pr_state: MERGED}` at
+  `2026-12-08T17:56:36Z` follows the `2026-12-07T17:23:49Z` end with **no
+  session_start in between**, and a second `session_end` appears at
+  `2026-12-06T10:22:02Z` after that day's wrap-up end.
+- `6e06297b-9419-452f-a30b-3d71f121fcc4` (today's session): 128 events on
+  2026-12-08 with **0 starts today**; its last lifecycle pair is
+  `session_start` 2026-12-05T21:34:07Z / `session_end` 2026-12-06T10:22:01Z.
+
+Writers: `session_init.py:2246-2256` (skipped when the hook fails) and
+`session_end.py:1695-1699` (unconditional). Consumers: `wrap_up_closed`,
+`check_unpaused_pr`, state recovery and the backlog anchor. G-57 delivers the
+harness-side invariant checker and the bounded hook-stderr diagnostics in this
+slice; the writer ordering itself is vendor-owned and is not changed here.
+
+## 6. What P7 does not claim
+
+- No catalog flip: `exit_plan_mode` stays `availability: packaged`; see
+  `docs/review/p7-catalog-capture.md`.
+- No new GUI, reviewer, or host-mutation evidence: U1, U3 and U6 remain class C.
+- No automated host-bump re-run: U5 is pinned plus a human gate.
+- No vendor edit and no pin bump.

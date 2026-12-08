@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.9.0 — in preparation (P7 evidence integrity)
+
+Not released: this entry records the P7 change set while it is in review. The
+manifests stay at `0.8.0` and no tag is created until the release-prep commit.
+
+- **G-54 — witness-identity binding.** `docs/conformance/witness-bindings.json`
+  binds each capability to the exact witness entries in
+  `docs/conformance/claim-matrix.json`; `conformance/claims.py` fails with
+  `claim_matrix_bound_witness_missing` when a bound entry is deleted, and
+  `python/tests/test_claim_matrix.py` carries the RED case plus the M1b replay.
+  No matrix schema change and no declaredBy pin bump.
+- **G-55 — class-C ledger re-pinned.** `docs/review/p7-evidence-ledger.md`
+  records every U1–U7 row with its status and artifact/date, the drift
+  measurement, and the re-pinned baselines (Python 821, Node 247,
+  conformance 48/0, class-B 16/16); `python/tests/test_docs_evidence_ledger.py`
+  binds each row and the capture identity.
+- **G-56 — catalog capture decision.** `docs/review/p7-catalog-capture.md`
+  records the desktop agent-scope capture identity and keeps `exit_plan_mode`
+  `packaged`: the capture's composition differs from the committed observed
+  block and is not a superset, so no catalog value is edited.
+- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded
+  stderr tail reaches the `hook_error` diagnostics (no vendor edit), and a
+  journal lifecycle checker fails end-without-start and double-end; fixtures
+  cover both RED cases plus the valid start/end/start/end shape.
+- **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
+  progress, this changelog, the two stale P6 baseline citations (818→821 and
+  801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
+  catalog sentence.
+
+Measured at the slice head `4cab773`: Python 821, Node 247, conformance 48/0.
+Evidence: `docs/review/p7-evidence-ledger.md`.
+
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
 
 P6 — DSH plugin integration, and the PACT v4.9.1 absorption. Both are released
