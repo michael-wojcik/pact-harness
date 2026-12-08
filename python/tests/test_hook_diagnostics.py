@@ -6,6 +6,12 @@ exit code ("hook exited 1"), so a post-hoc failure such as the observed
 captured by the launcher and then discarded by the decoder. A diagnostic that
 does not survive the decode boundary is not a diagnostic.
 
+The split is load-bearing, not cosmetic. `DecodedHook.problem` stays the bare
+outcome sentence ("hook exited 1" / "hook timed out"), while the stderr tail
+rides the hook_error directive's message. engine.evaluate() substring-matches
+`problem` for "no file_path" to classify a gate skip (engine.py:229-233), so a
+traceback that merely quotes that phrase must not be able to fake a skip.
+
 The bound is load-bearing too: hook stderr is untrusted and unbounded, so only
 its tail may be carried, and the emitted diagnostic must stay inside a stated
 character budget.
@@ -75,7 +81,10 @@ def test_traceback_from_a_failing_hook_reaches_the_diagnostic(tmp_path: Path) ->
     assert run.decoded.directives[0].kind == "hook_error"
     assert run.decoded.directives[0].stage == "exit"
 
-    message = run.decoded.problem or ""
+    # The classifier input stays bare; the diagnosis rides the directive.
+    assert run.decoded.problem == "hook exited 1"
+
+    message = run.decoded.directives[0].message or ""
     assert "Traceback (most recent call last)" in message
     assert "RuntimeError: frame-broke-7c1" in message
     assert message != "hook exited 1"
@@ -103,8 +112,10 @@ def test_oversized_stderr_is_truncated_to_the_bound(tmp_path: Path) -> None:
     )
     run = _run_hook(tmp_path, body)
 
-    message = run.decoded.problem or ""
     assert run.result.exit == 1
+    assert run.decoded.problem == "hook exited 1"
+
+    message = run.decoded.directives[0].message or ""
 
     # Only the tail survives, the head does not.
     assert "TAILMARK-END" in message
@@ -114,11 +125,39 @@ def test_oversized_stderr_is_truncated_to_the_bound(tmp_path: Path) -> None:
 
     budget = len(_EXIT_PREFIX) + len(STDERR_TRUNCATION_MARKER) + 1 + STDERR_TAIL_CHARS
     assert len(message) <= budget
-    assert run.decoded.directives[0].message == message
+
+
+def test_problem_stays_bare_while_the_diagnostic_carries_the_tail() -> None:
+    # The gate-skip classifier's only input is `problem` (engine.py:229-233);
+    # a traceback quoting the classifier's phrase must not poison it.
+    poisoned = "KeyError: 'no file_path'"
+
+    crashed = decode_hook_output(
+        hook="worktree_guard",
+        exit_code=1,
+        stdout=b"",
+        stderr=poisoned.encode("utf-8"),
+    )
+    assert crashed.problem == "hook exited 1"
+    assert "no file_path" not in crashed.problem
+    assert poisoned in (crashed.directives[0].message or "")
+
+    timed_out = decode_hook_output(
+        hook="session_init",
+        exit_code=None,
+        stdout=b"",
+        stderr=poisoned.encode("utf-8"),
+        timed_out=True,
+    )
+    assert timed_out.problem == "hook timed out"
+    assert "no file_path" not in timed_out.problem
+    assert poisoned in (timed_out.directives[0].message or "")
 
 
 def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
-    # A timed-out child has no exit code; its last stderr is the only clue.
+    # This proves the decode_hook_output seam (a synthetic timed-out decode),
+    # not a real timed-out child: the launcher's partial-stderr capture is its
+    # own path (launch.py TimeoutExpired -> HookResult.stderr).
     tailed = decode_hook_output(
         hook="session_init",
         exit_code=None,
@@ -126,10 +165,10 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
         stderr=b"TimeoutError: frame-broke-9d2",
         timed_out=True,
     )
-    message = tailed.problem or ""
+    message = tailed.directives[0].message or ""
+    assert tailed.problem == "hook timed out"
     assert message == "hook timed out: TimeoutError: frame-broke-9d2"
     assert tailed.directives[0].kind == "hook_error"
-    assert tailed.directives[0].message == message
 
     oversized = decode_hook_output(
         hook="session_init",
@@ -138,7 +177,8 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
         stderr=b"HEADMARK" + b"A" * 5000 + b"TAILMARK-END",
         timed_out=True,
     )
-    big = oversized.problem or ""
+    big = oversized.directives[0].message or ""
+    assert oversized.problem == "hook timed out"
     assert "TAILMARK-END" in big
     assert "HEADMARK" not in big
     assert STDERR_TRUNCATION_MARKER in big
@@ -153,3 +193,4 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
         timed_out=True,
     )
     assert bare.problem == "hook timed out"
+    assert bare.directives[0].message == "hook timed out"

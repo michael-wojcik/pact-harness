@@ -8,7 +8,8 @@ milestone **P7 — evidence integrity** (gap G-55). It re-pins the class-C ledge
 Scope rule: a row moves off class C only when its named artifact exists and is
 observable. A plan, a decision, or a machine-local record is not an observation of
 the thing claimed. Nothing here edits a catalog value, a claim row, or a product
-behavior.
+behavior. The binding test freezes the exact status cells by design: a legitimate
+re-word is a deliberate test edit, never a silent pass.
 
 ## 1. U-row ledger
 
@@ -40,6 +41,7 @@ Definition (repeatable): with a committed catalog of `live`, `packaged` and
 - **live-row absence** = catalog rows with `availability: live` whose `native`
   name is absent from the capture, divided by the number of live catalog rows;
 - **packaged-present** = packaged rows present in the capture, over packaged rows;
+- **bridge-present** = bridge rows present in the capture, over bridge rows;
 - **capture-not-catalog** = capture names with no catalog row, over capture names.
 
 Measured 2026-12-08 against the capture identified in §4 (catalog: 64 rows =
@@ -109,10 +111,25 @@ Observed 2026-12-08 (read from the session journal, file order):
 Writers: `session_init.py:2246-2256` (skipped when the hook fails) and
 `session_end.py:1695-1699` (unconditional). Consumers: `wrap_up_closed`,
 `check_unpaused_pr`, state recovery and the backlog anchor. G-57 delivers the
-harness-side invariant checker and the bounded hook-stderr diagnostics in this
-slice; the writer ordering itself is vendor-owned and is not changed here.
+journal lifecycle checker as a **test helper** (no production consumer: `pact
+doctor` and state recovery do not report it) and the bounded hook-stderr
+diagnostics, which are harness-side; the journal writer ordering itself is
+vendor-owned and is not changed here.
 
-## 6. What P7 does not claim
+## 6. Honest limits
+
+- **The surfaced stderr tail is unredacted.** Up to 2,000 characters of a failing
+  hook's stderr reach the `hook_error` diagnostics verbatim — ANSI escapes, URLs,
+  paths and tokens included if the hook prints them. Hooks must not print secrets;
+  the harness does not redact the tail.
+- **The witness binding binds witness identity only, not rung or class.** Deleting
+  a bound entry is red, but a silent rung/class inflation still passes (verified
+  CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
+- **The journal lifecycle invariant is a test helper with no production consumer.**
+  `pact doctor` and state recovery do not report a journal that starts mid-activity
+  or ends twice. Wiring it into a consumer is registered as G-61.
+
+## 7. What P7 does not claim
 
 - No catalog flip: `exit_plan_mode` stays `availability: packaged`; see
   `docs/review/p7-catalog-capture.md`.

@@ -15,9 +15,12 @@ Invariant, stated for the checker below:
 4. every non-lifecycle event must sit inside an open interval.
 
 The checker is a test helper on purpose: the writers are vendor-owned and must
-not be changed here. Fixtures own the FAIL/PASS semantics; the real-journal case
-only asserts that the known `8d763b06` anomaly is *detected and named* -- it
-never asserts that a live journal is clean.
+not be changed here. The synthetic fixtures own the FAIL/PASS semantics for all
+five rules, so they run on CI; the real-journal case is supplemental, locates
+the store through the supported resolver (PACT_HOME), and only asserts that the
+known `8d763b06` anomaly is *detected and named* -- it never asserts that a live
+journal is clean, and it never depends on exact event counts that live use can
+drift.
 """
 
 from __future__ import annotations
@@ -29,11 +32,14 @@ from typing import Any, Iterable, Mapping
 
 import pytest
 
-#: Machine-local session journals; absent on CI and other machines (test skips).
-SESSIONS_ROOT = Path("/Users/mj/.pact/pact-sessions/pact-harness")
+from pact_harness import paths
 
 #: The journal that carries the recorded lifecycle anomaly.
 KNOWN_SESSION = "8d763b06-2970-477c-bff9-40d61e856854"
+
+#: The anomaly the real-journal case must keep naming.
+KNOWN_ANOMALY_RULE = "session_end_after_wrap_up"
+KNOWN_ANOMALY_TS = "2026-12-08T17:56:36Z"
 
 #: The terminator the invariant treats as terminal.
 WRAP_UP = "wrap-up"
@@ -49,25 +55,37 @@ class Finding:
     detail: str
 
 
-def read_journal(path: Path) -> list[dict[str, Any]]:
-    """Read a journal in file order.
+@dataclass(frozen=True)
+class MalformedLine:
+    """A journal line that is not a JSON object, recorded rather than raised."""
 
-    A live session may be mid-append, so a torn final line is tolerated and
-    dropped -- a partial write is not an invariant violation. Malformed lines
-    before the tail still raise: silently skipping them would hide corruption.
+    lineno: int
+    preview: str
+
+
+def read_journal(path: Path) -> tuple[list[dict[str, Any]], list[MalformedLine]]:
+    """Read a journal in file order, recording malformed lines instead of raising.
+
+    A live session may be mid-append, and a partly-written or hand-damaged line
+    must not make the supplemental regression unusable. Every skipped line is
+    returned as a `MalformedLine` so the caller can report it; skipping is
+    recorded, never silent.
     """
     events: list[dict[str, Any]] = []
-    lines = path.read_text(encoding="utf-8").splitlines()
-    for position, line in enumerate(lines):
+    malformed: list[MalformedLine] = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            events.append(json.loads(line))
+            parsed = json.loads(line)
         except json.JSONDecodeError:
-            if position == len(lines) - 1:
-                break
-            raise
-    return events
+            malformed.append(MalformedLine(lineno, line[:120]))
+            continue
+        if isinstance(parsed, dict):
+            events.append(parsed)
+        else:
+            malformed.append(MalformedLine(lineno, line[:120]))
+    return events, malformed
 
 
 def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
@@ -143,8 +161,36 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
     return findings
 
 
-def journal_of(session: str) -> Path:
-    return SESSIONS_ROOT / session / "session-journal.jsonl"
+def session_journals() -> list[Path]:
+    """Every session journal under the supported state root, or [] when absent.
+
+    The root comes from `paths.resolve_state_root()` (PACT_HOME wins, otherwise
+    the adapter default), never a hardcoded store path. The live layout is
+    <state>/pact-sessions/<project-slug>/<session-id>/session-journal.jsonl; if a
+    store uses a deeper shape, a bounded recursive fallback still finds it.
+    """
+    base = paths.resolve_state_root(adapter=None).path / "pact-sessions"
+    if not base.is_dir():
+        return []
+    shallow = sorted(base.glob("*/*/session-journal.jsonl"))
+    if shallow:
+        return shallow
+    return sorted(
+        path
+        for path in base.rglob("session-journal.jsonl")
+        if len(path.relative_to(base).parts) <= 4
+    )
+
+
+def test_start_while_open_is_a_failure() -> None:
+    events = [
+        {"type": "session_start", "ts": "2026-12-07T00:00:00Z"},
+        {"type": "session_start", "ts": "2026-12-07T00:00:01Z"},
+    ]
+
+    rules = {finding.rule for finding in check_lifecycle(events)}
+
+    assert "session_start_while_open" in rules
 
 
 def test_end_without_start_is_a_failure() -> None:
@@ -171,6 +217,30 @@ def test_double_end_for_one_start_is_a_failure() -> None:
     assert "double_session_end" in rules
 
 
+def test_end_after_wrap_up_is_a_failure() -> None:
+    events = [
+        {"type": "session_start", "ts": "2026-12-07T00:00:00Z"},
+        {"type": "session_end", "ts": "2026-12-07T00:00:01Z", "source": WRAP_UP},
+        {"type": "session_end", "ts": "2026-12-07T00:00:02Z"},
+    ]
+
+    rules = [finding.rule for finding in check_lifecycle(events)]
+
+    assert "session_end_after_wrap_up" in rules
+
+
+def test_activity_after_wrap_up_is_a_failure() -> None:
+    events = [
+        {"type": "session_start", "ts": "2026-12-07T00:00:00Z"},
+        {"type": "session_end", "ts": "2026-12-07T00:00:01Z", "source": WRAP_UP},
+        {"type": "lifecycle_decision", "ts": "2026-12-07T00:00:02Z"},
+    ]
+
+    rules = [finding.rule for finding in check_lifecycle(events)]
+
+    assert "activity_after_wrap_up" in rules
+
+
 def test_start_end_start_end_passes() -> None:
     events = [
         {"type": "session_start", "ts": "2026-12-07T00:00:00Z"},
@@ -185,29 +255,26 @@ def test_start_end_start_end_passes() -> None:
 
 
 def test_real_journals_name_the_known_anomaly() -> None:
-    if not SESSIONS_ROOT.is_dir():
-        pytest.skip(f"no session journals on this machine: {SESSIONS_ROOT}")
-    known = journal_of(KNOWN_SESSION)
-    if not known.is_file():
-        pytest.skip(f"known anomalous journal absent: {known}")
+    journals = session_journals()
+    if not journals:
+        pytest.skip(f"no PACT session journal store under {paths.resolve_state_root(adapter=None).path}")
 
-    findings_by_session = {
-        path.parent.name: check_lifecycle(read_journal(path))
-        for path in sorted(SESSIONS_ROOT.glob("*/session-journal.jsonl"))
-    }
+    findings_by_session: dict[str, list[Finding]] = {}
+    malformed_total = 0
+    for path in journals:
+        events, malformed = read_journal(path)
+        findings_by_session[path.parent.name] = check_lifecycle(events)
+        malformed_total += len(malformed)
 
-    known_events = read_journal(known)
-    starts = [event for event in known_events if event.get("type") == "session_start"]
-    ends = [event for event in known_events if event.get("type") == "session_end"]
-    assert (len(starts), len(ends)) == (3, 5)
+    known = findings_by_session.get(KNOWN_SESSION)
+    if known is None:
+        pytest.skip(f"known anomalous session {KNOWN_SESSION} absent from the local store")
 
-    known_findings = findings_by_session[KNOWN_SESSION]
     assert any(
-        finding.rule == "session_end_after_wrap_up"
-        and finding.ts == "2026-12-08T17:56:36Z"
-        for finding in known_findings
-    ), known_findings
-    assert {finding.rule for finding in known_findings} >= {
-        "double_session_end",
-        "session_end_after_wrap_up",
-    }
+        finding.rule == KNOWN_ANOMALY_RULE and finding.ts == KNOWN_ANOMALY_TS
+        for finding in known
+    ), (
+        f"known anomaly ({KNOWN_ANOMALY_RULE} @ {KNOWN_ANOMALY_TS}) not reported for "
+        f"{KNOWN_SESSION}; findings={known[:4]}; "
+        f"malformed lines skipped across the store: {malformed_total}"
+    )

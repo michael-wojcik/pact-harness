@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | main `4cab773` (P7 plan approved), tag `v0.8.0`, GitHub release + PyPI + npm published; contract lane green at `922e89e` (run 48123952814) |
+| Repo/release | main `922e89e`, tag `v0.8.0`, GitHub release + PyPI + npm published; P7 is branch-only so far (`p7-evidence-integrity`, plan commit `4cab773`, slice and F1–F3 on the branch); contract lane green at `922e89e` (run 48123952814) |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | tier T2; 34/34 registrations emitted or declared unsupported (PreCompact declared); task-file mirror + `pact_task_metadata` (P1); P6 merged and released as `v0.8.0` (claim-matrix SSOT 30 rows, catalog 64 = 51 live / 9 packaged / 4 bridge, G-16 native-ask defer, C9 two-listener witness, plan-mode evidence lane) |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |
@@ -134,6 +134,8 @@ Status values: OPEN, IN PROGRESS, DONE, BLOCKED, DECISION NEEDED. Priority: P0/P
 | G-57 | Hooks/Journal | `session_init` failures are unrecoverable post-hoc (stderr discarded) and journals carry `session_end` without `session_start` (2 journals observed) | P1 | harness-side bounded stderr tail into the `hook_error` notify/diagnostics (no vendor edit); RED fake-hook case naming its traceback; journal invariant checker + fixtures (end-without-start FAIL, double-end FAIL, start/end/start/end PASS) | IN PROGRESS (P7) |
 | G-58 | Forge | Read-only forge status lacks a non-advisory consumer; repository identity without a shell unresolved | P2 | registered, not promoted. Entry: consumer approved + repository-identity API answered + security C1–C6; witnesses W1–W7 on promotion | OPEN (gated) |
 | G-59 | Enforcement | PACT-owned design-first gate absent; plan mode cannot enforce (advisory, no tool lock) | P2 | registered, DECISION NEEDED. Entry: user decision + authority model (host-recorded user-origin approval; task metadata/files are not authority) + D1–D8 + N1–N6 | OPEN / DECISION NEEDED |
+| G-60 | Evidence | The witness-identity binding binds witness identity only; a silent rung/class inflation still passes (CP3→CP5 verified in P7 remediation) | P2 | bind rung and class into the evaluator and add a RED control | OPEN |
+| G-61 | Journal | The journal lifecycle invariant is a test-only helper; no doctor or state-recovery consumer reports a mid-activity start or a double end | P2 | wire the invariant into doctor or state recovery and add a lane check | OPEN |
 
 Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization for the merge guard (v0.1.8); subagent role classification and child-mirror suppression (v0.1.8); request-service registration via ctx.inject; direct ToolDefinition for pact_agent; interpreter pinning; bootstrap ritual proven keyless and with a real model; v0.1.6-v0.1.9 releases; GUI proof in the desktop profile; lifecycle diagnosis of the memory chain.
 
@@ -150,6 +152,8 @@ Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization
 | P5 — Platform generality and honest docs | G-15, G-16, G-17, G-18, G-19, G-23, G-24, G-25 | second host or contract suite; tier reconciliation; supported GUI install; docs reconciled; unsupported surfaces table; release | P1-P4 |
 | P6 — DSH plugin integration | DSH seams with a PACT-owned consumer (corrected evidence base, claim-matrix SSOT, G-16 native-ask defer, C9 co-existence, C2 bundles, plan-mode evidence lane) | catalog 64 rows with the 30-row claim matrix and the doctor render; the G-16 defer witnessed at the wire sink and by the class-B lane; C9 two-listener witness; plan-mode evidence lane | P1–P5 |
 | P7 — Evidence integrity | G-54 witness-identity binding, G-55 class-C ledger re-pin, G-56 catalog capture decision, G-57 hook-failure diagnostics + journal invariant | a bound witness deletion fails the claim-matrix evaluator with a named token (doctor exit 1 + the Python tests; the `conformance` subcommand does not include it) and the M1b replay bites; every U-row bound to artifact/date with U4 closed and U2 record-level closed (no flip); bounded hook stderr names a traceback and the journal checker fails end-without-start/double-end; docs re-pinned; release `v0.9.0` via the two-commit pattern | P1–P6 |
+
+P7 out of scope: **G-60** (the witness binding does not bind rung/class) and **G-61** (the journal invariant has no production consumer) are registered OPEN; this slice does not claim them.
 
 P1 was closed on 2026-11-30: G-01..G-06 and G-30 are DONE with linked tests and the `memory-lane` run (§10). One honesty caveat is recorded in G-02: the compaction emitter is proven at frame level; a live DSH compaction was not triggered.
 

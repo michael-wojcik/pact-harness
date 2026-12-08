@@ -29,7 +29,7 @@ manifests stay at `0.8.0` and no tag is created until the release-prep commit.
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
   catalog sentence.
 
-Measured at the slice head `4cab773`: Python 821, Node 247, conformance 48/0.
+Baselines: pre-slice `922e89e` Python 821, **837 after the slice at `e733fad`** (claim +3, docs +5, hook +4, journal +4); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)

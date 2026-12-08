@@ -29,6 +29,10 @@ A hook that exits non-zero or times out yields a hook_error whose message carrie
 the tail of that hook's stderr, bounded and marked when cut. The exit code alone
 does not say why a gate failed; the child's own stderr usually does, and when a
 child is killed for exceeding its timeout that tail is the only evidence left.
+
+The tail rides the directive message ONLY. `DecodedHook.problem` stays the bare
+outcome sentence, because engine.evaluate() substring-matches `problem` to
+classify a gate skip -- diagnostic text in that field could fake a skip.
 """
 
 from __future__ import annotations
@@ -46,14 +50,22 @@ EXIT_REFUSED = 2
 STDERR_TAIL_CHARS = 2000
 
 #: Prepended to a stderr tail that had to be cut, so truncation is never silent.
-STDERR_TRUNCATION_MARKER = "[stderr truncated; showing last 2000 characters]"
+#: Derived from the budget so the figure it prints cannot disagree with the cut.
+STDERR_TRUNCATION_MARKER = f"[stderr truncated; showing last {STDERR_TAIL_CHARS} characters]"
 
 _KNOWN_DECISIONS = frozenset({"deny", "ask", "defer"})
 
 
 @dataclass(frozen=True, slots=True)
 class DecodedHook:
-    """Directives plus the parsed payload, for diagnostics."""
+    """Directives plus the parsed payload, for diagnostics.
+
+    ``problem`` is deliberately the BARE outcome sentence ("hook exited 1",
+    "hook timed out", ...), never the enriched diagnostic: engine.evaluate()
+    substring-matches it to classify a gate skip, so a traceback quoting that
+    phrase must not be able to move it. The stderr tail belongs to the
+    hook_error directive's message.
+    """
 
     directives: tuple[Directive, ...]
     payload: dict[str, Any] | None = None
@@ -76,20 +88,23 @@ def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _stderr_tail(stderr: bytes, budget: int = STDERR_TAIL_CHARS) -> str:
-    """The last `budget` characters of a hook's stderr, or empty.
+def _stderr_tail(stderr_text: str) -> str:
+    """The last `STDERR_TAIL_CHARS` characters of already-decoded stderr, or empty.
 
     A crashed hook's stderr is where the reason lives -- a traceback, an import
     error, a gate's own message. It is also unbounded and untrusted, so only the
     tail is carried and a cut is marked rather than silent. The tail is kept,
     not the head: an interpreter prints the useful part last.
+
+    The budget is one module constant and the marker is derived from it, so the
+    figure the diagnostic prints cannot disagree with the cut. The caller passes
+    the text it already decoded, so stderr is never decoded twice.
     """
-    text = _text(stderr)
-    if not text:
+    if not stderr_text:
         return ""
-    if len(text) <= budget:
-        return text
-    return f"{STDERR_TRUNCATION_MARKER}\n{text[-budget:]}"
+    if len(stderr_text) <= STDERR_TAIL_CHARS:
+        return stderr_text
+    return f"{STDERR_TRUNCATION_MARKER}\n{stderr_text[-STDERR_TAIL_CHARS:]}"
 
 
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
@@ -127,24 +142,22 @@ def decode_hook_output(
             problem=launch_error,
         )
     if timed_out:
-        message = "hook timed out"
-        tail = _stderr_tail(stderr)
-        if tail:
-            # A timed-out child has no exit code; its last stderr is the only clue.
-            message = f"{message}: {tail}"
+        problem = "hook timed out"
+        tail = _stderr_tail(stderr_text)
+        # A timed-out child has no exit code; its last stderr is the only clue.
+        diagnostic = f"{problem}: {tail}" if tail else problem
         return DecodedHook(
-            directives=(Directive.hook_error(hook, stage="exit", message=message),),
-            problem=message,
+            directives=(Directive.hook_error(hook, stage="exit", message=diagnostic),),
+            problem=problem,
         )
     if exit_code not in (0, EXIT_REFUSED):
-        message = f"hook exited {exit_code!r}"
-        tail = _stderr_tail(stderr)
-        if tail:
-            # The exit code alone is not a diagnosis; the child's own stderr is.
-            message = f"{message}: {tail}"
+        problem = f"hook exited {exit_code!r}"
+        tail = _stderr_tail(stderr_text)
+        # The exit code alone is not a diagnosis; the child's own stderr is.
+        diagnostic = f"{problem}: {tail}" if tail else problem
         return DecodedHook(
-            directives=(Directive.hook_error(hook, stage="exit", message=message),),
-            problem=message,
+            directives=(Directive.hook_error(hook, stage="exit", message=diagnostic),),
+            problem=problem,
         )
 
     payload, parsed_ok = _parse(stdout)

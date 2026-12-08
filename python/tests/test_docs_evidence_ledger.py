@@ -2,14 +2,18 @@
 
 The P6 review's "Unproven" section was a prose list of class-C debts and nothing
 read it: a row could lose its artifact, its date or its status and every test
-would stay green. This module parses `docs/review/p7-evidence-ledger.md` and
-holds three bindings:
+would stay green. Peer review found the first version bound plain substrings, so
+"NOT CLOSED" counted as CLOSED and a swapped run id/headSha pair passed. This
+module now holds four bindings:
 
-* every U-row (U1-U7) carries a status token, an artifact reference and a date;
+* each U-row (U1-U7) carries one EXACT status cell - a legitimate re-word is a
+  deliberate test edit, never a silent pass;
+* each row's identity artifacts are bound (U2 capture identity, U4 run-id/headSha
+  pairs, U5 host-line pin and files, U7 witness-binding files and invariant token);
+* every repo-relative artifact path named by a U-row exists (no phantom paths);
 * the re-pinned baselines agree across the ledger, the P6 test report and the P6
-  integration review (Python 821, Node 247, conformance 48/0, class-B 16/16);
-* the U2 capture identity is recorded exactly once and the catalog keeps
-  `exit_plan_mode` at `availability: packaged` (a recorded decision, not a flip).
+  integration review; the U2 sha256 appears exactly once and the catalog keeps
+  `exit_plan_mode` at `availability: packaged` (a recorded decision, no flip).
 
 The capture artifact is machine-local and is rewritten on every activation: this
 module never reads it, only the literal identity recorded in the ledger.
@@ -30,27 +34,48 @@ CAPTURE_RECORD = "docs/review/p7-catalog-capture.md"
 P6_TEST_REPORT = "docs/review/p6-test-report.md"
 P6_INTEGRATION_REVIEW = "docs/review/p6-integration-review.md"
 CATALOG = "adapters/dsh/lib/tool-catalog.json"
+HOST_LANE_SCRIPT = "tools/p6-host-lane.sh"
+HOST_LANE_DESIGN = "docs/architecture/p6-design.md"
+WITNESS_BINDINGS = "docs/conformance/witness-bindings.json"
+CLAIM_EVALUATOR = "python/src/pact_harness/conformance/claims.py"
+CLAIM_TESTS = "python/tests/test_claim_matrix.py"
 
 CAPTURE_SHA256 = (
     "ba90840d17e100b7fecd48891317ede5326eb732880bdc2e687f8f864debdc65"
 )
+CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 
 EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
 
-#: The status each U-row must still carry. A row may be re-worded, but it may not
-#: silently lose the verdict that tells a reader whether the item is proven.
-STATUS_TOKENS: dict[str, tuple[str, ...]] = {
-    "U1": ("class C",),
-    "U2": ("CLOSED", "DEFERRED"),
-    "U3": ("class C",),
-    "U4": ("CLOSED",),
-    "U5": ("pinned",),
-    "U6": ("OUT OF SCOPE",),
-    "U7": ("CLOSED",),
+#: One exact status cell per row. The binding is deliberately a single literal:
+#: re-wording a verdict must be a deliberate change to this map (and to the page),
+#: so an upgraded or reversed verdict cannot pass as a formatting change.
+EXPECTED_STATUS: dict[str, str] = {
+    "U1": "class C (not claimed)",
+    "U2": "record-level CLOSED; catalog flip DEFERRED",
+    "U3": "class C (not claimed)",
+    "U4": "CLOSED",
+    "U5": "pinned + gate (class C after a bump)",
+    "U6": "OUT OF SCOPE (class C)",
+    "U7": "CLOSED by G-54 in this slice",
 }
 
+#: Run id -> the headSha it certifies. Each pair is matched inside the U4 row so a
+#: swap reds, but the two pairs may appear in any order (not order-brittle).
+U4_RUN_SHA_PAIRS: tuple[tuple[str, str], ...] = (
+    ("48123952830", "922e89e"),
+    ("48116878465", "f3cea0b"),
+)
+
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-_ARTIFACT = re.compile(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.(?:md|json|py|sh)|run\s+`?\d{6,}")
+_REPO_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./-])"
+    r"((?:docs|python|adapters|tools|harness)/"
+    r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|json|py|sh|js|ya?ml))"
+)
+_RUN_ARTIFACT = re.compile(r"run\s+`?\d{6,}")
+_PID = re.compile(r"pid\s+`?57493`?")
+_SCOPE = re.compile(r"scope\s+`?agent`?")
 
 
 def harness_root() -> Path:
@@ -76,7 +101,7 @@ def _rows(text: str) -> list[tuple[str, list[str]]]:
     return rows
 
 
-def _ledger_problems(text: str) -> list[str]:
+def _ledger_problems(text: str, root: Path) -> list[str]:
     """Every way the ledger fails its binding (empty list = the ledger holds)."""
     problems: list[str] = []
     rows = _rows(text)
@@ -89,13 +114,55 @@ def _ledger_problems(text: str) -> list[str]:
             continue
         status = cells[2]
         artifact = " | ".join(cells[3:])
-        missing = [token for token in STATUS_TOKENS[row_id] if token not in status]
-        if missing:
-            problems.append(f"{row_id}: status {status!r} lacks {missing}")
+        if status != EXPECTED_STATUS[row_id]:
+            problems.append(
+                f"{row_id}: status {status!r} is not the exact expected value "
+                f"{EXPECTED_STATUS[row_id]!r}"
+            )
         if not _DATE.search(artifact):
             problems.append(f"{row_id}: artifact cell carries no date")
-        if not _ARTIFACT.search(artifact):
-            problems.append(f"{row_id}: artifact cell carries no artifact reference")
+        named = set(_REPO_PATH.findall(artifact))
+        if not named and not _RUN_ARTIFACT.search(artifact):
+            problems.append(f"{row_id}: artifact cell carries no repo path or run id")
+        for relative in sorted(named):
+            if not (root / relative).is_file():
+                problems.append(f"{row_id}: phantom artifact path {relative!r}")
+        if row_id == "U2":
+            if CAPTURE_ACTIVATED_AT not in artifact:
+                problems.append("U2: capture identity lost the activation timestamp")
+            if not _PID.search(artifact):
+                problems.append("U2: capture identity lost pid 57493")
+            if not _SCOPE.search(artifact):
+                problems.append("U2: capture identity lost scope agent")
+            if "60 names" not in artifact:
+                problems.append("U2: capture identity lost the 60-name count")
+        elif row_id == "U4":
+            for run_id, head_sha in U4_RUN_SHA_PAIRS:
+                pair = re.compile(
+                    re.escape(run_id) + r"[^|]{0,200}?" + re.escape(head_sha)
+                )
+                if not pair.search(artifact):
+                    problems.append(
+                        f"U4: run id {run_id} is not bound to headSha {head_sha}"
+                    )
+        elif row_id == "U5":
+            for relative in (HOST_LANE_SCRIPT, HOST_LANE_DESIGN):
+                if not (root / relative).is_file():
+                    problems.append(f"U5: host-line artifact {relative!r} is missing")
+            script = root / HOST_LANE_SCRIPT
+            if script.is_file() and 'HOST_PIN="0.2.2-rc.5"' not in _page(
+                root, HOST_LANE_SCRIPT
+            ):
+                problems.append("U5: host-lane script lost the 0.2.2-rc.5 pin token")
+        elif row_id == "U7":
+            for relative in (WITNESS_BINDINGS, CLAIM_EVALUATOR, CLAIM_TESTS):
+                if not (root / relative).is_file():
+                    problems.append(f"U7: binding artifact {relative!r} is missing")
+            evaluator = root / CLAIM_EVALUATOR
+            if evaluator.is_file() and "claim_matrix_bound_witness_missing" not in _page(
+                root, CLAIM_EVALUATOR
+            ):
+                problems.append("U7: claims evaluator lost the bound-witness token")
     for claim in ("Python 821", "Node 247", "48/0", "16/16"):
         if claim not in text:
             problems.append(f"ledger lost the re-pinned baseline {claim!r}")
@@ -105,8 +172,18 @@ def _ledger_problems(text: str) -> list[str]:
     return problems
 
 
+def _mutate_row(text: str, row_id: str, change) -> str:
+    """Apply one targeted change to a single U-row line."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"| {row_id} "):
+            lines[index] = change(line)
+            break
+    return "\n".join(lines)
+
+
 def test_the_ledger_binds_every_u_row_to_a_status_artifact_and_date() -> None:
-    problems = _ledger_problems(_page(harness_root(), LEDGER))
+    problems = _ledger_problems(_page(harness_root(), LEDGER), harness_root())
     assert problems == [], "P7 evidence ledger no longer binds its U-rows: " + "; ".join(problems)
 
 
@@ -185,14 +262,64 @@ def test_the_catalog_keeps_exit_plan_mode_packaged() -> None:
 
 
 def test_the_checker_bites() -> None:
-    text = _page(harness_root(), LEDGER)
-    assert _ledger_problems(text) == []
-    # Deleting a row removes its status, artifact and date: the checker must say so.
+    root = harness_root()
+    text = _page(root, LEDGER)
+    assert _ledger_problems(text, root) == []
+    # Removing a row removes its status, artifact and identity: caught.
     without_u4 = "\n".join(
         line for line in text.splitlines() if not line.startswith("| U4 ")
     )
-    assert _ledger_problems(without_u4) != []
+    assert _ledger_problems(without_u4, root) != []
     # Dropping one row's date must be caught even though the rest of the row holds.
-    assert _ledger_problems(text.replace("(2026-12-08)", "", 1)) != []
+    assert _ledger_problems(text.replace("(2026-12-08)", "", 1), root) != []
     # Duplicating the capture identity must be caught.
-    assert _ledger_problems(text + "\n" + CAPTURE_SHA256) != []
+    assert _ledger_problems(text + "\n" + CAPTURE_SHA256, root) != []
+    # U4: swapping the two run ids must break their headSha pairings.
+    swapped = (
+        text.replace("48123952830", "@@RUN@@")
+        .replace("48116878465", "48123952830")
+        .replace("@@RUN@@", "48116878465")
+    )
+    assert _ledger_problems(swapped, root) != []
+    # U4: deleting both run ids must be caught.
+    assert _ledger_problems(
+        text.replace("48123952830", "").replace("48116878465", ""), root
+    ) != []
+    # U4: a reversed verdict must be caught by the exact-status binding.
+    assert _ledger_problems(
+        _mutate_row(
+            text,
+            "U4",
+            lambda line: line.replace(
+                "| CLOSED |", "| NOT CLOSED — Linux CI red as of 2026-12-09 |", 1
+            ),
+        ),
+        root,
+    ) != []
+    # U1: appending an upgrade to a class-C verdict must be caught.
+    assert _ledger_problems(
+        _mutate_row(
+            text,
+            "U1",
+            lambda line: line.replace(
+                "| class C (not claimed) |",
+                "| class C (not claimed) — upgraded CLOSED |",
+                1,
+            ),
+        ),
+        root,
+    ) != []
+    # U7: a ghost artifact path must be caught by the path-existence binding.
+    assert _ledger_problems(
+        _mutate_row(
+            text,
+            "U7",
+            lambda line: line.replace(
+                "python/tests/test_claim_matrix.py",
+                "python/tests/test_claim_matrix_ghost.py",
+            ),
+        ),
+        root,
+    ) != []
+    # U2: a changed pid must break the capture identity.
+    assert _ledger_problems(text.replace("pid 57493", "pid 99999"), root) != []

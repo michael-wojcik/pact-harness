@@ -396,6 +396,15 @@ full `claim_matrix` payload with its `rows`, `failures`, `warnings` and
 `summary`. Evaluator failures are doctor errors and evaluator warnings stay
 warnings; an unreadable matrix is a warning, never a crash.
 
+Since P7, `docs/conformance/witness-bindings.json` (committed, never auto-derived)
+binds each capability's witness entries to their exact text: the evaluator fails
+with `claim_matrix_bound_witness_missing` when a bound entry is deleted, and with
+the existing `claim_matrix_schema_invalid` when a binding names an unknown
+capability or a row with witnesses has no binding. The binding is enforced by
+`pact doctor` (exit 1) and by the Python tests (`python/tests/test_claim_matrix.py`);
+the `conformance` subcommand does not include the claim-matrix evaluator, so a
+green `pact conformance` says nothing about witness identity.
+
 ## State neutrality
 
 PACT on DSH has one canonical state root, `PACT_HOME` (default `~/.pact`, or the

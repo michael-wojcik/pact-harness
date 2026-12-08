@@ -35,6 +35,7 @@ and one recorded capture:
 - **live-row absence** = catalog `live` rows whose `native` name is absent from
   the capture, over the number of live catalog rows;
 - **packaged-present** = `packaged` rows present in the capture, over packaged rows;
+- **bridge-present** = `bridge` rows present in the capture, over bridge rows;
 - **capture-not-catalog** = capture names with no catalog row, over capture names.
 
 Catalog at this head: 64 rows = 51 `live` + 9 `packaged` + 4 `bridge`. Capture:
@@ -88,8 +89,12 @@ A flip is a separate, authorized slice. It must move together:
 2. **The `observed` block** — re-stamped with the composition that actually
    produced the capture (profile, `agentPreset`, `captureScope: "agent"`, `at`),
    replacing the `sdk-bindings` statement.
-3. **The snapshot** — regenerated so `live_row_not_observed` is satisfied for
-   `cua`, and the two unmapped names are either catalogued or declared.
+3. **The snapshot** — regenerated only after `cua` is resolved: either it appears
+   in the new observed capture (the capture composition must include it), or a
+   decision re-classifies it out of `live` with its own record. Regeneration
+   cannot pass while `cua` stays catalog-live and capture-absent — `catalog.py:324-325`
+   fails `live_row_not_observed` — and the two unmapped names are either
+   catalogued or declared.
 4. **The bindings** — `adapters/dsh/test/tool_catalog.test.js` and
    `python/tests/test_tool_catalog.py` need RED-before-GREEN controls for the
    four-row move, the observed re-stamp and the snapshot regeneration.
