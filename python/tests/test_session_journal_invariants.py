@@ -8,19 +8,37 @@ assume a start/end interval; nothing checked it.
 
 Invariant, stated for the checker below:
 
-1. a `session_end` with no open `session_start` is a finding;
-2. more than one `session_end` per `session_start` is a finding;
+1. every `session_end` must belong to an interval opened by a `session_start`;
+2. at most one `session_end` is allowed per `session_start`;
 3. `source=wrap-up` is terminal: further lifecycle or writing events after it,
    until a new `session_start`, are findings;
 4. every non-lifecycle event must sit inside an open interval.
 
+Emitted rule names (the exact strings `check_lifecycle` returns):
+
+- `session_start_while_open` -- a `session_start` arrived while the previous
+  interval was still open (no `session_end` yet).
+- `session_end_without_start` -- a `session_end` seen before any
+  `session_start`; only this case is reported as "without start".
+- `double_session_end` -- a second or later `session_end` for the same
+  `session_start`, i.e. an end that arrives after the interval already closed.
+- `session_end_after_wrap_up` -- a `session_end` while the last close was
+  `source=wrap-up` and no new `session_start` has arrived. This deliberately
+  OVERLAPS `double_session_end` on the same event: the event is reported under
+  both names because it violates both rules, and callers should expect both.
+- `activity_after_wrap_up` -- a non-lifecycle event after a terminal
+  `source=wrap-up` close with no new `session_start`.
+- `activity_outside_session` -- a non-lifecycle event outside any open
+  interval when the last close was not a wrap-up (or when no interval has been
+  opened at all).
+
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics for all
-five rules, so they run on CI; the real-journal case is supplemental, locates
-the store through the supported resolver (PACT_HOME), and only asserts that the
-known `8d763b06` anomaly is *detected and named* -- it never asserts that a live
-journal is clean, and it never depends on exact event counts that live use can
-drift.
+six emitted rule names, so they run on CI; the real-journal case is supplemental,
+locates the store through the supported resolver (PACT_HOME), and only asserts
+that the known `8d763b06` anomaly is *detected and named* -- it never asserts
+that a live journal is clean, and it never depends on exact event counts that
+live use can drift.
 """
 
 from __future__ import annotations
@@ -66,15 +84,26 @@ class MalformedLine:
 def read_journal(path: Path) -> tuple[list[dict[str, Any]], list[MalformedLine]]:
     """Read a journal in file order, recording malformed lines instead of raising.
 
-    A live session may be mid-append, and a partly-written or hand-damaged line
-    must not make the supplemental regression unusable. Every skipped line is
-    returned as a `MalformedLine` so the caller can report it; skipping is
-    recorded, never silent.
+    A live session may be mid-append, and a partly-written, torn-byte or
+    hand-damaged line must not make the supplemental regression unusable. The
+    file is read as BYTES and each physical line is decoded strictly, so a torn
+    multi-byte sequence becomes a recorded `MalformedLine` here instead of
+    raising `UnicodeDecodeError` out of `read_text()` before the JSON handling
+    ever runs. Every skipped line is returned as a `MalformedLine` (with a
+    replacement-decoded preview when the bytes are not valid UTF-8) so the
+    caller can report it; skipping is recorded, never silent.
     """
     events: list[dict[str, Any]] = []
     malformed: list[MalformedLine] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
+    for lineno, raw in enumerate(path.read_bytes().splitlines(), start=1):
+        if not raw.strip():
+            continue
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            malformed.append(
+                MalformedLine(lineno, raw.decode("utf-8", errors="replace")[:120])
+            )
             continue
         try:
             parsed = json.loads(line)
@@ -251,6 +280,25 @@ def test_start_end_start_end_passes() -> None:
         {"type": "session_end", "ts": "2026-12-07T00:00:05Z"},
     ]
 
+    assert check_lifecycle(events) == []
+
+
+def test_torn_utf8_line_is_recorded_as_malformed(tmp_path: Path) -> None:
+    # read_journal must survive a torn multi-byte sequence: it is a recorded
+    # malformed line, not an exception that errors out the supplemental leg.
+    journal = tmp_path / "session-journal.jsonl"
+    journal.write_bytes(
+        b'{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}\n'
+        b'\xff\xfe{"type": "torn", "ts": "2026-12-07T00:00:01Z"}\n'
+        b'{"type": "session_end", "ts": "2026-12-07T00:00:02Z"}\n'
+    )
+
+    events, malformed = read_journal(journal)
+
+    assert [event["type"] for event in events] == ["session_start", "session_end"]
+    assert len(malformed) == 1
+    assert malformed[0].lineno == 2
+    assert "\ufffd" in malformed[0].preview
     assert check_lifecycle(events) == []
 
 
