@@ -63,7 +63,7 @@ class-B 16/16**.
 
 | Suite | Command | Measured | Where / when |
 |---|---|---|---|
-| Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; P7 adds one binding test on top |
+| Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; P7 adds 16 tests (claim +3, docs +5, hook +4, journal +4 → **837 measured at `e733fad`**) |
 | Node | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/` | tests 247, pass 247, fail 0 (3.77 s) | `4cab773` on 2026-12-08 |
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
@@ -101,8 +101,9 @@ Observed 2026-12-08 (read from the session journal, file order):
   `2026-12-08T17:56:36Z` follows the `2026-12-07T17:23:49Z` end with **no
   session_start in between**, and a second `session_end` appears at
   `2026-12-06T10:22:02Z` after that day's wrap-up end.
-- `6e06297b-9419-452f-a30b-3d71f121fcc4` (today's session): 128 events on
-  2026-12-08 with **0 starts today**; its last lifecycle pair is
+- `6e06297b-9419-452f-a30b-3d71f121fcc4` (today's session): 128 events had
+  been written on 2026-12-08 **at the time of writing** (a live count — the
+  journal keeps growing) with **0 starts today**; its last lifecycle pair is
   `session_start` 2026-12-05T21:34:07Z / `session_end` 2026-12-06T10:22:01Z.
 
 Writers: `session_init.py:2246-2256` (skipped when the hook fails) and

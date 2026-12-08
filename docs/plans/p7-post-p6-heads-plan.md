@@ -101,7 +101,7 @@ Entry conditions are quoted from `docs/plans/p6-dsh-integration-plan.md:213-222`
 | Field | Content |
 |---|---|
 | Scope | 4 promoted rows: **G-54** witness-identity binding, **G-55** class-C ledger re-pinned at v0.8.0 HEAD, **G-56** catalog capture decision record, **G-57** hook-failure diagnosability + journal invariant. |
-| Done criteria | (a) deleting a bound witness entry fails conformance with a named failure and a mutation control bites (M1b replay); (b) the evidence ledger records every U-row with artifact/date and is bound by a docs test — U4 closed (run 48123952830), U2 record closed with capture identity, U1/U3/U6 stay class C, U5 mechanism; (c) the catalog capture decision is recorded and test-bound (default: keep `packaged` + record the composition; a flip is a separate authorized slice); (d) a failing hook's bounded stderr tail reaches the `hook_error` notify/diagnostics (no vendor edit) and the journal invariant checker fails end-without-start and double-end; (e) docs re-pinned (roadmap, baselines, progress, CHANGELOG); (f) release `v0.9.0` through the two-commit pattern with `contract-and-pin` green. |
+| Done criteria | (a) deleting a bound witness entry fails the claim-matrix evaluator with a named failure — surfaced by `pact_harness doctor` (exit 1) and the Python tests; the `conformance` subcommand does not include the claim-matrix evaluator — and a mutation control bites (M1b replay); (b) the evidence ledger records every U-row with artifact/date and is bound by a docs test — U4 closed (run 48123952830), U2 record closed with capture identity, U1/U3/U6 stay class C, U5 mechanism; (c) the catalog capture decision is recorded and test-bound (default: keep `packaged` + record the composition; a flip is a separate authorized slice); (d) a failing hook's bounded stderr tail reaches the `hook_error` notify/diagnostics (no vendor edit) and the journal invariant checker fails end-without-start and double-end; (e) docs re-pinned (roadmap, baselines, progress, CHANGELOG); (f) release `v0.9.0` through the two-commit pattern with `contract-and-pin` green. |
 | OUT (explicit) | C7 compaction; edits to `vendor/pact-plugin`; no pin bump; any forge mutation; C4 model routing; plan-mode control; plan-review bridge; the first **new** CP6 claim (CP6 stays reserved); U6 host-bundle mutation; `create_worktree` in PACT flows (P4/R5). |
 
 ### Gap rows (highest existing ID = G-53; roadmap §4 has no open rows)
@@ -179,7 +179,7 @@ No `vendor/pact-plugin` edit; no pin bump.
 | Hook failure is diagnosable | `test_hook_diagnostics.py` | A | fake hook exit 1 with traceback must be named; safety-net raise must surface | Python +2 |
 | Journal invariant | `test_session_journal_invariants.py` | A | end-without-start / double-end must fail; valid pair passes | Python +3 |
 | Catalog decision recorded (no claim flip) | docs test only | C | remove the decision section ⇒ red | Python +1 |
-| Baselines | measured at slice HEAD | A | — | Python 821 → ~831; Node 247; conformance 48/0; class-B 16/16 |
+| Baselines | measured at slice HEAD | A | — | Python 821 → **837 measured at `e733fad`** (claim +3, docs +5, hook +4, journal +4); Node 247; conformance 48/0; class-B 16/16 |
 
 ---
 

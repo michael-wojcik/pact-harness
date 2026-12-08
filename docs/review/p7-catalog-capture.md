@@ -14,7 +14,7 @@ bridge rewrites the activation record on every activation.
 | Path | `/Users/mj/.pact/pact-harness/dsh-activation.json` (machine-local) |
 | `activatedAt` | `2026-12-08T18:20:06.708Z` |
 | `pid` | 57493 |
-| Mode / gates | `shadow`; `merge_guard_pre`, `git_commit_check` |
+| Mode / `enforceGates` | mode `shadow`; `enforceGates` `["merge_guard_pre", "git_commit_check"]` (`gates` is empty in the record) |
 | `tools.scope` | `agent` |
 | `tools.names` | 60 names, including `exit_plan_mode` |
 | Playbook | `/Users/mj/.dsh/profiles/desktop/pact-playbook.json` |
