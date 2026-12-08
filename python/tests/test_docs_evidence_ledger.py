@@ -19,7 +19,9 @@ This module therefore binds, per U-row (U1-U7):
 * every repo-relative artifact path named by a U-row exists (./ forms, any
   top-level prefix and bare root files included);
 * the re-pinned baselines agree across the ledger, the P6 test report and the P6
-  integration review; the U2 sha256 appears exactly once and the catalog keeps
+  integration review; the ledger and CHANGELOG carry the measured delivered line
+  (pre-slice 821 / slice +K / N passed / release line v0.9.0, never a commit sha);
+  the U2 sha256 appears exactly once and the catalog keeps
   `exit_plan_mode` at `availability: packaged` (a recorded decision, no flip).
 
 The capture artifact is machine-local and is rewritten on every activation: this
@@ -51,6 +53,16 @@ CAPTURE_SHA256 = (
     "ba90840d17e100b7fecd48891317ede5326eb732880bdc2e687f8f864debdc65"
 )
 CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
+
+#: The delivered evidence line: the pre-slice pin, the slice's own test delta, the
+#: measured final count and the release line. A commit sha is deliberately absent:
+#: the tree measured is the commit PLUS this change set, so a pre-commit sha would
+#: be stale by construction. A later drift is a deliberate edit here and in the
+#: pages, never a silent pass.
+PRE_SLICE_BASELINE = 821
+SLICE_TEST_DELTA = 22  # 843 - 821, pinned after collecting the final tree
+SLICE_MEASURED_COUNT = 843  # pinned after collecting the final tree
+RELEASE_LINE = "v0.9.0"
 
 EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
 
@@ -209,6 +221,31 @@ def _identity_problems(row_id: str, artifact: str, root: Path) -> list[str]:
     return problems
 
 
+def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
+    """The delivered evidence line: 821 / +K / N / v0.9.0, and no stale claim."""
+    problems: list[str] = []
+    expected_delta = SLICE_MEASURED_COUNT - PRE_SLICE_BASELINE
+    if SLICE_TEST_DELTA != expected_delta:
+        problems.append(
+            f"delivered_constant:delta {SLICE_TEST_DELTA} != count - baseline {expected_delta}"
+        )
+    for label, page in (("ledger", ledger), ("changelog", changelog)):
+        if f"pre-slice {PRE_SLICE_BASELINE}" not in page:
+            problems.append(f"delivered_{label}:pre_slice")
+        if f"slice +{SLICE_TEST_DELTA} tests" not in page:
+            problems.append(f"delivered_{label}:delta")
+        if f"{SLICE_MEASURED_COUNT} passed" not in page:
+            problems.append(f"delivered_{label}:count")
+        if f"release line `{RELEASE_LINE}`" not in page:
+            problems.append(f"delivered_{label}:release")
+        for stale in ("837", "841"):
+            if stale in page:
+                problems.append(f"stale_token:{label}:{stale}")
+    if "841 at `1adeb30`" in roadmap:
+        problems.append("stale_token:roadmap:841 at 1adeb30")
+    return problems
+
+
 def _ledger_problems(text: str, root: Path) -> list[str]:
     """Every way the ledger fails its binding (empty list = the ledger holds)."""
     problems: list[str] = []
@@ -319,6 +356,18 @@ def test_every_reported_baseline_agrees_across_the_pages() -> None:
     # The other three baselines are ledger claims today; keep them explicit.
     for baseline in ("Node 247", "48/0", "16/16"):
         assert baseline in ledger, f"P7 evidence ledger lost {baseline!r}"
+
+
+def test_the_delivered_baseline_is_the_measured_evidence_line() -> None:
+    root = harness_root()
+    problems = _delivered_problems(
+        _page(root, LEDGER),
+        _page(root, "CHANGELOG.md"),
+        _page(root, "docs/roadmap.md"),
+    )
+    assert problems == [], (
+        "the delivered evidence line is stale: " + "; ".join(problems)
+    )
 
 
 def test_the_capture_identity_is_recorded_once_and_not_recomputed() -> None:
@@ -460,3 +509,11 @@ def test_the_checker_bites() -> None:
         _assert_problem(
             _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
         )
+    # Delivered evidence line: changing the pinned measured count must red.
+    changelog = _page(root, "CHANGELOG.md")
+    roadmap = _page(root, "docs/roadmap.md")
+    assert _delivered_problems(text, changelog, roadmap) == []
+    broken = text.replace(f"{SLICE_MEASURED_COUNT} passed", "999999 passed")
+    _assert_problem(
+        _delivered_problems(broken, changelog, roadmap), "delivered_ledger:count"
+    )

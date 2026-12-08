@@ -65,10 +65,12 @@ class-B 16/16**.
 
 | Suite | Command | Measured | Where / when |
 |---|---|---|---|
-| Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; P7 adds 16 tests (claim +3, docs +5, hook +4, journal +4 → **837 measured at `e733fad`**) |
+| Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; pre-slice baseline |
 | Node | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/` | tests 247, pass 247, fail 0 (3.77 s) | `4cab773` on 2026-12-08 |
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
+
+**Delivered baseline: pre-slice 821; slice +22 tests; 843 passed; release line `v0.9.0`** — measured after the final evidence edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 843 passed, 1 warning; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -118,16 +120,21 @@ vendor-owned and is not changed here.
 
 ## 6. Honest limits
 
-- **The surfaced stderr tail is unredacted.** Up to 2,000 characters of a failing
-  hook's stderr reach the `hook_error` diagnostics verbatim — ANSI escapes, URLs,
-  paths and tokens included if the hook prints them. Hooks must not print secrets;
-  the harness does not redact the tail.
+- **The surfaced stderr tail is untrusted and unredacted.** Up to 2,000 characters
+  of a failing hook's stderr reach the model-visible `hook_error` diagnostics
+  verbatim — ANSI escapes, URLs, paths and tokens included if the hook prints
+  them. Bounding is not sanitizing: control/ANSI sequences are not stripped, there
+  is no untrusted-content delimiter, and a traceback can quote model- or
+  task-derived text. Hooks must not print secrets; the harness does not redact the
+  tail (registered as G-62).
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
-- **The journal lifecycle invariant is a test helper with no production consumer.**
-  `pact doctor` and state recovery do not report a journal that starts mid-activity
-  or ends twice. Wiring it into a consumer is registered as G-61.
+- **The journal invariant is a test-side monitor, not enforcement.** It does not
+  guard the vendor write path; `pact doctor` and state recovery do not report a
+  journal that starts mid-activity or ends twice, and the real-journal leg asserts
+  a known historical defect — repairing the store is not a failure of the checker.
+  Wiring it into a consumer is registered as G-61.
 
 ## 7. What P7 does not claim
 

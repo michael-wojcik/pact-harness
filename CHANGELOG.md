@@ -1,9 +1,10 @@
 # Changelog
 
-## v0.9.0 — in preparation (P7 evidence integrity)
+## v0.9.0 — 2026-12-08 (prepared; PR #37 pending merge)
 
-Not released: this entry records the P7 change set while it is in review. The
-manifests stay at `0.8.0` and no tag is created until the release-prep commit.
+Prepared: this commit sets the manifests to `0.9.0`; the release tag is created
+after PR #37 merges, and the release-close commit records the tag and its
+verification. Nothing is released yet — `v0.8.0` remains the latest release.
 
 - **G-54 — witness-identity binding.** `docs/conformance/witness-bindings.json`
   binds each capability to the exact witness entries in
@@ -20,16 +21,19 @@ manifests stay at `0.8.0` and no tag is created until the release-prep commit.
   records the desktop agent-scope capture identity and keeps `exit_plan_mode`
   `packaged`: the capture's composition differs from the committed observed
   block and is not a superset, so no catalog value is edited.
-- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded
-  stderr tail reaches the `hook_error` diagnostics (no vendor edit), and a
-  journal lifecycle checker fails end-without-start and double-end; fixtures
-  cover both RED cases plus the valid start/end/start/end shape.
+- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded,
+  unredacted stderr tail reaches the `hook_error` diagnostics (no vendor edit;
+  untrusted input — see G-62), and a journal lifecycle checker **monitors**
+  end-without-start and double-end as a test-side check, not as enforcement of
+  the vendor write path; fixtures cover both RED cases plus the valid
+  start/end/start/end shape, and the real-journal leg asserts a known historical
+  defect — repairing the store is not a failure of the checker (ledger §6).
 - **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
   progress, this changelog, the two stale P6 baseline citations (818→821 and
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
   catalog sentence.
 
-Baselines: pre-slice `922e89e` Python 821, **837 after the slice at `e733fad`** (claim +3, docs +5, hook +4, journal +4); Node 247; conformance 48/0.
+Baselines: pre-slice 821 (`922e89e`); slice +22 tests; **843 passed**; Node 247; conformance 48/0; release line `v0.9.0` (tag created after merge).
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
