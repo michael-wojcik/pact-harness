@@ -139,9 +139,18 @@ U4_RUN_SHA_PAIRS: tuple[tuple[str, str], ...] = (
     ("48116878465", "f3cea0b"),
 )
 
+#: Any slash-bearing path-shaped token (any extension), plus a bare-root-file
+#: alternative for names like CHANGELOG.md. The extension allowlist is NOT the
+#: detection rule: a phantom captures/p7.png or docs/plans/ghost.html must be
+#: tokenised and fail the existence/allowed-set checks. Tokens starting with a
+#: digit (versions, timestamps), preceded by '/', '~' or a word character
+#: (machine-local absolute paths), are excluded.
 _PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_./~-])"
-    r"((?:\./)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|json|py|sh|js|ts|ya?ml|toml|txt))"
+    r"((?:\./)?(?!\d)(?:"
+    r"(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9][A-Za-z0-9_.-]*"
+    r"|[A-Za-z_-][A-Za-z0-9_.-]*\.(?:md|json|py|sh|js|ts|ya?ml|toml|txt)"
+    r"))"
 )
 _RUN_ARTIFACT = re.compile(r"run\s+`?\d{6,}")
 _PID = re.compile(r"pid\s+`?57493`?")
@@ -548,6 +557,14 @@ def test_the_checker_bites() -> None:
     ):
         _assert_problem(
             _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
+        )
+    # S1: detection is not extension-limited - a phantom non-listed file reds.
+    for row_id, addition, prefix in (
+        ("U2", " captures/p7.png", "phantom:U2 captures/p7.png"),
+        ("U1", " docs/plans/ghost.html", "phantom:U1 docs/plans/ghost.html"),
+    ):
+        _assert_problem(
+            _ledger_problems(_append_to_artifact(text, row_id, addition), root), prefix
         )
     # Delivered evidence line: changing the pinned measured count must red.
     changelog = _page(root, "CHANGELOG.md")

@@ -175,6 +175,74 @@ def test_surfaced_stderr_is_sanitized_and_labelled() -> None:
     assert STDERR_UNTRUSTED_MARKER in big
 
 
+def test_exit_two_refusal_reason_from_stderr_is_sanitized_and_labelled() -> None:
+    decoded = decode_hook_output(
+        hook="dispatch_gate",
+        exit_code=2,
+        stdout=b"",
+        stderr=b"\x1b[31mblocked\r by gate\x1b[0m",
+    )
+
+    assert decoded.directives[0].kind == "deny"
+    reason = decoded.directives[0].reason or ""
+    assert reason.startswith(STDERR_UNTRUSTED_MARKER)
+    assert "blocked" in reason
+    assert "by gate" in reason
+    assert "\x1b" not in reason
+    assert "\r" not in reason
+
+    # The same sanitize-then-bound budget applies to a refusal reason.
+    oversized = decode_hook_output(
+        hook="dispatch_gate",
+        exit_code=2,
+        stdout=b"",
+        stderr=b"A" * 5000,
+    )
+    big = oversized.directives[0].reason or ""
+    assert big.startswith(STDERR_UNTRUSTED_MARKER)
+    assert big.count("A") <= STDERR_TAIL_CHARS
+    budget = (
+        len(STDERR_UNTRUSTED_MARKER)
+        + 1
+        + len(STDERR_TRUNCATION_MARKER)
+        + 1
+        + STDERR_TAIL_CHARS
+    )
+    assert len(big) <= budget
+
+
+def test_exit_zero_deny_without_reason_uses_sanitized_stderr() -> None:
+    payload = (
+        b'{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+        b'"permissionDecision": "deny"}}'
+    )
+    decoded = decode_hook_output(
+        hook="dispatch_gate",
+        exit_code=0,
+        stdout=payload,
+        stderr=b"\x1b[1mnope\r\n\x1b[0m",
+    )
+
+    assert decoded.directives[0].kind == "deny"
+    reason = decoded.directives[0].reason or ""
+    assert reason.startswith(STDERR_UNTRUSTED_MARKER)
+    assert "nope" in reason
+    assert "\x1b" not in reason
+    assert "\r" not in reason
+
+
+def test_clean_stderr_refusal_reason_stays_clean() -> None:
+    decoded = decode_hook_output(
+        hook="dispatch_gate",
+        exit_code=2,
+        stdout=b"",
+        stderr=b"secret detected",
+    )
+
+    reason = decoded.directives[0].reason or ""
+    assert reason == f"{STDERR_UNTRUSTED_MARKER}\nsecret detected"
+
+
 def test_problem_stays_bare_while_the_diagnostic_carries_the_tail() -> None:
     # The gate-skip classifier's only input is `problem` (engine.py:229-233);
     # a traceback quoting the classifier's phrase must not poison it.

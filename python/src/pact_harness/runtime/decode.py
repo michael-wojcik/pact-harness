@@ -39,6 +39,11 @@ tail is the only evidence left.
 The tail rides the directive message ONLY. `DecodedHook.problem` stays the bare
 outcome sentence, because engine.evaluate() substring-matches `problem` to
 classify a gate skip -- diagnostic text in that field could fake a skip.
+
+The same sanitize/bound/label treatment applies to every refusal reason derived
+from stderr -- an exit-2 refusal with no payload reason, or a deny payload with
+no `permissionDecisionReason` -- because a refusal reason is model-visible too.
+A payload-supplied reason is not stderr-derived and keeps its text unchanged.
 """
 
 from __future__ import annotations
@@ -119,6 +124,12 @@ def _sanitize_stderr(text: str) -> str:
     can leave benign printable residue (e.g. the payload of an unterminated OSC).
     That is an accepted limit -- the guarantee is that no ESC byte and no C0/C1
     control character reaches the diagnostic.
+
+    Unicode category-Cf characters (format/bidi controls such as U+202E RIGHT-TO-
+    LEFT OVERRIDE or U+200B ZERO WIDTH SPACE) are NOT stripped here; that is a
+    recorded limitation, not part of the guarantee. They can visually reorder or
+    hide rendered characters but cannot introduce an ESC byte or a C0/C1 control.
+    Expanding stripping to Cf classes is a future cycle.
     """
     return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
 
@@ -208,7 +219,12 @@ def decode_hook_output(
     if not parsed_ok:
         if exit_code == EXIT_REFUSED:
             return DecodedHook(
-                directives=(Directive.deny(stderr_text or "hook refused without a reason", rule=hook),),
+                directives=(
+                    Directive.deny(
+                        _stderr_tail(stderr_text) or "hook refused without a reason",
+                        rule=hook,
+                    ),
+                ),
                 problem="malformed stdout on a refusing hook",
             )
         message = "hook stdout was not a JSON object"
@@ -220,7 +236,12 @@ def decode_hook_output(
     if payload is None:
         if exit_code == EXIT_REFUSED:
             return DecodedHook(
-                directives=(Directive.deny(stderr_text or "hook refused without a reason", rule=hook),),
+                directives=(
+                    Directive.deny(
+                        _stderr_tail(stderr_text) or "hook refused without a reason",
+                        rule=hook,
+                    ),
+                ),
             )
         return DecodedHook(directives=(Directive.silent(),))
 
@@ -228,7 +249,11 @@ def decode_hook_output(
     specific = hook_specific if isinstance(hook_specific, dict) else {}
 
     decision = specific.get("permissionDecision")
-    reason = _string(specific.get("permissionDecisionReason")) or stderr_text or None
+    payload_reason = _string(specific.get("permissionDecisionReason"))
+    # A refusal reason is model-visible: any reason derived from stderr gets the
+    # same sanitize/bound/label treatment as a hook_error. A payload-supplied
+    # reason is not stderr-derived, so it keeps its text unchanged.
+    reason = payload_reason or _stderr_tail(stderr_text) or None
     directives: list[Directive] = []
     problem: str | None = None
 

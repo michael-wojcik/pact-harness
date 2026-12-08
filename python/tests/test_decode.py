@@ -128,7 +128,9 @@ def test_custom_instructions_is_the_compaction_channel() -> None:
 def test_exit_two_with_stderr_only_denies() -> None:
     decoded = run(exit_code=2, stderr=b"secret detected")
     assert kinds(decoded) == ["deny"]
-    assert decoded.directives[0].reason == "secret detected"
+    reason = decoded.directives[0].reason or ""
+    assert reason.startswith("[untrusted hook stderr]")
+    assert "secret detected" in reason
 
 
 def test_exit_two_without_any_reason_still_denies() -> None:
@@ -139,7 +141,9 @@ def test_exit_two_without_any_reason_still_denies() -> None:
 def test_exit_two_with_non_decision_json_still_denies() -> None:
     decoded = run(exit_code=2, stdout={"suppressOutput": True}, stderr=b"nope")
     assert kinds(decoded) == ["deny"]
-    assert decoded.directives[0].reason == "nope"
+    reason = decoded.directives[0].reason or ""
+    assert reason.startswith("[untrusted hook stderr]")
+    assert "nope" in reason
 
 
 def test_malformed_json_on_a_clean_exit_is_a_decode_error() -> None:
@@ -152,7 +156,9 @@ def test_malformed_json_on_a_clean_exit_is_a_decode_error() -> None:
 def test_malformed_json_on_a_refusal_still_denies() -> None:
     decoded = run(exit_code=2, stdout=b"{not json", stderr=b"refused")
     assert kinds(decoded) == ["deny"]
-    assert decoded.directives[0].reason == "refused"
+    reason = decoded.directives[0].reason or ""
+    assert reason.startswith("[untrusted hook stderr]")
+    assert "refused" in reason
 
 
 def test_unknown_permission_decision_fails_closed() -> None:

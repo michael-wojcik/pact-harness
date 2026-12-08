@@ -141,8 +141,10 @@ wrap-up end (a second bare end for one start, a second wrap-up end, any close
 after the interval already closed); `session_end_without_start` — an end before
 any start (defensive; no canonical vendor sequence opens with an end).
 
-**Honest limits.** Work after a plain (non-wrap-up) close is not flagged until
-vendor evidence justifies extending the model; the live-store leg is opt-in
+**Honest limits.** The `work_outside_session` rule is scoped to the terminal
+wrap-up gap: work after a PLAIN close is unchecked until vendor evidence
+justifies extending the model (documented, not a defect); the live-store leg is
+opt-in
 (`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
 excludes it (opt-in: 856 passed) and it reports the findings map while asserting
 the known anomaly's presence, never that a live journal is clean; a vendor update
@@ -173,9 +175,11 @@ itself is vendor-owned and is not changed here.
   surviving diagnostic text, not raw escape bytes); the retained tail is labelled
   `[untrusted hook stderr]` and a cut is marked. The sanitizer is not a terminal
   emulator: an unterminated OSC/DCS payload may survive, though no control
-  character does (stricter OSC/DCS parsing is registered as G-63). Paths, URLs and
-  tokens still surface verbatim, and a traceback can quote model- or task-derived
-  text; hooks must not print secrets (G-62 closed with this witness).
+  character does (stricter OSC/DCS parsing is registered as G-63). The guarantee
+  is ESC/C0/C1 only: Unicode category-Cf bidi/format controls are not stripped (a
+  G-63 extension). Paths, URLs and tokens still surface verbatim, and a traceback
+  can quote model- or task-derived text; hooks must not print secrets (G-62 closed
+  with this witness).
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
@@ -184,6 +188,9 @@ itself is vendor-owned and is not changed here.
   the sidecar edit in the same change (strict per-capability multiset equality);
   a demotion must drop its binding. At evaluation time an added witness is green,
   so review must confirm the sidecar moved with it.
+- **The self-measured baseline covers the collected count only.** `PASSED` and
+  `SKIPPED` are hand-maintained constants, so a skip conversion that leaves
+  collection unchanged stays green until re-pinned (registered as G-64).
 - **The journal invariant is a four-rule test-side monitor, not enforcement.** It
   does not guard the vendor write path; `pact doctor` and state recovery do not
   report it, and the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and
