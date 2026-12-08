@@ -63,9 +63,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 35  # 856 - 821, pinned after collecting the final tree
-COLLECTED = 856  # collected by default at the measured tree (one env-gated skip)
-PASSED = 855  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 38  # 859 - 821, pinned after collecting the final tree
+COLLECTED = 859  # collected by default at the measured tree (one env-gated skip)
+PASSED = 858  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 

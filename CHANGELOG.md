@@ -48,7 +48,7 @@ strict (a demotion must drop its binding) while the runtime evaluator is
 one-directional; and the live journal leg reports the findings map, not store
 cleanliness.
 
-Baselines: pre-slice 821; slice +35 collected tests; 856 collected / 855 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 856 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Baselines: pre-slice 821; slice +38 collected tests; 859 collected / 858 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 859 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
