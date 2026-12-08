@@ -48,6 +48,21 @@ def _page(relative: str) -> str:
     return (harness_root() / relative).read_text(encoding="utf-8")
 
 
+def _plain(text: str) -> str:
+    """Normalise for a claim that must not depend on backtick styling."""
+    return _normalise(text).replace("`", "")
+
+
+#: Pin versions whose absorption has a release line, keyed by the release tag.
+#: A pin bump is not a release: a version ABSENT here must not be described as
+#: released, and a version PRESENT here must be. The release-close commit flips
+#: this mapping and the page together, in the same commit.
+RELEASED_PIN_VERSIONS: dict[str, str] = {
+    "4.8.42": "v0.6.2",
+    "4.9.1": "v0.8.0",
+}
+
+
 #: Acceptance lanes progress.md names, and the script each name stands for.
 LANE_SCRIPTS: dict[str, str] = {
     "orchestration lane": "tools/orchestration-lane.sh",
@@ -135,6 +150,11 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
         "(PR #19 → `d2a04c7`; tag `v0.6.2`)",
         "v0.6.2 (PR #19 → `d2a04c7`)",
         "v0.5.1 (PR #13 → `433deac`)",
+        # v0.8.0 released the 4.9.1 absorption; this claim and the page's release
+        # line were flipped from prepared to released by the release-close commit.
+        "The PACT 4.9.1 absorption is released as `v0.8.0` (tag `v0.8.0`; "
+        "PR #35 → `f3cea0b`; verified GitHub, PyPI and npm)",
+        "P6 — DSH plugin integration",
         # v0.5.1 and v0.6.1 are released history; the 4.8.42 absorption is
         # released as v0.6.2 (PR #19 → `d2a04c7`), and the release-close docs
         # flipped this wording from prepared after the tag landed.
@@ -147,13 +167,23 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
     ]
     missing = _missing(_page("docs/progress.md"), claims)
     assert missing == [], f"progress.md lost milestone/release claims: {missing}"
-    # The page records released history only. A pin bump is not a release, so
-    # the current pin must not be described as released before its tag exists.
-    released = _normalise(f"The PACT {pin.pact_version} absorption is released as")
-    assert released not in _normalise(_page("docs/progress.md")), (
-        f"progress.md claims the PACT {pin.pact_version} absorption is released; "
-        "the current pin has no release line yet"
-    )
+    # The page records released history only. A pin bump is not a release: a pin
+    # whose absorption has no release line must NOT be described as released, and
+    # a pin whose release line EXISTS must be (see RELEASED_PIN_VERSIONS). This is
+    # the guard's two directions -- the release-close commit flips both together.
+    page_plain = _plain(_page("docs/progress.md"))
+    claim = f"The PACT {pin.pact_version} absorption is released as"
+    tag = RELEASED_PIN_VERSIONS.get(pin.pact_version)
+    if tag is None:
+        assert claim not in page_plain, (
+            f"progress.md claims the PACT {pin.pact_version} absorption is released; "
+            "the current pin has no release line yet"
+        )
+    else:
+        assert _plain(f"{claim} {tag}") in page_plain, (
+            f"progress.md no longer states the PACT {pin.pact_version} absorption is "
+            f"released as {tag}; the pin has a release line"
+        )
 
 
 def test_the_progress_page_names_the_acceptance_lanes_and_their_scripts_exist() -> None:

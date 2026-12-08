@@ -1,9 +1,9 @@
 # Changelog
 
-## v0.8.0 — 2026-12-07 (prepared; PR #33 → `c127aea`, PR #34 → `aec75af`; release pending tag)
+## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
 
-P6 — DSH plugin integration, and the PACT v4.9.1 absorption. Both are merged
-into `main`; this commit prepares the release, and the tag follows the merge.
+P6 — DSH plugin integration, and the PACT v4.9.1 absorption. Both are released
+as `v0.8.0`.
 
 - **P6 — DSH plugin integration (PR #33 → `c127aea`).** The milestone is
   evidence-first. The evidence base is corrected before anything is claimed:
@@ -43,9 +43,8 @@ into `main`; this commit prepares the release, and the tag follows the merge.
   test child. Measured at merge: Python 821, conformance 48/0, import hygiene
   pass.
 
-Release state: the manifests in this commit are `0.8.0`. The tag, the
-GitHub/PyPI/npm verification and the docs' prepared → released flip are the
-next commit, after the merge.
+Release state: the manifests are `0.8.0`, the tag is `v0.8.0`, and the release
+is verified on GitHub, PyPI and npm.
 
 ## v0.7.1 — 2026-12-04 (released; PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm)
 
