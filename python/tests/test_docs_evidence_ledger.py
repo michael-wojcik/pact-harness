@@ -31,7 +31,10 @@ module never reads it, only the literal identity recorded in the ledger.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -60,9 +63,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 29  # 850 - 821, pinned after collecting the final tree
-COLLECTED = 850  # collected by default at the measured tree (one env-gated skip)
-PASSED = 849  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 35  # 856 - 821, pinned after collecting the final tree
+COLLECTED = 856  # collected by default at the measured tree (one env-gated skip)
+PASSED = 855  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 
@@ -591,4 +594,55 @@ def test_the_checker_bites() -> None:
     _assert_problem(
         _delivered_problems(text, changelog, stale_delta_row),
         "stale_roadmap_claim:",
+    )
+
+
+def test_the_pinned_collected_count_is_self_measured() -> None:
+    """Cold N3: the pinned collected count is re-measured, not hand-maintained.
+
+    This test is itself collected, so the pinned COLLECTED must be the count
+    measured AFTER this function exists. The subprocess runs with the worktree
+    as cwd and the worktree package first on PYTHONPATH, so a stale installed
+    checkout cannot supply the count.
+    """
+    root = harness_root()
+    env = dict(os.environ)
+    package_root = str(root / "python" / "src")
+    inherited = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        package_root + os.pathsep + inherited if inherited else package_root
+    )
+
+    resolved = subprocess.run(
+        [sys.executable, "-c", "import pact_harness; print(pact_harness.__file__)"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert resolved.returncode == 0, resolved.stdout + resolved.stderr
+    assert package_root in resolved.stdout, (
+        "the measurement subprocess resolved a non-worktree pact_harness: "
+        f"{resolved.stdout.strip()!r}"
+    )
+
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "python/tests", "-q", "--collect-only"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    output = collected.stdout + collected.stderr
+    assert collected.returncode == 0, output
+    match = re.search(r"(\d+) tests collected", output)
+    assert match is not None, (
+        "could not parse the collected count from: " + output[-500:]
+    )
+    measured = int(match.group(1))
+    assert measured == COLLECTED, (
+        f"the pinned collected count is stale: pinned {COLLECTED}, measured {measured}; "
+        "re-measure and update the constants, the ledger and the CHANGELOG together"
     )

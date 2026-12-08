@@ -70,7 +70,7 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +29 collected tests; 850 collected / 849 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; release line `v0.9.0`** — measured after the round-5 journal rework at `3587532` on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 849 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +35 collected tests; 856 collected / 855 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 856 passed; release line `v0.9.0`** — measured on the round-6 code commit plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 855 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 856 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -130,7 +130,11 @@ end followed by the SessionEnd hook's bare end) a defect. That is canonical
 vendor behavior; the claim is withdrawn.
 
 **Rules (four).** `session_start_while_open` — a `session_start` arrived while
-the previous interval had no `session_end` yet; `work_outside_session` — a work
+the previous interval had no `session_end` yet. The rule is source-aware: a
+recovery source (`resume`, `compact`, `clear`, `fork`, `prompt`) is legitimate
+while open (vendor `protocols/pact-state-recovery.md`; `session_init.py:2245-2255`),
+while `startup`, missing or unknown sources remain violations — this removed the
+five local false positives; `work_outside_session` — a work
 event before any start, or after a terminal wrap-up close with no new start;
 `duplicate_session_end` — anything but the canonical single bare end after a
 wrap-up end (a second bare end for one start, a second wrap-up end, any close
@@ -140,8 +144,9 @@ any start (defensive; no canonical vendor sequence opens with an end).
 **Honest limits.** Work after a plain (non-wrap-up) close is not flagged until
 vendor evidence justifies extending the model; the live-store leg is opt-in
 (`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
-excludes it (opt-in: 850 passed) and it asserts the known anomaly's presence,
-never that a live journal is clean; a vendor update that adds a canonical
+excludes it (opt-in: 856 passed) and it reports the findings map while asserting
+the known anomaly's presence, never that a live journal is clean; a vendor update
+that adds a canonical
 post-close event type requires widening the trailing set with evidence. Further
 limits: a non-string journal `type` is recorded malformed at `read_journal`
 (`check_lifecycle` assumes strings for synthetic callers); the real-child timeout
@@ -161,16 +166,24 @@ itself is vendor-owned and is not changed here.
 
 ## 6. Honest limits
 
-- **The surfaced stderr tail is untrusted and unredacted.** Up to 2,000 characters
-  of a failing hook's stderr reach the model-visible `hook_error` diagnostics
-  verbatim — ANSI escapes, URLs, paths and tokens included if the hook prints
-  them. Bounding is not sanitizing: control/ANSI sequences are not stripped, there
-  is no untrusted-content delimiter, and a traceback can quote model- or
-  task-derived text. Hooks must not print secrets; the harness does not redact the
-  tail (registered as G-62).
+- **The surfaced stderr tail is untrusted model-visible text: sanitized, not
+  redacted.** ANSI escape sequences and control characters other than newline/tab
+  are stripped first (no ESC or C0/C1 control character reaches the diagnostic);
+  the 2,000-character bound is applied to the SANITIZED text (the budget measures
+  surviving diagnostic text, not raw escape bytes); the retained tail is labelled
+  `[untrusted hook stderr]` and a cut is marked. The sanitizer is not a terminal
+  emulator: an unterminated OSC/DCS payload may survive, though no control
+  character does (stricter OSC/DCS parsing is registered as G-63). Paths, URLs and
+  tokens still surface verbatim, and a traceback can quote model- or task-derived
+  text; hooks must not print secrets (G-62 closed with this witness).
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
+- **The committed witness sidecar is a complete snapshot; the runtime evaluator is
+  one-directional.** Any witness addition, removal, reword or duplicate requires
+  the sidecar edit in the same change (strict per-capability multiset equality);
+  a demotion must drop its binding. At evaluation time an added witness is green,
+  so review must confirm the sidecar moved with it.
 - **The journal invariant is a four-rule test-side monitor, not enforcement.** It
   does not guard the vendor write path; `pact doctor` and state recovery do not
   report it, and the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and

@@ -406,7 +406,11 @@ the `conformance` subcommand does not include the claim-matrix evaluator, so a
 green `pact conformance` says nothing about witness identity. The binding is a
 two-file contract: deleting a bound witness requires removing it from both the
 matrix row and the sidecar, so a reviewer treats the sidecar edit as the evidence
-deletion — it detects drift, not an authorized retraction.
+deletion — it detects drift, not an authorized retraction. The two surfaces differ
+in direction on purpose: the committed pair is **complete** (any witness
+addition, removal, reword or duplicate requires the sidecar edit in the same
+change, else a later deletion is invisible), while the **runtime evaluator stays
+one-directional** (an added witness is green at evaluation time).
 
 ## State neutrality
 

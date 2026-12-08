@@ -11,7 +11,10 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   `docs/conformance/claim-matrix.json`; `conformance/claims.py` fails with
   `claim_matrix_bound_witness_missing` when a bound entry is deleted, and
   `python/tests/test_claim_matrix.py` carries the RED case plus the M1b replay.
-  No matrix schema change and no declaredBy pin bump.
+  No matrix schema change and no declaredBy pin bump. The committed pair is
+  COMPLETE (any witness addition/removal/reword/duplicate requires the sidecar
+  edit in the same change) while the runtime evaluator stays ONE-DIRECTIONAL (an
+  added witness is green at evaluation time).
 - **G-55 — class-C ledger re-pinned.** `docs/review/p7-evidence-ledger.md`
   records every U1–U7 row with its status and artifact/date, the drift
   measurement, and the re-pinned baselines (Python 821, Node 247,
@@ -21,19 +24,31 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   records the desktop agent-scope capture identity and keeps `exit_plan_mode`
   `packaged`: the capture's composition differs from the committed observed
   block and is not a superset, so no catalog value is edited.
-- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded,
-  unredacted stderr tail reaches the `hook_error` diagnostics (no vendor edit;
-  untrusted input — see G-62), and a four-rule journal lifecycle **monitor**
-  (`session_start_while_open`, `work_outside_session`, `duplicate_session_end`,
-  `session_end_without_start`) runs test-side, not as enforcement of the vendor
-  write path; a committed fixture reproduces the 8d763b06 terminal-gap shape and
-  the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`, default skip).
+- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded
+  stderr tail is sanitized (ANSI/ESC/CR stripped, newline/tab preserved), labelled
+  `[untrusted hook stderr]`, and bounded AFTER sanitizing before it reaches the
+  model-visible `hook_error` diagnostics (no vendor edit; G-62 closed, stricter
+  OSC/DCS parsing registered as G-63), and a four-rule journal lifecycle
+  **monitor** (`session_start_while_open`, `work_outside_session`,
+  `duplicate_session_end`, `session_end_without_start`) runs test-side, not as
+  enforcement of the vendor write path; the start rule is source-aware (recovery
+  sources `resume`/`compact`/`clear`/`fork`/`prompt` legitimate while open, while
+  `startup`, missing or unknown sources remain violations), a committed fixture
+  reproduces the 8d763b06 terminal-gap shape, and the live-store leg is opt-in
+  (`PACT_JOURNAL_LIVE_STORE=1`, default skip).
 - **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
   progress, this changelog, the two stale P6 baseline citations (818→821 and
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
   catalog sentence.
 
-Baselines: pre-slice 821; slice +29 collected tests; 850 collected / 849 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 850 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Honest limits: the sanitizer is not a terminal emulator (unterminated OSC/DCS
+residue is possible even though no control character survives); the post-sanitize
+budget measures surviving diagnostic text; the committed witness snapshot is
+strict (a demotion must drop its binding) while the runtime evaluator is
+one-directional; and the live journal leg reports the findings map, not store
+cleanliness.
+
+Baselines: pre-slice 821; slice +35 collected tests; 856 collected / 855 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 856 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
