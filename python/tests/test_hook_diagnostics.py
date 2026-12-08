@@ -29,6 +29,7 @@ from pact_harness.runtime.abi import run_hook
 from pact_harness.runtime.decode import (
     STDERR_TAIL_CHARS,
     STDERR_TRUNCATION_MARKER,
+    STDERR_UNTRUSTED_MARKER,
     decode_hook_output,
 )
 from pact_harness.runtime.registry import HookRegistration
@@ -123,8 +124,55 @@ def test_oversized_stderr_is_truncated_to_the_bound(tmp_path: Path) -> None:
     assert STDERR_TRUNCATION_MARKER in message
     assert message.count("A") <= STDERR_TAIL_CHARS
 
-    budget = len(_EXIT_PREFIX) + len(STDERR_TRUNCATION_MARKER) + 1 + STDERR_TAIL_CHARS
+    budget = (
+        len(_EXIT_PREFIX)
+        + len(STDERR_UNTRUSTED_MARKER)
+        + 1
+        + len(STDERR_TRUNCATION_MARKER)
+        + 1
+        + STDERR_TAIL_CHARS
+    )
     assert len(message) <= budget
+
+
+def test_surfaced_stderr_is_sanitized_and_labelled() -> None:
+    decoded = decode_hook_output(
+        hook="session_init",
+        exit_code=1,
+        stdout=b"",
+        stderr=b"\x1b[31mred error\x1b[0m\r\n\twrapped\tline\nplain\n",
+    )
+
+    # The bare problem sentence is untouched; the diagnostic is sanitized.
+    assert decoded.problem == "hook exited 1"
+    message = decoded.directives[0].message or ""
+    assert "\x1b" not in message
+    assert "\r" not in message
+    assert "red error" in message
+    assert "\t" in message
+    assert "\n" in message
+    assert STDERR_UNTRUSTED_MARKER in message
+
+    # The bound applies to the SANITIZED text (escape bytes are not carried).
+    oversized = decode_hook_output(
+        hook="session_init",
+        exit_code=1,
+        stdout=b"",
+        stderr=b"\x1b[31m" + b"A" * 5000 + b"\x1b[0m",
+    )
+    big = oversized.directives[0].message or ""
+    assert oversized.problem == "hook exited 1"
+    assert big.count("A") <= STDERR_TAIL_CHARS
+    budget = (
+        len(_EXIT_PREFIX)
+        + len(STDERR_UNTRUSTED_MARKER)
+        + 1
+        + len(STDERR_TRUNCATION_MARKER)
+        + 1
+        + STDERR_TAIL_CHARS
+    )
+    assert len(big) <= budget
+    assert STDERR_UNTRUSTED_MARKER in big
 
 
 def test_problem_stays_bare_while_the_diagnostic_carries_the_tail() -> None:
@@ -169,8 +217,11 @@ def test_a_real_timed_out_child_carries_its_stderr_tail(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    # Multi-second margin: a loaded host must still complete startup + the
+    # write+flush handshake before the timeout can kill the child, or the
+    # partial stderr would be empty and the test would flake.
     run = run_hook(
-        _registration(script, timeout_s=0.3),
+        _registration(script, timeout_s=2.0),
         b"{}",
         env=_ENV,
         python=sys.executable,
@@ -195,7 +246,8 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
     )
     message = tailed.directives[0].message or ""
     assert tailed.problem == "hook timed out"
-    assert message == "hook timed out: TimeoutError: frame-broke-9d2"
+    assert message.startswith(f"hook timed out: {STDERR_UNTRUSTED_MARKER}")
+    assert message.endswith("TimeoutError: frame-broke-9d2")
     assert tailed.directives[0].kind == "hook_error"
 
     oversized = decode_hook_output(
@@ -210,7 +262,14 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
     assert "TAILMARK-END" in big
     assert "HEADMARK" not in big
     assert STDERR_TRUNCATION_MARKER in big
-    budget = len("hook timed out: ") + len(STDERR_TRUNCATION_MARKER) + 1 + STDERR_TAIL_CHARS
+    budget = (
+        len("hook timed out: ")
+        + len(STDERR_UNTRUSTED_MARKER)
+        + 1
+        + len(STDERR_TRUNCATION_MARKER)
+        + 1
+        + STDERR_TAIL_CHARS
+    )
     assert len(big) <= budget
 
     bare = decode_hook_output(

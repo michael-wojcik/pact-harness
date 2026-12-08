@@ -26,10 +26,15 @@ and silently allowing it is the one failure direction a security gate must not
 take.
 
 A hook that exits non-zero other than 2 (a refusal), or times out, yields a
-hook_error whose message carries the tail of that hook's stderr, bounded and
-marked when cut. The exit code alone
-does not say why a gate failed; the child's own stderr usually does, and when a
-child is killed for exceeding its timeout that tail is the only evidence left.
+hook_error whose message carries the tail of that hook's stderr. That tail is
+UNTRUSTED model-visible text: ANSI escape sequences and control characters other
+than newline and tab are stripped first, with no ESC or C0/C1 control character
+reaching the diagnostic; the 2,000-character bound is then applied to the
+SANITIZED text (the budget measures surviving diagnostic text, not raw escape
+bytes); the retained tail is labelled `[untrusted hook stderr]`; and a cut is
+marked. The exit code alone does not say why a gate failed; the child's own
+stderr usually does, and when a child is killed for exceeding its timeout that
+tail is the only evidence left.
 
 The tail rides the directive message ONLY. `DecodedHook.problem` stays the bare
 outcome sentence, because engine.evaluate() substring-matches `problem` to
@@ -39,6 +44,7 @@ classify a gate skip -- diagnostic text in that field could fake a skip.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,6 +59,19 @@ STDERR_TAIL_CHARS = 2000
 #: Prepended to a stderr tail that had to be cut, so truncation is never silent.
 #: Derived from the budget so the figure it prints cannot disagree with the cut.
 STDERR_TRUNCATION_MARKER = f"[stderr truncated; showing last {STDERR_TAIL_CHARS} characters]"
+
+#: Labels the retained stderr tail as untrusted, model-visible text.
+STDERR_UNTRUSTED_MARKER = "[untrusted hook stderr]"
+
+#: ANSI/terminal escape sequences: CSI, OSC, and two-character ESC forms.
+_ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])?"
+)
+
+#: Control characters that must not reach model-visible text. Newline and tab
+#: survive (they carry a traceback's structure); CR and every other C0/C1
+#: control are stripped.
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 _KNOWN_DECISIONS = frozenset({"deny", "ask", "defer"})
 
@@ -89,23 +108,46 @@ def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _sanitize_stderr(text: str) -> str:
+    """Strip terminal escapes and control characters from untrusted stderr.
+
+    The retained tail is shown to a model, so ANSI sequences (which can move the
+    cursor, rewrite lines or set the title) and control characters are removed.
+    Newline and tab survive because they carry a traceback's structure.
+
+    This is not a complete terminal emulator: a malformed or unterminated escape
+    can leave benign printable residue (e.g. the payload of an unterminated OSC).
+    That is an accepted limit -- the guarantee is that no ESC byte and no C0/C1
+    control character reaches the diagnostic.
+    """
+    return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
+
+
 def _stderr_tail(stderr_text: str) -> str:
-    """The last `STDERR_TAIL_CHARS` characters of already-decoded stderr, or empty.
+    """The labelled, sanitized tail of already-decoded stderr, or empty.
 
     A crashed hook's stderr is where the reason lives -- a traceback, an import
     error, a gate's own message. It is also unbounded and untrusted, so only the
     tail is carried and a cut is marked rather than silent. The tail is kept,
     not the head: an interpreter prints the useful part last.
 
-    The budget is one module constant and the marker is derived from it, so the
-    figure the diagnostic prints cannot disagree with the cut. The caller passes
+    Order matters: sanitize first, then bound. The 2,000-character budget
+    therefore measures the diagnostic text a reader actually sees, not raw
+    escape bytes -- a large escape-only payload collapses to nothing rather than
+    crowding out the useful line. The budget is one module constant and the
+    truncation marker is derived from it, so the printed figure cannot disagree
+    with the cut. Text that sanitizes to empty yields no tail at all: callers
+    emit the bare message instead of an empty labelled block. The caller passes
     the text it already decoded, so stderr is never decoded twice.
     """
-    if not stderr_text:
+    text = _sanitize_stderr(stderr_text)
+    if not text:
         return ""
-    if len(stderr_text) <= STDERR_TAIL_CHARS:
-        return stderr_text
-    return f"{STDERR_TRUNCATION_MARKER}\n{stderr_text[-STDERR_TAIL_CHARS:]}"
+    if len(text) <= STDERR_TAIL_CHARS:
+        body = text
+    else:
+        body = f"{STDERR_TRUNCATION_MARKER}\n{text[-STDERR_TAIL_CHARS:]}"
+    return f"{STDERR_UNTRUSTED_MARKER}\n{body}"
 
 
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:

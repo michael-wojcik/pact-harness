@@ -22,6 +22,11 @@ G-54 adds the witness-identity sidecar: `docs/conformance/witness-bindings.json`
 names, per capability, the exact witness-entry strings the matrix must keep. It
 is written once by review and only read at runtime -- never auto-derived -- so
 deleting a bound witness entry is a named failure instead of a silent omission.
+The committed snapshot is complete while the evaluator stays one-directional: the
+sidecar must list every witness entry the matrix carries, so any addition or
+removal is a two-file change, and that completeness is enforced by
+`python/tests/test_claim_matrix.py` -- the evaluator here still accepts an added
+witness at evaluation time.
 
 Used by `pact doctor` (`cli.py`) and `python/tests/test_claim_matrix.py`; both
 share this one evaluator so the doctor and the test cannot disagree.
@@ -581,6 +586,8 @@ def _check_witness_bindings(
     pass the witness schema, which is the review-audited honest limit. An
     unknown capability key, or a witnessed row left unbound, is a schema
     failure: the sidecar drifted from the matrix instead of binding it.
+    Completeness is the committed-pair test's job: that snapshot requires the
+    sidecar edit for any addition or removal, so a new witness cannot stay unbound.
     """
     if bindings is None:
         return

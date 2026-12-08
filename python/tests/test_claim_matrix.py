@@ -6,13 +6,16 @@ catalog falsifiable: the committed file is evaluated by the real evaluator again
 the real adapter's claim set. The mutation controls prove the schema, rung and
 witness-path bindings bite; witness parentheticals are review-audited (design §1.11).
 
-G-54 adds a second committed file: `docs/conformance/witness-bindings.json` names
-the evidence the matrix must keep. The binding is ONE-DIRECTIONAL, never a two-file
-equality: every bound entry must appear verbatim in its row and every witnessed row
-must be bound, so deleting or rewording a bound entry reds and requires the reviewed
-two-file edit, while a witness added to a matrix row stays green on both surfaces.
-The sidecar is read through the module's containment gate, so a committed symlink
-that escapes the checkout is a named failure and its target is never read.
+G-54 adds a second committed file: `docs/conformance/witness-bindings.json`, the
+matrix's complete witness snapshot. Two surfaces, two directions on purpose. The
+runtime evaluator is ONE-DIRECTIONAL: an entry added to a matrix row is green at
+evaluation time. The committed pair is COMPLETE: the sidecar must list exactly the
+matrix's witness multiset per capability, so any witness addition, removal,
+rewording or duplication requires the sidecar edit in the same change -- otherwise
+an added witness would sit unbound and a later deletion of it would be invisible
+(the P6 M1b defect for new witnesses). The sidecar is read through the module's
+containment gate, so a committed symlink that escapes the checkout is a named
+failure and its target is never read.
 
 Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
 C (recorded real app run with an artifact path). A class-C claim is not proof
@@ -22,6 +25,7 @@ until its artifact exists, which is why the `unproven` state exists.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -367,62 +371,75 @@ def test_a_symlinked_sidecar_cannot_escape_the_checkout(tmp_path: Path) -> None:
     assert _read_witness_bindings(harness_root(), []) is not None
 
 
-def _assert_one_directional_binding(payload: dict, sidecar: dict) -> None:
-    """G-54: the sidecar names evidence the matrix must keep, not its exact list.
+def _assert_committed_snapshot(payload: dict, sidecar: dict) -> None:
+    """S2: the committed sidecar is the matrix's COMPLETE witness multiset.
 
-    One-directional by design: every sidecar entry must appear verbatim in its
-    row's witnesses and every witnessed row must be bound, so a deletion or a
-    rewording reds; a witness ADDED to the matrix row is not a binding change and
-    stays green. The key rule is two subset checks -- witness coverage, and "a
-    binding names a real matrix row" -- never key-set equality: the evaluator
-    tolerates a known row with an empty binding, and a demoted row drops its
-    binding in the same reviewed diff.
+    This is the committed review artifact, not the runtime rule. Every witnessed
+    row must list exactly the sidecar's entries for that capability (multiset, so
+    order is free) and the sidecar may not name an unwitnessed row: any witness
+    addition, removal, rewording or duplication therefore requires the sidecar
+    edit in the same change. Without that edit an added witness would be unbound
+    and a later deletion of it invisible -- the P6 M1b defect returns for new
+    witnesses. The runtime evaluator stays one-directional and accepts an addition
+    at evaluation time; this snapshot is deliberately stricter and runs only
+    against the committed pair.
     """
     capabilities = payload["capabilities"]
     witnessed = {
-        key: row["witnesses"] for key, row in capabilities.items() if row["witnesses"]
+        key: Counter(row["witnesses"])
+        for key, row in capabilities.items()
+        if row["witnesses"]
     }
-    assert set(witnessed) <= set(sidecar), (
-        "a witnessed matrix row has no sidecar binding"
+    assert set(sidecar) == set(witnessed), (
+        "committed witness snapshot key set drifted: "
+        f"sidecar-only={sorted(set(sidecar) - set(witnessed))} "
+        f"matrix-only={sorted(set(witnessed) - set(sidecar))}"
     )
-    assert set(sidecar) <= set(capabilities), (
-        "a sidecar binding names a capability the matrix does not carry"
-    )
-    for key, entries in sidecar.items():
-        present = witnessed.get(key, ())
-        for entry in entries:
-            assert entry in present, (
-                f"{key} bound entry is not in the matrix row: {entry!r}"
-            )
+    for key, expected in witnessed.items():
+        actual = Counter(sidecar[key])
+        assert actual == expected, (
+            f"committed witness snapshot drift on {key}: "
+            f"sidecar={sorted(actual.elements())} "
+            f"matrix={sorted(expected.elements())}"
+        )
 
 
-def test_the_bindings_are_verbatim_and_complete() -> None:
-    """G-54 committed-pair control: one-directional bindings, not file equality.
+def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
+    """S2: the committed sidecar is a complete snapshot; the evaluator is not.
 
-    The sidecar names evidence the matrix must keep: every bound entry must
-    appear verbatim in its row's witnesses (a deleted or reworded bound entry
-    reds and needs the reviewed two-file edit), and every witnessed row must be
-    bound. A witness ADDED to a matrix row is green on both surfaces -- probe E
-    appends one to control.tool.veto and re-runs the same committed-pair rule --
-    because the sidecar records what must remain, never the exact witness list.
-    Key order stays deterministic.
+    Two surfaces with different directions, on purpose. The committed pair is
+    COMPLETE: the sidecar equals the matrix's witness multiset per capability, so
+    every witness addition or removal requires the sidecar edit in the same
+    change -- otherwise an added witness would be unbound and its later deletion
+    invisible (the P6 M1b defect for new witnesses). The runtime evaluator stays
+    ONE-DIRECTIONAL: an added witness is green at evaluation time. Deletion RED
+    and structural cases live in the mutation-control tests above.
     """
     root = harness_root()
     sidecar = json.loads(witness_bindings_path(root).read_text(encoding="utf-8"))
     payload = real_payload()
     assert list(sidecar) == sorted(sidecar), "committed key order is not deterministic"
-    _assert_one_directional_binding(payload, sidecar)
+    _assert_committed_snapshot(payload, sidecar)
     assert evaluate(payload).failures == (), "the committed pair must evaluate clean"
 
-    # Probe E: an added matrix witness is not a binding change; both surfaces
-    # must stay green. The entry names an existing path, and is not a verbatim
-    # duplicate of a witness already on the row.
+    # Runtime surface: the evaluator stays one-directional, so an added witness
+    # is green at evaluation time (this is the runtime contract, not the snapshot).
     addition = deepcopy(real_payload())
-    addition["capabilities"]["control.tool.veto"]["witnesses"].append(
-        "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
+    added = "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
+    addition["capabilities"]["control.tool.veto"]["witnesses"].append(added)
+    assert evaluate(addition).failures == (), (
+        "the runtime evaluator must stay one-directional"
     )
-    _assert_one_directional_binding(addition, sidecar)
-    assert evaluate(addition).failures == (), "the binding must stay one-directional"
+
+    # Counter-case + honest pair: the same UNSYNCED addition reds the committed
+    # snapshot, and the same addition WITH the sidecar edit is green.
+    with pytest.raises(AssertionError, match="snapshot"):
+        _assert_committed_snapshot(addition, sidecar)
+    synced = deepcopy(sidecar)
+    synced["control.tool.veto"] = list(
+        addition["capabilities"]["control.tool.veto"]["witnesses"]
+    )
+    _assert_committed_snapshot(addition, synced)
 
 
 def test_the_m1b_replay_reds_on_the_row_the_record_names() -> None:

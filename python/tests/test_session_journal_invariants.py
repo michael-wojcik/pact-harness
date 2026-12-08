@@ -41,7 +41,13 @@ vendor or the store; do not relax the work rule to absorb an unknown event.
 Rules emitted (the exact strings `check_lifecycle` returns):
 
 - `session_start_while_open` -- a `session_start` arrived while the previous
-  interval had no `session_end` yet.
+  interval had no `session_end` yet AND its `source` is not a documented
+  recovery source. The vendor records `source` on every start and documents
+  `resume` / `compact` / `clear` / `fork` / `prompt` for starts that
+  legitimately arrive with no preceding end (`protocols/pact-state-recovery.md`,
+  session_start row; `hooks/session_init.py:2245-2255`). A `startup`, missing,
+  `unknown`, or otherwise undocumented source while an interval is open remains
+  a violation.
 - `work_outside_session` -- a WORK event (not a lifecycle event, not in the
   trailing set) before any `session_start`, or after a terminal
   `source=wrap-up` close with no new `session_start`. The wrap-up gap is
@@ -91,6 +97,11 @@ WRAP_UP = "wrap-up"
 TRAILING = frozenset({"cleanup_summary", "session_consolidated", "session_paused"})
 
 LIFECYCLE = frozenset({"session_start", "session_end"})
+
+#: Documented session_start sources that legitimately arrive with no prior end:
+#: a compaction or crash-resume opens a start while the previous interval is
+#: still open. See protocols/pact-state-recovery.md (session_start row).
+RECOVERY_SOURCES = frozenset({"resume", "compact", "clear", "fork", "prompt"})
 
 
 @dataclass(frozen=True)
@@ -171,13 +182,13 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
         source = event.get("source")
 
         if kind == "session_start":
-            if interval_open:
+            if interval_open and source not in RECOVERY_SOURCES:
                 findings.append(
                     Finding(
                         "session_start_while_open",
                         index,
                         ts,
-                        "a new session_start arrived before the previous interval ended",
+                        f"session_start with source {source!r} while the previous interval had no end",
                     )
                 )
             start_exists = True
@@ -262,20 +273,21 @@ def session_journals() -> list[Path]:
 
     The root comes from `paths.resolve_state_root()` (PACT_HOME wins, otherwise
     the adapter default), never a hardcoded store path. The live layout is
-    <state>/pact-sessions/<project-slug>/<session-id>/session-journal.jsonl; if a
-    store uses a deeper shape, a bounded recursive fallback still finds it.
+    <state>/pact-sessions/<project-slug>/<session-id>/session-journal.jsonl. The
+    result is the UNION of that shallow glob and a bounded recursive fallback,
+    never an early return on the shallow hits: a store that carries journals in
+    both layouts must surface all of them.
     """
     base = paths.resolve_state_root(adapter=None).path / "pact-sessions"
     if not base.is_dir():
         return []
-    shallow = sorted(base.glob("*/*/session-journal.jsonl"))
-    if shallow:
-        return shallow
-    return sorted(
+    shallow = set(base.glob("*/*/session-journal.jsonl"))
+    deep = {
         path
         for path in base.rglob("session-journal.jsonl")
         if len(path.relative_to(base).parts) <= 4
-    )
+    }
+    return sorted(shallow | deep)
 
 
 def _event(kind: str, ts: str = "2026-12-07T00:00:00Z", **fields: Any) -> dict[str, Any]:
@@ -367,7 +379,9 @@ def test_work_before_any_start_is_a_failure() -> None:
     ]
 
 
-def test_start_while_open_is_a_failure() -> None:
+def test_absent_source_start_while_open_is_a_failure() -> None:
+    # A start with no source is recorded as 'startup' by the vendor: a new
+    # session while the previous interval is still open is the violation.
     events = [
         _event("session_start", "2026-12-07T00:00:00Z"),
         _event("session_start", "2026-12-07T00:00:01Z"),
@@ -376,6 +390,54 @@ def test_start_while_open_is_a_failure() -> None:
     rules = {finding.rule for finding in check_lifecycle(events)}
 
     assert "session_start_while_open" in rules
+
+
+def test_startup_start_while_open_is_a_failure() -> None:
+    events = [
+        _event("session_start", "2026-12-07T00:00:00Z", source="startup"),
+        _event("session_start", "2026-12-07T00:00:01Z", source="startup"),
+    ]
+
+    rules = {finding.rule for finding in check_lifecycle(events)}
+
+    assert "session_start_while_open" in rules
+
+
+def test_resume_start_while_open_passes() -> None:
+    # The vendor documents that a resume/compaction start arrives with no
+    # preceding session_end (protocols/pact-state-recovery.md: session_start
+    # source resume/compact/clear/fork/prompt), so it is a legitimate recovery.
+    events = [
+        _event("session_start", "2026-12-07T00:00:00Z", source="startup"),
+        _event("session_start", "2026-12-07T00:00:01Z", source="resume"),
+        _event("lifecycle_decision", "2026-12-07T00:00:02Z"),
+    ]
+
+    assert check_lifecycle(events) == []
+
+
+def test_compact_start_while_open_passes() -> None:
+    events = [
+        _event("session_start", "2026-12-07T00:00:00Z", source="startup"),
+        _event("session_start", "2026-12-07T00:00:01Z", source="compact"),
+    ]
+
+    assert check_lifecycle(events) == []
+
+
+def test_journal_locator_unions_shallow_and_deep(monkeypatch, tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    shallow = state / "pact-sessions" / "proj" / "sid-shallow" / "session-journal.jsonl"
+    deep = state / "pact-sessions" / "proj" / "nested" / "sid-deep" / "session-journal.jsonl"
+    for path in (shallow, deep):
+        path.parent.mkdir(parents=True)
+        path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PACT_HOME", str(state))
+
+    found = session_journals()
+
+    assert shallow in found
+    assert deep in found
 
 
 def test_two_bare_ends_is_a_failure() -> None:
@@ -492,12 +554,22 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
         findings_by_session[path.parent.name] = check_lifecycle(events)
         malformed_total += len(malformed)
 
+    findings_map = {
+        session: sorted({finding.rule for finding in findings})
+        for session, findings in findings_by_session.items()
+        if findings
+    }
+    print(f"[{LIVE_STORE_ENV}] findings map: {findings_map}")
+
     known = findings_by_session.get(KNOWN_SESSION)
     if known is None:
         pytest.skip(f"known anomalous session {KNOWN_SESSION} absent from the local store")
 
+    # Report, not cleanliness: the map above is informational, and this leg only
+    # pins that the KNOWN anomaly is still named.
     assert "work_outside_session" in {finding.rule for finding in known}, (
         f"the known {KNOWN_SESSION} anomaly (work after a terminal wrap-up with no "
         f"new start) is no longer reported; findings={known[:4]}; "
+        f"findings map: {findings_map}; "
         f"malformed lines skipped across the store: {malformed_total}"
     )
