@@ -24,6 +24,11 @@ An unknown permissionDecision is fatal rather than treatable as allow. A value
 the decoder does not understand is a value whose refusal semantics are unknown,
 and silently allowing it is the one failure direction a security gate must not
 take.
+
+A hook that exits non-zero or times out yields a hook_error whose message carries
+the tail of that hook's stderr, bounded and marked when cut. The exit code alone
+does not say why a gate failed; the child's own stderr usually does, and when a
+child is killed for exceeding its timeout that tail is the only evidence left.
 """
 
 from __future__ import annotations
@@ -35,6 +40,13 @@ from typing import Any
 from ..contract import Directive
 
 EXIT_REFUSED = 2
+
+#: How many trailing characters of a crashed hook's stderr a diagnostic may keep.
+#: Hook stderr is untrusted and unbounded; the diagnostic must stay bounded too.
+STDERR_TAIL_CHARS = 2000
+
+#: Prepended to a stderr tail that had to be cut, so truncation is never silent.
+STDERR_TRUNCATION_MARKER = "[stderr truncated; showing last 2000 characters]"
 
 _KNOWN_DECISIONS = frozenset({"deny", "ask", "defer"})
 
@@ -62,6 +74,22 @@ def _text(data: bytes) -> str:
 
 def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _stderr_tail(stderr: bytes, budget: int = STDERR_TAIL_CHARS) -> str:
+    """The last `budget` characters of a hook's stderr, or empty.
+
+    A crashed hook's stderr is where the reason lives -- a traceback, an import
+    error, a gate's own message. It is also unbounded and untrusted, so only the
+    tail is carried and a cut is marked rather than silent. The tail is kept,
+    not the head: an interpreter prints the useful part last.
+    """
+    text = _text(stderr)
+    if not text:
+        return ""
+    if len(text) <= budget:
+        return text
+    return f"{STDERR_TRUNCATION_MARKER}\n{text[-budget:]}"
 
 
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
@@ -100,12 +128,20 @@ def decode_hook_output(
         )
     if timed_out:
         message = "hook timed out"
+        tail = _stderr_tail(stderr)
+        if tail:
+            # A timed-out child has no exit code; its last stderr is the only clue.
+            message = f"{message}: {tail}"
         return DecodedHook(
             directives=(Directive.hook_error(hook, stage="exit", message=message),),
             problem=message,
         )
     if exit_code not in (0, EXIT_REFUSED):
         message = f"hook exited {exit_code!r}"
+        tail = _stderr_tail(stderr)
+        if tail:
+            # The exit code alone is not a diagnosis; the child's own stderr is.
+            message = f"{message}: {tail}"
         return DecodedHook(
             directives=(Directive.hook_error(hook, stage="exit", message=message),),
             problem=message,
