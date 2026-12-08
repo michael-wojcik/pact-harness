@@ -70,7 +70,7 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +38 collected tests; 859 collected / 858 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 859 passed; release line `v0.9.0`** — measured on the round-6 code commit plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → 855 passed, 1 skipped, 1 warning; with `PACT_JOURNAL_LIVE_STORE=1` → 856 passed; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +40 collected tests; 861 collected / 860 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 861 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -125,6 +125,12 @@ release session resumed activity before its own bare end. It is detected as
 `work_outside_session`, and the identical shape is committed as a synthetic
 fixture, so the FAIL path runs on CI rather than only against the live store.
 
+**Terminal-gap bookkeeping allowance.** `lifecycle_decision` and
+`task_metadata_snapshot` are allowed positionally only in the terminal wrap-up
+gap before the canonical bare end; every other work type in that gap remains a
+`work_outside_session` finding. The live replay dropped work findings 924→663
+with `duplicate_session_end` unchanged.
+
 **Superseded claim.** An earlier revision called the two-end pattern (a wrap-up
 end followed by the SessionEnd hook's bare end) a defect. That is canonical
 vendor behavior; the claim is withdrawn.
@@ -140,6 +146,8 @@ event before any start, or after a terminal wrap-up close with no new start;
 wrap-up end (a second bare end for one start, a second wrap-up end, any close
 after the interval already closed); `session_end_without_start` — an end before
 any start (defensive; no canonical vendor sequence opens with an end).
+
+SCOPE LIMIT -- LEAD-OWNED JOURNALS ONLY: the pinned vendor writes `session_start` only for a lead session (`hooks/session_init.py:2222-2228`, "#877 lead-only write": a teammate/plain frame would append a phantom anchor to a session journal it does not own). A child or teammate journal may therefore legitimately contain no start, and this monitor does not treat that as a defect; its start/work rules target lead-owned session journals.
 
 **Honest limits.** The `work_outside_session` rule is scoped to the terminal
 wrap-up gap: work after a PLAIN close is unchecked until vendor evidence
@@ -179,7 +187,9 @@ itself is vendor-owned and is not changed here.
   is ESC/C0/C1 only: Unicode category-Cf bidi/format controls are not stripped (a
   G-63 extension). Paths, URLs and tokens still surface verbatim, and a traceback
   can quote model- or task-derived text; hooks must not print secrets (G-62 closed
-  with this witness).
+  with this witness). The sanitization scope is stderr-derived text only: a
+  payload-supplied `permissionDecisionReason` is the hook's own message and is
+  passed through unsanitized and unbounded by design.
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
@@ -196,6 +206,11 @@ itself is vendor-owned and is not changed here.
   report it, and the live-store leg is opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and
   asserts the known anomaly's presence, never that a live journal is clean.
   Wiring it into a consumer is registered as G-61.
+- **The journal monitor still flags post-bare bookkeeping and `compaction_attributed`.**
+  The positional allowance covers the terminal wrap-up gap only; 342+82 post-bare
+  `lifecycle_decision`/`task_metadata_snapshot` events and `compaction_attributed`
+  still flag in the local store until vendor evidence widens the model (registered
+  as G-65).
 
 ## 7. What P7 does not claim
 

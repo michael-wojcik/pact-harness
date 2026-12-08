@@ -35,7 +35,11 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   sources `resume`/`compact`/`clear`/`fork`/`prompt` legitimate while open, while
   `startup`, missing or unknown sources remain violations), a committed fixture
   reproduces the 8d763b06 terminal-gap shape, and the live-store leg is opt-in
-  (`PACT_JOURNAL_LIVE_STORE=1`, default skip).
+  (`PACT_JOURNAL_LIVE_STORE=1`, default skip). Refusal reasons (exit-2 fallbacks,
+  payload-less deny/ask/defer) take the same sanitize-and-label path; the
+  sanitization scope is stderr-derived text only — a payload-supplied
+  `permissionDecisionReason` is the hook's own message and passes through
+  unsanitized and unbounded by design.
 - **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
   progress, this changelog, the two stale P6 baseline citations (818→821 and
   801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
@@ -48,7 +52,7 @@ strict (a demotion must drop its binding) while the runtime evaluator is
 one-directional; and the live journal leg reports the findings map, not store
 cleanliness.
 
-Baselines: pre-slice 821; slice +38 collected tests; 859 collected / 858 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 859 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Baselines: pre-slice 821; slice +40 collected tests; 861 collected / 860 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 861 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)

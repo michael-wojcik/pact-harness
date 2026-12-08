@@ -63,9 +63,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 38  # 859 - 821, pinned after collecting the final tree
-COLLECTED = 859  # collected by default at the measured tree (one env-gated skip)
-PASSED = 858  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 40  # 861 - 821, pinned after collecting the final tree
+COLLECTED = 861  # collected by default at the measured tree (one env-gated skip)
+PASSED = 860  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 
@@ -140,16 +140,19 @@ U4_RUN_SHA_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 #: Any slash-bearing path-shaped token (any extension), plus a bare-root-file
-#: alternative for names like CHANGELOG.md. The extension allowlist is NOT the
-#: detection rule: a phantom captures/p7.png or docs/plans/ghost.html must be
-#: tokenised and fail the existence/allowed-set checks. Tokens starting with a
-#: digit (versions, timestamps), preceded by '/', '~' or a word character
+#: alternative for names like CHANGELOG.md or p7.png. The extension allowlist is
+#: NOT the detection rule: a phantom captures/p7.png, docs/plans/ghost.html or
+#: docs/.hidden/ghost.md must be tokenised and fail the existence/allowed-set
+#: checks. Dot-prefixed directory components are supported; a bare root file
+#: needs a >=2-char name and a >=2-char alphabetic-led extension (so prose like
+#: "e.g" and version tokens are not paths). Tokens starting with a digit
+#: (versions, timestamps), preceded by '/', '~' or a word character
 #: (machine-local absolute paths), are excluded.
 _PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_./~-])"
     r"((?:\./)?(?!\d)(?:"
-    r"(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9][A-Za-z0-9_.-]*"
-    r"|[A-Za-z_-][A-Za-z0-9_.-]*\.(?:md|json|py|sh|js|ts|ya?ml|toml|txt)"
+    r"(?:\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9][A-Za-z0-9_.-]*"
+    r"|[A-Za-z_-][A-Za-z0-9_.-]{1,}\.[A-Za-z][A-Za-z0-9]{1,}"
     r"))"
 )
 _RUN_ARTIFACT = re.compile(r"run\s+`?\d{6,}")
@@ -565,6 +568,15 @@ def test_the_checker_bites() -> None:
     ):
         _assert_problem(
             _ledger_problems(_append_to_artifact(text, row_id, addition), root), prefix
+        )
+    # Cold-8: dot-prefixed directory components and bare-root any-extension
+    # artifacts are both caught.
+    for addition, prefix in (
+        (" docs/.hidden/ghost.md", "phantom:U1 docs/.hidden/ghost.md"),
+        (" p7.png", "phantom:U1 p7.png"),
+    ):
+        _assert_problem(
+            _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
         )
     # Delivered evidence line: changing the pinned measured count must red.
     changelog = _page(root, "CHANGELOG.md")
