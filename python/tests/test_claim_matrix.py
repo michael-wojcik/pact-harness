@@ -28,13 +28,18 @@ from pact_harness.conformance.claims import (
     CLAIM_MATRIX_RELATIVE,
     CP6_RESERVED,
     STATUSES,
+    WITNESS_BINDINGS_RELATIVE,
     ClaimMatrixError,
     ClaimReport,
+    ClaimRow,
+    _check_witness_bindings,
     _is_runnable_witness,
+    _read_witness_bindings,
     _split_witness,
     claim_matrix_path,
     evaluate_claim_matrix,
     read_claim_matrix,
+    witness_bindings_path,
 )
 
 
@@ -265,6 +270,121 @@ def test_a_deleted_witness_or_upgraded_rung_is_red() -> None:
     ), mutated.failures
 
 
+def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
+    """G-54/F2: deleting one witness entry is now a named failure.
+
+    The old evaluator checked that each remaining witness path exists; an entry
+    whose path exists elsewhere could be deleted and the matrix stayed green
+    (P6 M1b). The committed sidecar names the entries each row must keep, so the
+    omission is reported verbatim. The structural controls prove the sidecar is
+    shipped evidence, not an optional file.
+    """
+    payload = deepcopy(real_payload())
+    key = next(
+        name
+        for name, row in payload["capabilities"].items()
+        if row["status"] == "claimed" and len(row["witnesses"]) >= 3
+    )
+    entry = payload["capabilities"][key]["witnesses"].pop()
+    report = evaluate(payload)
+    assert report.failures == (
+        f"claim_matrix_bound_witness_missing: {key} {entry}",
+    ), report.failures
+
+    missing: list[str] = []
+    assert _read_witness_bindings(tmp_path / "absent.json", missing) is None
+    assert missing == [
+        f"claim_matrix_schema_invalid: witness bindings missing: {WITNESS_BINDINGS_RELATIVE}"
+    ], missing
+
+    known = {member.value for member in Capability}
+    drifted: list[str] = []
+    _check_witness_bindings([], {"ghost.capability": ("a (b)",)}, known, drifted)
+    assert drifted == [
+        "claim_matrix_schema_invalid: witness bindings has unknown capability ghost.capability"
+    ], drifted
+
+    row = ClaimRow(
+        capability=key,
+        declared_by="",
+        rung="CP3",
+        evidence_class="A",
+        witnesses=(entry,),
+        honest_limit="x",
+        status="claimed",
+    )
+    unbound: list[str] = []
+    _check_witness_bindings([row], {}, known, unbound)
+    assert unbound == [
+        f"claim_matrix_schema_invalid: {key}.witnesses has no binding in "
+        f"{WITNESS_BINDINGS_RELATIVE}"
+    ], unbound
+    absent: list[str] = []
+    _check_witness_bindings([row], None, known, absent)
+    assert absent == [], "a missing sidecar reports once, not once per row"
+
+
+def test_the_bindings_are_verbatim_and_complete() -> None:
+    """G-54 positive honest pair: the sidecar and the matrix agree exactly.
+
+    Each bound string is the matrix's own string (rewording is not a binding),
+    every witnessed row is bound, and the committed key order is deterministic.
+    An addition is the honest limit, not a second binding: a fabricated entry
+    still has to name an existing path and pass the witness schema, so the check
+    is one-directional by design.
+    """
+    root = harness_root()
+    sidecar = json.loads(witness_bindings_path(root).read_text(encoding="utf-8"))
+    payload = real_payload()
+    witnessed = {
+        key: row["witnesses"]
+        for key, row in payload["capabilities"].items()
+        if row["witnesses"]
+    }
+    assert list(sidecar) == sorted(sidecar), "committed key order is not deterministic"
+    assert set(sidecar) == set(witnessed)
+    for key, entries in sidecar.items():
+        assert entries == witnessed[key], f"{key} is not the matrix's verbatim entries"
+    assert evaluate(real_payload()).failures == (), (
+        "the committed pair must evaluate clean"
+    )
+
+    addition = deepcopy(real_payload())
+    key = next(iter(sorted(witnessed)))
+    addition["capabilities"][key]["witnesses"].append(
+        "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
+    )
+    assert evaluate(addition).failures == (), "the binding must stay one-directional"
+
+
+def test_the_m1b_replay_reds_on_the_row_the_record_names() -> None:
+    """G-54 M1b replay: the P6 mutation that stayed green now bites.
+
+    docs/review/p6-test-report.md:108-109 recorded M1b as "delete the W-C9-1
+    witness entry (keep other witnesses)" -> 8 passed. The literal `W-C9-1`
+    string no longer appears in the committed matrix (verified: `grep -c
+    coexistence docs/conformance/claim-matrix.json` -> 0), so this replay
+    targets the row that record names -- `control.tool.veto` -- and deletes one
+    of its current witness entries. Any bound entry deletion must bite; the row
+    keeps a runnable witness, so the binding is the only rule that fires.
+    """
+    payload = deepcopy(real_payload())
+    row = payload["capabilities"]["control.tool.veto"]
+    entry = next(
+        witness
+        for witness in row["witnesses"]
+        if witness.startswith("adapters/dsh/test/approval.test.js")
+    )
+    row["witnesses"].remove(entry)
+    assert any(_is_runnable_witness(witness) for witness in row["witnesses"]), (
+        "the replay must keep a runnable witness"
+    )
+    report = evaluate(payload)
+    assert report.failures == (
+        f"claim_matrix_bound_witness_missing: control.tool.veto {entry}",
+    ), report.failures
+
+
 def test_declared_by_lines_name_the_capability_they_declare() -> None:
     """B1: a path that exists is not a traceable declaration; the line must name it."""
     payload = deepcopy(real_payload())
@@ -292,7 +412,7 @@ def test_cp6_is_recordable_once_the_reservation_is_lifted(monkeypatch) -> None:
     assert not any("CP6" in failure for failure in report.failures), report.failures
 
 
-def test_the_unproven_status_is_exercised() -> None:
+def test_the_unproven_status_is_exercised(monkeypatch, tmp_path: Path) -> None:
     """The class-C state is defined and enforced, not decorative (design §1.4)."""
     payload = deepcopy(real_payload())
     key = next(
@@ -310,6 +430,17 @@ def test_the_unproven_status_is_exercised() -> None:
             ),
         }
     )
+    # G-54: demoting a bound row withdraws its evidence, so the same reviewed
+    # change removes its binding. A demotion that kept the binding is exactly the
+    # silent evidence deletion the sidecar exists to catch, so the fixture models
+    # the honest demotion rather than exempting unproven rows in the evaluator.
+    bindings = json.loads(
+        witness_bindings_path(harness_root()).read_text(encoding="utf-8")
+    )
+    bindings.pop(key, None)
+    sidecar = tmp_path / "witness-bindings.json"
+    sidecar.write_text(json.dumps(bindings, indent=2) + "\n", encoding="utf-8")
+    monkeypatch.setattr(claims_module, "witness_bindings_path", lambda root: sidecar)
     report = evaluate(payload)
     assert report.failures == (), report.failures
     assert f"claim_matrix_unproven: {key}" in report.warnings
