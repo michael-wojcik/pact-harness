@@ -98,6 +98,25 @@ prepared until the tag exists.
   except newline/tab, no C1, no targeted Cf) still holds; "no residue" is scoped to ESC-introduced
   sequences.
 
+- **P7 released-ledger section 6 (review ruling 2026-12-09):** the approved plan's file table includes
+  "Section 6 honest limits" as in scope, so P8 may update section-6 status pointers. The P7 U-rows,
+  status cells and the v0.9.0 delivered tuple remain byte-identical; the P7 binding test passes. Where
+  architecture section 9 says "byte-identical", the narrower plan scope governs section-6 honest-limit
+  and status text only.
+- **.gitignore worktrees entry:** worktree-collection ignore added by worktree setup; benign
+  housekeeping carried in this PR rather than a separate commit.
+- **G-63 scanner resync policy:** a CSI whose byte after the parameters is not a final byte, and an
+  unterminated OSC/DCS, drop the remainder to end-of-text. Declared behavior, not an accident; the
+  no-ESC/no-C0-C1 guarantee holds either way.
+- **G-66 AST boundary rule limit:** the dataflow-lite rule follows payload-rooted names to the three
+  dangerous sinks; helper indirection, non-payload attribute aliases and container-mediated flows are
+  not followed. The failure direction is false-positive, never a silent pass; review remains the last line.
+- **G-61 failure-path field:** the journal block carries scan_error only when a store-level scan raises;
+  default mode reports it as a warning and --strict-journal as an error. The success-path block shape is
+  unchanged.
+- **G-64 conversion limit:** new skip sites and environment-state changes are caught; an existing skip
+  site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68.
+
 ## 5. Environment and anchor
 
 - Pre-slice anchor: PREPARE measured in this worktree before any product change — Python 866

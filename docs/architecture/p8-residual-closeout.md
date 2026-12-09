@@ -236,6 +236,7 @@ class JournalScan:
     unanchored: tuple[str, ...]
     malformed_lines: int
     unreadable: tuple[str, ...]
+    scan_error: str | None   # failure-path only: bounded message when the store scan raised
     journals: int
     anchored: int
 

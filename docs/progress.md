@@ -135,7 +135,7 @@ reads this and [plan.md](plan.md) before touching code.
   lifecycle consumer, G-63 diagnostic scanner, G-64 two-tier measurement + skip
   inventory, G-66 payload directive boundary — and registers G-67
   (artifact_paths execution compliance; no new event type). Delivered baseline:
-  pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1
+  pre-slice 866; slice +44 collected tests; 910 collected / 909 passed + 1
   skipped by default; Node 247/247; conformance 48/0; doctor exit 0; lifecycle
   lane 36 checks / 0 failed / 0 not run. Evidence record:
   `docs/review/p8-evidence-ledger.md`.
@@ -329,7 +329,7 @@ instead of going unnoticed.
 pending merge): it closes the five evidence and diagnostics gaps P7 left open — the claim-level
 binding, the journal lifecycle consumer, the diagnostic scanner, the two-tier measurement + skip
 inventory, and the payload directive boundary — registers G-67, and records the delivered baseline
-in `docs/review/p8-evidence-ledger.md` (Python 899 collected / 898 passed + 1 skipped; Node
+in `docs/review/p8-evidence-ledger.md` (Python 910 collected / 909 passed + 1 skipped; Node
 247/247; conformance 48/0; doctor exit 0; lifecycle lane 36/36). The prepare commit bumps the
 manifests and the tag follows merge.
 
