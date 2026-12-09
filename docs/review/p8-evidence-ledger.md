@@ -65,8 +65,10 @@ prepared until the tag exists.
   frozen inventory is 93 and was not reduced to protect the figure. PREPARE is a measurement record
   and stays as written; the architecture section 3.1 erratum carries the correction.
 - G-66: payload content remains distrusted after sanitization (prompt injection and homoglyphs are
-  not removed); the bounds are policy, and the block bound is POLICY-ONLY until a real
-  refusing-stop emission is captured.
+  not removed); the bounds are policy. TEST captured one real refusing-stop emission in this phase
+  (a validate_handoff SubagentStop refusal through the installed pact hook --passthrough path,
+  reason 208 chars) and it is below the 4,000 bound, so the block bound stays a POLICY-ONLY value
+  with headroom, not a measured maximum, and was not raised.
 - G-67: registration only. No P8 evidence of an executed emit exists yet; the row stays
   REGISTERED / OPEN.
 - G-65 stays excluded: it is evidence-blocked on vendor write-order and its allowance is not
@@ -96,3 +98,42 @@ prepared until the tag exists.
   also exited 0. The repeatable witness is the lane check, not this observation: tools/lifecycle-lane.sh
   ran 36 checks with 0 failed / 0 not run, and `doctor-journal-lifecycle` reported 5 journal(s),
   0 finding(s) with the strict exit matching the finding set.
+
+## 6. TEST-phase verification (2026-12-09)
+
+Independent re-measurement of the branch (parent commit f907b0b) in the pinned environment
+(Python 3.14.6, DSH bundled Node v24.21.0, PYTHONPATH=python/src). No product or test code was
+changed by this phase; this section is the TEST record. Every local probe was restored after use
+(sha256 match, clean git status).
+
+| Probe | Method | Result |
+|---|---|---|
+| Delivered tuple | python3 -m pytest python/tests -q | 898 passed, 1 skipped in 80.00 s (899 collected) — matches sections 1/3 |
+| Node | env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/*.test.js | tests 247 / pass 247 / fail 0 |
+| Conformance | python3 -m pact_harness.cli conformance | 48 checks across 24 frames, 34/34 registrations, failures 0 |
+| Doctor (live store, machine-local) | python3 -m pact_harness.cli doctor | exit 0, 0 errors, 9 warnings (8 baseline + the aggregated journal warning); journal block: 12 journals / 11 anchored / 1,301 findings / 0 malformed / scanned true; --strict-journal exit 1 |
+| G-60 RED ablation | disable the rung comparison locally (one-line edit), run test_the_level_binding_red_controls_flip | FAILED (exit 1); restored, hash match, clean status, test passes — the RED genuinely reds |
+| G-66 AST boundary | inject one new unmanifested extraction site (probeNewChannel) into decode.py locally, run test_every_payload_channel_is_manifested | FAILED with "unmanifested payload channel(s): ['probeNewChannel']"; restored, both manifest tests pass |
+| G-64 inventory | the shared _scan_skip_sites on this tree | 93 identities = 92 skip_call + 1 pytestmark, xfail 0, set-equal to P8_SKIP_INVENTORY; registry 1, P8_SKIPPED 1, P8_PASSED 898, P8_COLLECTED 899 |
+| G-63 scanner | direct fixture probe of _strip_format_controls (terminated/unterminated OSC and DCS, RLO/LRO/ZWSP/WJ/BOM, C0/C1, ESC, traceback) | 0 failures: no ESC/C0/C1, targeted set stripped, ZWNJ/ZWJ preserved, unterminated residue dropped with one marker, newline/tab survive, sanitize-then-bound ordering holds |
+| G-61 strict semantics | seeded PACT_HOME fixtures through the real doctor | defect fixture: default exit 0, exactly one aggregated journal warning naming duplicate_session_end and session_start_while_open, --strict-journal exit 1 (findings_total 2); clean fixture: default and strict exit 0, findings 0 |
+| G-61 lane check | tools/lifecycle-lane.sh doctor-journal-lifecycle | present and wired (header 36; facts doctor_journal / doctor_strict_* set; NOT-RUN on a missing interface). NOT re-run here: pnpm is absent in this environment; the step-4 record (36 checks / 0 failed / 0 not run) remains the lane evidence |
+| G-67 | registration-row inspection | row present with the corrected causation and status REGISTERED / OPEN; P7 ledger bullet present; no P8 mechanism test |
+
+**Block-bound capture.** A real refusing-stop emission was produced through the installed launch
+path — pact hook validate_handoff --passthrough with a representative SubagentStop frame
+(last_assistant_message of 238 chars, no HANDOFF section) — and decoded by the real decoder:
+{"decision": "block", "reason": "PACT Handoff Refusal: ..."}, producer reason 208 chars,
+Directive.block reason unchanged under BLOCK_REASON_MAX_CHARS = 4000, no truncation marker.
+The observation is below the bound, so the bound stays POLICY-ONLY and was not raised; it is one
+measured refusal shape, not a measured maximum.
+
+**Finding (reported, not repaired).** The section-3 clause "opt-in live journal leg
+PACT_JOURNAL_LIVE_STORE=1 → 899 passed" did not reproduce as a whole-suite claim: with the
+variable set, test_the_default_skip_registry_is_counted_and_resolvable fails
+(env_set:PACT_JOURNAL_LIVE_STORE in _skip_registry_problems), so that configuration is
+898 passed + 1 failed, not 899 passed. The live leg itself runs and passes under the variable
+(python/tests/test_session_journal_invariants.py → 22 passed). The default tuple reproduced
+exactly. The claim is left unedited for the lead's ruling: either the registry test's
+env-cleanliness assertion is scoped to the default run (a test change), or the clause is re-worded
+to "the live leg passes under the variable".
