@@ -246,6 +246,12 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["wake_ledger"] is None
     assert payload["agent_memory"] is None
     assert payload["agent_memory_root"] is None
+    # G-61: the journal block is PACT-generic state, so it is populated for
+    # every adapter (the frozen "every adapter" clause). This fixture's
+    # PACT_HOME has no pact-sessions, so the block reports an empty scan
+    # instead of null -- and an adapter-gated regression would return None here.
+    assert isinstance(payload["journal"], dict)
+    assert payload["journal"]["journals"] == 0
     code = cli.main(["doctor", "--adapter", "claude-code"])
     assert code == 0
     output = capsys.readouterr().out
