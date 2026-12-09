@@ -30,7 +30,10 @@ from pact_harness.runtime.decode import (
     STDERR_TAIL_CHARS,
     STDERR_TRUNCATION_MARKER,
     STDERR_UNTRUSTED_MARKER,
+    _strip_format_controls,
     decode_hook_output,
+    sanitize_directive_text,
+    sanitize_stream_text,
 )
 from pact_harness.runtime.registry import HookRegistration
 
@@ -387,3 +390,26 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
     )
     assert bare.problem == "hook timed out"
     assert bare.directives[0].message == "hook timed out"
+
+
+def test_stream_text_output_is_pinned_byte_for_byte() -> None:
+    """G-66's function split keeps the G-62 stream path byte-identical."""
+    assert sanitize_stream_text(
+        "\x1b[31mred\x1b[0m\r\n\twrapped\tline\nplain"
+    ) == STDERR_UNTRUSTED_MARKER + "\n" + "red\n\twrapped\tline\nplain"
+
+    oversized = "\x1b[31m" + "A" * 5000 + "\x1b[0m"
+    out = sanitize_stream_text(oversized)
+    head = STDERR_UNTRUSTED_MARKER + "\n" + STDERR_TRUNCATION_MARKER + "\n"
+    assert out.startswith(head)
+    assert out[len(head):] == "A" * STDERR_TAIL_CHARS
+
+
+def test_the_shared_primitive_is_used_by_both_channel_policies() -> None:
+    assert _strip_format_controls("a\x1b[31mb\x1b[0m\r\x07c") == "abc"
+    assert _strip_format_controls("x\ny\tz") == "x\ny\tz"
+    assert sanitize_directive_text("\x1b[1mgo\x1b[0m", bound=10) == "go"
+    assert sanitize_directive_text("x\x1b[31my", bound=1) == (
+        "x\n" + "[text truncated; showing first 1 characters]"
+    )
+
