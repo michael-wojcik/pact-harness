@@ -70,7 +70,7 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +43 collected tests; 864 collected / 863 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 864 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +45 collected tests; 866 collected / 865 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 866 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-09: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 **Measurement environment.** Full-suite counts require node on `PATH`: prepend
 `/Users/mj/.pyenv/versions/3.14.6/bin` and
@@ -139,8 +139,9 @@ fixture, so the FAIL path runs on CI rather than only against the live store.
 `task_metadata_snapshot` are allowed positionally only in the terminal wrap-up
 gap before the canonical bare end; every other work type in that gap remains a
 `work_outside_session` finding. Work after a PLAIN close with no new start is the
-same defect class: any close is terminal for work classification. The live replay
-dropped work findings 924→663 with `duplicate_session_end` unchanged.
+same defect class: any close is terminal for work classification. The PRE-any-close
+wrap-up-gap comparison dropped work findings 924→663 with `duplicate_session_end`
+unchanged (snapshot at time of writing; the store grows).
 
 **Superseded claim.** An earlier revision called the two-end pattern (a wrap-up
 end followed by the SessionEnd hook's bare end) a defect. That is canonical
@@ -161,7 +162,12 @@ any start (defensive; no canonical vendor sequence opens with an end).
 
 SCOPE LIMIT -- ANCHORED JOURNALS: the monitor's rules apply to anchored journals (at least one `session_start` OR `session_end`); `session_start` is a lead-only vendor write (`hooks/session_init.py:2222-2228`, "#877 lead-only write"), so unanchored journals are the excluded class - a child/teammate journal may legitimately contain no start, and a lead journal whose start write failed but that has an end stays anchored. `scan_journals` keys findings by `<project-slug>/<session-id>` with a suffix-based known-anomaly lookup.
 
-**Live observations (cold-10).** `6e06297b-9419-452f-a30b-3d71f121fcc4` (this session) is flagged for the ~176-event segment between its plain `session_end` and the later resume `session_start`; `2949f760-94ce-41f0-9675-f82ab472dc2f` is flagged for plain-close work. Both are review-and-report observations under the committed any-close rule - the model is not silently widened beyond it.
+**Live observations (cold-10).** `6e06297b-9419-452f-a30b-3d71f121fcc4` (this session) is flagged for the ~176-event segment between its plain `session_end` and the later resume `session_start`; `2949f760-94ce-41f0-9675-f82ab472dc2f` is flagged for plain-close work. Both are review-and-report observations under the committed any-close rule - the
+model is not silently widened beyond it. The current any-close anchored total at
+the round-11 head is **1287 work findings / 14 duplicate ends**, recorded as a
+measured snapshot, not a live claim. All live-store counts in this section
+(924→663, 1287/14, the ~176-event segment and 2949f760) are **snapshot at time of
+writing; the store grows**.
 
 **Honest limits.** Any close (plain or wrap-up) is terminal for work
 classification: work after a plain close with no new start is the same defect

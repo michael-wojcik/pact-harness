@@ -314,7 +314,7 @@ instead of going unnoticed.
 
 ## Next
 
-**P7 — evidence integrity** (G-54..G-57) is complete and **prepared for `v0.9.0`** in PR #37 (pending merge): the manifests are `0.9.0`, the CHANGELOG entry is prepared, and the release tag is created after merge. It binds each claim-matrix witness to its identity, re-pins the class-C evidence ledger to the delivered tree (`docs/review/p7-evidence-ledger.md`: pre-slice 821 / +43 collected / 864 collected / 863 passed + 1 skipped / opt-in live leg 864 / conformance 48/0, no sha pin), records the desktop agent-scope catalog capture decision without a flip (`docs/review/p7-catalog-capture.md`), and makes a failing hook diagnosable with a journal lifecycle monitor. `v0.8.0` remains the latest released version.
+**P7 — evidence integrity** (G-54..G-57) is complete and **prepared for `v0.9.0`** in PR #37 (pending merge): the manifests are `0.9.0`, the CHANGELOG entry is prepared, and the release tag is created after merge. It binds each claim-matrix witness to its identity, re-pins the class-C evidence ledger to the delivered tree (`docs/review/p7-evidence-ledger.md`: pre-slice 821 / +45 collected / 866 collected / 865 passed + 1 skipped / opt-in live leg 866 / conformance 48/0, no sha pin), records the desktop agent-scope catalog capture decision without a flip (`docs/review/p7-catalog-capture.md`), and makes a failing hook diagnosable with a journal lifecycle monitor. `v0.8.0` remains the latest released version.
 
 Everything in plan.md is implemented and published; the universalization roadmap
 (docs/roadmap.md) is the live plan from here. P1–P4 are closed and released
