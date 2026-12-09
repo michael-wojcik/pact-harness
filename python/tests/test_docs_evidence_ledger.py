@@ -42,11 +42,13 @@ module never reads it, only the literal identity recorded in the ledger.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -89,8 +91,134 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 895  # measured after the step-7 G-63 scanner tests landed
+P8_COLLECTED = 898  # measured after the step-8 G-64 registry/inventory tests landed
 P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
+
+#: G-64: one counted default-firing skip (the opt-in live-store leg). The
+#: registry is resolved against the tree by the tests below; the counted set is
+#: exactly the skips that fire on the pinned default environment.
+@dataclass(frozen=True, slots=True)
+class SkipEntry:
+    """One counted default-firing skip: its nodeid, gate and measured reason."""
+
+    nodeid: str
+    env_var: str
+    reason: str
+
+
+P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
+    SkipEntry(
+        nodeid=(
+            "python/tests/test_session_journal_invariants.py::"
+            "test_live_store_opt_in_names_the_known_anomaly"
+        ),
+        env_var="PACT_JOURNAL_LIVE_STORE",
+        reason="opt-in leg: set PACT_JOURNAL_LIVE_STORE=1 to scan the local journal store",
+    ),
+)
+
+P8_SKIPPED = len(P8_SKIP_REGISTRY)
+P8_PASSED = P8_COLLECTED - P8_SKIPPED
+
+#: G-64: the frozen completeness inventory, generated from the final tree by the
+#: one shared AST scan below. Identity format (line-number-free):
+#: <repo-relative path>::<qualname>[<kind>#<n>]. Regenerating or re-identifying a
+#: site is a deliberate reviewed edit, never a silent count change.
+P8_SKIP_INVENTORY: tuple[str, ...] = (
+    "python/tests/conftest.py::pin[skip_call#0]",
+    "python/tests/contract/test_abi_alias.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_alias.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_contract.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_contract.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_frame_equivalence.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_frame_equivalence.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_negative_control.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_negative_control.py::plugin_root[skip_call#1]",
+    "python/tests/test_abi.py::plugin_root[skip_call#0]",
+    "python/tests/test_abi.py::plugin_root[skip_call#1]",
+    "python/tests/test_abi.py::test_force_push_is_refused_by_the_real_gate[skip_call#0]",
+    "python/tests/test_applicability.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_applicability.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_claim_matrix.py::harness_root[skip_call#0]",
+    "python/tests/test_claim_matrix.py::test_a_symlinked_sidecar_cannot_escape_the_checkout[skip_call#0]",
+    "python/tests/test_claude_code_bridged.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_claude_code_bridged.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_cli.py::test_doctor_reports_the_live_hook_registry[skip_call#0]",
+    "python/tests/test_cli.py::test_a_shipped_adapter_can_meet_its_tier_requirement[skip_call#0]",
+    "python/tests/test_cli.py::test_event_command_prints_an_envelope[skip_call#0]",
+    "python/tests/test_cli.py::test_event_command_works_as_a_process[skip_call#0]",
+    "python/tests/test_cli.py::_playbook_plugin_root[skip_call#0]",
+    "python/tests/test_cli.py::_playbook_plugin_root[skip_call#1]",
+    "python/tests/test_cli_extra.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_cli_extra.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_conformance.py::plugin_root[skip_call#0]",
+    "python/tests/test_conformance.py::plugin_root[skip_call#1]",
+    "python/tests/test_dev.py::plugin_root[skip_call#0]",
+    "python/tests/test_dev.py::plugin_root[skip_call#1]",
+    "python/tests/test_docs_claims.py::harness_root[skip_call#0]",
+    "python/tests/test_docs_evidence_ledger.py::harness_root[skip_call#0]",
+    "python/tests/test_dsh_team_mirror.py::plugin_root[skip_call#0]",
+    "python/tests/test_dsh_team_mirror.py::plugin_root[skip_call#1]",
+    "python/tests/test_engine.py::test_engine_evaluates_a_real_event[skip_call#0]",
+    "python/tests/test_engine.py::test_engine_evaluates_a_real_event[skip_call#1]",
+    "python/tests/test_engine.py::test_dsh_adapter_evaluates_a_normalised_event[skip_call#0]",
+    "python/tests/test_engine.py::test_dsh_adapter_evaluates_a_normalised_event[skip_call#1]",
+    "python/tests/test_event_coverage.py::harness_root[skip_call#0]",
+    "python/tests/test_event_coverage.py::plugin_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::harness_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::plugin_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::test_emitter_kinds_are_declared_by_the_bridge[skip_call#0]",
+    "python/tests/test_harvest.py::plugin_root[skip_call#0]",
+    "python/tests/test_harvest.py::plugin_root[skip_call#1]",
+    "python/tests/test_install_dsh.py::_matrix_enforce_rows[skip_call#0]",
+    "python/tests/test_install_dsh.py::test_w_prose_2_the_install_path_emits_no_playbook_warning[skip_call#0]",
+    "python/tests/test_install_generic.py::plugin_root[skip_call#0]",
+    "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
+    "python/tests/test_journal.py::plugin_root[skip_call#0]",
+    "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_mcp.py::plugin_root[skip_call#0]",
+    "python/tests/test_mcp.py::plugin_root[skip_call#1]",
+    "python/tests/test_memory.py::plugin_root[skip_call#0]",
+    "python/tests/test_memory.py::plugin_root[skip_call#1]",
+    "python/tests/test_mode_cli.py::adapter_dir[skip_call#0]",
+    "python/tests/test_playbook.py::plugin_root[skip_call#0]",
+    "python/tests/test_playbook.py::plugin_root[skip_call#1]",
+    "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#0]",
+    "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#1]",
+    "python/tests/test_prose_declarations.py::plugin_root[skip_call#0]",
+    "python/tests/test_prose_declarations.py::plugin_root[skip_call#1]",
+    "python/tests/test_registry.py::plugin_root[skip_call#0]",
+    "python/tests/test_registry.py::plugin_root[skip_call#1]",
+    "python/tests/test_secretary_host_retrieval.py::plugin_root[skip_call#0]",
+    "python/tests/test_secretary_host_retrieval.py::plugin_root[skip_call#1]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#0]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#1]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#2]",
+    "python/tests/test_sync_upstream.py::harness_root[skip_call#0]",
+    "python/tests/test_sync_upstream.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_gate_vocabulary.py::harness_root[skip_call#0]",
+    "python/tests/test_task_gate_vocabulary.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_mirror_emit.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_mirror_emit.py::plugin_root[skip_call#1]",
+    "python/tests/test_task_mirror_emit.py::writer_path[skip_call#0]",
+    "python/tests/test_tier_declarations.py::harness_root[skip_call#0]",
+    "python/tests/test_tool_catalog.py::harness_root[skip_call#0]",
+    "python/tests/test_tool_catalog.py::test_the_real_catalog_covers_every_mutating_channel[skip_call#0]",
+    "python/tests/test_upstream.py::plugin_root[skip_call#0]",
+    "python/tests/test_upstream.py::plugin_root[skip_call#1]",
+    "python/tests/test_upstream_corpus.py::harness_root[skip_call#0]",
+    "python/tests/test_upstream_corpus.py::test_the_committed_upstream_corpus_loads[skip_call#0]",
+    "python/tests/test_upstream_corpus.py::test_the_committed_upstream_corpus_loads[skip_call#1]",
+    "python/tests/test_upstream_e2e.py::plugin_root[skip_call#0]",
+    "python/tests/test_upstream_e2e.py::plugin_root[skip_call#1]",
+    "python/tests/test_vendor.py::repo_root[skip_call#0]",
+    "python/tests/test_vendor.py::test_vendor_is_at_the_pin[skip_call#0]",
+    "python/tests/test_vendor.py::test_mismatched_pin_is_reported[skip_call#0]",
+    "python/tests/test_version.py::harness_root[skip_call#0]",
+    "python/tests/test_warm.py::pytestmark[pytestmark#0]",
+    "python/tests/test_warm.py::plugin_root[skip_call#0]",
+    "python/tests/test_warm.py::plugin_root[skip_call#1]",
+)
 
 #: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.
 P7_DELIVERED_TUPLE = (
@@ -798,3 +926,242 @@ def test_the_p8_ledger_pre_slice_baseline_is_bound() -> None:
     assert f"P7 release line {P7_DELIVERED_RELEASE_LINE}" in text, (
         f"{P8_LEDGER} must name the P7 release line {P7_DELIVERED_RELEASE_LINE}"
     )
+
+
+_SKIP_TESTS_ROOT = "python/tests"
+
+_SKIP_CALL_KINDS = {
+    "skip": "skip_call",
+    "skipif": "skipif_call",
+    "importorskip": "importorskip_call",
+}
+_SKIP_MARKER_KINDS = {"skip": "skip_decorator", "skipif": "skipif_decorator"}
+_XFAIL_NAME = "xfail"
+
+
+class _SkipScanner(ast.NodeVisitor):
+    """Collect skip/xfail call, decorator and pytestmark sites in source order."""
+
+    def __init__(self, relative: str) -> None:
+        self.relative = relative
+        self.stack: list[str] = []
+        self.sites: list[tuple[str, str, str, int, int]] = []
+        self.xfail_sites: list[tuple[str, str, int, int]] = []
+
+    def _qualname(self) -> str:
+        return ".".join(self.stack) if self.stack else "pytestmark"
+
+    def _marker_kind(self, node: ast.expr) -> tuple[str | None, bool]:
+        if isinstance(node, ast.Call):
+            return self._marker_kind(node.func)
+        if isinstance(node, ast.Attribute):
+            if (
+                isinstance(node.value, ast.Attribute)
+                and node.value.attr == "mark"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == "pytest"
+            ):
+                if node.attr in _SKIP_MARKER_KINDS:
+                    return _SKIP_MARKER_KINDS[node.attr], False
+                if node.attr == _XFAIL_NAME:
+                    return None, True
+            return None, False
+        if isinstance(node, ast.Name):
+            if node.id in _SKIP_MARKER_KINDS:
+                return _SKIP_MARKER_KINDS[node.id], False
+            if node.id == _XFAIL_NAME:
+                return None, True
+        return None, False
+
+    def _record(self, node: ast.AST, kind: str | None, is_xfail: bool = False) -> None:
+        lineno = getattr(node, "lineno", 0)
+        col = getattr(node, "col_offset", 0)
+        if is_xfail:
+            self.xfail_sites.append((self.relative, self._qualname(), lineno, col))
+        else:
+            self.sites.append((self.relative, self._qualname(), str(kind), lineno, col))
+
+    def _visit_scope(self, node: ast.AST, name: str) -> None:
+        for decorator in getattr(node, "decorator_list", []):
+            kind, is_xfail = self._marker_kind(decorator)
+            if is_xfail:
+                self._record(decorator, None, True)
+            elif kind is not None:
+                self._record(decorator, kind)
+        self.stack.append(name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "pytest"
+        ):
+            if func.attr in _SKIP_CALL_KINDS:
+                self._record(node, _SKIP_CALL_KINDS[func.attr])
+            elif func.attr == _XFAIL_NAME:
+                self._record(node, None, True)
+        self.generic_visit(node)
+
+    def _visit_pytestmark(self, value: ast.expr) -> None:
+        items = value.elts if isinstance(value, (ast.List, ast.Tuple, ast.Set)) else [value]
+        for item in items:
+            kind, is_xfail = self._marker_kind(item)
+            if is_xfail:
+                self._record(item, None, True)
+            elif kind is not None:
+                self._record(item, "pytestmark")
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if any(
+            isinstance(target, ast.Name) and target.id == "pytestmark"
+            for target in node.targets
+        ):
+            self._visit_pytestmark(node.value)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if isinstance(node.target, ast.Name) and node.target.id == "pytestmark":
+            self._visit_pytestmark(node.value)
+        self.generic_visit(node)
+
+
+def _scan_skip_sites(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """AST-scan python/tests; return (skip identities, xfail identities).
+
+    The one shared scan: the frozen inventory is generated with this function and
+    the assertions compare against it. xfail sites are returned separately
+    because they are forbidden outright (0 today), not silently registered.
+    """
+    tests_root = Path(root) / _SKIP_TESTS_ROOT
+    collected: list[tuple[str, str, str, int, int]] = []
+    xfail_collected: list[tuple[str, str, int, int]] = []
+    for path in sorted(tests_root.rglob("*.py")):
+        relative = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            raise RuntimeError(
+                f"cannot scan skip sites in {relative}: {exc!r}"
+            ) from exc
+        scanner = _SkipScanner(relative)
+        scanner.visit(tree)
+        collected.extend(scanner.sites)
+        xfail_collected.extend(scanner.xfail_sites)
+    collected.sort(key=lambda item: (item[0], item[3], item[4]))
+    identities: list[str] = []
+    counters: dict[tuple[str, str, str], int] = {}
+    for path, qualname, kind, _lineno, _col in collected:
+        key = (path, qualname, kind)
+        index = counters.get(key, 0)
+        counters[key] = index + 1
+        identities.append(f"{path}::{qualname}[{kind}#{index}]")
+    xfail_sorted = sorted(xfail_collected, key=lambda item: (item[0], item[2], item[3]))
+    xfail_identities = [
+        f"{path}::{qualname}[xfail#{index}]"
+        for index, (path, qualname, _lineno, _col) in enumerate(xfail_sorted)
+    ]
+    return tuple(identities), tuple(xfail_identities)
+
+
+def _skip_registry_problems(root: Path, registry: tuple[SkipEntry, ...]) -> list[str]:
+    """Resolve every counted registry entry against the tree, or name the problem."""
+    problems: list[str] = []
+    for entry in registry:
+        path_text, _, nodeid = entry.nodeid.partition("::")
+        target = Path(root) / path_text
+        if not path_text or not nodeid:
+            problems.append(f"nodeid:{entry.nodeid}")
+            continue
+        if not target.is_file():
+            problems.append(f"missing_file:{entry.nodeid}")
+            continue
+        source = target.read_text(encoding="utf-8")
+        if f"def {nodeid}(" not in source:
+            problems.append(f"missing_test:{entry.nodeid}")
+        if not entry.env_var:
+            problems.append(f"missing_env:{entry.nodeid}")
+        elif entry.env_var in os.environ:
+            problems.append(f"env_set:{entry.env_var}")
+        if not entry.reason.strip():
+            problems.append(f"missing_reason:{entry.nodeid}")
+    return problems
+
+
+def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
+    """G-64: the frozen inventory is the census of this tree, site by site."""
+    root = harness_root()
+    scanned, xfail_sites = _scan_skip_sites(root)
+    assert xfail_sites == (), xfail_sites
+    inventory = set(P8_SKIP_INVENTORY)
+    tree = set(scanned)
+    assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
+    assert len(inventory) == 93, (
+        "the frozen inventory must hold the tree census: 92 skip calls + 1 "
+        "module-level pytestmark = 93 (architecture section 3.1 erratum)"
+    )
+    assert tree == inventory, (
+        "skip inventory drift: "
+        f"inventory_only={sorted(inventory - tree)} "
+        f"tree_only={sorted(tree - inventory)}"
+    )
+    # Negative control: a synthetic skip in a temp tree is detected by the same
+    # shared scan (temp trees sit outside python/tests and never enter the
+    # inventory).
+    synthetic_root = tmp_path / "repo"
+    synthetic = synthetic_root / "python" / "tests" / "test_synthetic.py"
+    synthetic.parent.mkdir(parents=True)
+    synthetic.write_text(
+        "import pytest\n\n"
+        "def test_synthetic() -> None:\n"
+        "    pytest.skip('synthetic')\n",
+        encoding="utf-8",
+    )
+    synthetic_scanned, _ = _scan_skip_sites(synthetic_root)
+    assert (
+        "python/tests/test_synthetic.py::test_synthetic[skip_call#0]"
+        in synthetic_scanned
+    ), synthetic_scanned
+
+
+def test_the_default_skip_registry_is_counted_and_resolvable() -> None:
+    """G-64: the counted registry equals the run's skip count and resolves."""
+    root = harness_root()
+    assert P8_SKIPPED == len(P8_SKIP_REGISTRY) == 1
+    assert P8_PASSED == P8_COLLECTED - P8_SKIPPED
+    assert _skip_registry_problems(root, P8_SKIP_REGISTRY) == []
+    # Negative control: an entry whose env declaration is absent reds.
+    broken = SkipEntry(nodeid=P8_SKIP_REGISTRY[0].nodeid, env_var="", reason="x")
+    assert _skip_registry_problems(root, (broken,)) == [
+        f"missing_env:{broken.nodeid}"
+    ]
+
+
+def test_xfail_is_forbidden_under_python_tests(tmp_path: Path) -> None:
+    """G-64: xfail would break the derived count, so it is forbidden outright."""
+    _identities, xfail_sites = _scan_skip_sites(harness_root())
+    assert xfail_sites == (), xfail_sites
+    synthetic_root = tmp_path / "repo"
+    synthetic = synthetic_root / "python" / "tests" / "test_synthetic.py"
+    synthetic.parent.mkdir(parents=True)
+    synthetic.write_text(
+        "import pytest\n\n"
+        "@pytest.mark.xfail\n"
+        "def test_one() -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _identities, synthetic_xfail = _scan_skip_sites(synthetic_root)
+    assert synthetic_xfail, "the scan must detect a synthetic xfail site"
+

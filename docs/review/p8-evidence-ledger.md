@@ -53,6 +53,11 @@ delivered tuple and its binding test. No intermediate commit writes or claims it
 - G-64: the registry counts declared default-firing skips; PASSED is derived, not independently
   measured (D4=B). A behavior flip on an existing site is observed by the CI run summary, not by a
   test; the nested full-suite run is excluded by ruling.
+- G-64 skip-inventory erratum (lead-flagged, step 8): PREPARE section 6.3 recorded 92 = 20 + 72 skip
+  calls and omitted the module-level test_warm.py::pytestmark site, which the architecture section 3.3
+  scan definition includes. The tree census is 93 identities = 92 skip calls + 1 pytestmark; the
+  frozen inventory is 93 and was not reduced to protect the figure. PREPARE is a measurement record
+  and stays as written; the architecture section 3.1 erratum carries the correction.
 - G-66: payload content remains distrusted after sanitization (prompt injection and homoglyphs are
   not removed); the bounds are policy, and the block bound is POLICY-ONLY until a real
   refusing-stop emission is captured.

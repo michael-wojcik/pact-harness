@@ -356,10 +356,15 @@ Fixture: `state/pact-sessions/<slug>/<session-id>/session-journal.jsonl` under t
 
 ### 3.1 Why a naive registry cannot satisfy the ruling
 
-Measured: exactly 1 skip fires by default (the `PACT_JOURNAL_LIVE_STORE` opt-in leg) against **92 static skip sites in 43 files**
-(20 test-attributable sites across 17 test entries; 72 helper/fixture sites across 46 helpers in 41 files; 0 xfail). A 1-entry
-registry cannot assert "every skip site is registered". Therefore the ruling's split is frozen: **a counted default-firing
-registry PLUS a frozen completeness inventory**, with a static scan asserting SET equality.
+Measured: exactly 1 skip fires by default (the `PACT_JOURNAL_LIVE_STORE` opt-in leg) against **93 site identities in 43 files**
+(92 skip calls = 20 test-attributable sites across 17 test entries plus 72 helper/fixture sites across 46 helpers in 41 files;
+1 module-level `pytestmark` site in `python/tests/test_warm.py`; 0 xfail). A 1-entry registry cannot assert "every skip site is
+registered". Therefore the ruling's split is frozen: **a counted default-firing registry PLUS a frozen completeness
+inventory**, with a static scan asserting SET equality.
+
+**Erratum (lead-flagged, step 8).** PREPARE §6.3 recorded 92 = 20 + 72 skip calls and omitted the module-level
+`test_warm.py::pytestmark` site, which the same scan definition (§3.3) includes; the tree census is 93 = 92 calls + 1
+pytestmark. The frozen inventory is 93. PREPARE is a measurement record and is not rewritten.
 
 ### 3.2 Two-tier measurement contract (the freeze split)
 
@@ -422,7 +427,8 @@ P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
 The counted registry holds **default-firing** skips only. Data-dependent skip calls inside the same test (`:762` "no store",
 `:786` "known anomaly absent") are sites of the same nodeid in the inventory, not separate counted entries.
 
-`P8_SKIP_INVENTORY` is a frozen tuple of **92 site identities**. Identity format (line-number-free, refactor-deliberate):
+`P8_SKIP_INVENTORY` is a frozen tuple of **93 site identities** (the §3.1 erratum records the +1 pytestmark). Identity
+format (line-number-free, refactor-deliberate):
 
 `<repo-relative path>::<qualname>[<kind>#<n>]`
 
@@ -445,7 +451,7 @@ xfail is either forbidden or registered explicitly — never silently allowed (i
 
 | Test | Assertion |
 |---|---|
-| `test_the_skip_inventory_is_complete` | scanned identities == `P8_SKIP_INVENTORY` (SET equality); failure names `inventory_only` / `tree_only`; `len == 92` with the research basis recorded; a rename is a deliberate inventory edit |
+| `test_the_skip_inventory_is_complete` | scanned identities == `P8_SKIP_INVENTORY` (SET equality); failure names `inventory_only` / `tree_only`; `len == 93` with the §3.1 erratum recorded; a rename is a deliberate inventory edit |
 | `test_the_default_skip_registry_is_counted_and_resolvable` | each entry resolves to an existing test function; env var unset/empty by default; reason non-empty; `P8_SKIPPED == len(registry)`; `P8_PASSED == P8_COLLECTED - P8_SKIPPED` |
 | `test_xfail_is_forbidden_under_python_tests` | scan yields 0 xfail sites |
 | `test_the_p8_collected_count_is_self_measured` | nested `--collect-only` measured == `P8_COLLECTED` |
@@ -455,11 +461,11 @@ xfail is either forbidden or registered explicitly — never silently allowed (i
 Negative controls: a synthetic skip added in a temp tree is detected by the scan; an inventory entry without a tree site is
 reported; removing the registry's env-var declaration reds the resolvability test.
 
-### 3.5 File placement rule (keeps the 92-site inventory exact)
+### 3.5 File placement rule (keeps the 93-site inventory exact)
 
 **P8 adds tests only by extending existing test modules** — `test_docs_evidence_ledger.py`, `test_decode.py`,
 `test_hook_diagnostics.py`, `test_claim_matrix.py`, `test_doctor_lifecycle.py`. No new `test_*.py` module is created, so the
-frozen 92-site inventory stays exact (the one new production module, `journal_lifecycle.py`, adds no test file). A new skip
+frozen 93-site inventory stays exact (the one new production module, `journal_lifecycle.py`, adds no test file). A new skip
 site is a flag to the lead, not a silent inventory edit. The scan test may build synthetic temp trees for its controls
 (under `tmp_path`, outside `python/tests`), which do not affect the inventory.
 
@@ -695,7 +701,7 @@ The plan's order is confirmed with two corrections: (a) the freeze split moves b
 | 5 | **G-60 atomic**: sidecar v2 + reader/checker + migration + RED controls | adds tests | bump |
 | 6 | **G-66**: sanitizer split + six sites + manifest/boundary test + launch split; prove 11 G-62 witnesses first | adds tests | bump |
 | 7 | **G-63**: scanner upgrade + guarantee fixtures + ZWNJ/ZWJ control | adds tests | bump |
-| 8 | **G-64**: registry + frozen 92-site inventory (generated from the final tree, incl. all prior edits) + static scan + derived counts | adds tests | bump (final tree) |
+| 8 | **G-64**: registry + frozen 93-site inventory (generated from the final tree, incl. all prior edits; see the §3.1 erratum) + static scan + derived counts | adds tests | bump (final tree) |
 | 9 | **P8 release record**: `docs/review/p8-evidence-ledger.md` section 3 delivered tuple + its binding test; CHANGELOG/roadmap P8 rows; record the measured run (collected/passed/skipped, doctor, conformance, node) | adds one binding test | pin unchanged (record only) |
 | 10 | **Close the record**: flip the five rows to DONE with their witnesses; G-67 stays REGISTERED/OPEN; honest limits | none | none |
 
@@ -777,9 +783,9 @@ backends, the P7 U-rows.
 | Doctor defaults red on the live store | warnings by default; strict flag/lane carries the gate; no ignore-list (2.3) |
 | Incidental refactor changes G-62 output | step 6 rename is byte-identical; 11 witnesses run before and after (4.2) |
 | Payload bound truncates legitimate text | bounds are policy with measured headroom; over-bound TEST capture raises the bound with the measurement (4.3, 4.6) |
-| Registry cannot express "every skip site" | counted registry + frozen 92-site inventory with SET-equality scan (3.3) |
+| Registry cannot express "every skip site" | counted registry + frozen 93-site inventory with SET-equality scan (3.3) |
 | Inventory drifts on a rename | set equality makes a rename a deliberate inventory edit (3.3, 3.6) |
-| New P8 test files change the 92-site count | P8 adds tests only to existing modules (3.5) |
+| New P8 test files change the 93-site count | P8 adds tests only to existing modules (3.5) |
 | launch_error poisons gate-skip classification | fixed bare problem sentence; text stays in the message (4.4) |
 
 ### 10.2 Honest limits (record in `docs/review/p8-evidence-ledger.md`)
