@@ -332,6 +332,12 @@ def _ledger_problems(text: str, root: Path) -> list[str]:
     ids = [row_id for row_id, _ in rows]
     if ids != list(EXPECTED_IDS):
         problems.append(f"ids:{ids}")
+    for line in text.splitlines():
+        if not line.startswith("| U"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells and cells[0] not in EXPECTED_IDS:
+            problems.append(f"unexpected_row:{cells[0]}")
     for row_id, cells in rows:
         if len(cells) < 4:
             problems.append(f"columns:{row_id} {len(cells)}")
@@ -622,6 +628,14 @@ def test_the_checker_bites() -> None:
         _artifact_path_problems("U1", "docs/plans/", root, allowed=frozenset()),
         "unexpected_artifact:U1 docs/plans/",
     )
+    # Round-12: an ADDED U-row outside U1-U7 must red, not escape the binding.
+    u8_row = (
+        "| U8 | Added claim | class C (not claimed) | docs/roadmap.md (2026-12-08) |"
+    )
+    _assert_problem(
+        _ledger_problems(text + "\n" + u8_row, root), "unexpected_row:U8"
+    )
+    assert _ledger_problems(text, root) == []  # remove it -> green
     # Delivered evidence line: changing the pinned measured count must red.
     changelog = _page(root, "CHANGELOG.md")
     roadmap = _page(root, "docs/roadmap.md")

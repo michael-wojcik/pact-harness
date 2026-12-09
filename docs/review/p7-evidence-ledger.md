@@ -246,6 +246,12 @@ itself is vendor-owned and is not changed here.
   from a hook payload reach model-visible directives unsanitized and unbounded by
   design; the sanitizer's scope is stderr-derived text only (the same
   untrusted-text class as G-63; registered as G-66).
+- **The conformance report carries the hook outcome, not the stderr tail.**
+  `conformance/suite.py` `CheckResult` intentionally surfaces only the hook outcome
+  (`frame`, `event`, `hook`, `exit_code`, directive *kinds*, `ok`, `detail`), not
+  the `hook_error` stderr tail; the tail is in the decoded directives and the
+  `hook_error` notify — the G-57 claim is about the notify diagnostic, not the
+  conformance report.
 
 ## 7. What P7 does not claim
 

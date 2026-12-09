@@ -134,6 +134,17 @@ def test_oversized_stderr_is_truncated_to_the_bound(tmp_path: Path) -> None:
     )
     assert len(message) <= budget
 
+    # LITERAL pin, independent of STDERR_TAIL_CHARS: an implementation that
+    # keeps the constant at 2000 but slices a different amount cannot pass this.
+    # The structure is '<problem>: [untrusted hook stderr]\n[truncation
+    # marker]\n<body>'; parse explicitly so the body is unambiguous.
+    _prefix, labelled = message.split(f"{STDERR_UNTRUSTED_MARKER}\n", 1)
+    marker_line, body_text = labelled.split("\n", 1)
+    assert STDERR_TRUNCATION_MARKER in marker_line
+    assert len(body_text) == 2000
+    assert body_text.endswith("TAILMARK-END")
+    assert "last 2000" in message
+
 
 def test_surfaced_stderr_is_sanitized_and_labelled() -> None:
     decoded = decode_hook_output(
