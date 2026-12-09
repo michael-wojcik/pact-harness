@@ -437,20 +437,68 @@ def test_launch_error_splits_the_problem_sentence_from_the_message() -> None:
     assert empty.directives[0].message == "hook launch failed"
 
 
-def test_a_diagnostic_cannot_fake_a_gate_skip() -> None:
-    """The gate-skip classifier keys on the BARE problem, never the message."""
+def test_a_stderr_diagnostic_cannot_fake_a_gate_skip(monkeypatch) -> None:
+    """B1/F1 end-to-end: a stderr diagnostic quoting 'no file_path' is not a skip."""
+    import pact_harness.engine as engine_module
+    from pact_harness.adapters.dsh import DshAdapter
+    from pact_harness.contract.events import ActorRef, EventV1, SessionRef, ToolRef
+    from pact_harness.engine import EngineConfig, evaluate
+    from pact_harness.runtime.abi import HookRun
+    from pact_harness.runtime.launch import HookResult
+    from pact_harness.runtime.registry import HookRegistration
+
+    # Registry and hook run are stubbed: the test drives the REAL engine over a
+    # decoded stderr-derived failure, so the bare-problem claim has a witness in
+    # production code rather than a hand-copied predicate.
+    cwd = Path.cwd()
+    monkeypatch.setattr(engine_module, "registry_for", lambda plugin_root: object())
+
+    stderr = b"Error: no file_path in the tool input\n"
     decoded = decode_hook_output(
-        hook="dispatch_gate",
-        exit_code=1,
-        stdout=b"",
-        stderr=b"Error: no file_path in the tool input\n",
+        hook="dispatch_gate", exit_code=1, stdout=b"", stderr=stderr
     )
+    # The diagnostic still reaches the user through the message; the problem is
+    # the bare outcome sentence and cannot satisfy the engine's predicate.
     assert decoded.problem == "hook exited 1"
-    message = decoded.directives[0].message or ""
-    assert "no file_path" in message
-    # The engine's skip predicate (engine.py) is reproduced here: only the bare
-    # problem can satisfy it, and the bare problem cannot contain the phrase.
-    assert not (decoded.problem and "no file_path" in decoded.problem)
+    assert "no file_path" in (decoded.directives[0].message or "")
+    registration = HookRegistration(
+        event="PreToolUse",
+        group_index=0,
+        command_index=0,
+        matcher="Edit",
+        script=cwd / "probe.py",
+        hook="dispatch_gate",
+        timeout_s=5.0,
+        async_=False,
+    )
+    result = HookResult(
+        hook="dispatch_gate",
+        script=cwd / "probe.py",
+        exit=1,
+        stdout=b"",
+        stderr=stderr,
+        duration_ms=1,
+    )
+    hook_run = HookRun(registration=registration, result=result, decoded=decoded)
+    monkeypatch.setattr(engine_module, "run_event", lambda *args, **kwargs: (hook_run,))
+    event = EventV1(
+        id="evt_stderr_probe",
+        kind="tool.pre",
+        at="2026-12-09T00:00:00Z",
+        adapter="dsh",
+        session=SessionRef(id="probe", cwd=str(cwd), project_dir=str(cwd)),
+        actor=ActorRef(role="lead", name="lead", type="pact-orchestrator"),
+        tool=ToolRef(canonical="Edit", native="edit", input={"file_path": str(cwd / "README.md")}),
+    )
+    config = EngineConfig(
+        adapter_id="dsh",
+        plugin_root=cwd,
+        state_root=Path("/tmp/pact-stderr-probe-state"),
+        python="python3",
+    )
+    envelope = evaluate(event, config, adapter=DshAdapter())
+    assert envelope.meta.gate_skips == ()
+    assert envelope.directives
 
 
 def test_payload_stays_raw_on_the_decoded_hook() -> None:
@@ -729,6 +777,29 @@ def test_an_oversized_unknown_decision_is_not_rendered() -> None:
     assert decoded.problem == "unknown permissionDecision"
     assert decoded.directives[0].message == "unknown permissionDecision"
     assert len(decoded.directives[0].message or "") < 100
+
+
+def test_non_string_decision_values_use_the_fixed_sentence() -> None:
+    """Cold-S1: a JSON-valid non-string decision is unknown, never a TypeError."""
+    cases = (
+        (
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": ["weird"]}},
+            "unknown permissionDecision",
+        ),
+        (
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": {"nested": "secret"}}},
+            "unknown permissionDecision",
+        ),
+        ({"decision": ["weird"]}, "unknown decision"),
+        ({"decision": {"nested": "secret"}}, "unknown decision"),
+    )
+    for payload, expected in cases:
+        decoded = run(stdout=payload)
+        assert decoded.problem == expected, payload
+        message = decoded.directives[0].message or ""
+        assert message == expected
+        assert "weird" not in message
+        assert "secret" not in message
 
 
 def test_the_engine_gate_skip_predicate_ignores_a_payload_no_file_path(monkeypatch) -> None:

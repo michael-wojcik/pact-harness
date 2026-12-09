@@ -4,15 +4,17 @@
 
 P8 residual close-out: the five evidence and diagnostics gaps left open by P7 are closed and the
 G-67 registration gap is registered, each bound to a runnable or committed witness. Delivered
-baseline: pre-slice 866; slice +46 collected tests; 912 collected / 911 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 912 passed; release line `v0.10.0`. Node 247/247; conformance 48 checks / 0 failures; doctor exit 0 (0 errors);
+baseline: pre-slice 866; slice +48 collected tests; 914 collected / 913 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 914 passed; release line `v0.10.0`. Node 247/247; conformance 48 checks / 0 failures; doctor exit 0 (0 errors);
 lifecycle lane 36 checks / 0 failed / 0 not run.
 
 - **G-60 — claim level bound.** `docs/conformance/witness-bindings.json` is v2: each capability
   also binds `rung`, `evidenceClass` and `status`; the evaluator fails loudly on the retired v1
   array shape and on any level mismatch (`claim_matrix_bound_{rung,class,status}_mismatch`), while
   the committed pair stays COMPLETE and the runtime witness evaluator stays one-directional.
-- **G-61 — journal lifecycle consumer.** The four-rule model moved verbatim to
-  `python/src/pact_harness/journal_lifecycle.py`; `pact doctor` reports a `journal` block (aggregated
+- **G-61 — journal lifecycle consumer.** The four-rule model moved to
+  `python/src/pact_harness/journal_lifecycle.py` with three production changes: a non-string `source`
+  is a finding rather than a TypeError, a per-file OSError is recorded in `unreadable`, and the
+  default root follows `detect_adapter`; `pact doctor` reports a `journal` block (aggregated
   warning by default, `--strict-journal` promotes findings/unreadable journals to errors; no
   ignore-list) and the lifecycle lane carries the `doctor-journal-lifecycle` check.
 - **G-63 — diagnostic scanner.** The sanitizer is a single-pass state machine: terminated and
@@ -27,7 +29,7 @@ lifecycle lane 36 checks / 0 failed / 0 not run.
   custom_instructions 2,000; launch_error 2,000) with no untrusted label; `launch_error` no longer
   becomes `DecodedHook.problem` (the fixed sentence is `hook launch failed`), and the
   `PAYLOAD_EXTRACTION_SITES` manifest is asserted by an AST boundary test. The G-62 stderr path is
-  byte-identical and its 11 witnesses are unchanged.
+  unchanged for the 11 pinned G-62 witnesses (the scanner's unterminated OSC/Cf changes are by design).
 - **G-67 — registered (execution compliance).** The P7 peer-review workflow ran (12 dispatch rounds)
   and its `artifact_paths` emit was skipped; the gap is registered with the corrected causation and
   stays REGISTERED/OPEN — no new event type and no P8 mechanism test.

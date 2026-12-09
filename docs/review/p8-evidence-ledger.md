@@ -36,13 +36,14 @@ Closed at step 10: each row names its runnable or committed witness. G-67 stays 
 
 ## 3. Delivered baseline
 
-**Delivered baseline: pre-slice 866; slice +46 collected tests; 912 collected / 911 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 912 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
+**Delivered baseline: pre-slice 866; slice +48 collected tests; 914 collected / 913 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 914 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
 2026-12-09, after the PR #39 review remediation (the B1/F1 payload-problem fix, the cold-lane
-crash/scan-silence tests and the unlistable-store root tests) added the review tests:
-`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 912 collected / 911 passed + 1 skipped
-(1 warning, 110.97 s); the opt-in clause is a measured whole-suite result, not an intention:
-`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 912 passed + 0 skipped (1 warning,
-95.08 s);
+crash/scan-silence tests, the unlistable-store root tests and the cold round-2 decision-guard and
+printed-line tests) added the review tests:
+`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 914 collected / 913 passed + 1 skipped
+(1 warning, 80.82 s); the opt-in clause is a measured whole-suite result, not an intention:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 914 passed + 0 skipped (1 warning,
+78.53 s);
 `PYTHONPATH=$PWD/python/src python3 -m pact_harness.cli conformance` → 48 checks across 24 frames /
 0 failures; Node 247/247; doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run
 (re-run in TEST with the DSH bundled runtime: same 36/36; section 6). The release line
@@ -118,6 +119,18 @@ prepared until the tag exists.
   listable root can still under-report).
 - **G-64 conversion limit:** new skip sites and environment-state changes are caught; an existing skip
   site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68.
+
+- **G-61 rule-set provenance (cold review, round 2):** the four lifecycle rules are inherited verbatim
+  from the P7 test helper; productionization did not adjudicate them against real data. The local store
+  reports 1,301 findings (1,287 work_outside_session, 14 duplicate_session_end) and the module's own
+  docstring says the monitor is only honest if it does not call normal vendor lifecycle a defect.
+  Unresolved: whether vendor SessionEnd is lead-only, and whether the 2949f760 single-lifecycle_decision
+  tails are non-lead activity. Registered as G-69; the doctor default warns and exits 0, so the volume
+  is visible but not fatal, and --strict-journal exits 1 on it.
+- **Skip census shape gaps (cold review, round 2):** the test-local AST census recognizes
+  pytest.skip/skipif/importorskip/xfail, pytest.mark and pytestmark, but misses import aliases,
+  pytest.param(marks=...), and aliased @mark.xfail. A skip added in one of those shapes changes no
+  inventory identity and no count. Added to G-68 rather than treated as covered.
 
 ## 5. Environment and anchor
 

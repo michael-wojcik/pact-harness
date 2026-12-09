@@ -44,7 +44,7 @@ sentence "hook launch failed" and the transport text rides the message.
 
 Two channel policies, one sanitizer mechanism. STREAM-derived text (stderr) is
 strip -> tail-bound -> labelled `[untrusted hook stderr]`; the G-62 path is
-kept byte-identical by G-66. PAYLOAD-derived text -- `permissionDecisionReason`,
+unchanged for the 11 pinned G-62 witnesses by G-66. PAYLOAD-derived text -- `permissionDecisionReason`,
 top-level `reason`, `additionalContext`, `systemMessage`,
 `custom_instructions` and `launch_error` -- is strip -> head-bound, with no
 untrusted label: it is the gate's own instruction (channel authorship is trusted;
@@ -420,7 +420,12 @@ def decode_hook_output(
     directives: list[Directive] = []
     problem: str | None = None
 
-    if decision is not None and decision not in _KNOWN_DECISIONS:
+    # Cold-S1 (PR #39 review): a JSON-valid non-string value (a list/dict) is
+    # unhashable, so membership would raise TypeError out of the decoder. A
+    # non-string is simply an unknown decision and takes the fixed sentence.
+    if decision is not None and not (
+        isinstance(decision, str) and decision in _KNOWN_DECISIONS
+    ):
         # B1 (PR #39 review): the payload value is NEVER interpolated here.
         # `problem` must stay a fixed outcome sentence (engine.evaluate()
         # substring-matches it to classify a gate skip) and the message is
@@ -441,7 +446,9 @@ def decode_hook_output(
             directives.append(Directive.notify(reason, gate=hook))
 
     top_decision = payload.get("decision")
-    if top_decision == "block":
+    # Cold-S1: the same type guard on the top-level path, so the fixed-sentence
+    # contract does not depend on `list == "block"` being a safe False.
+    if isinstance(top_decision, str) and top_decision == "block":
         directives.append(
             Directive.block(
                 _directive_text(payload.get("reason"), bound=BLOCK_REASON_MAX_CHARS)

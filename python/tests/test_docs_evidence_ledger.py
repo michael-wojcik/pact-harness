@@ -91,7 +91,7 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 912  # measured after the unlistable-store fix added the root-readability tests
+P8_COLLECTED = 914  # measured after the cold round-2 fix added the decision-guard and printed-line tests
 P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The

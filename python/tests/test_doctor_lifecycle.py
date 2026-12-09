@@ -615,6 +615,23 @@ def test_doctor_journal_unlistable_root_is_visible(
     ), payload["warnings"]
 
 
+def test_doctor_journal_printed_line_carries_the_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G-61: the printed text-mode journal line is asserted, not just the JSON block."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-defect", DEFECT_JOURNAL)
+
+    code = cli.main(["doctor", "--adapter", "dsh"])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "journal      :" in output
+    assert (
+        "1 journal(s), 1 anchored, 2 finding(s), 0 malformed line(s), 0 unreadable"
+        in output
+    )
+
+
 def test_doctor_journal_names_unanchored_child_journals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
