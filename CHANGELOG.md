@@ -4,7 +4,7 @@
 
 P8 residual close-out: the five evidence and diagnostics gaps left open by P7 are closed and the
 G-67 registration gap is registered, each bound to a runnable or committed witness. Delivered
-baseline: pre-slice 866; slice +44 collected tests; 910 collected / 909 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 910 passed; release line `v0.10.0`. Node 247/247; conformance 48 checks / 0 failures; doctor exit 0 (0 errors);
+baseline: pre-slice 866; slice +46 collected tests; 912 collected / 911 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 912 passed; release line `v0.10.0`. Node 247/247; conformance 48 checks / 0 failures; doctor exit 0 (0 errors);
 lifecycle lane 36 checks / 0 failed / 0 not run.
 
 - **G-60 — claim level bound.** `docs/conformance/witness-bindings.json` is v2: each capability

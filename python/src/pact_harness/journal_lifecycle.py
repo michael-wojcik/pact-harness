@@ -106,6 +106,7 @@ suite is its RED-control surface.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -341,10 +342,24 @@ def session_journals(pact_sessions_root: Path) -> list[Path]:
     The result is the UNION of that shallow glob and a bounded recursive fallback,
     never an early return on the shallow hits: a store that carries journals in
     both layouts must surface all of them.
+
+    An UNLISTABLE root is not "no journals": it raises OSError, so the doctor's
+    scan-failure path reports scanned=false and the failure stays visible
+    (warning by default, error under --strict-journal). A genuinely missing root
+    still returns [] and reads as an empty store.
+
+    Declared residual: a SUBDIRECTORY listing failure under a listable root can
+    still be swallowed by Path.glob/rglob, so a partial store can under-report
+    while scanned stays true. The bounded-depth/symlink traversal semantics are
+    frozen; this fix covers the root only.
     """
     base = Path(pact_sessions_root)
     if not base.is_dir():
         return []
+    try:
+        os.listdir(base)
+    except OSError as exc:
+        raise OSError(f"cannot list the journal store {base}: {exc}") from exc
     shallow = set(base.glob("*/*/session-journal.jsonl"))
     deep = {
         path

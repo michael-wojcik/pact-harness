@@ -468,3 +468,21 @@ def test_a_non_string_start_source_is_a_finding_not_a_crash() -> None:
         ("session_start_while_open", 1)
     ]
     assert "['weird']" in findings[0].detail
+
+
+def test_an_unlistable_root_raises_instead_of_returning_empty(tmp_path: Path) -> None:
+    """G-61: a root that exists but cannot be listed is not an empty store."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return  # root ignores the permission bit; the doctor-level test maps the raise
+
+    root = tmp_path / "pact-sessions"
+    root.mkdir()
+    root.chmod(0o000)
+    try:
+        with pytest.raises(OSError, match="cannot list the journal store"):
+            session_journals(root)
+    finally:
+        root.chmod(0o700)
+
+    # A genuinely missing store stays [] (never an error).
+    assert session_journals(tmp_path / "missing") == []

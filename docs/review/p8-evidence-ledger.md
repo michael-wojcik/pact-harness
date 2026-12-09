@@ -36,13 +36,13 @@ Closed at step 10: each row names its runnable or committed witness. G-67 stays 
 
 ## 3. Delivered baseline
 
-**Delivered baseline: pre-slice 866; slice +44 collected tests; 910 collected / 909 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 910 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
-2026-12-09, after the PR #39 review remediation (the B1/F1 payload-problem fix and the cold-lane
-crash/scan-silence tests) added the review tests:
-`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 910 collected / 909 passed + 1 skipped
-(1 warning, 75.84 s); the opt-in clause is a measured whole-suite result, not an intention:
-`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 910 passed + 0 skipped (1 warning,
-75.77 s);
+**Delivered baseline: pre-slice 866; slice +46 collected tests; 912 collected / 911 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 912 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
+2026-12-09, after the PR #39 review remediation (the B1/F1 payload-problem fix, the cold-lane
+crash/scan-silence tests and the unlistable-store root tests) added the review tests:
+`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 912 collected / 911 passed + 1 skipped
+(1 warning, 110.97 s); the opt-in clause is a measured whole-suite result, not an intention:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 912 passed + 0 skipped (1 warning,
+95.08 s);
 `PYTHONPATH=$PWD/python/src python3 -m pact_harness.cli conformance` → 48 checks across 24 frames /
 0 failures; Node 247/247; doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run
 (re-run in TEST with the DSH bundled runtime: same 36/36; section 6). The release line
@@ -113,7 +113,9 @@ prepared until the tag exists.
   not followed. The failure direction is false-positive, never a silent pass; review remains the last line.
 - **G-61 failure-path field:** the journal block carries scan_error only when a store-level scan raises;
   default mode reports it as a warning and --strict-journal as an error. The success-path block shape is
-  unchanged.
+  unchanged. An unlistable store ROOT is such a store-level failure (session_journals raises); the
+  subdirectory-listing residual is declared in that function's docstring (a partial store under a
+  listable root can still under-report).
 - **G-64 conversion limit:** new skip sites and environment-state changes are caught; an existing skip
   site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68.
 

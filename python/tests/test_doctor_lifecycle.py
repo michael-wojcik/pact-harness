@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -557,6 +559,60 @@ def test_doctor_journal_scan_failure_is_visible(
         error.startswith("journal lifecycle: scan failed: OSError: disk gone")
         for error in strict["errors"]
     ), strict["errors"]
+
+
+def test_doctor_journal_unlistable_root_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G-61: an unlistable store root is a warning by default and an error in strict."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    root = state / "pact-sessions"
+    (root / "proj" / "sid").mkdir(parents=True)
+    (root / "proj" / "sid" / "session-journal.jsonl").write_text(
+        '{"type": "session_start", "ts": "t0"}\n{"type": "session_end", "ts": "t1"}\n',
+        encoding="utf-8",
+    )
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return  # root ignores the permission bit; the model test covers the raise
+
+    root.chmod(0o000)
+    try:
+        code, payload = run_doctor(capsys)
+    finally:
+        root.chmod(0o700)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is False
+    assert "cannot list the journal store" in journal["scan_error"]
+    assert str(root) in journal["scan_error"]
+    assert any(
+        warning.startswith("journal lifecycle: scan failed:")
+        and "cannot list the journal store" in warning
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    root.chmod(0o000)
+    try:
+        strict_code, strict = run_doctor(capsys, "--strict-journal")
+    finally:
+        root.chmod(0o700)
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: scan failed:")
+        and "cannot list the journal store" in error
+        for error in strict["errors"]
+    ), strict["errors"]
+
+    # A genuinely missing store is empty, not a failure.
+    shutil.rmtree(root)
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    journal = payload["journal"]
+    assert journal["scanned"] is True
+    assert journal["journals"] == 0
+    assert not any(
+        warning.startswith("journal lifecycle:") for warning in payload["warnings"]
+    ), payload["warnings"]
 
 
 def test_doctor_journal_names_unanchored_child_journals(
