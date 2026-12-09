@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
-Status: canonical planning document. Last updated 2026-12-08.
-Current release: v0.8.0 (PR #35 → `f3cea0b`; tag `v0.8.0`; GitHub release, PyPI and npm published). Pinned PACT plugin: v4.9.1 (`664a0e3`).
+Status: canonical planning document. Last updated 2026-12-09.
+Current release: v0.9.0 (PR #37 → `1f60bbf`; tag `v0.9.0`; GitHub release, PyPI and npm published). Pinned PACT plugin: v4.9.1 (`664a0e3`).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
