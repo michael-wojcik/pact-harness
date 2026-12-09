@@ -311,6 +311,11 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
     return findings
 
 
+def session_journal_root() -> Path:
+    """The supported pact-sessions root (PACT_HOME wins, else adapter default)."""
+    return paths.resolve_state_root(adapter=None).path / "pact-sessions"
+
+
 def session_journals() -> list[Path]:
     """Every session journal under the supported state root, or [] when absent.
 
@@ -321,7 +326,7 @@ def session_journals() -> list[Path]:
     never an early return on the shallow hits: a store that carries journals in
     both layouts must surface all of them.
     """
-    base = paths.resolve_state_root(adapter=None).path / "pact-sessions"
+    base = session_journal_root()
     if not base.is_dir():
         return []
     shallow = set(base.glob("*/*/session-journal.jsonl"))
@@ -346,6 +351,8 @@ def has_lifecycle_anchor(events: Iterable[Mapping[str, Any]]) -> bool:
 
 def scan_journals(
     journals: Iterable[Path],
+    *,
+    base: Path,
 ) -> tuple[dict[str, list[Finding]], list[str], int]:
     """Scan ANCHORED journals only; return (findings, unanchored ids, malformed).
 
@@ -353,6 +360,12 @@ def scan_journals(
     session_start/session_end anchor. An unanchored journal (a child/teammate
     journal, which the vendor legitimately gives no session_start) gets NO rule
     findings; it is returned by name so the live leg can report it explicitly.
+
+    Findings are keyed by the journal's FULL RELATIVE PARENT PATH under `base`
+    (`path.relative_to(base).parent.as_posix()`), so shallow and deep layouts
+    with the same session-directory name cannot overwrite each other. `base` is
+    the scanned root (the live leg passes the pact-sessions root); a journal
+    outside it raises rather than silently keying on an absolute path.
     """
     findings_by_session: dict[str, list[Finding]] = {}
     unanchored: list[str] = []
@@ -364,9 +377,11 @@ def scan_journals(
         if not has_lifecycle_anchor(events):
             unanchored.append(session)
             continue
-        # Key by <project-slug>/<session-id>: two project stores can carry the
-        # same session directory name, and a bare session id would overwrite.
-        findings_by_session[f"{path.parent.parent.name}/{session}"] = check_lifecycle(events)
+        # Key by the full relative parent path: a bare session id or a
+        # two-level slug/session key collapses deep layouts (proj-a/nested/<sid>
+        # vs proj-b/nested/<sid>) into one entry and silently overwrites.
+        key = path.relative_to(base).parent.as_posix()
+        findings_by_session[key] = check_lifecycle(events)
     return findings_by_session, unanchored, malformed_total
 
 
@@ -628,10 +643,37 @@ def test_scan_journals_keys_collide_free_across_slugs(tmp_path: Path) -> None:
             encoding="utf-8",
         )
 
-    findings, unanchored, malformed_total = scan_journals([slug_a, slug_b])
+    findings, unanchored, malformed_total = scan_journals(
+        [slug_a, slug_b], base=tmp_path / "state" / "pact-sessions"
+    )
 
     assert unanchored == []
     assert set(findings) == {"slug-a/sid-dup", "slug-b/sid-dup"}
+    for key in findings:
+        assert [finding.rule for finding in findings[key]] == ["work_outside_session"]
+    assert malformed_total == 0
+
+
+def test_scan_journals_handles_deep_layout_collisions(tmp_path: Path) -> None:
+    base = tmp_path / "state" / "pact-sessions"
+    deep_a = base / "proj-a" / "nested" / "sid-deep" / "session-journal.jsonl"
+    deep_b = base / "proj-b" / "nested" / "sid-deep" / "session-journal.jsonl"
+    for path in (deep_a, deep_b):
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}\n'
+            '{"type": "session_end", "ts": "2026-12-07T00:00:01Z"}\n'
+            '{"type": "commit", "ts": "2026-12-07T00:00:02Z"}\n',
+            encoding="utf-8",
+        )
+
+    findings, unanchored, malformed_total = scan_journals([deep_a, deep_b], base=base)
+
+    assert unanchored == []
+    assert set(findings) == {
+        "proj-a/nested/sid-deep",
+        "proj-b/nested/sid-deep",
+    }
     for key in findings:
         assert [finding.rule for finding in findings[key]] == ["work_outside_session"]
     assert malformed_total == 0
@@ -657,7 +699,9 @@ def test_unanchored_journal_is_excluded_from_rule_findings(tmp_path: Path) -> No
     raw_events, _ = read_journal(unanchored)
     assert check_lifecycle(raw_events)
 
-    findings, unanchored_ids, malformed_total = scan_journals([anchored, unanchored])
+    findings, unanchored_ids, malformed_total = scan_journals(
+        [anchored, unanchored], base=tmp_path
+    )
 
     assert unanchored_ids == ["sid-child"]
     assert "sid-child" not in findings
@@ -715,11 +759,11 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
 
     journals = session_journals()
     if not journals:
-        pytest.skip(
-            f"no PACT session journal store under {paths.resolve_state_root(adapter=None).path}"
-        )
+        pytest.skip(f"no PACT session journal store under {session_journal_root()}")
 
-    findings_by_session, unanchored, malformed_total = scan_journals(journals)
+    findings_by_session, unanchored, malformed_total = scan_journals(
+        journals, base=session_journal_root()
+    )
     unanchored_note = (
         "unanchored (child/teammate journal?) -- excluded from rule findings: "
         f"{sorted(unanchored)}"

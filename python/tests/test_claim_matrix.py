@@ -25,6 +25,7 @@ until its artifact exists, which is why the `unproven` state exists.
 from __future__ import annotations
 
 import json
+import sys
 from collections import Counter
 from copy import deepcopy
 from pathlib import Path
@@ -369,6 +370,51 @@ def test_a_symlinked_sidecar_cannot_escape_the_checkout(tmp_path: Path) -> None:
 
     # A normal committed sidecar still passes the same containment gate.
     assert _read_witness_bindings(harness_root(), []) is not None
+
+
+def _deeply_nested_json() -> str:
+    """A payload deep enough to exhaust the JSON scanner's own limit.
+
+    The C scanner is not bounded by `sys.getrecursionlimit()` on every
+    interpreter: CPython 3.12 raises RecursionError at roughly the recursion
+    limit, while 3.14 parses 100k nested arrays cleanly and only overflows its
+    C stack near 1M. The depth therefore takes the recursion limit as a floor
+    and never drops below 1M levels (measured to raise RecursionError on 3.12,
+    3.13 and 3.14). An interpreter that ever parses this iteratively makes the
+    test red loudly instead of silently skipping.
+    """
+    depth = max(sys.getrecursionlimit() * 1_000, 1_000_000)
+    return "[" * depth + "]" * depth
+
+
+def test_a_pathologically_nested_file_is_a_failure_not_a_raise(tmp_path: Path) -> None:
+    """Cold-11: deep nesting raises RecursionError, not JSONDecodeError.
+
+    The sidecar docstring promises a malformed sidecar is reported, never
+    raised, and the matrix reader converts unreadable evidence into
+    ClaimMatrixError. Deeply nested JSON is the one malformed input whose
+    json.loads failure is a RuntimeError, so both readers must catch it
+    alongside JSONDecodeError and keep their documented outcomes.
+    """
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    nested = _deeply_nested_json()
+    (repo / "docs" / "conformance" / "witness-bindings.json").write_text(
+        nested, encoding="utf-8"
+    )
+
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) is None
+    assert len(failures) == 1, failures
+    assert failures[0].startswith(
+        f"claim_matrix_schema_invalid: witness bindings unreadable: "
+        f"{WITNESS_BINDINGS_RELATIVE}:"
+    ), failures
+
+    matrix = repo / "docs" / "conformance" / "claim-matrix.json"
+    matrix.write_text(nested, encoding="utf-8")
+    with pytest.raises(ClaimMatrixError):
+        read_claim_matrix(matrix)
 
 
 def _assert_committed_snapshot(payload: dict, sidecar: dict) -> None:

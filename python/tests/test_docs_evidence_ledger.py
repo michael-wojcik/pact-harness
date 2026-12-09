@@ -194,6 +194,29 @@ def _normalise_path(token: str) -> str:
     return token[2:] if token.startswith("./") else token
 
 
+def _artifact_path_problems(
+    row_id: str,
+    relative: str,
+    root: Path,
+    allowed: frozenset[str] | None = None,
+) -> list[str]:
+    """One parsed artifact path: allowed-path membership first, then presence.
+
+    Directory artifacts are the explicit trailing-slash form, so they test
+    `.exists()`; file artifacts keep `.is_file()`. The optional `allowed` set lets
+    the bite test exercise the directory form without mutating module state.
+    """
+    allowed_paths = ALLOWED_ROW_PATHS[row_id] if allowed is None else allowed
+    problems: list[str] = []
+    if relative not in allowed_paths:
+        problems.append(f"unexpected_artifact:{row_id} {relative}")
+    target = root / relative
+    present = target.exists() if relative.endswith("/") else target.is_file()
+    if not present:
+        problems.append(f"phantom:{row_id} {relative}")
+    return problems
+
+
 def _row_problems(row_id: str, artifact: str, root: Path) -> list[str]:
     """The row-local bindings: own artifacts, own dates, allowed paths, phantoms."""
     problems: list[str] = []
@@ -207,10 +230,7 @@ def _row_problems(row_id: str, artifact: str, root: Path) -> list[str]:
     if not named and not _RUN_ARTIFACT.search(artifact):
         problems.append(f"artifact_ref:{row_id} no repo path or run id")
     for relative in sorted(named):
-        if relative not in ALLOWED_ROW_PATHS[row_id]:
-            problems.append(f"unexpected_artifact:{row_id} {relative}")
-        if not (root / relative).is_file():
-            problems.append(f"phantom:{row_id} {relative}")
+        problems.extend(_artifact_path_problems(row_id, relative, root))
     return problems
 
 
@@ -586,6 +606,22 @@ def test_the_checker_bites() -> None:
         _assert_problem(
             _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
         )
+    # Cold-11: the advertised trailing-slash directory form passes when it is
+    # allowed and exists; a missing directory is still a phantom, and the
+    # allowed-path membership rule still reds an existing but unlisted directory.
+    assert _artifact_path_problems(
+        "U1", "docs/plans/", root, allowed=frozenset({"docs/plans/"})
+    ) == []
+    _assert_problem(
+        _artifact_path_problems(
+            "U1", "docs/ghost/", root, allowed=frozenset({"docs/ghost/"})
+        ),
+        "phantom:U1 docs/ghost/",
+    )
+    _assert_problem(
+        _artifact_path_problems("U1", "docs/plans/", root, allowed=frozenset()),
+        "unexpected_artifact:U1 docs/plans/",
+    )
     # Delivered evidence line: changing the pinned measured count must red.
     changelog = _page(root, "CHANGELOG.md")
     roadmap = _page(root, "docs/roadmap.md")
