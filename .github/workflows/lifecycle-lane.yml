@@ -44,6 +44,19 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      # The doctor's vendor-claim check (python/src/pact_harness/vendor.py)
+      # classifies the vendored tree with git describe --tags --exact-match.
+      # A submodule checkout carries no tags, so the pinned commit has no
+      # exact tag and the whole-doctor exit is 1 for that unrelated claim --
+      # which the G-61 lane check (doctor-journal-lifecycle) correctly reads
+      # as a failed default doctor. Fetch the tag the pin names instead of
+      # weakening the assertion: the environment must match the contract.
+      # This step fails loudly here if the upstream does not provide it.
+      - name: Provide the vendored tag
+        run: |
+          git -C vendor/pact-plugin fetch --tags --force origin
+          git -C vendor/pact-plugin describe --tags --exact-match HEAD
+
       - name: Use Node 24
         uses: actions/setup-node@v4
         with:

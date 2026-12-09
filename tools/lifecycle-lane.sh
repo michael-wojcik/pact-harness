@@ -967,18 +967,26 @@ def stage_doctor(facts, checks):
     if not isinstance(journals, int) or journals < 1:
         problems.append('journals %r is below 1 (the lane store carries session journals)'
                         % (journals,))
+    doctor_errors = payload.get('errors') if isinstance(payload, dict) else None
     default_rc = str(facts.get('doctor_post_rc'))
     if default_rc != '0':
-        problems.append('the default doctor exited %r on the lane store' % (default_rc,))
+        detail = ''
+        if isinstance(doctor_errors, list) and doctor_errors:
+            detail = ' (doctor errors: %r)' % (doctor_errors[:3],)
+        problems.append('the default doctor exited %r on the lane store%s' % (default_rc, detail))
     findings_total = journal.get('findings_total')
     unreadable = journal.get('unreadable')
+    strict = read_json(facts.get('doctor_strict_path') or '')
+    strict_errors = strict.get('errors') if isinstance(strict, dict) else None
     expected_strict = 1 if (findings_total or unreadable) else 0
     strict_rc = str(facts.get('doctor_strict_rc'))
     if strict_rc != str(expected_strict):
+        detail = ''
+        if isinstance(strict_errors, list) and strict_errors:
+            detail = ' (doctor errors: %r)' % (strict_errors[:3],)
         problems.append(
-            '--strict-journal exited %r, expected %d for findings_total=%r unreadable=%r'
-            % (strict_rc, expected_strict, findings_total, unreadable))
-    strict = read_json(facts.get('doctor_strict_path') or '')
+            '--strict-journal exited %r, expected %d for findings_total=%r unreadable=%r%s'
+            % (strict_rc, expected_strict, findings_total, unreadable, detail))
     strict_journal = strict.get('journal') if isinstance(strict, dict) else None
     if isinstance(strict_journal, dict):
         if strict_journal.get('findings_total') != findings_total:
