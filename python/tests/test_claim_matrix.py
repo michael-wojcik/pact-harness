@@ -6,14 +6,15 @@ catalog falsifiable: the committed file is evaluated by the real evaluator again
 the real adapter's claim set. The mutation controls prove the schema, rung and
 witness-path bindings bite; witness parentheticals are review-audited (design §1.11).
 
-G-54 adds a second committed file: `docs/conformance/witness-bindings.json`, the
-matrix's complete witness snapshot. Two surfaces, two directions on purpose. The
-runtime evaluator is ONE-DIRECTIONAL: an entry added to a matrix row is green at
-evaluation time. The committed pair is COMPLETE: the sidecar must list exactly the
-matrix's witness multiset per capability, so any witness addition, removal,
-rewording or duplication requires the sidecar edit in the same change -- otherwise
-an added witness would sit unbound and a later deletion of it would be invisible
-(the P6 M1b defect for new witnesses). The sidecar is read through the module's
+G-54/G-60 add a second committed file: docs/conformance/witness-bindings.json,
+the matrix's complete claim identity. Two surfaces, two directions on purpose.
+The runtime witness evaluator is ONE-DIRECTIONAL: an entry added to a matrix row
+is green at evaluation time. The committed pair is COMPLETE: the sidecar lists
+exactly the matrix's witness multiset per capability AND the scalar level stamps
+(rung, evidenceClass, status) per capability, so any witness addition, removal,
+rewording or duplication and any level change requires the sidecar edit in the
+same change. The retired v1 array-of-strings shape is a loud named failure, never
+a silent fallback to an unbound claim. The sidecar is read through the module's
 containment gate, so a committed symlink that escapes the checkout is a named
 failure and its target is never read.
 
@@ -42,9 +43,11 @@ from pact_harness.conformance.claims import (
     CP6_RESERVED,
     STATUSES,
     WITNESS_BINDINGS_RELATIVE,
+    WITNESS_BINDINGS_SCHEMA_VERSION,
     ClaimMatrixError,
     ClaimReport,
     ClaimRow,
+    WitnessBinding,
     _check_witness_bindings,
     _is_runnable_witness,
     _read_witness_bindings,
@@ -307,14 +310,20 @@ def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
     missing: list[str] = []
     assert _read_witness_bindings(tmp_path, missing) is None
     assert missing == [
-        f"claim_matrix_schema_invalid: witness bindings missing: {WITNESS_BINDINGS_RELATIVE}"
+        f"claim_matrix_bound_missing: {WITNESS_BINDINGS_RELATIVE}"
     ], missing
 
     known = {member.value for member in Capability}
     drifted: list[str] = []
-    _check_witness_bindings([], {"ghost.capability": ("a (b)",)}, known, drifted)
+    ghost = WitnessBinding(
+        rung="CP1",
+        evidence_class="A",
+        status="claimed",
+        witnesses=("a (b)",),
+    )
+    _check_witness_bindings([], {"ghost.capability": ghost}, known, drifted)
     assert drifted == [
-        "claim_matrix_schema_invalid: witness bindings has unknown capability ghost.capability"
+        "claim_matrix_bound_unknown_capability: ghost.capability"
     ], drifted
 
     row = ClaimRow(
@@ -329,7 +338,7 @@ def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
     unbound: list[str] = []
     _check_witness_bindings([row], {}, known, unbound)
     assert unbound == [
-        f"claim_matrix_schema_invalid: {key}.witnesses has no binding in "
+        f"claim_matrix_bound_schema_invalid: {key}.witnesses has no binding in "
         f"{WITNESS_BINDINGS_RELATIVE}"
     ], unbound
     absent: list[str] = []
@@ -360,7 +369,7 @@ def test_a_symlinked_sidecar_cannot_escape_the_checkout(tmp_path: Path) -> None:
     failures: list[str] = []
     assert _read_witness_bindings(repo, failures) is None
     escaped = (
-        "claim_matrix_schema_invalid: witness bindings path escapes the "
+        "claim_matrix_bound_schema_invalid: witness bindings path escapes the "
         f"repository: {WITNESS_BINDINGS_RELATIVE}"
     )
     assert failures == [escaped], failures
@@ -407,8 +416,7 @@ def test_a_pathologically_nested_file_is_a_failure_not_a_raise(tmp_path: Path) -
     assert _read_witness_bindings(repo, failures) is None
     assert len(failures) == 1, failures
     assert failures[0].startswith(
-        f"claim_matrix_schema_invalid: witness bindings unreadable: "
-        f"{WITNESS_BINDINGS_RELATIVE}:"
+        f"claim_matrix_bound_unreadable: {WITNESS_BINDINGS_RELATIVE}:"
     ), failures
 
     matrix = repo / "docs" / "conformance" / "claim-matrix.json"
@@ -430,24 +438,46 @@ def _assert_committed_snapshot(payload: dict, sidecar: dict) -> None:
     at evaluation time; this snapshot is deliberately stricter and runs only
     against the committed pair.
     """
+    assert sidecar.get("schemaVersion") == WITNESS_BINDINGS_SCHEMA_VERSION, (
+        f"committed snapshot schemaVersion drifted: {sidecar.get('schemaVersion')!r}"
+    )
+    assert set(sidecar) == {"schemaVersion", "capabilities"}, (
+        f"committed snapshot has unknown top-level keys: {sorted(sidecar)}"
+    )
+    bound_capabilities = sidecar["capabilities"]
+    assert list(bound_capabilities) == sorted(bound_capabilities), (
+        "committed capability key order is not deterministic"
+    )
     capabilities = payload["capabilities"]
     witnessed = {
-        key: Counter(row["witnesses"])
-        for key, row in capabilities.items()
-        if row["witnesses"]
+        key: row for key, row in capabilities.items() if row["witnesses"]
     }
-    assert set(sidecar) == set(witnessed), (
-        "committed witness snapshot key set drifted: "
-        f"sidecar-only={sorted(set(sidecar) - set(witnessed))} "
-        f"matrix-only={sorted(set(witnessed) - set(sidecar))}"
+    assert set(bound_capabilities) == set(witnessed), (
+        "committed snapshot key set drifted: "
+        f"sidecar-only={sorted(set(bound_capabilities) - set(witnessed))} "
+        f"matrix-only={sorted(set(witnessed) - set(bound_capabilities))}"
     )
     for key, expected in witnessed.items():
-        actual = Counter(sidecar[key])
-        assert actual == expected, (
+        bound = bound_capabilities[key]
+        assert set(bound) == {"rung", "evidenceClass", "status", "witnesses"}, (
+            f"committed snapshot entry shape drifted on {key}: {sorted(bound)}"
+        )
+        actual = Counter(bound["witnesses"])
+        expected_multiset = Counter(expected["witnesses"])
+        assert actual == expected_multiset, (
             f"committed witness snapshot drift on {key}: "
             f"sidecar={sorted(actual.elements())} "
-            f"matrix={sorted(expected.elements())}"
+            f"matrix={sorted(expected_multiset.elements())}"
         )
+        for field, bound_field in (
+            ("rung", "rung"),
+            ("evidenceClass", "evidenceClass"),
+            ("status", "status"),
+        ):
+            assert bound[bound_field] == expected[field], (
+                f"committed level snapshot drift on {key}.{bound_field}: "
+                f"sidecar={bound[bound_field]!r} matrix={expected[field]!r}"
+            )
 
 
 def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
@@ -464,12 +494,15 @@ def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
     root = harness_root()
     sidecar = json.loads(witness_bindings_path(root).read_text(encoding="utf-8"))
     payload = real_payload()
-    assert list(sidecar) == sorted(sidecar), "committed key order is not deterministic"
+    assert sidecar["schemaVersion"] == WITNESS_BINDINGS_SCHEMA_VERSION
+    assert list(sidecar["capabilities"]) == sorted(sidecar["capabilities"]), (
+        "committed key order is not deterministic"
+    )
     _assert_committed_snapshot(payload, sidecar)
     assert evaluate(payload).failures == (), "the committed pair must evaluate clean"
 
-    # Runtime surface: the evaluator stays one-directional, so an added witness
-    # is green at evaluation time (this is the runtime contract, not the snapshot).
+    # Runtime surface: the witness evaluator stays one-directional, so an added
+    # witness is green at evaluation time (this is the runtime contract).
     addition = deepcopy(real_payload())
     added = "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
     addition["capabilities"]["control.tool.veto"]["witnesses"].append(added)
@@ -482,10 +515,20 @@ def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
     with pytest.raises(AssertionError, match="snapshot"):
         _assert_committed_snapshot(addition, sidecar)
     synced = deepcopy(sidecar)
-    synced["control.tool.veto"] = list(
+    synced["capabilities"]["control.tool.veto"]["witnesses"] = list(
         addition["capabilities"]["control.tool.veto"]["witnesses"]
     )
     _assert_committed_snapshot(addition, synced)
+
+    # G-60: a level stamp change is the same two-file review act. Unsynced it
+    # reds the committed pair; the same change WITH the sidecar edit is green.
+    stamp = deepcopy(real_payload())
+    stamp["capabilities"]["control.tool.ask"]["rung"] = "CP5"
+    with pytest.raises(AssertionError, match="snapshot"):
+        _assert_committed_snapshot(stamp, sidecar)
+    synced_stamp = deepcopy(sidecar)
+    synced_stamp["capabilities"]["control.tool.ask"]["rung"] = "CP5"
+    _assert_committed_snapshot(stamp, synced_stamp)
 
 
 def test_the_m1b_replay_reds_on_the_row_the_record_names() -> None:
@@ -532,15 +575,33 @@ def test_declared_by_lines_name_the_capability_they_declare() -> None:
 
 
 def test_cp6_is_recordable_once_the_reservation_is_lifted(monkeypatch) -> None:
-    """Design §1.6: flipping CP6_RESERVED is the whole change; the rung is then legal."""
+    """Design §1.6: flipping CP6_RESERVED (plus the bound stamp) makes CP6 legal."""
     monkeypatch.setattr(claims_module, "CP6_RESERVED", False)
     payload = deepcopy(real_payload())
     key = next(
         key for key, row in payload["capabilities"].items() if row["status"] == "claimed"
     )
     payload["capabilities"][key]["rung"] = "CP6"
+    # G-60: the level binding is the companion two-file edit; the CP6 flip is
+    # still the whole reservation change, so the bound stamp moves with the row.
+    bindings = json.loads(
+        witness_bindings_path(harness_root()).read_text(encoding="utf-8")
+    )["capabilities"]
+    bindings[key]["rung"] = "CP6"
+    reviewed = {
+        name: WitnessBinding(
+            rung=entry["rung"],
+            evidence_class=entry["evidenceClass"],
+            status=entry["status"],
+            witnesses=tuple(entry["witnesses"]),
+        )
+        for name, entry in bindings.items()
+    }
+    monkeypatch.setattr(
+        claims_module, "_read_witness_bindings", lambda repo_root, failures: reviewed
+    )
     report = evaluate(payload)
-    assert not any("CP6" in failure for failure in report.failures), report.failures
+    assert report.failures == (), report.failures
 
 
 def test_the_unproven_status_is_exercised(monkeypatch) -> None:
@@ -568,11 +629,20 @@ def test_the_unproven_status_is_exercised(monkeypatch) -> None:
     bindings = json.loads(
         witness_bindings_path(harness_root()).read_text(encoding="utf-8")
     )
-    bindings.pop(key, None)
+    bound_capabilities = bindings["capabilities"]
+    bound_capabilities.pop(key, None)
     # The reviewed sidecar content feeds the evaluator directly: the reader's
     # own containment and file-read path is covered by the committed-pair and
     # symlink tests, not re-tested through this status fixture.
-    reviewed = {name: tuple(entries) for name, entries in bindings.items()}
+    reviewed = {
+        name: WitnessBinding(
+            rung=entry["rung"],
+            evidence_class=entry["evidenceClass"],
+            status=entry["status"],
+            witnesses=tuple(entry["witnesses"]),
+        )
+        for name, entry in bound_capabilities.items()
+    }
     monkeypatch.setattr(
         claims_module, "_read_witness_bindings", lambda repo_root, failures: reviewed
     )
@@ -624,3 +694,132 @@ def test_the_evidence_profile_matches_the_catalog_observed_block() -> None:
     profile = real_payload()["evidenceProfile"]
     for field in ("dshVersion", "profile", "agentPreset", "captureScope", "at"):
         assert profile.get(field) == observed.get(field), field
+
+
+def test_the_level_binding_red_controls_flip() -> None:
+    """G-60 R1-R5: the committed level stamps bind inflation AND demotion.
+
+    Each mutation is legal under the status invariants (a claimed row may be
+    CP3-CP6 and class A/B), so the ONLY failure it can produce is the level
+    binding. Exact-set equality is the RED control; R5's status mutation
+    deliberately co-fires the unproven invariants, so it asserts token presence.
+    """
+    cases = (
+        (
+            "control.tool.ask",
+            "rung",
+            "CP5",
+            "claim_matrix_bound_rung_mismatch: control.tool.ask bound CP3 row CP5",
+        ),
+        (
+            "control.tool.ask",
+            "rung",
+            "CP4",
+            "claim_matrix_bound_rung_mismatch: control.tool.ask bound CP3 row CP4",
+        ),
+        (
+            "event.agent.idle",
+            "rung",
+            "CP3",
+            "claim_matrix_bound_rung_mismatch: event.agent.idle bound CP5 row CP3",
+        ),
+        (
+            "event.agent.idle",
+            "evidenceClass",
+            "B",
+            "claim_matrix_bound_class_mismatch: event.agent.idle bound A row B",
+        ),
+    )
+    for key, field, value, expected in cases:
+        payload = deepcopy(real_payload())
+        payload["capabilities"][key][field] = value
+        assert evaluate(payload).failures == (expected,), (key, field, payload)
+
+    # R5: a status stamp change co-fires the status invariants; presence is the
+    # contract (set equality would be brittle against those invariant messages).
+    status = deepcopy(real_payload())
+    status["capabilities"]["control.tool.ask"]["status"] = "unproven"
+    tokens = evaluate(status).failures
+    assert (
+        "claim_matrix_bound_status_mismatch: control.tool.ask bound claimed row unproven"
+        in tokens
+    ), tokens
+
+    # L1/L2 liveness: the unrelated invariants still bite.
+    cp6 = deepcopy(real_payload())
+    cp6["capabilities"]["control.tool.ask"]["rung"] = "CP6"
+    assert any("rung CP6 is reserved" in failure for failure in evaluate(cp6).failures)
+    class_c = deepcopy(real_payload())
+    class_c["capabilities"]["event.agent.idle"]["evidenceClass"] = "C"
+    assert any(
+        "needs class A or B" in failure for failure in evaluate(class_c).failures
+    )
+
+
+def test_the_v1_sidecar_shape_is_a_loud_failure(tmp_path: Path) -> None:
+    """G-60 R8: the retired v1 array shape can never pass as unbound evidence."""
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    (repo / "docs" / "conformance" / "witness-bindings.json").write_text(
+        json.dumps({"control.tool.ask": ["a (b)"]}), encoding="utf-8"
+    )
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) is None
+    assert len(failures) == 1, failures
+    assert failures[0].startswith(
+        "claim_matrix_bound_schema_invalid: schemaVersion must be 2"
+    ), failures
+    assert "the v1 array shape is retired" in failures[0]
+
+
+def test_a_v2_binding_defaulting_a_level_field_is_a_failure(tmp_path: Path) -> None:
+    """G-60: a missing level stamp is a failure, never a defaulted value."""
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    (repo / "docs" / "conformance" / "witness-bindings.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 2,
+                "capabilities": {
+                    "control.tool.ask": {
+                        "rung": "CP3",
+                        "evidenceClass": "A",
+                        "witnesses": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) == {}
+    assert any(
+        "control.tool.ask.status" in failure for failure in failures
+    ), failures
+
+
+def test_a_witnessed_row_without_a_binding_is_named(tmp_path: Path) -> None:
+    """G-60: a v2 sidecar missing a witnessed capability is a named failure."""
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    (repo / "docs" / "conformance" / "witness-bindings.json").write_text(
+        json.dumps({"schemaVersion": 2, "capabilities": {}}), encoding="utf-8"
+    )
+    bindings = _read_witness_bindings(repo, [])
+    assert bindings == {}
+    row = ClaimRow(
+        capability="control.tool.ask",
+        declared_by="",
+        rung="CP3",
+        evidence_class="A",
+        witnesses=("a (b)",),
+        honest_limit="x",
+        status="claimed",
+    )
+    failures: list[str] = []
+    _check_witness_bindings([row], bindings, {"control.tool.ask"}, failures)
+    assert failures == [
+        "claim_matrix_bound_schema_invalid: control.tool.ask.witnesses has no "
+        f"binding in {WITNESS_BINDINGS_RELATIVE}"
+    ], failures
+

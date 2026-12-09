@@ -1,129 +1,282 @@
 {
-  "control.spawn.inject": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "control.tool.ask": [
-    "adapters/dsh/test/approval.test.js (W-APR-2: the gate-less decoded ask survives visibleDirectives and the sink returns it as {kind:'ask'}; per-gate entries cannot target it)",
-    "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
-    "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
-    "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
-  ],
-  "control.tool.cancel": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "control.tool.veto": [
-    "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
-    "adapters/dsh/test/approval.test.js (enforce-mode veto)",
-    "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)"
-  ],
-  "control.turn.block": [
-    "adapters/dsh/test/approval.test.js (stop_background_gate block; validate_handoff block)",
-    "docs/conformance/gate-matrix.json (control parity rows)"
-  ],
-  "control.turn.steer": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "event.agent.idle": [
-    "adapters/dsh/test/event_coverage.test.js (agent/status emitted)",
-    "tools/lifecycle-lane.sh (wake-ledger-dispatch-consumed)"
-  ],
-  "event.agent.spawn.pre": [
-    "adapters/dsh/test/wire.test.js (native_dispatch allow/deny matrix over the spawn-shaped call)"
-  ],
-  "event.agent.start": [
-    "adapters/dsh/test/event_coverage.test.js (subagent/start emitted)",
-    "tools/orchestration-lane.sh (spawns the secretary through the real host)"
-  ],
-  "event.agent.stop": [
-    "adapters/dsh/test/event_coverage.test.js (subagent/end emitted)",
-    "adapters/dsh/test/lifecycle.test.js (stop checks)",
-    "tools/lifecycle-lane.sh (stop phase)",
-    "docs/conformance/gate-matrix.json (validate_handoff parity blocked: no control channel at subagent/end)"
-  ],
-  "event.compact.post": [
-    "adapters/dsh/test/event_coverage.test.js (compaction/end emitted)",
-    "tools/lifecycle-lane.sh (refresh checks; no-model compact)"
-  ],
-  "event.compact.pre": [
-    "python/tests/test_docs_unsupported.py (event-coverage row bound to the capability and to the bridge declared event)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "event.prompt.submit": [
-    "adapters/dsh/test/event_coverage.test.js (emitted-kind coverage for agent/pre-step)",
-    "adapters/dsh/test/wire.test.js (pre-step injection ordering)"
-  ],
-  "event.session.end": [
-    "adapters/dsh/test/adoption_reconcile.test.js (G-51 at-most-once delivery and next-adoption reconciliation)",
-    "tools/lifecycle-lane.sh (cleanup summary phase)"
-  ],
-  "event.session.start": [
-    "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
-    "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
-  ],
-  "event.task.completed": [
-    "adapters/dsh/test/tasks.test.js (mirror + transition ledger)",
-    "tools/lifecycle-lane.sh (G-41 phase transitions)"
-  ],
-  "event.tool.fail": [
-    "adapters/dsh/test/event_coverage.test.js (emitted failure kind)"
-  ],
-  "event.tool.post": [
-    "adapters/dsh/test/approval.test.js (W-APR-1 block rows render at the post-execute sink)",
-    "adapters/dsh/test/wire.test.js (post-execute attaches injected context)",
-    "adapters/dsh/test/handoff_verify.test.js (G-50 dispatch verification after a completion, not the sink)",
-    "adapters/dsh/test/tasks.test.js (the claimCompletion mirror path the post-execute sink calls)"
-  ],
-  "event.tool.pre": [
-    "adapters/dsh/test/worker.test.js (real vendored hook denies a real force-push through the DSH frame)",
-    "adapters/dsh/test/approval.test.js (W-APR-1 gate modes; W-APR-2 ask round-trip)",
-    "docs/conformance/gate-matrix.json (per-gate parity rows for this capability)"
-  ],
-  "event.turn.stop": [
-    "adapters/dsh/test/wire.test.js (turn-stop honours the per-gate table: shadow/enforce/off vectors)",
-    "adapters/dsh/test/approval.test.js (the stop_background_gate block rendering generally)",
-    "tools/lifecycle-lane.sh (pause / stop loop)"
-  ],
-  "native.commands": [
-    "adapters/dsh/test/wire.test.js (commands.register)"
-  ],
-  "native.instruction_file": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "native.messaging": [
-    "adapters/dsh/test/lifecycle.test.js (send/wake paths)",
-    "tools/lifecycle-lane.sh (stop-send refusal; wake ledger)"
-  ],
-  "native.skills": [
-    "adapters/dsh/test/wire.test.js (skills.registerProvider over an installed-playbook fixture)",
-    "tools/orchestration-lane.sh (the model calls the pact-bootstrap skill)"
-  ],
-  "native.subagents.named": [
-    "adapters/dsh/test/wire.test.js (pact_agent named spawn)",
-    "tools/orchestration-lane.sh (spawns the secretary by name)"
-  ],
-  "native.task.board": [
-    "adapters/dsh/test/tasks.test.js (mirror + metadata handling)",
-    "adapters/dsh/test/wire.test.js (team_task_* mirror path)",
-    "tools/lifecycle-lane.sh (G-41 host transitions)"
-  ],
-  "native.transcript": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "ui.compact.instructions": [
-    "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
-    "docs/platforms/unsupported.md (canonical declaration)"
-  ],
-  "ui.context.inject": [
-    "adapters/dsh/test/wire.test.js (additionalContexts rendered)",
-    "tools/lifecycle-lane.sh (agent-memory address visible in the model context)"
-  ],
-  "ui.notify": [
-    "adapters/dsh/test/approval.test.js (additive directives never become a pre decision)",
-    "adapters/dsh/test/wire.test.js (post-execute renders a notify directive as additionalContexts)"
-  ]
+  "schemaVersion": 2,
+  "capabilities": {
+    "control.spawn.inject": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "control.tool.ask": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/approval.test.js (W-APR-2: the gate-less decoded ask survives visibleDirectives and the sink returns it as {kind:'ask'}; per-gate entries cannot target it)",
+        "adapters/dsh/test/native_ask.test.js (W-APR-3 unit: a PACT ask on the native-ask tool defers; an ordinary-tool ask still renders; an enforced deny never becomes a defer)",
+        "adapters/dsh/test/wire.test.js (the tools/pre-execute sink defers an exit_plan_mode ask — next() runs and the logger records the defer; the class-A defer witness)",
+        "tools/p6-host-lane.sh (c9-b4: reviewer allow + PACT allow under approval-policy never executes with zero approval/asked events on DSH 0.2.2-rc.5 — the executes-half is class-B lane evidence)"
+      ]
+    },
+    "control.tool.cancel": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "control.tool.veto": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
+        "adapters/dsh/test/approval.test.js (enforce-mode veto)",
+        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)"
+      ]
+    },
+    "control.turn.block": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/approval.test.js (stop_background_gate block; validate_handoff block)",
+        "docs/conformance/gate-matrix.json (control parity rows)"
+      ]
+    },
+    "control.turn.steer": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "event.agent.idle": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (agent/status emitted)",
+        "tools/lifecycle-lane.sh (wake-ledger-dispatch-consumed)"
+      ]
+    },
+    "event.agent.spawn.pre": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (native_dispatch allow/deny matrix over the spawn-shaped call)"
+      ]
+    },
+    "event.agent.start": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (subagent/start emitted)",
+        "tools/orchestration-lane.sh (spawns the secretary through the real host)"
+      ]
+    },
+    "event.agent.stop": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (subagent/end emitted)",
+        "adapters/dsh/test/lifecycle.test.js (stop checks)",
+        "tools/lifecycle-lane.sh (stop phase)",
+        "docs/conformance/gate-matrix.json (validate_handoff parity blocked: no control channel at subagent/end)"
+      ]
+    },
+    "event.compact.post": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (compaction/end emitted)",
+        "tools/lifecycle-lane.sh (refresh checks; no-model compact)"
+      ]
+    },
+    "event.compact.pre": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (event-coverage row bound to the capability and to the bridge declared event)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "event.prompt.submit": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (emitted-kind coverage for agent/pre-step)",
+        "adapters/dsh/test/wire.test.js (pre-step injection ordering)"
+      ]
+    },
+    "event.session.end": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/adoption_reconcile.test.js (G-51 at-most-once delivery and next-adoption reconciliation)",
+        "tools/lifecycle-lane.sh (cleanup summary phase)"
+      ]
+    },
+    "event.session.start": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
+        "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
+      ]
+    },
+    "event.task.completed": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/tasks.test.js (mirror + transition ledger)",
+        "tools/lifecycle-lane.sh (G-41 phase transitions)"
+      ]
+    },
+    "event.tool.fail": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/event_coverage.test.js (emitted failure kind)"
+      ]
+    },
+    "event.tool.post": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/approval.test.js (W-APR-1 block rows render at the post-execute sink)",
+        "adapters/dsh/test/wire.test.js (post-execute attaches injected context)",
+        "adapters/dsh/test/handoff_verify.test.js (G-50 dispatch verification after a completion, not the sink)",
+        "adapters/dsh/test/tasks.test.js (the claimCompletion mirror path the post-execute sink calls)"
+      ]
+    },
+    "event.tool.pre": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/worker.test.js (real vendored hook denies a real force-push through the DSH frame)",
+        "adapters/dsh/test/approval.test.js (W-APR-1 gate modes; W-APR-2 ask round-trip)",
+        "docs/conformance/gate-matrix.json (per-gate parity rows for this capability)"
+      ]
+    },
+    "event.turn.stop": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (turn-stop honours the per-gate table: shadow/enforce/off vectors)",
+        "adapters/dsh/test/approval.test.js (the stop_background_gate block rendering generally)",
+        "tools/lifecycle-lane.sh (pause / stop loop)"
+      ]
+    },
+    "native.commands": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (commands.register)"
+      ]
+    },
+    "native.instruction_file": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "native.messaging": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/lifecycle.test.js (send/wake paths)",
+        "tools/lifecycle-lane.sh (stop-send refusal; wake ledger)"
+      ]
+    },
+    "native.skills": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (skills.registerProvider over an installed-playbook fixture)",
+        "tools/orchestration-lane.sh (the model calls the pact-bootstrap skill)"
+      ]
+    },
+    "native.subagents.named": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (pact_agent named spawn)",
+        "tools/orchestration-lane.sh (spawns the secretary by name)"
+      ]
+    },
+    "native.task.board": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/tasks.test.js (mirror + metadata handling)",
+        "adapters/dsh/test/wire.test.js (team_task_* mirror path)",
+        "tools/lifecycle-lane.sh (G-41 host transitions)"
+      ]
+    },
+    "native.transcript": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "ui.compact.instructions": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (capability row bound to the enum and to adapter claims)",
+        "docs/platforms/unsupported.md (canonical declaration)"
+      ]
+    },
+    "ui.context.inject": {
+      "rung": "CP5",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/wire.test.js (additionalContexts rendered)",
+        "tools/lifecycle-lane.sh (agent-memory address visible in the model context)"
+      ]
+    },
+    "ui.notify": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "adapters/dsh/test/approval.test.js (additive directives never become a pre decision)",
+        "adapters/dsh/test/wire.test.js (post-execute renders a notify directive as additionalContexts)"
+      ]
+    }
+  }
 }
