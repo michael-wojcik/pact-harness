@@ -91,7 +91,7 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 898  # measured after the step-8 G-64 registry/inventory tests landed
+P8_COLLECTED = 899  # measured after the step-9 delivered-baseline binding test landed
 P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
@@ -119,6 +119,19 @@ P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
 
 P8_SKIPPED = len(P8_SKIP_REGISTRY)
 P8_PASSED = P8_COLLECTED - P8_SKIPPED
+
+#: The P8 release line: the next minor after the v0.9.0 release; the prepare
+#: commit bumps the manifests and the tag follows merge (the release protocol).
+P8_RELEASE_LINE = "v0.10.0"
+
+#: The P8 delivered tuple, phrased identically on the P8 ledger, the CHANGELOG
+#: and the roadmap P8 row. Written exactly once, at the release record (step 9).
+P8_DELIVERED_TUPLE = (
+    f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_TEST_DELTA} collected tests; "
+    f"{P8_COLLECTED} collected / {P8_PASSED} passed + {P8_SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P8_COLLECTED} passed; "
+    f"release line `{P8_RELEASE_LINE}`"
+)
 
 #: G-64: the frozen completeness inventory, generated from the final tree by the
 #: one shared AST scan below. Identity format (line-number-free):
@@ -1164,4 +1177,27 @@ def test_xfail_is_forbidden_under_python_tests(tmp_path: Path) -> None:
     )
     _identities, synthetic_xfail = _scan_skip_sites(synthetic_root)
     assert synthetic_xfail, "the scan must detect a synthetic xfail site"
+
+
+def test_the_p8_delivered_baseline_is_the_measured_evidence_line() -> None:
+    """P8: the delivered tuple is bound once, across the record pages."""
+    root = harness_root()
+    ledger = _page(root, P8_LEDGER)
+    changelog = _page(root, "CHANGELOG.md")
+    roadmap = _page(root, "docs/roadmap.md")
+    for label, page in (
+        ("p8_ledger", ledger),
+        ("changelog", changelog),
+        ("roadmap", roadmap),
+    ):
+        assert P8_DELIVERED_TUPLE in page, (
+            f"the P8 delivered tuple is missing from {label}: {P8_DELIVERED_TUPLE!r}"
+        )
+    assert f"{P8_COLLECTED} collected" in ledger
+    assert P8_RELEASE_LINE in ledger
+    # The P8 rows must not claim the P7 delivered counts as their own.
+    p8_row = next(
+        line for line in roadmap.splitlines() if P8_DELIVERED_TUPLE in line
+    )
+    assert f"{P7_DELIVERED_COLLECTED} collected" not in p8_row, p8_row
 

@@ -36,8 +36,14 @@ naming its runnable or committed witness.
 
 ## 3. Delivered baseline
 
-Not yet written. This section is written once at release close (step 9) with the measured P8
-delivered tuple and its binding test. No intermediate commit writes or claims it.
+**Delivered baseline: pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
+2026-12-09: `PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 899 collected / 898 passed
++ 1 skipped (1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; `PYTHONPATH=$PWD/python/src
+python3 -m pact_harness.cli conformance` → 48 checks across 24 frames / 0 failures; Node 247/247;
+doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run. The release line
+`v0.10.0` is the next minor after the v0.9.0 release: the prepare commit bumps the manifests and the
+tag is created after merge (the release protocol), so no commit sha is pinned and the line is marked
+prepared until the tag exists.
 
 ## 4. Honest limits
 

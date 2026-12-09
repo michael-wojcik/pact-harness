@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.10.0 — 2026-12-09 (prepared on `p8-residual-closeout`; release pending merge)
+
+P8 residual close-out: the five evidence and diagnostics gaps left open by P7 are closed and the
+G-67 registration gap is registered, each bound to a runnable or committed witness. Delivered
+baseline: pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; release line `v0.10.0`. Node 247/247; conformance 48 checks / 0 failures; doctor exit 0 (0 errors);
+lifecycle lane 36 checks / 0 failed / 0 not run.
+
+- **G-60 — claim level bound.** `docs/conformance/witness-bindings.json` is v2: each capability
+  also binds `rung`, `evidenceClass` and `status`; the evaluator fails loudly on the retired v1
+  array shape and on any level mismatch (`claim_matrix_bound_{rung,class,status}_mismatch`), while
+  the committed pair stays COMPLETE and the runtime witness evaluator stays one-directional.
+- **G-61 — journal lifecycle consumer.** The four-rule model moved verbatim to
+  `python/src/pact_harness/journal_lifecycle.py`; `pact doctor` reports a `journal` block (aggregated
+  warning by default, `--strict-journal` promotes findings/unreadable journals to errors; no
+  ignore-list) and the lifecycle lane carries the `doctor-journal-lifecycle` check.
+- **G-63 — diagnostic scanner.** The sanitizer is a single-pass state machine: terminated and
+  unterminated OSC/DCS are dropped (unterminated with a marker), and the targeted bidi/zero-width
+  set is stripped while ZWNJ/ZWJ are preserved; the no-ESC/no-C0/C1 guarantee is kept.
+- **G-64 — two-tier measurement and skip inventory.** The P7 released tuple is frozen apart from the
+  current-tree pin; a counted skip registry (1 default-firing skip) derives PASSED from COLLECTED and
+  a frozen 93-site inventory (92 skip calls + 1 module-level pytestmark; erratum recorded) is
+  asserted by one shared AST scan; xfail is forbidden under `python/tests`.
+- **G-66 — payload directive boundary.** Payload-supplied directive text is strip-then-head-bound
+  per policy (deny/ask 4,000; block 4,000 policy-only; context 8,000; systemMessage 2,000;
+  custom_instructions 2,000; launch_error 2,000) with no untrusted label; `launch_error` no longer
+  becomes `DecodedHook.problem` (the fixed sentence is `hook launch failed`), and the
+  `PAYLOAD_EXTRACTION_SITES` manifest is asserted by an AST boundary test. The G-62 stderr path is
+  byte-identical and its 11 witnesses are unchanged.
+- **G-67 — registered (execution compliance).** The P7 peer-review workflow ran (12 dispatch rounds)
+  and its `artifact_paths` emit was skipped; the gap is registered with the corrected causation and
+  stays REGISTERED/OPEN — no new event type and no P8 mechanism test.
+
 ## v0.9.0 — 2026-12-09 (released; PR #37 → `1f60bbf`; tag `v0.9.0`; verified GitHub, PyPI and npm)
 
 Released: PR #37 was squash-merged as `1f60bbf`, tag `v0.9.0` was created on
