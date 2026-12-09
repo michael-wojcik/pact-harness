@@ -68,7 +68,12 @@ STDERR_TRUNCATION_MARKER = f"[stderr truncated; showing last {STDERR_TAIL_CHARS}
 #: Labels the retained stderr tail as untrusted, model-visible text.
 STDERR_UNTRUSTED_MARKER = "[untrusted hook stderr]"
 
-#: ANSI/terminal escape sequences: CSI, OSC, and two-character ESC forms.
+#: ANSI/terminal escape sequences stripped before the bound. CSI and OSC
+#: sequences are removed, as are ESC + Fe two-character forms (final byte
+#: 0x40-0x5F). This is NOT a full DCS/OSC parser: a TERMINATED OSC/DCS payload
+#: can leave benign residue once its introducer/terminator are stripped
+#: (registered under G-63). The guarantee stays: no ESC byte and no C0/C1
+#: control character reaches the diagnostic.
 _ANSI_ESCAPE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])?"
 )
@@ -129,7 +134,8 @@ def _sanitize_stderr(text: str) -> str:
     LEFT OVERRIDE or U+200B ZERO WIDTH SPACE) are NOT stripped here; that is a
     recorded limitation, not part of the guarantee. They can visually reorder or
     hide rendered characters but cannot introduce an ESC byte or a C0/C1 control.
-    Expanding stripping to Cf classes is a future cycle.
+    Stripping Cf classes is registered under G-63 (the docs ledger extends that
+    row); it is not implemented in this cycle.
     """
     return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
 

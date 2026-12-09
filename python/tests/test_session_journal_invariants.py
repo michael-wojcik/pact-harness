@@ -67,20 +67,26 @@ Rules emitted (the exact strings `check_lifecycle` returns):
 - `session_end_without_start` -- a `session_end` before any `session_start`;
   no canonical vendor sequence opens with an end (defensive rule).
 
-SCOPE LIMIT -- LEAD-OWNED JOURNALS ONLY: the pinned vendor writes
+SCOPE LIMIT -- ANCHORED JOURNALS ONLY: the pinned vendor writes
 `session_start` only for a lead session (`hooks/session_init.py:2222-2228`,
 "#877 lead-only write": a teammate/plain frame would append a phantom anchor to
 a session journal it does not own). A child or teammate journal may therefore
-legitimately contain no start, and this monitor does not treat that as a defect;
-its start/work rules target lead-owned session journals.
+legitimately contain no lifecycle anchor at all. The rules here apply to
+ANCHORED journals -- those with at least one `session_start` OR `session_end`;
+a lead journal whose start write failed but which carries an end is still
+anchored and stays in rule findings. The opt-in live leg filters unanchored
+journals out of rule findings and reports them by name as
+`unanchored (child/teammate journal?) -- excluded from rule findings`; it does
+not treat a missing start as a defect.
 
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics and run
 on CI, including a committed fixture reproducing the 8d763b06 shape that MUST be
 detected. The live-store leg is OPT-IN behind `PACT_JOURNAL_LIVE_STORE=1`
-(below): it skips by default so the collected test count is reproducible, and
-when enabled it only asserts that the known anomaly is still named -- never that
-a live journal is clean, and never exact event counts that live use can drift.
+(below): it skips by default so the collected test count is reproducible; when
+enabled it scans ANCHORED journals only, reports unanchored ones as excluded,
+and asserts only that the known anomaly is still named -- never that a live
+journal is clean, and never exact event counts that live use can drift.
 """
 
 from __future__ import annotations
@@ -317,6 +323,41 @@ def session_journals() -> list[Path]:
     return sorted(shallow | deep)
 
 
+#: Event types that anchor a journal to a lead-owned session. A child/teammate
+#: journal may legitimately contain none of these (session_start is a lead-only
+#: vendor write, #877), so the live leg excludes unanchored journals from rules.
+LIFECYCLE_ANCHORS = frozenset({"session_start", "session_end"})
+
+
+def has_lifecycle_anchor(events: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether a journal carries at least one lifecycle anchor event."""
+    return any(event.get("type") in LIFECYCLE_ANCHORS for event in events)
+
+
+def scan_journals(
+    journals: Iterable[Path],
+) -> tuple[dict[str, list[Finding]], list[str], int]:
+    """Scan ANCHORED journals only; return (findings, unanchored ids, malformed).
+
+    The rules are scoped to lead-owned journals, identified by at least one
+    session_start/session_end anchor. An unanchored journal (a child/teammate
+    journal, which the vendor legitimately gives no session_start) gets NO rule
+    findings; it is returned by name so the live leg can report it explicitly.
+    """
+    findings_by_session: dict[str, list[Finding]] = {}
+    unanchored: list[str] = []
+    malformed_total = 0
+    for path in journals:
+        events, malformed = read_journal(path)
+        malformed_total += len(malformed)
+        session = path.parent.name
+        if not has_lifecycle_anchor(events):
+            unanchored.append(session)
+            continue
+        findings_by_session[session] = check_lifecycle(events)
+    return findings_by_session, unanchored, malformed_total
+
+
 def _event(kind: str, ts: str = "2026-12-07T00:00:00Z", **fields: Any) -> dict[str, Any]:
     event: dict[str, Any] = {"type": kind, "ts": ts}
     event.update(fields)
@@ -543,6 +584,34 @@ def test_start_end_start_end_passes() -> None:
     assert check_lifecycle(events) == []
 
 
+def test_unanchored_journal_is_excluded_from_rule_findings(tmp_path: Path) -> None:
+    anchored = tmp_path / "proj" / "sid-lead" / "session-journal.jsonl"
+    unanchored = tmp_path / "proj" / "sid-child" / "session-journal.jsonl"
+    anchored.parent.mkdir(parents=True)
+    unanchored.parent.mkdir(parents=True)
+    anchored.write_text(
+        '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}\n'
+        '{"type": "session_end", "ts": "2026-12-07T00:00:01Z"}\n',
+        encoding="utf-8",
+    )
+    unanchored.write_text(
+        '{"type": "review_dispatch", "ts": "2026-12-07T00:00:00Z"}\n',
+        encoding="utf-8",
+    )
+
+    # Proof the exclusion is real: without the anchor filter this journal WOULD
+    # be flagged as work before any start.
+    raw_events, _ = read_journal(unanchored)
+    assert check_lifecycle(raw_events)
+
+    findings, unanchored_ids, malformed_total = scan_journals([anchored, unanchored])
+
+    assert unanchored_ids == ["sid-child"]
+    assert "sid-child" not in findings
+    assert findings["sid-lead"] == []
+    assert malformed_total == 0
+
+
 def test_torn_utf8_line_is_recorded_as_malformed(tmp_path: Path) -> None:
     # read_journal must survive a torn multi-byte sequence: it is a recorded
     # malformed line, not an exception that errors out the supplemental leg.
@@ -597,12 +666,11 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
             f"no PACT session journal store under {paths.resolve_state_root(adapter=None).path}"
         )
 
-    findings_by_session: dict[str, list[Finding]] = {}
-    malformed_total = 0
-    for path in journals:
-        events, malformed = read_journal(path)
-        findings_by_session[path.parent.name] = check_lifecycle(events)
-        malformed_total += len(malformed)
+    findings_by_session, unanchored, malformed_total = scan_journals(journals)
+    unanchored_note = (
+        "unanchored (child/teammate journal?) -- excluded from rule findings: "
+        f"{sorted(unanchored)}"
+    )
 
     findings_map = {
         session: sorted({finding.rule for finding in findings})
@@ -610,6 +678,7 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
         if findings
     }
     print(f"[{LIVE_STORE_ENV}] findings map: {findings_map}")
+    print(f"[{LIVE_STORE_ENV}] {unanchored_note}")
 
     known = findings_by_session.get(KNOWN_SESSION)
     if known is None:
@@ -620,6 +689,6 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
     assert "work_outside_session" in {finding.rule for finding in known}, (
         f"the known {KNOWN_SESSION} anomaly (work after a terminal wrap-up with no "
         f"new start) is no longer reported; findings={known[:4]}; "
-        f"findings map: {findings_map}; "
+        f"findings map: {findings_map}; {unanchored_note}; "
         f"malformed lines skipped across the store: {malformed_total}"
     )
