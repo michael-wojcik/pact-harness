@@ -58,7 +58,6 @@ remains: the sanitizer removes controls, not meaning.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -92,20 +91,19 @@ LAUNCH_ERROR_MAX_CHARS = 2000  # transport-generated text
 #: the site so the printed figure cannot disagree with the cut.
 DIRECTIVE_TRUNCATION_MARKER = "[text truncated; showing first {bound} characters]"
 
-#: ANSI/terminal escape sequences stripped before the bound. CSI and OSC
-#: sequences are removed, as are ESC + Fe two-character forms (final byte
-#: 0x40-0x5F). This is NOT a full DCS/OSC parser: a TERMINATED OSC/DCS payload
-#: can leave benign residue once its introducer/terminator are stripped
-#: (registered under G-63). The guarantee stays: no ESC byte and no C0/C1
-#: control character reaches the diagnostic.
-_ANSI_ESCAPE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])?"
-)
+#: The marker appended when an escape sequence is unterminated at end-of-text.
+#: Dropping the remainder is the terminal-state-machine reading (the rest of the
+#: stream is inside the control string); the marker is part of the sanitized
+#: text so a reader knows text was dropped, and the channel bound applies after.
+UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
 
-#: Control characters that must not reach model-visible text. Newline and tab
-#: survive (they carry a traceback's structure); CR and every other C0/C1
-#: control are stripped.
-_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+#: G-63 targeted bidi/zero-width set (NOT all category Cf). ZWNJ U+200C and ZWJ
+#: U+200D are deliberately preserved: they are required for correct Arabic/Indic
+#: shaping and emoji sequences. All other category-Cf characters survive; that
+#: is the recorded residual, not a "safe text" guarantee.
+_TARGETED_FORMAT_CONTROLS = frozenset(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff"
+)
 
 _KNOWN_DECISIONS = frozenset({"deny", "ask", "defer"})
 
@@ -170,23 +168,97 @@ def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _consume_csi(text: str, start: int) -> int | None:
+    """Consume a CSI body after ESC[; return the index after it, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length and 0x20 <= ord(text[index]) <= 0x3F:
+        index += 1
+    if index < length and 0x40 <= ord(text[index]) <= 0x7E:
+        return index + 1
+    return None
+
+
+def _consume_to_terminator(text: str, start: int, *, bel_terminates: bool) -> int | None:
+    """Consume an OSC/DCS payload; return the index after BEL/ST, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if bel_terminates and char == "\x07":
+            return index + 1
+        if char == "\x1b" and index + 1 < length and text[index + 1] == "\\":
+            return index + 2
+        index += 1
+    return None
+
+
 def _strip_format_controls(text: str) -> str:
-    """Strip terminal escapes and control characters from model-visible text.
+    """Strip terminal escapes, C0/C1 controls and the targeted format set.
 
-    ANSI sequences (which can move the cursor, rewrite lines or set the title)
-    and C0/C1 control characters are removed; newline and tab survive because
-    they carry structure (a traceback's lines, indented code in a gate message).
+    Single-pass state machine over TEXT/ESC/CSI/OSC/DCS. Terminated CSI, OSC
+    (BEL or ST) and DCS/SOS/PM/APC (ST) sequences are dropped whole; an
+    UNTERMINATED sequence drops the remainder and appends
+    UNTERMINATED_CONTROL_MARKER once, because the rest of the stream is inside
+    the control string. Newline and tab survive because they carry structure.
 
-    This is not a complete terminal emulator: a malformed or unterminated escape
-    can leave benign printable residue (e.g. the payload of an unterminated OSC).
-    That is an accepted limit -- the guarantee is that no ESC byte and no C0/C1
-    control character reaches the diagnostic. Unicode category-Cf characters are
-    not stripped here; the targeted bidi/zero-width set is G-63's scope.
+    Guarantee: no ESC byte, no C0 control except newline/tab, no C1 control and
+    none of the targeted bidi/zero-width set reaches model-visible text. Not a
+    guarantee of "safe text": homoglyphs, combining marks and all other
+    category-Cf characters survive (the recorded G-63 residual). ZWNJ U+200C and
+    ZWJ U+200D are deliberately preserved for shaping and emoji sequences.
 
     Both channel policies call this one primitive: the stream path (labelled,
     tail-bound) and the payload path (unlabelled, head-bound).
     """
-    return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        code = ord(char)
+        if char == "\x1b":
+            if index + 1 >= length:
+                out.append(UNTERMINATED_CONTROL_MARKER)
+                break
+            introducer = text[index + 1]
+            if introducer == "[":
+                next_index = _consume_csi(text, index + 2)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer == "]":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=True)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer in "PX^_":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=False)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            # ESC + any other byte (other Fe included) is dropped as two bytes.
+            index += 2
+            continue
+        if char in ("\n", "\t"):
+            out.append(char)
+            index += 1
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            index += 1
+            continue
+        if char in _TARGETED_FORMAT_CONTROLS:
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def sanitize_stream_text(text: str) -> str:
