@@ -1,4 +1,14 @@
-"""W-DOCS-3 (G-55): bind the P7 evidence ledger to the artifacts it claims.
+"""Evidence-ledger binding: the P7 released record plus the P8 current-tree tier.
+
+Two tiers, deliberately separate. Tier 1 binds the v0.9.0 released record
+(docs/review/p7-evidence-ledger.md, CHANGELOG.md and the v0.9.0 roadmap rows)
+to the P7 delivered tuple; it is immutable and never re-measures the current
+tree. Tier 2 measures the current tree (the P8 collected pin) so a test this
+slice adds is re-pinned in the same commit instead of rewriting a released
+document. The split is frozen in docs/architecture/p8-residual-closeout.md
+section 3.2.
+
+W-DOCS-3 (G-55): bind the P7 evidence ledger to the artifacts it claims.
 
 The P6 review's "Unproven" section was a prose list of class-C debts and nothing
 read it: a row could lose its artifact, its date or its status and every test
@@ -44,6 +54,7 @@ import pytest
 from pact_harness import paths
 
 LEDGER = "docs/review/p7-evidence-ledger.md"
+P8_LEDGER = "docs/review/p8-evidence-ledger.md"
 CAPTURE_RECORD = "docs/review/p7-catalog-capture.md"
 P6_TEST_REPORT = "docs/review/p6-test-report.md"
 P6_INTEGRATION_REVIEW = "docs/review/p6-integration-review.md"
@@ -59,24 +70,34 @@ CAPTURE_SHA256 = (
 )
 CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 
-#: The delivered evidence line: the pre-slice pin, the slice's own test delta, the
-#: measured final count and the release line. A commit sha is deliberately absent:
-#: the tree measured is the commit PLUS this change set, so a pre-commit sha would
-#: be stale by construction. A later drift is a deliberate edit here and in the
-#: pages, never a silent pass.
-PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 45  # 866 - 821, pinned after collecting the final tree
-COLLECTED = 866  # collected by default at the measured tree (one env-gated skip)
-PASSED = 865  # default run; the skip is the opt-in live-journal leg
-SKIPPED = 1
-RELEASE_LINE = "v0.9.0"
+#: Tier 1 -- the P7 released record, immutable. The v0.9.0 delivered tuple: the
+#: pre-slice pin, the slice's own test delta, the measured final count and the
+#: release line. A commit sha is deliberately absent: the tree measured is the
+#: commit PLUS that change set, so a pre-commit sha would be stale by
+#: construction. A later drift is a deliberate edit here and in the pages,
+#: never a silent pass. These literals are never re-measured against the
+#: current tree; the current-tree pin is tier 2 below.
+P7_DELIVERED_PRE_SLICE_BASELINE = 821
+P7_DELIVERED_SLICE_DELTA = 45  # 866 - 821, pinned after collecting the final tree
+P7_DELIVERED_COLLECTED = 866  # collected by default at the measured tree (one env-gated skip)
+P7_DELIVERED_PASSED = 865  # default run; the skip is the opt-in live-journal leg
+P7_DELIVERED_SKIPPED = 1
+P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 
-#: The delivered tuple, phrased identically on the ledger and CHANGELOG pages.
-DELIVERED_TUPLE = (
-    f"pre-slice {PRE_SLICE_BASELINE}; slice +{SLICE_TEST_DELTA} collected tests; "
-    f"{COLLECTED} collected / {PASSED} passed + {SKIPPED} skipped by default; "
-    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {COLLECTED} passed; "
-    f"release line `{RELEASE_LINE}`"
+#: Tier 2 -- the current tree. P8_PRE_SLICE_BASELINE is the P7 delivered
+#: collected count as a frozen literal; P8_COLLECTED is the current-tree pin and
+#: moves in every commit that adds or removes a collected test, so no commit
+#: leaves a stale pin. The skip registry and its derived counts land with G-64.
+P8_PRE_SLICE_BASELINE = 866
+P8_COLLECTED = 867  # measured after this file's P8 tests landed (step 1)
+P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
+
+#: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.
+P7_DELIVERED_TUPLE = (
+    f"pre-slice {P7_DELIVERED_PRE_SLICE_BASELINE}; slice +{P7_DELIVERED_SLICE_DELTA} collected tests; "
+    f"{P7_DELIVERED_COLLECTED} collected / {P7_DELIVERED_PASSED} passed + {P7_DELIVERED_SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P7_DELIVERED_COLLECTED} passed; "
+    f"release line `{P7_DELIVERED_RELEASE_LINE}`"
 )
 
 EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
@@ -276,38 +297,44 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
     """The delivered tuple: 821 / +K collected / collected / passed / 1 skipped /
     v0.9.0, identical on the ledger and CHANGELOG pages, and no stale claim."""
     problems: list[str] = []
-    expected_delta = COLLECTED - PRE_SLICE_BASELINE
-    if SLICE_TEST_DELTA != expected_delta:
+    expected_delta = P7_DELIVERED_COLLECTED - P7_DELIVERED_PRE_SLICE_BASELINE
+    if P7_DELIVERED_SLICE_DELTA != expected_delta:
         problems.append(
-            f"delivered_constant:delta {SLICE_TEST_DELTA} != collected - baseline {expected_delta}"
+            f"delivered_constant:delta {P7_DELIVERED_SLICE_DELTA} != collected - baseline {expected_delta}"
         )
-    if COLLECTED - PASSED != SKIPPED:
+    if P7_DELIVERED_COLLECTED - P7_DELIVERED_PASSED != P7_DELIVERED_SKIPPED:
         problems.append(
-            f"delivered_constant:skip {COLLECTED - PASSED} != {SKIPPED}"
+            f"delivered_constant:skip {P7_DELIVERED_COLLECTED - P7_DELIVERED_PASSED} != {P7_DELIVERED_SKIPPED}"
         )
     for label, page in (("ledger", ledger), ("changelog", changelog)):
-        if DELIVERED_TUPLE not in page:
+        if P7_DELIVERED_TUPLE not in page:
             problems.append(f"delivered_{label}:tuple")
-        if f"pre-slice {PRE_SLICE_BASELINE}" not in page:
+        if f"pre-slice {P7_DELIVERED_PRE_SLICE_BASELINE}" not in page:
             problems.append(f"delivered_{label}:pre_slice")
-        if f"slice +{SLICE_TEST_DELTA} collected tests" not in page:
+        if f"slice +{P7_DELIVERED_SLICE_DELTA} collected tests" not in page:
             problems.append(f"delivered_{label}:delta")
-        if f"{COLLECTED} collected" not in page:
+        if f"{P7_DELIVERED_COLLECTED} collected" not in page:
             problems.append(f"delivered_{label}:collected")
-        if f"{PASSED} passed" not in page:
+        if f"{P7_DELIVERED_PASSED} passed" not in page:
             problems.append(f"delivered_{label}:passed")
-        if f"+ {SKIPPED} skipped by default" not in page:
+        if f"+ {P7_DELIVERED_SKIPPED} skipped by default" not in page:
             problems.append(f"delivered_{label}:skip")
-        if f"release line `{RELEASE_LINE}`" not in page:
+        if f"release line `{P7_DELIVERED_RELEASE_LINE}`" not in page:
             problems.append(f"delivered_{label}:release")
         for stale in ("837", "841", "843"):
             if stale in page:
                 problems.append(f"stale_token:{label}:{stale}")
     if "841 at `1adeb30`" in roadmap:
         problems.append("stale_token:roadmap:841 at 1adeb30")
+    # Narrowed to the P7 released record (P8 step 1): only v0.9.0 roadmap rows
+    # and the "P7 release state" line are P7's to bind. P8 appends its own rows,
+    # and the P7 binding must not veto legitimately new P8 rows.
     for line in roadmap.splitlines():
         lowered = line.lower()
-        if not line.startswith("|") or not any(
+        is_p7_row = (line.startswith("|") and "v0.9.0" in line) or (
+            "P7 release state" in line
+        )
+        if not is_p7_row or not any(
             token in lowered
             for token in ("delivered", "prepare", "preparation")
         ):
@@ -319,7 +346,7 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
         if (
             "delivered tuple" in lowered
             and not historical
-            and f"+{SLICE_TEST_DELTA} collected" not in line
+            and f"+{P7_DELIVERED_SLICE_DELTA} collected" not in line
         ):
             problems.append("roadmap_delivered_row:delta")
     return problems
@@ -640,17 +667,17 @@ def test_the_checker_bites() -> None:
     changelog = _page(root, "CHANGELOG.md")
     roadmap = _page(root, "docs/roadmap.md")
     assert _delivered_problems(text, changelog, roadmap) == []
-    broken = text.replace(f"{PASSED} passed", "999999 passed")
+    broken = text.replace(f"{P7_DELIVERED_PASSED} passed", "999999 passed")
     _assert_problem(
         _delivered_problems(broken, changelog, roadmap), "delivered_ledger:passed"
     )
     # A stale old count in the ledger must red.
-    stale = text.replace(f"{COLLECTED} collected", "843 collected")
+    stale = text.replace(f"{P7_DELIVERED_COLLECTED} collected", "843 collected")
     _assert_problem(
         _delivered_problems(stale, changelog, roadmap), "stale_token:ledger:843"
     )
     # The skip statement must be present, not just the right numbers.
-    no_skip = text.replace(f" + {SKIPPED} skipped by default", "")
+    no_skip = text.replace(f" + {P7_DELIVERED_SKIPPED} skipped by default", "")
     _assert_problem(
         _delivered_problems(no_skip, changelog, roadmap), "delivered_ledger:skip"
     )
@@ -676,7 +703,7 @@ def test_the_checker_bites() -> None:
     assert _delivered_problems(text, changelog, roadmap) == []
     # The delivered row must carry the CURRENT collected delta, not an old one.
     stale_delta_row = roadmap.replace(
-        f"+{SLICE_TEST_DELTA} collected", "+22 collected", 1
+        f"+{P7_DELIVERED_SLICE_DELTA} collected", "+22 collected", 1
     )
     _assert_problem(
         _delivered_problems(text, changelog, stale_delta_row),
@@ -699,13 +726,15 @@ def test_the_checker_bites() -> None:
     )
 
 
-def test_the_pinned_collected_count_is_self_measured() -> None:
-    """Cold N3: the pinned collected count is re-measured, not hand-maintained.
+def test_the_p8_collected_count_is_self_measured() -> None:
+    """The P8 current-tree pin is re-measured, not hand-maintained.
 
-    This test is itself collected, so the pinned COLLECTED must be the count
-    measured AFTER this function exists. The subprocess runs with the worktree
-    as cwd and the worktree package first on PYTHONPATH, so a stale installed
-    checkout cannot supply the count.
+    This test is itself collected, so P8_COLLECTED must be the count measured
+    AFTER this function exists. It measures the current tree only: the P7
+    delivered record is frozen in tier 1 and is never re-measured (the two-tier
+    rule in docs/architecture/p8-residual-closeout.md section 3.2). The
+    subprocess runs with the worktree as cwd and the worktree package first on
+    PYTHONPATH, so a stale installed checkout cannot supply the count.
     """
     root = harness_root()
     env = dict(os.environ)
@@ -744,7 +773,28 @@ def test_the_pinned_collected_count_is_self_measured() -> None:
         "could not parse the collected count from: " + output[-500:]
     )
     measured = int(match.group(1))
-    assert measured == COLLECTED, (
-        f"the pinned collected count is stale: pinned {COLLECTED}, measured {measured}; "
-        "re-measure and update the constants, the ledger and the CHANGELOG together"
+    assert measured == P8_COLLECTED, (
+        f"the P8 current-tree pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
+        "re-measure and update P8_COLLECTED and the P8 ledger together"
+    )
+
+
+def test_the_p8_ledger_pre_slice_baseline_is_bound() -> None:
+    """The P8 ledger's pre-slice record is bound to the P7 released tuple.
+
+    The delivered-tuple section (section 3) is written only at release close;
+    this binds the pre-slice baseline the slice starts from, so the ledger
+    cannot drift from the P7 record before the release is measured.
+    """
+    root = harness_root()
+    text = _page(root, P8_LEDGER)
+    expected = (
+        f"{P8_PRE_SLICE_BASELINE} collected / {P7_DELIVERED_PASSED} passed + "
+        f"{P7_DELIVERED_SKIPPED} skipped"
+    )
+    assert expected in text, (
+        f"{P8_LEDGER} must record the pre-slice baseline {expected!r}"
+    )
+    assert f"P7 release line {P7_DELIVERED_RELEASE_LINE}" in text, (
+        f"{P8_LEDGER} must name the P7 release line {P7_DELIVERED_RELEASE_LINE}"
     )
