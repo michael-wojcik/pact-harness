@@ -89,7 +89,7 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 867  # measured after this file's P8 tests landed (step 1)
+P8_COLLECTED = 873  # measured after the step-4 doctor journal tests landed
 P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
 
 #: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.

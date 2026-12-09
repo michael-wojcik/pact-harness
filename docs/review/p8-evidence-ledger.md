@@ -75,3 +75,9 @@ delivered tuple and its binding test. No intermediate commit writes or claims it
   is (PREPARE section 2).
 - Machine-local observations are labelled as such. No committed witness in this ledger rests on a
   machine-local store or on a live workflow run.
+- G-61 machine-local observation (labelled, not a committed witness): on the developer store at step 4,
+  `pact doctor` exited 0 with 12 journals / 11 anchored / 1,301 findings (the recorded 8d763b06
+  anomaly and G-65-class volume), 0 errors and exactly one aggregated journal warning; the text mode
+  also exited 0. The repeatable witness is the lane check, not this observation: tools/lifecycle-lane.sh
+  ran 36 checks with 0 failed / 0 not run, and `doctor-journal-lifecycle` reported 5 journal(s),
+  0 finding(s) with the strict exit matching the finding set.

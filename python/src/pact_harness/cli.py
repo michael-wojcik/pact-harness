@@ -31,6 +31,7 @@ from .adapters.registry import (
 )
 from .capabilities import CapabilitySet, Tier
 from .errors import PactHarnessError, VendorError
+from .journal_lifecycle import scan_journals, session_journals
 from .paths import (
     find_harness_root,
     plugin_dir,
@@ -501,6 +502,83 @@ def _lifecycle_report() -> dict[str, str]:
     }
 
 
+def _journal_report(state_root: Path) -> dict[str, object]:
+    """The session-journal lifecycle block the doctor reports (G-61).
+
+    PACT-generic state, so the block is populated for every adapter. Findings
+    are data, not failures by default: the live store intentionally carries the
+    recorded 8d763b06 anomaly and G-65-class volume. The strict flag promotes
+    findings and unreadable journals to errors; malformed lines stay a data
+    quality warning in both modes.
+    """
+    root = Path(state_root) / "pact-sessions"
+    try:
+        scan = scan_journals(session_journals(root), base=root)
+    except OSError:
+        return {
+            "root": str(root),
+            "journals": 0,
+            "anchored": 0,
+            "unanchored": [],
+            "findings": {},
+            "findings_total": 0,
+            "malformed_lines": 0,
+            "unreadable": [],
+            "scanned": False,
+        }
+    findings: dict[str, list[dict[str, object]]] = {}
+    findings_total = 0
+    for key, items in scan.findings.items():
+        if not items:
+            continue
+        findings[key] = [
+            {"rule": item.rule, "index": item.index, "ts": item.ts, "detail": item.detail}
+            for item in items
+        ]
+        findings_total += len(items)
+    return {
+        "root": str(root),
+        "journals": scan.journals,
+        "anchored": scan.anchored,
+        "unanchored": list(scan.unanchored),
+        "findings": findings,
+        "findings_total": findings_total,
+        "malformed_lines": scan.malformed_lines,
+        "unreadable": list(scan.unreadable),
+        "scanned": True,
+    }
+
+
+def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
+    """The ONE aggregated journal entry (a warning by default, an error in strict)."""
+    findings_total = int(journal.get("findings_total") or 0)
+    malformed = int(journal.get("malformed_lines") or 0)
+    unreadable = journal.get("unreadable")
+    unreadable_count = len(unreadable) if isinstance(unreadable, list) else 0
+    if not findings_total and not malformed and not unreadable_count:
+        return None
+    anchored = int(journal.get("anchored") or 0)
+    entry = (
+        f"journal lifecycle: {findings_total} finding(s) across {anchored} "
+        "anchored journal(s); run --strict-journal to fail"
+    )
+    rules: set[object] = set()
+    findings = journal.get("findings")
+    if isinstance(findings, dict):
+        for items in findings.values():
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict):
+                        rules.add(item.get("rule"))
+    if "work_outside_session" in rules:
+        entry += "; work_outside_session findings can include the G-65 allowance gap"
+    if unreadable_count:
+        entry += f"; {unreadable_count} unreadable journal(s)"
+    if malformed:
+        entry += f"; {malformed} malformed line(s) skipped"
+    return entry
+
+
 def _bundle_state(value: object) -> str:
     """One bundle-service state; None means the record never probed it."""
     if value is True:
@@ -584,6 +662,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+
+    # G-61: the journal lifecycle block is PACT-generic state (every adapter).
+    # Findings aggregate into exactly ONE warning entry by default; the strict
+    # flag promotes findings and unreadable journals to errors (exit 1).
+    journal_payload = _journal_report(state.path)
+    journal_entry = _journal_summary_entry(journal_payload)
+    if journal_entry is not None:
+        journal_findings = bool(journal_payload["findings_total"]) or bool(
+            journal_payload["unreadable"]
+        )
+        if bool(getattr(args, "strict_journal", False)) and journal_findings:
+            errors.append(journal_entry)
+        else:
+            warnings.append(journal_entry)
 
     # G-49: the doctor reports whether the task mirror is a real directory tree;
     # a symlinked tasks/team component is an error, not a warning, because the
@@ -929,6 +1021,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
         "wake_ledger": wake_ledger,
+        "journal": journal_payload,
         "task_mirror": mirror_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
@@ -1057,6 +1150,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for team in mirror_payload["teams"]:
                     if team["state"] != "directory":
                         print(f"  team {team['name']}: {team['state']}")
+        journal_text = payload["journal"]
+        if isinstance(journal_text, dict):
+            unreadable_rows = journal_text["unreadable"]
+            unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
+            scan_suffix = "" if journal_text["scanned"] else "; scan failed"
+            print(
+                "journal      : "
+                f"{journal_text['root']} ({journal_text['journals']} journal(s), "
+                f"{journal_text['anchored']} anchored, "
+                f"{journal_text['findings_total']} finding(s), "
+                f"{journal_text['malformed_lines']} malformed line(s), "
+                f"{unreadable_count} unreadable{scan_suffix})"
+            )
         if tool_catalog_payload:
             catalog_summary = tool_catalog_payload["summary"]
             if isinstance(catalog_summary, dict):
@@ -2474,6 +2580,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-tier",
         metavar="TIER",
         help="fail unless the adapter reaches this tier (T0, T1, T2, T3)",
+    )
+    doctor.add_argument(
+        "--strict-journal",
+        action="store_true",
+        help="fail on session-journal lifecycle findings or unreadable journals",
     )
     doctor.set_defaults(func=_cmd_doctor)
 
