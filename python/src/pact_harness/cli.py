@@ -508,13 +508,18 @@ def _journal_report(state_root: Path) -> dict[str, object]:
     PACT-generic state, so the block is populated for every adapter. Findings
     are data, not failures by default: the live store intentionally carries the
     recorded 8d763b06 anomaly and G-65-class volume. The strict flag promotes
-    findings and unreadable journals to errors; malformed lines stay a data
-    quality warning in both modes.
+    findings, unreadable journals and a wholesale scan failure to errors;
+    malformed lines stay a data quality warning in both modes.
     """
     root = Path(state_root) / "pact-sessions"
     try:
         scan = scan_journals(session_journals(root), base=root)
-    except OSError:
+    except Exception as exc:  # COLD-B1/S2: store data must never crash the doctor
+        # A wholesale scan failure is a REPORTED condition, never a silent zero:
+        # the summary entry and the strict flag both key on scanned=False, and the
+        # bounded, single-line error text is carried so the failure is diagnosable.
+        detail = " ".join(str(exc).split())[:240]
+        error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
         return {
             "root": str(root),
             "journals": 0,
@@ -525,6 +530,7 @@ def _journal_report(state_root: Path) -> dict[str, object]:
             "malformed_lines": 0,
             "unreadable": [],
             "scanned": False,
+            "scan_error": error,
         }
     findings: dict[str, list[dict[str, object]]] = {}
     findings_total = 0
@@ -551,6 +557,11 @@ def _journal_report(state_root: Path) -> dict[str, object]:
 
 def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
     """The ONE aggregated journal entry (a warning by default, an error in strict)."""
+    # COLD-S2: a failed scan must be visible. Returning None here made the whole
+    # failure a silent zero (no warning, and --strict-journal exited 0).
+    if journal.get("scanned") is False:
+        error = str(journal.get("scan_error") or "unknown error")
+        return f"journal lifecycle: scan failed: {error}; run --strict-journal to fail"
     findings_total = int(journal.get("findings_total") or 0)
     malformed = int(journal.get("malformed_lines") or 0)
     unreadable = journal.get("unreadable")
@@ -669,8 +680,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     journal_payload = _journal_report(state.path)
     journal_entry = _journal_summary_entry(journal_payload)
     if journal_entry is not None:
-        journal_findings = bool(journal_payload["findings_total"]) or bool(
-            journal_payload["unreadable"]
+        journal_findings = (
+            bool(journal_payload["findings_total"])
+            or bool(journal_payload["unreadable"])
+            or journal_payload.get("scanned") is False
         )
         if bool(getattr(args, "strict_journal", False)) and journal_findings:
             errors.append(journal_entry)
@@ -1154,7 +1167,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
             unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
-            scan_suffix = "" if journal_text["scanned"] else "; scan failed"
+            scan_error = str(journal_text.get("scan_error") or "").strip()
+            if journal_text["scanned"]:
+                scan_suffix = ""
+            elif scan_error:
+                scan_suffix = f"; scan failed: {scan_error}"
+            else:
+                scan_suffix = "; scan failed"
             print(
                 "journal      : "
                 f"{journal_text['root']} ({journal_text['journals']} journal(s), "

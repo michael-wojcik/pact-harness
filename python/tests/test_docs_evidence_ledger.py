@@ -91,7 +91,7 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 907  # measured after the B1 remediation added the PR #39 review tests
+P8_COLLECTED = 910  # measured after the cold-lane remediation added the crash/scan-silence tests
 P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The

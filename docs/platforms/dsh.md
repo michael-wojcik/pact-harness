@@ -398,9 +398,10 @@ warnings; an unreadable matrix is a warning, never a crash.
 
 Since P7, `docs/conformance/witness-bindings.json` (committed, never auto-derived)
 binds each capability's witness entries to their exact text: the evaluator fails
-with `claim_matrix_bound_witness_missing` when a bound entry is deleted, and with
-the existing `claim_matrix_schema_invalid` when a binding names an unknown
-capability or a row with witnesses has no binding. The binding is enforced by
+with `claim_matrix_bound_witness_missing` when a bound entry is deleted, with
+`claim_matrix_bound_unknown_capability` when a binding names an unknown
+capability, and with `claim_matrix_bound_schema_invalid` when a witnessed row has
+no binding. The binding is enforced by
 `pact doctor` (exit 1) and by the Python tests (`python/tests/test_claim_matrix.py`);
 the `conformance` subcommand does not include the claim-matrix evaluator, so a
 green `pact conformance` says nothing about witness identity. The binding is a

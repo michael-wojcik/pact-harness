@@ -215,7 +215,15 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
         source = event.get("source")
 
         if kind == "session_start":
-            if interval_open and source not in RECOVERY_SOURCES:
+            # COLD-B1: a journal is valid JSON, so source can be any JSON value;
+            # membership in a frozenset hashes it, and an unhashable value (a
+            # list/dict) raised TypeError through the production consumer. A
+            # non-string source is never a documented recovery source and must
+            # not be hashed; the existing rule still surfaces it as data (the
+            # finding detail keeps the repr).
+            if interval_open and not (
+                isinstance(source, str) and source in RECOVERY_SOURCES
+            ):
                 findings.append(
                     Finding(
                         "session_start_while_open",
@@ -308,12 +316,22 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
 
 
 def default_pact_sessions_root() -> Path:
-    """The supported pact-sessions root (PACT_HOME wins, else adapter default).
+    """The supported pact-sessions root (PACT_HOME wins, else the adapter default).
 
     The convenience locator kept for the test module opt-in live leg; a
     production caller passes its own pact-sessions root to session_journals().
+    The root follows the DETECTED adapter default instead of assuming the
+    non-Claude-Code root: a Claude Code install keeps its store under
+    CLAUDE_CONFIG_DIR or ~/.claude, and the old f(adapter=None) form resolved to
+    ~/.pact and silently skipped that store (COLD-N3).
+
+    Residual: an unmarked environment detects as the portable adapter, which
+    resolves to ~/.pact; a Claude Code shell that exports neither
+    CLAUDE_PLUGIN_ROOT nor CLAUDE_CONFIG_DIR is outside this locator's reach.
     """
-    return paths.resolve_state_root(adapter=None).path / "pact-sessions"
+    from .adapters.registry import detect_adapter
+
+    return paths.resolve_state_root(adapter=detect_adapter()).path / "pact-sessions"
 
 
 def session_journals(pact_sessions_root: Path) -> list[Path]:

@@ -453,3 +453,18 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
         f"findings map: {findings_map}; {unanchored_note}; "
         f"malformed lines skipped across the store: {malformed_total}"
     )
+
+
+def test_a_non_string_start_source_is_a_finding_not_a_crash() -> None:
+    """COLD-B1: valid JSON can carry any source value; never hash a non-string."""
+    events = [
+        {"type": "session_start", "ts": "t0"},
+        {"type": "session_start", "ts": "t1", "source": ["weird"]},
+    ]
+
+    findings = check_lifecycle(events)
+
+    assert [(finding.rule, finding.index) for finding in findings] == [
+        ("session_start_while_open", 1)
+    ]
+    assert "['weird']" in findings[0].detail

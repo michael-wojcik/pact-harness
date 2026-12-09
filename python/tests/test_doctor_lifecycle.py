@@ -485,6 +485,74 @@ def test_doctor_journal_clean_fixture_passes(
     assert strict["journal"]["findings_total"] == 0
 
 
+NON_STRING_SOURCE_JOURNAL = [
+    '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}',
+    '{"type": "session_start", "ts": "2026-12-07T00:00:01Z", "source": ["weird"]}',
+]
+
+
+def test_doctor_journal_non_string_source_is_a_finding_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """COLD-B1: a JSON-valid non-string source is data, never a doctor traceback."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-nonstr", NON_STRING_SOURCE_JOURNAL)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is True
+    assert journal["findings_total"] == 1
+    assert journal_rules(journal) == {"session_start_while_open"}
+    details = [
+        str(item["detail"])
+        for items in journal["findings"].values()
+        for item in items
+    ]
+    assert any("['weird']" in detail for detail in details), details
+    assert any(
+        warning.startswith("journal lifecycle: 1 finding(s) across 1 anchored journal(s)")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: 1 finding(s) across 1 anchored journal(s)")
+        for error in strict["errors"]
+    ), strict["errors"]
+
+
+def test_doctor_journal_scan_failure_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """COLD-S2: a wholesale scan failure is a warning by default and an error in strict."""
+    _home, _state = prepare(tmp_path, monkeypatch)
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(cli, "scan_journals", boom)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is False
+    assert journal["scan_error"].startswith("OSError: ")
+    assert "disk gone" in journal["scan_error"]
+    assert any(
+        warning.startswith("journal lifecycle: scan failed: OSError: disk gone")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: scan failed: OSError: disk gone")
+        for error in strict["errors"]
+    ), strict["errors"]
+
+
 def test_doctor_journal_names_unanchored_child_journals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -36,12 +36,13 @@ Closed at step 10: each row names its runnable or committed witness. G-67 stays 
 
 ## 3. Delivered baseline
 
-**Delivered baseline: pre-slice 866; slice +41 collected tests; 907 collected / 906 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 907 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
-2026-12-09, after the PR #39 review remediation (B1/F1 payload-problem fix) added the review tests:
-`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 907 collected / 906 passed + 1 skipped
-(1 warning, 79.68 s); the opt-in clause is a measured whole-suite result, not an intention:
-`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 907 passed + 0 skipped (1 warning,
-83.60 s);
+**Delivered baseline: pre-slice 866; slice +44 collected tests; 910 collected / 909 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 910 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
+2026-12-09, after the PR #39 review remediation (the B1/F1 payload-problem fix and the cold-lane
+crash/scan-silence tests) added the review tests:
+`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 910 collected / 909 passed + 1 skipped
+(1 warning, 75.84 s); the opt-in clause is a measured whole-suite result, not an intention:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 910 passed + 0 skipped (1 warning,
+75.77 s);
 `PYTHONPATH=$PWD/python/src python3 -m pact_harness.cli conformance` → 48 checks across 24 frames /
 0 failures; Node 247/247; doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run
 (re-run in TEST with the DSH bundled runtime: same 36/36; section 6). The release line
@@ -68,6 +69,10 @@ prepared until the tag exists.
   scan definition includes. The tree census is 93 identities = 92 skip calls + 1 pytestmark; the
   frozen inventory is 93 and was not reduced to protect the figure. PREPARE is a measurement record
   and stays as written; the architecture section 3.1 erratum carries the correction.
+- G-64 conversion limit (cold review, PR #39): the counted registry and the frozen 93-site inventory
+  catch NEW skip sites and env-state changes; an EXISTING site converted to default-firing keeps its
+  identity and the whole suite stays green (877 passed / 22 skipped repro). Run-measured conversion
+  detection is registered as G-68 (OPEN); G-64 remains DONE with this explicit limit.
 - G-66: payload content remains distrusted after sanitization (prompt injection and homoglyphs are
   not removed); the bounds are policy. TEST captured one real refusing-stop emission in this phase
   (a validate_handoff SubagentStop refusal through the installed pact hook --passthrough path,
