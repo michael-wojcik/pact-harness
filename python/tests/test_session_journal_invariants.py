@@ -333,7 +333,7 @@ def session_journals() -> list[Path]:
     return sorted(shallow | deep)
 
 
-#: Event types that anchor a journal to a lead-owned session. A child/teammate
+#: Event types that anchor a journal as rule-checkable. A child/teammate
 #: journal may legitimately contain none of these (session_start is a lead-only
 #: vendor write, #877), so the live leg excludes unanchored journals from rules.
 LIFECYCLE_ANCHORS = frozenset({"session_start", "session_end"})
@@ -349,7 +349,7 @@ def scan_journals(
 ) -> tuple[dict[str, list[Finding]], list[str], int]:
     """Scan ANCHORED journals only; return (findings, unanchored ids, malformed).
 
-    The rules are scoped to lead-owned journals, identified by at least one
+    The rules are scoped to anchored journals, identified by at least one
     session_start/session_end anchor. An unanchored journal (a child/teammate
     journal, which the vendor legitimately gives no session_start) gets NO rule
     findings; it is returned by name so the live leg can report it explicitly.

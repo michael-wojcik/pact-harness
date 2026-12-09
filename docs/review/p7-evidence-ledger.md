@@ -66,17 +66,21 @@ class-B 16/16**.
 | Suite | Command | Measured | Where / when |
 |---|---|---|---|
 | Python | `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` | 821 passed, 1 warning (68.02 s) | `922e89e` (P6 merge) and re-measured at `4cab773` on 2026-12-08; pre-slice baseline |
-| Node | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/` | tests 247, pass 247, fail 0 (3.77 s) | `4cab773` on 2026-12-08 |
+| Node | `env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/*.test.js` (bundled node v24.21.0 on PATH) | tests 247, pass 247, fail 0 | `7dc7751` on 2026-12-09; the directory form needs node v26 and an inherited `CLAUDE_CONFIG_DIR` fails one test |
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +41 collected tests; 862 collected / 861 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 862 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +43 collected tests; 864 collected / 863 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 864 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
 
 **Measurement environment.** Full-suite counts require node on `PATH`: prepend
+`/Users/mj/.pyenv/versions/3.14.6/bin` and
 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin`
-and `/Users/mj/.pyenv/versions/3.14.6/bin` before measuring. Without node the
+before measuring (bundled node v24.21.0 + Python 3.14.6 observed). Without node the
 node-backed tests fail (12 false failures were observed mid-session); this is a
-runner prerequisite, not a code issue.
+runner prerequisite, not a code issue. The exact working Node invocation is
+`env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/*.test.js` → tests 247 /
+pass 247 / fail 0: the directory form requires node v26, and an inherited
+`CLAUDE_CONFIG_DIR` makes one test fail.
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -134,8 +138,9 @@ fixture, so the FAIL path runs on CI rather than only against the live store.
 **Terminal-gap bookkeeping allowance.** `lifecycle_decision` and
 `task_metadata_snapshot` are allowed positionally only in the terminal wrap-up
 gap before the canonical bare end; every other work type in that gap remains a
-`work_outside_session` finding. The live replay dropped work findings 924→663
-with `duplicate_session_end` unchanged.
+`work_outside_session` finding. Work after a PLAIN close with no new start is the
+same defect class: any close is terminal for work classification. The live replay
+dropped work findings 924→663 with `duplicate_session_end` unchanged.
 
 **Superseded claim.** An earlier revision called the two-end pattern (a wrap-up
 end followed by the SessionEnd hook's bare end) a defect. That is canonical
@@ -147,19 +152,23 @@ recovery source (`resume`, `compact`, `clear`, `fork`, `prompt`) is legitimate
 while open (vendor `protocols/pact-state-recovery.md`; `session_init.py:2245-2255`),
 while `startup`, missing or unknown sources remain violations — this removed the
 five local false positives; `work_outside_session` — a work
-event before any start, or after a terminal wrap-up close with no new start;
+event before any start, or after ANY terminal close (plain or wrap-up) with no
+new start;
 `duplicate_session_end` — anything but the canonical single bare end after a
 wrap-up end (a second bare end for one start, a second wrap-up end, any close
 after the interval already closed); `session_end_without_start` — an end before
 any start (defensive; no canonical vendor sequence opens with an end).
 
-SCOPE LIMIT -- LEAD-OWNED JOURNALS ONLY: the pinned vendor writes `session_start` only for a lead session (`hooks/session_init.py:2222-2228`, "#877 lead-only write": a teammate/plain frame would append a phantom anchor to a session journal it does not own). A child or teammate journal may therefore legitimately contain no start, and this monitor does not treat that as a defect; its start/work rules target lead-owned session journals.
+SCOPE LIMIT -- ANCHORED JOURNALS: the monitor's rules apply to anchored journals (at least one `session_start` OR `session_end`); `session_start` is a lead-only vendor write (`hooks/session_init.py:2222-2228`, "#877 lead-only write"), so unanchored journals are the excluded class - a child/teammate journal may legitimately contain no start, and a lead journal whose start write failed but that has an end stays anchored. `scan_journals` keys findings by `<project-slug>/<session-id>` with a suffix-based known-anomaly lookup.
 
-**Honest limits.** The `work_outside_session` rule is scoped to the terminal
-wrap-up gap: work after a PLAIN close is unchecked until vendor evidence
-justifies extending the model (documented, not a defect); the live-store leg is
+**Live observations (cold-10).** `6e06297b-9419-452f-a30b-3d71f121fcc4` (this session) is flagged for the ~176-event segment between its plain `session_end` and the later resume `session_start`; `2949f760-94ce-41f0-9675-f82ab472dc2f` is flagged for plain-close work. Both are review-and-report observations under the committed any-close rule - the model is not silently widened beyond it.
+
+**Honest limits.** Any close (plain or wrap-up) is terminal for work
+classification: work after a plain close with no new start is the same defect
+class, while the positional BOOKKEEPING allowance stays wrap-up-gap-only; the
+live-store leg is
 opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
-excludes it (opt-in: 862 passed); it applies the rules to ANCHORED journals only -
+excludes it (opt-in: 864 passed); it applies the rules to ANCHORED journals only -
 an anchor is at least one `session_start` OR `session_end` - excludes unanchored
 journals from rule findings and names them explicitly (a child/teammate journal
 may legitimately lack a start, and a lead journal whose start write failed but
@@ -198,7 +207,9 @@ itself is vendor-owned and is not changed here.
   can quote model- or task-derived text; hooks must not print secrets (G-62 closed
   with this witness). The sanitization scope is stderr-derived text only: a
   payload-supplied `permissionDecisionReason` is the hook's own message and is
-  passed through unsanitized and unbounded by design.
+  passed through unsanitized and unbounded by design. The stderr-tail guarantee
+  covers non-zero exits and timeouts only: exit-0 malformed-stdout and
+  unknown-decision hook_errors carry no stderr tail.
 - **The surfaced stderr tail persists in the transcript.** The up-to-2,000-character
   tail reaches the model-visible `hook_error` diagnostics and is retained in the
   conversation transcript; sanitization removes control characters, **not
@@ -224,6 +235,11 @@ itself is vendor-owned and is not changed here.
   `lifecycle_decision`/`task_metadata_snapshot` events and `compaction_attributed`
   still flag in the local store until vendor evidence widens the model (registered
   as G-65).
+- **Payload-supplied channel text is outside the sanitizer.** `permissionDecisionReason`,
+  `systemMessage`, `additionalContext`, `custom_instructions` and top-level `reason`
+  from a hook payload reach model-visible directives unsanitized and unbounded by
+  design; the sanitizer's scope is stderr-derived text only (the same
+  untrusted-text class as G-63; registered as G-66).
 
 ## 7. What P7 does not claim
 

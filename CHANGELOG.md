@@ -39,7 +39,11 @@ verification. Nothing is released yet — `v0.8.0` remains the latest release.
   payload-less deny/ask/defer) take the same sanitize-and-label path; the
   sanitization scope is stderr-derived text only — a payload-supplied
   `permissionDecisionReason` is the hook's own message and passes through
-  unsanitized and unbounded by design. The surfaced ≤2,000-character tail persists
+  unsanitized and unbounded by design; the other payload channels
+  (`systemMessage`, `additionalContext`, `custom_instructions`, top-level `reason`)
+  share that boundary (registered as G-66). The stderr-tail guarantee covers
+  non-zero exits and timeouts only — exit-0 malformed-stdout and unknown-decision
+  hook_errors carry no tail. The surfaced ≤2,000-character tail persists
   in the model-visible transcript: sanitization removes control characters, not
   secrets — hooks must not print secrets.
 - **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
@@ -54,7 +58,7 @@ strict (a demotion must drop its binding) while the runtime evaluator is
 one-directional; and the live journal leg reports the findings map, not store
 cleanliness.
 
-Baselines: pre-slice 821; slice +41 collected tests; 862 collected / 861 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 862 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Baselines: pre-slice 821; slice +43 collected tests; 864 collected / 863 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 864 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)

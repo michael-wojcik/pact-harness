@@ -16,8 +16,10 @@ This module therefore binds, per U-row (U1-U7):
   the file exists, and a missing one is a phantom;
 * per-rule problem prefixes so a bite test asserts WHICH rule fired, not merely
   that something failed;
-* every repo-relative artifact path named by a U-row exists (./ forms, any
-  top-level prefix and bare root files included);
+* every file-like repo-relative artifact path named by a U-row exists (a dotted
+  final segment or an explicit trailing-slash directory path; ./ forms, any
+  top-level prefix and bare root files included). Extensionless tokens and `../`
+  traversal are not treated as artifact paths;
 * the re-pinned baselines agree across the ledger, the P6 test report and the P6
   integration review; the ledger and CHANGELOG carry the measured delivered tuple
   (pre-slice 821 / +K collected / collected / passed / 1 skipped / release line
@@ -63,9 +65,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 41  # 862 - 821, pinned after collecting the final tree
-COLLECTED = 862  # collected by default at the measured tree (one env-gated skip)
-PASSED = 861  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 43  # 864 - 821, pinned after collecting the final tree
+COLLECTED = 864  # collected by default at the measured tree (one env-gated skip)
+PASSED = 863  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 
@@ -139,19 +141,23 @@ U4_RUN_SHA_PAIRS: tuple[tuple[str, str], ...] = (
     ("48116878465", "f3cea0b"),
 )
 
-#: Any slash-bearing path-shaped token (any extension), plus a bare-root-file
-#: alternative for names like CHANGELOG.md or p7.png. The extension allowlist is
-#: NOT the detection rule: a phantom captures/p7.png, docs/plans/ghost.html or
-#: docs/.hidden/ghost.md must be tokenised and fail the existence/allowed-set
-#: checks. Dot-prefixed directory components are supported; a bare root file
-#: needs a >=2-char name and a >=2-char alphabetic-led extension (so prose like
-#: "e.g" and version tokens are not paths). Tokens starting with a digit
-#: (versions, timestamps), preceded by '/', '~' or a word character
-#: (machine-local absolute paths), are excluded.
+#: Slash-bearing path-shaped tokens in two bounded forms - a token whose final
+#: segment is file-like (contains a dot, any extension) OR an explicit
+#: repo-relative directory path written with a trailing slash - plus a bare-root
+#: file alternative for names like CHANGELOG.md or p7.png. The extension allowlist
+#: is NOT the detection rule: a phantom captures/p7.png, docs/plans/ghost.html,
+#: docs/.hidden/ghost.md or docs/plans/ghost/ must be tokenised and fail the
+#: existence/allowed-set checks. Dot-prefixed directory components are supported;
+#: a bare root file needs a >=2-char name and a >=2-char alphabetic-led extension
+#: (so prose like "e.g" and version tokens are not paths). Extensionless
+#: non-trailing-slash tokens and "../" traversal are not artifact paths. Tokens
+#: starting with a digit (versions, timestamps), preceded by '/', '~' or a word
+#: character (machine-local absolute paths), are excluded.
 _PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_./~-])"
     r"((?:\./)?(?!\d)(?:"
     r"(?:\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9][A-Za-z0-9_.-]*"
+    r"|(?:\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*/){2,}"
     r"|[A-Za-z_-][A-Za-z0-9_.-]{1,}\.[A-Za-z][A-Za-z0-9]{1,}"
     r"))"
 )
@@ -575,6 +581,7 @@ def test_the_checker_bites() -> None:
     for addition, prefix in (
         (" docs/.hidden/ghost.md", "phantom:U1 docs/.hidden/ghost.md"),
         (" p7.png", "phantom:U1 p7.png"),
+        (" docs/plans/ghost/", "phantom:U1 docs/plans/ghost/"),
     ):
         _assert_problem(
             _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
