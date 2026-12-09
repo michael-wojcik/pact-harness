@@ -63,9 +63,9 @@ CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 #: be stale by construction. A later drift is a deliberate edit here and in the
 #: pages, never a silent pass.
 PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 40  # 861 - 821, pinned after collecting the final tree
-COLLECTED = 861  # collected by default at the measured tree (one env-gated skip)
-PASSED = 860  # default run; the skip is the opt-in live-journal leg
+SLICE_TEST_DELTA = 41  # 862 - 821, pinned after collecting the final tree
+COLLECTED = 862  # collected by default at the measured tree (one env-gated skip)
+PASSED = 861  # default run; the skip is the opt-in live-journal leg
 SKIPPED = 1
 RELEASE_LINE = "v0.9.0"
 
@@ -281,8 +281,9 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
         problems.append("stale_token:roadmap:841 at 1adeb30")
     for line in roadmap.splitlines():
         lowered = line.lower()
-        if not line.startswith("|") or (
-            "delivered" not in lowered and "prepare" not in lowered
+        if not line.startswith("|") or not any(
+            token in lowered
+            for token in ("delivered", "prepare", "preparation")
         ):
             continue
         historical = "dispatch-time" in lowered or "superseded" in lowered
@@ -623,6 +624,21 @@ def test_the_checker_bites() -> None:
     _assert_problem(
         _delivered_problems(text, changelog, stale_delta_row),
         "stale_roadmap_claim:",
+    )
+    # Cold-9: 'in preparation' rows are scanned too - a stale 843 there reds.
+    preparation_row = next(
+        line
+        for line in roadmap.splitlines()
+        if line.startswith("| 2026-12-08 | v0.9.0 (in preparation)")
+    )
+    stale_preparation = roadmap.replace(
+        preparation_row,
+        preparation_row.replace("P7 evidence integrity", "843 P7 evidence integrity", 1),
+        1,
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_preparation),
+        "stale_roadmap_claim:843",
     )
 
 

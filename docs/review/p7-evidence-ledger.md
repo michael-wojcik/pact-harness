@@ -70,7 +70,13 @@ class-B 16/16**.
 | Conformance | `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` | 48 checks across 24 frames; registrations 34/34 exercised; failures 0 | `4cab773` on 2026-12-08 |
 | Class-B host lane | `gh run view 48123952830` | 16/16 checks, 0 failed, 0 NOT RUN | run of 2026-12-08T17:54:57Z at `922e89e`; not re-run in this desktop session |
 
-**Delivered baseline: pre-slice 821; slice +40 collected tests; 861 collected / 860 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 861 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+**Delivered baseline: pre-slice 821; slice +41 collected tests; 862 collected / 861 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 862 passed; release line `v0.9.0`** — measured on the delivered code tree plus these docs edits on 2026-12-08: `PYTHONPATH="$PWD/python/src" python3 -m pytest python/tests -q` → the tuple above (1 skipped, 1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → all collected tests pass; `PYTHONPATH="$PWD/python/src" python3 -m pact_harness.cli conformance` → 48 checks / 24 frames / 0 failures; Node 247 and class-B 16/16 unchanged. The release tag is created after merge, so the release line is `v0.9.0` and no commit sha is pinned (the tree measured is the commit PLUS this change set).
+
+**Measurement environment.** Full-suite counts require node on `PATH`: prepend
+`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin`
+and `/Users/mj/.pyenv/versions/3.14.6/bin` before measuring. Without node the
+node-backed tests fail (12 false failures were observed mid-session); this is a
+runner prerequisite, not a code issue.
 
 History: the P6 test report recorded **801 passed** and the P6 integration review
 recorded **818**; both were stale by the merge round. Those two pages now carry the
@@ -152,12 +158,15 @@ SCOPE LIMIT -- LEAD-OWNED JOURNALS ONLY: the pinned vendor writes `session_start
 **Honest limits.** The `work_outside_session` rule is scoped to the terminal
 wrap-up gap: work after a PLAIN close is unchecked until vendor evidence
 justifies extending the model (documented, not a defect); the live-store leg is
-opt-in
-(`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
-excludes it (opt-in: 859 passed) and it reports the findings map while asserting
-the known anomaly's presence, never that a live journal is clean; a vendor update
-that adds a canonical
-post-close event type requires widening the trailing set with evidence. Further
+opt-in (`PACT_JOURNAL_LIVE_STORE=1`) and default-skips, so the reproducible count
+excludes it (opt-in: 862 passed); it applies the rules to ANCHORED journals only -
+an anchor is at least one `session_start` OR `session_end` - excludes unanchored
+journals from rule findings and names them explicitly (a child/teammate journal
+may legitimately lack a start, and a lead journal whose start write failed but
+that has an end stays anchored), and reports the findings map while asserting the
+known anomaly's presence, never that a live journal is clean; a vendor update
+that adds a canonical post-close event type requires widening the trailing set
+with evidence. Further
 limits: a non-string journal `type` is recorded malformed at `read_journal`
 (`check_lifecycle` assumes strings for synthetic callers); the real-child timeout
 stderr tail is platform-dependent — it passes on this macOS/py3.14 and the
@@ -190,6 +199,10 @@ itself is vendor-owned and is not changed here.
   with this witness). The sanitization scope is stderr-derived text only: a
   payload-supplied `permissionDecisionReason` is the hook's own message and is
   passed through unsanitized and unbounded by design.
+- **The surfaced stderr tail persists in the transcript.** The up-to-2,000-character
+  tail reaches the model-visible `hook_error` diagnostics and is retained in the
+  conversation transcript; sanitization removes control characters, **not
+  secrets**. Hooks must not print secrets or credentials.
 - **The witness binding binds witness identity only, not rung or class.** Deleting
   a bound entry is red, but a silent rung/class inflation still passes (verified
   CP3→CP5 during P7 remediation). Binding rung/class is registered as G-60.
