@@ -1088,8 +1088,43 @@ def _scan_skip_sites(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(identities), tuple(xfail_identities)
 
 
-def _skip_registry_problems(root: Path, registry: tuple[SkipEntry, ...]) -> list[str]:
-    """Resolve every counted registry entry against the tree, or name the problem."""
+#: The truthiness set the live-store leg uses (test_session_journal_invariants.py):
+#: an opt-in variable runs the leg; any other value (including "0") keeps the
+#: default skip. The registry follows the same rule so its derived skip set can
+#: never disagree with the run it models.
+_REGISTRY_ENV_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _registry_env_enabled(entry: SkipEntry) -> bool:
+    """Whether this entry's opt-in variable is set to the live leg's truthy set."""
+    return (os.environ.get(entry.env_var) or "").strip().lower() in _REGISTRY_ENV_TRUTHY
+
+
+def _expected_skip_entries() -> tuple[SkipEntry, ...]:
+    """The counted skip set this environment should produce.
+
+    The registry describes the DEFAULT environment (one entry whose depending
+    test skips while its opt-in variable is unset or non-truthy). When the
+    variable is truthy the leg runs instead, so the expected counted set is
+    empty. Deriving this from the actual environment is what lets the opt-in
+    whole-suite run stay green without weakening the default guard.
+    """
+    return tuple(entry for entry in P8_SKIP_REGISTRY if not _registry_env_enabled(entry))
+
+
+def _skip_registry_problems(
+    root: Path,
+    registry: tuple[SkipEntry, ...],
+    *,
+    require_env_unset: bool = True,
+) -> list[str]:
+    """Resolve every counted registry entry against the tree, or name the problem.
+
+    The env check is truthiness-aware (the live leg's set) and can be disabled
+    for the completeness direction: every entry must resolve whether or not its
+    opt-in variable is set, and only an enabled variable still counted as a skip
+    is an inconsistency.
+    """
     problems: list[str] = []
     for entry in registry:
         path_text, _, nodeid = entry.nodeid.partition("::")
@@ -1105,7 +1140,7 @@ def _skip_registry_problems(root: Path, registry: tuple[SkipEntry, ...]) -> list
             problems.append(f"missing_test:{entry.nodeid}")
         if not entry.env_var:
             problems.append(f"missing_env:{entry.nodeid}")
-        elif entry.env_var in os.environ:
+        elif require_env_unset and _registry_env_enabled(entry):
             problems.append(f"env_set:{entry.env_var}")
         if not entry.reason.strip():
             problems.append(f"missing_reason:{entry.nodeid}")
@@ -1148,12 +1183,53 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     ), synthetic_scanned
 
 
-def test_the_default_skip_registry_is_counted_and_resolvable() -> None:
-    """G-64: the counted registry equals the run's skip count and resolves."""
+def test_the_default_skip_registry_is_counted_and_resolvable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G-64: the counted registry is the environment's skip set and resolves.
+
+    Both directions are asserted. The DEFAULT environment must still produce
+    exactly the pinned 1 entry (and the 898 / 1 split); an OPT-IN environment
+    produces 0 counted entries while the pin still describes the default run.
+    Only an inconsistency between the environment, the registry and the pin
+    fails -- "whatever the environment says" is not a pass.
+    """
     root = harness_root()
+    active = _expected_skip_entries()
+    opted_in = tuple(
+        entry for entry in P8_SKIP_REGISTRY if _registry_env_enabled(entry)
+    )
+    assert len(active) + len(opted_in) == len(P8_SKIP_REGISTRY)
+    # A truthy-enabled entry must never be counted as a skip.
+    assert not any(_registry_env_enabled(entry) for entry in active)
+    if not opted_in:
+        # Default environment: the pinned model is the measured one.
+        assert len(active) == P8_SKIPPED == len(P8_SKIP_REGISTRY) == 1
+    else:
+        # Opt-in environment: the depending test runs, so no counted skip fires.
+        assert len(active) == 0
+    # The pin always describes the DEFAULT run, in either environment.
     assert P8_SKIPPED == len(P8_SKIP_REGISTRY) == 1
     assert P8_PASSED == P8_COLLECTED - P8_SKIPPED
-    assert _skip_registry_problems(root, P8_SKIP_REGISTRY) == []
+    assert _skip_registry_problems(root, active) == []
+    # Every entry resolves even when its variable is deliberately set: the
+    # registry's completeness must not depend on the current environment.
+    assert _skip_registry_problems(root, P8_SKIP_REGISTRY, require_env_unset=False) == []
+
+    entry = P8_SKIP_REGISTRY[0]
+    # Truthiness rule (the live leg's set), not "variable present": "0" keeps
+    # the default skip ...
+    monkeypatch.setenv(entry.env_var, "0")
+    assert _registry_env_enabled(entry) is False
+    assert _expected_skip_entries() == P8_SKIP_REGISTRY
+    # ... while a truthy value removes it, and counting it anyway is the
+    # inconsistency the guard reports.
+    monkeypatch.setenv(entry.env_var, "1")
+    assert _registry_env_enabled(entry) is True
+    assert _expected_skip_entries() == ()
+    assert _skip_registry_problems(root, (entry,)) == [
+        f"env_set:{entry.env_var}"
+    ]
     # Negative control: an entry whose env declaration is absent reds.
     broken = SkipEntry(nodeid=P8_SKIP_REGISTRY[0].nodeid, env_var="", reason="x")
     assert _skip_registry_problems(root, (broken,)) == [

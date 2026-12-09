@@ -38,9 +38,12 @@ Closed at step 10: each row names its runnable or committed witness. G-67 stays 
 
 **Delivered baseline: pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
 2026-12-09: `PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 899 collected / 898 passed
-+ 1 skipped (1 warning); with `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; `PYTHONPATH=$PWD/python/src
++ 1 skipped (1 warning); the opt-in clause is a measured whole-suite result, not an intention:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 899 passed + 0 skipped (1 warning,
+100.44 s) on 2026-12-09 after the environment-aware registry fix; `PYTHONPATH=$PWD/python/src
 python3 -m pact_harness.cli conformance` → 48 checks across 24 frames / 0 failures; Node 247/247;
-doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run. The release line
+doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run (re-run in TEST with the
+DSH bundled runtime: same 36/36; section 6). The release line
 `v0.10.0` is the next minor after the v0.9.0 release: the prepare commit bumps the manifests and the
 tag is created after merge (the release protocol), so no commit sha is pinned and the line is marked
 prepared until the tag exists.
@@ -102,13 +105,15 @@ prepared until the tag exists.
 ## 6. TEST-phase verification (2026-12-09)
 
 Independent re-measurement of the branch (parent commit f907b0b) in the pinned environment
-(Python 3.14.6, DSH bundled Node v24.21.0, PYTHONPATH=python/src). No product or test code was
-changed by this phase; this section is the TEST record. Every local probe was restored after use
-(sha256 match, clean git status).
+(Python 3.14.6, DSH bundled Node v24.21.0, PYTHONPATH=python/src). No product code was changed by
+this phase; the one test change is the follow-up environment-aware registry fix recorded at the end
+of this section. Every local probe was restored after use (sha256 match, clean git status).
 
 | Probe | Method | Result |
 |---|---|---|
 | Delivered tuple | python3 -m pytest python/tests -q | 898 passed, 1 skipped in 80.00 s (899 collected) — matches sections 1/3 |
+| Default suite (after the registry fix) | env -u PACT_JOURNAL_LIVE_STORE python3 -m pytest python/tests -q | 898 passed, 1 skipped in 90.09 s — default tuple unchanged |
+| Opt-in full suite (after the registry fix) | PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q | 899 passed, 0 skipped in 100.44 s (1 warning) — the section-3 clause is now a measured whole-suite result |
 | Node | env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/*.test.js | tests 247 / pass 247 / fail 0 |
 | Conformance | python3 -m pact_harness.cli conformance | 48 checks across 24 frames, 34/34 registrations, failures 0 |
 | Doctor (live store, machine-local) | python3 -m pact_harness.cli doctor | exit 0, 0 errors, 9 warnings (8 baseline + the aggregated journal warning); journal block: 12 journals / 11 anchored / 1,301 findings / 0 malformed / scanned true; --strict-journal exit 1 |
@@ -117,7 +122,7 @@ changed by this phase; this section is the TEST record. Every local probe was re
 | G-64 inventory | the shared _scan_skip_sites on this tree | 93 identities = 92 skip_call + 1 pytestmark, xfail 0, set-equal to P8_SKIP_INVENTORY; registry 1, P8_SKIPPED 1, P8_PASSED 898, P8_COLLECTED 899 |
 | G-63 scanner | direct fixture probe of _strip_format_controls (terminated/unterminated OSC and DCS, RLO/LRO/ZWSP/WJ/BOM, C0/C1, ESC, traceback) | 0 failures: no ESC/C0/C1, targeted set stripped, ZWNJ/ZWJ preserved, unterminated residue dropped with one marker, newline/tab survive, sanitize-then-bound ordering holds |
 | G-61 strict semantics | seeded PACT_HOME fixtures through the real doctor | defect fixture: default exit 0, exactly one aggregated journal warning naming duplicate_session_end and session_start_while_open, --strict-journal exit 1 (findings_total 2); clean fixture: default and strict exit 0, findings 0 |
-| G-61 lane check | tools/lifecycle-lane.sh doctor-journal-lifecycle | present and wired (header 36; facts doctor_journal / doctor_strict_* set; NOT-RUN on a missing interface). NOT re-run here: pnpm is absent in this environment; the step-4 record (36 checks / 0 failed / 0 not run) remains the lane evidence |
+| G-61 lane check (re-run) | tools/lifecycle-lane.sh with the DSH bundled runtime (node v24.21.0; pnpm 11.28.5 via the pnpm.mjs wrapper; PACT_NODE / PACT_PYTHON / PACT_DSH pinned; OUT and WORK under /tmp) | exit 0: "lifecycle-lane: 0 failed, 0 not run, 36 checks total" and "lifecycle-lane: OK"; doctor-journal-lifecycle ok (5 journals, 0 findings; strict exit 0 matches the finding set) |
 | G-67 | registration-row inspection | row present with the corrected causation and status REGISTERED / OPEN; P7 ledger bullet present; no P8 mechanism test |
 
 **Block-bound capture.** A real refusing-stop emission was produced through the installed launch
@@ -128,12 +133,17 @@ Directive.block reason unchanged under BLOCK_REASON_MAX_CHARS = 4000, no truncat
 The observation is below the bound, so the bound stays POLICY-ONLY and was not raised; it is one
 measured refusal shape, not a measured maximum.
 
-**Finding (reported, not repaired).** The section-3 clause "opt-in live journal leg
-PACT_JOURNAL_LIVE_STORE=1 → 899 passed" did not reproduce as a whole-suite claim: with the
-variable set, test_the_default_skip_registry_is_counted_and_resolvable fails
-(env_set:PACT_JOURNAL_LIVE_STORE in _skip_registry_problems), so that configuration is
-898 passed + 1 failed, not 899 passed. The live leg itself runs and passes under the variable
-(python/tests/test_session_journal_invariants.py → 22 passed). The default tuple reproduced
-exactly. The claim is left unedited for the lead's ruling: either the registry test's
-env-cleanliness assertion is scoped to the default run (a test change), or the clause is re-worded
-to "the live leg passes under the variable".
+**Resolution (fixed in this commit).** The section-3 clause did not reproduce because the registry
+test assumed the default environment: with PACT_JOURNAL_LIVE_STORE=1 it failed
+(env_set:PACT_JOURNAL_LIVE_STORE in _skip_registry_problems), so that configuration was
+898 passed + 1 failed. That was a TEST ASSUMPTION, not product behavior — the registry's
+env-cleanliness rule treated a deliberately-enabled opt-in variable as a problem. The fix derives
+the expected skip set from the actual environment with the live leg's truthiness set
+({1,true,yes,on}; a value of "0" still counts as default-like), keeps both directions pinned (the
+default environment still asserts the 1-entry skip set and the 898 / 1 split; the opt-in
+environment asserts an empty counted set while the pin still describes the default run), reports an
+enabled variable that is still counted as a skip as an inconsistency, and leaves the frozen 93-site
+inventory and its set equality byte-identical. Re-measured on 2026-12-09:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 899 passed, 0 skipped (1 warning,
+100.44 s), and the default run → 898 passed, 1 skipped (90.09 s); the default tuple did not change
+and was not re-pinned.
