@@ -250,7 +250,8 @@ itself is vendor-owned and is not changed here.
   `DecodedHook.problem` stays the bare outcome sentence and the launch text rides the
   message. Content distrust remains (prompt injection, homoglyphs); the bounds are
   policy, and the block bound is unmeasured (policy-only). The G-62 stderr path is
-  byte-identical.
+  unchanged for the 11 pinned G-62 witnesses; the scanner's unterminated OSC/Cf changes
+  are by design.
 - **The P7 peer-review `artifact_paths` emit was skipped.** The peer-review command dispatch block did run (12 `review_dispatch` events, all PR #37, the cold reviewer listed every round), so its `artifact_paths` emit instruction was in force; the P7 journal carries exactly one `artifact_paths` event in 829 (plan-mode, `docs/plans/p7-post-p6-heads-plan.md`) and zero `peer-review` events. Doc paths in `agent_handoff`, `dispatch_decision` and `task_metadata_snapshot` are incidental mentions, not path-only recovery pointers. Registered as G-67 (registered only, not claimed in P8).
 - **The conformance report carries the hook outcome, not the stderr tail.**
   `conformance/suite.py` `CheckResult` intentionally surfaces only the hook outcome

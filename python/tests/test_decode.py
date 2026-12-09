@@ -805,6 +805,7 @@ def test_non_string_decision_values_use_the_fixed_sentence() -> None:
 def test_the_engine_gate_skip_predicate_ignores_a_payload_no_file_path(monkeypatch) -> None:
     """B1/F1 end-to-end: a payload 'no file_path' cannot fabricate a GateSkip."""
     import pact_harness.engine as engine_module
+    from dataclasses import replace
     from pact_harness.adapters.dsh import DshAdapter
     from pact_harness.contract.events import ActorRef, EventV1, SessionRef, ToolRef
     from pact_harness.engine import EngineConfig, evaluate
@@ -867,6 +868,17 @@ def test_the_engine_gate_skip_predicate_ignores_a_payload_no_file_path(monkeypat
     envelope = evaluate(event, config, adapter=DshAdapter())
     assert envelope.meta.gate_skips == ()
     assert envelope.directives
+
+    # NEW-3 positive control: the classifier must FIRE for a decoded problem
+    # that genuinely carries the phrase. A negative-only witness would stay green
+    # if _skip_from stopped firing, which is the failure this assertion catches.
+    positive = replace(decoded, problem="no file_path")
+    positive_run = HookRun(registration=registration, result=result, decoded=positive)
+    monkeypatch.setattr(engine_module, "run_event", lambda *args, **kwargs: (positive_run,))
+    positive_envelope = evaluate(event, config, adapter=DshAdapter())
+    assert [(skip.gate, skip.reason) for skip in positive_envelope.meta.gate_skips] == [
+        ("worktree_guard", "no file_path")
+    ]
 
 
 def test_a_nested_additional_context_that_sanitizes_to_empty_falls_back() -> None:

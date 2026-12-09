@@ -117,6 +117,12 @@ prepared until the tag exists.
   unchanged. An unlistable store ROOT is such a store-level failure (session_journals raises); the
   subdirectory-listing residual is declared in that function's docstring (a partial store under a
   listable root can still under-report).
+- **G-61 root-guard vacuity (declared, not fixed):** the two unlistable-root tests
+  (`test_an_unlistable_root_raises_instead_of_returning_empty`,
+  `test_doctor_journal_unlistable_root_is_visible`) return early when `os.geteuid() == 0`, so under a
+  root CI those two checks are vacuous. The guard is an early return rather than `pytest.skip` because a
+  skip site would move the frozen 93-site inventory; CI and the normal developer environment are
+  non-root, so the checks are live there.
 - **G-64 conversion limit:** new skip sites and environment-state changes are caught; an existing skip
   site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68.
 

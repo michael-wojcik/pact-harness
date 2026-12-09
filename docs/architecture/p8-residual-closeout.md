@@ -209,7 +209,7 @@ moves the decision to review. It is a commitment, not proof.
 
 ## 2. Contract 2A — G-61: give the journal lifecycle invariant a production consumer
 
-### 2.1 Production module (verbatim extraction, no behavior change)
+### 2.1 Production module (extraction plus three named production changes)
 
 New file `python/src/pact_harness/journal_lifecycle.py`. Move, byte-for-byte where the code allows, from
 `python/tests/test_session_journal_invariants.py`: the model docstring (`:1-98`), `Finding` (`:144-152`),
@@ -218,6 +218,10 @@ New file `python/src/pact_harness/journal_lifecycle.py`. Move, byte-for-byte whe
 `LIFECYCLE`, `RECOVERY_SOURCES`, `BOOKKEEPING`, `LIFECYCLE_ANCHORS` (`:119-141`, `:341-344`). The extraction rule:
 **no rule, constant, or docstring sentence changes meaning.** The four rules stay source-aware and any-close-terminal (the
 branch-C model); nothing is re-derived from interval containment; the G-65 allowance is not widened.
+The extraction is not behavior-free: it adds three production behaviors -- a non-string `source` is
+reported as a finding (not a TypeError), a per-file `OSError` is recorded in `unreadable` (not
+raised), and `default_pact_sessions_root()` follows the detected adapter default via `detect_adapter`
+(not `adapter=None`).
 
 Frozen public API:
 
@@ -245,10 +249,10 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]
 def has_lifecycle_anchor(events: Iterable[Mapping[str, Any]]) -> bool
 def session_journals(pact_sessions_root: Path) -> list[Path]
 def scan_journals(journals: Iterable[Path], *, base: Path) -> JournalScan
-def default_pact_sessions_root() -> Path   # paths.resolve_state_root(adapter=None).path / "pact-sessions"
+def default_pact_sessions_root() -> Path   # paths.resolve_state_root(adapter=detect_adapter()).path / "pact-sessions"
 ```
 
-Changes forced by production use, all behavior-preserving:
+Changes forced by production use (three of them behavior changes, listed with the shape changes):
 
 - `session_journals(root)` takes the `pact-sessions` root as a parameter (the doctor passes `state.path / "pact-sessions"`);
   the union of the shallow glob and the bounded recursive fallback is unchanged (`:314-338`). The convenience
@@ -256,6 +260,10 @@ Changes forced by production use, all behavior-preserving:
 - `scan_journals` returns the `JournalScan` dataclass instead of a 3-tuple: production needs `journals`, `anchored`, and
   `unreadable` counts. Per-file read errors are caught and recorded in `unreadable` (absolute path strings), never raised.
   Malformed lines stay counted, never raised; blank lines stay silently skipped.
+- `check_lifecycle` guards the recovery membership with `isinstance(source, str)`: a non-string `source` is reported as a
+  `session_start_while_open` finding instead of raising TypeError (the same class as the decoder's non-string decision guard).
+- `default_pact_sessions_root()` resolves through `detect_adapter()`, so it follows the detected adapter default
+  (Claude Code's `CLAUDE_CONFIG_DIR`/`~/.claude`, otherwise `~/.pact`), not the old `adapter=None` `~/.pact` path.
 - Module imports: stdlib plus `from . import paths` (lazy inside `default_pact_sessions_root()` is acceptable). No concrete
   adapter import (the ABI import-graph test, `python/tests/contract/test_abi_import_graph.py`, forbids it under `runtime/` and
   `contract/`; this module is outside those trees and stays dependency-light regardless).
