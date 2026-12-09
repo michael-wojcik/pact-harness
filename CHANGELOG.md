@@ -1,10 +1,12 @@
 # Changelog
 
-## v0.9.0 — 2026-12-08 (prepared; PR #37 pending merge)
+## v0.9.0 — 2026-12-09 (released; PR #37 → `1f60bbf`; tag `v0.9.0`; verified GitHub, PyPI and npm)
 
-Prepared: this commit sets the manifests to `0.9.0`; the release tag is created
-after PR #37 merges, and the release-close commit records the tag and its
-verification. Nothing is released yet — `v0.8.0` remains the latest release.
+Released: PR #37 was squash-merged as `1f60bbf`, tag `v0.9.0` was created on
+the merge commit, and the release workflow verified the tag, the manifests and
+the suite, then published the GitHub release (wheel + sdist), PyPI and npm.
+`v0.9.0` is the latest release; `v0.8.0` is history. Review record:
+`docs/review/p7-integration-review.md`.
 
 - **G-54 — witness-identity binding.** `docs/conformance/witness-bindings.json`
   binds each capability to the exact witness entries in
@@ -58,7 +60,7 @@ strict (a demotion must drop its binding) while the runtime evaluator is
 one-directional; and the live journal leg reports the findings map, not store
 cleanliness.
 
-Baselines: pre-slice 821; slice +45 collected tests; 866 collected / 865 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 866 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Baselines: pre-slice 821; slice +45 collected tests; 866 collected / 865 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 866 passed; release line `v0.9.0` (tag `v0.9.0` on `1f60bbf`); Node 247; conformance 48/0.
 Evidence: `docs/review/p7-evidence-ledger.md`.
 
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
