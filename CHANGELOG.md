@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.0 — 2026-12-09 (prepared on `p8-residual-closeout`; release pending merge)
+## v0.10.0 — 2026-12-09 (prepared; branch `p8-residual-closeout`; release pending tag)
 
 P8 residual close-out: the five evidence and diagnostics gaps left open by P7 are closed and the
 G-67 registration gap is registered, each bound to a runnable or committed witness. Delivered
