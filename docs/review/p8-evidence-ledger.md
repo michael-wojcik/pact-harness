@@ -22,16 +22,16 @@ Two-tier rule (frozen in docs/architecture/p8-residual-closeout.md section 3.2):
 
 ## 2. Gap-to-witness map
 
-Status at creation: implementation in progress. The statuses are flipped at close (step 10), each
-naming its runnable or committed witness.
+Closed at step 10: each row names its runnable or committed witness. G-67 stays REGISTERED / OPEN
+(registration only; no P8 mechanism test).
 
 | Gap | Witness | Status |
 |---|---|---|
-| G-60 | python/tests/test_claim_matrix.py RED controls R1-R8, the committed-pair full projection (witness multiset + level stamps) and the loud v1-shape failure | IN PROGRESS (P8) |
-| G-61 | python/tests/test_doctor_lifecycle.py journal cases; tools/lifecycle-lane.sh doctor-journal-lifecycle; the existing python/tests/test_session_journal_invariants.py | IN PROGRESS (P8) |
-| G-64 | python/tests/test_docs_evidence_ledger.py skip-inventory, registry, xfail, self-measurement and pre-slice tests | IN PROGRESS (P8) |
-| G-66 | python/tests/test_decode.py per-channel policy, manifest boundary, launch split, raw payload and gate-skip tests; the 11 G-62 witnesses in python/tests/test_hook_diagnostics.py unchanged | IN PROGRESS (P8) |
-| G-63 | python/tests/test_hook_diagnostics.py scanner fixtures, the guarantee assertions and the ZWNJ/ZWJ preservation control | IN PROGRESS (P8) |
+| G-60 | python/tests/test_claim_matrix.py RED controls R1-R8, the committed-pair full projection (witness multiset + level stamps) and the loud v1-shape failure; docs/conformance/witness-bindings.json v2 | DONE (P8; step 5) |
+| G-61 | python/tests/test_doctor_lifecycle.py journal cases; tools/lifecycle-lane.sh doctor-journal-lifecycle (36 checks, 0 failed / 0 not run); the unchanged python/tests/test_session_journal_invariants.py | DONE (P8; steps 3-4) |
+| G-64 | python/tests/test_docs_evidence_ledger.py skip-inventory, registry, xfail, self-measurement and pre-slice tests; frozen 93-site inventory (erratum recorded) | DONE (P8; steps 1 and 8) |
+| G-66 | python/tests/test_decode.py per-channel policy, manifest boundary, launch split, raw payload and gate-skip tests; the 11 G-62 witnesses in python/tests/test_hook_diagnostics.py unchanged | DONE (P8; step 6) |
+| G-63 | python/tests/test_hook_diagnostics.py scanner fixtures, the guarantee assertions and the ZWNJ/ZWJ preservation control | DONE (P8; step 7) |
 | G-67 | registration only: docs/roadmap.md row and this ledger; no P8 mechanism test (the gap is execution compliance, not a mechanism) | REGISTERED / OPEN |
 
 ## 3. Delivered baseline
@@ -73,6 +73,10 @@ prepared until the tag exists.
   widened in this slice.
 - Residual same-class unbound fields: honestLimit content, evidenceProfile provenance and
   declaredBy line identity remain out of G-60's scope.
+- P7 section-5 pointer (historical): the released P7 ledger records that the full journal model lives
+  in the docstring of python/tests/test_session_journal_invariants.py. P8 moved the model verbatim to
+  python/src/pact_harness/journal_lifecycle.py and left the P7 sentence byte-identical (released text
+  is not rewritten); that sentence is a historical P7 pointer, not a description of this tree.
 
 ## 5. Environment and anchor
 

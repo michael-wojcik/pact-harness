@@ -129,6 +129,17 @@ reads this and [plan.md](plan.md) before touching code.
   witness, the C2 bundle row and the plan-mode evidence lane) and, with the PACT
   v4.9.1 absorption (PR #34 → `aec75af`), released as `v0.8.0`
   (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm).
+- **P8 — residual close-out** (prepared as `v0.10.0` on branch
+  `p8-residual-closeout`; release pending merge): closes the five
+  evidence/diagnostics gaps P7 left open — G-60 claim-level binding, G-61 journal
+  lifecycle consumer, G-63 diagnostic scanner, G-64 two-tier measurement + skip
+  inventory, G-66 payload directive boundary — and registers G-67
+  (artifact_paths execution compliance; no new event type). Delivered baseline:
+  pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1
+  skipped by default; Node 247/247; conformance 48/0; doctor exit 0; lifecycle
+  lane 36 checks / 0 failed / 0 not run. Evidence record:
+  `docs/review/p8-evidence-ledger.md`.
+
 ### DSH end-to-end evidence (current)
 
 - The session-start ritual is proven twice: the keyless orchestration lane
@@ -313,6 +324,14 @@ the named changes, so a waiting release turns the lane red with a work order
 instead of going unnoticed.
 
 ## Next
+
+**P8 — residual close-out** is prepared as `v0.10.0` on branch `p8-residual-closeout` (release
+pending merge): it closes the five evidence and diagnostics gaps P7 left open — the claim-level
+binding, the journal lifecycle consumer, the diagnostic scanner, the two-tier measurement + skip
+inventory, and the payload directive boundary — registers G-67, and records the delivered baseline
+in `docs/review/p8-evidence-ledger.md` (Python 899 collected / 898 passed + 1 skipped; Node
+247/247; conformance 48/0; doctor exit 0; lifecycle lane 36/36). The prepare commit bumps the
+manifests and the tag follows merge.
 
 **P7 — evidence integrity** (G-54..G-57) is complete and **released as `v0.9.0`**: PR #37 → `1f60bbf`, tag `v0.9.0` on the merge commit, release workflow green, GitHub release + PyPI + npm published. It binds each claim-matrix witness to its identity, re-pins the class-C evidence ledger to the delivered tree (`docs/review/p7-evidence-ledger.md`: pre-slice 821 / +45 collected / 866 collected / 865 passed + 1 skipped / opt-in live leg 866 / conformance 48/0, no sha pin), records the desktop agent-scope catalog capture decision without a flip (`docs/review/p7-catalog-capture.md`), and makes a failing hook diagnosable with a journal lifecycle monitor; the review line is `docs/review/p7-integration-review.md`. P7 is the last released milestone before the D1–D8 close; `v0.8.0` is history.
 
