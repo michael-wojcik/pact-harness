@@ -36,14 +36,15 @@ Closed at step 10: each row names its runnable or committed witness. G-67 stays 
 
 ## 3. Delivered baseline
 
-**Delivered baseline: pre-slice 866; slice +33 collected tests; 899 collected / 898 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 899 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
-2026-12-09: `PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 899 collected / 898 passed
-+ 1 skipped (1 warning); the opt-in clause is a measured whole-suite result, not an intention:
-`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 899 passed + 0 skipped (1 warning,
-100.44 s) on 2026-12-09 after the environment-aware registry fix; `PYTHONPATH=$PWD/python/src
-python3 -m pact_harness.cli conformance` → 48 checks across 24 frames / 0 failures; Node 247/247;
-doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run (re-run in TEST with the
-DSH bundled runtime: same 36/36; section 6). The release line
+**Delivered baseline: pre-slice 866; slice +41 collected tests; 907 collected / 906 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 907 passed; release line `v0.10.0`** — measured on the delivered code tree plus these docs edits on
+2026-12-09, after the PR #39 review remediation (B1/F1 payload-problem fix) added the review tests:
+`PYTHONPATH=$PWD/python/src python3 -m pytest python/tests -q` → 907 collected / 906 passed + 1 skipped
+(1 warning, 79.68 s); the opt-in clause is a measured whole-suite result, not an intention:
+`PACT_JOURNAL_LIVE_STORE=1 python3 -m pytest python/tests -q` → 907 passed + 0 skipped (1 warning,
+83.60 s);
+`PYTHONPATH=$PWD/python/src python3 -m pact_harness.cli conformance` → 48 checks across 24 frames /
+0 failures; Node 247/247; doctor exit 0 with 0 errors; lifecycle lane 36 checks / 0 failed / 0 not run
+(re-run in TEST with the DSH bundled runtime: same 36/36; section 6). The release line
 `v0.10.0` is the next minor after the v0.9.0 release: the prepare commit bumps the manifests and the
 tag is created after merge (the release protocol), so no commit sha is pinned and the line is marked
 prepared until the tag exists.
@@ -82,6 +83,15 @@ prepared until the tag exists.
   in the docstring of python/tests/test_session_journal_invariants.py. P8 moved the model verbatim to
   python/src/pact_harness/journal_lifecycle.py and left the P7 sentence byte-identical (released text
   is not rewritten); that sentence is a historical P7 pointer, not a description of this tree.
+- G-61 dead constant (N1, review nitpick): journal_lifecycle.LIFECYCLE is an unused constant carried
+  verbatim from the test module by the extraction contract; the rules compare literal strings, so it
+  is recorded here rather than altered in the extraction commit.
+- G-63 C1-introducer residue (N2, review nitpick): _strip_format_controls models ESC introducers
+  only; a C1-introduced control string loses its introducer but its parameters can survive as
+  printable text (a raw C1 CSI followed by 31mred becomes 31mred), and a C0 inside a CSI or a
+  nested ESC+ESC falls to the conservative per-table behavior. The set guarantee (no ESC, no C0
+  except newline/tab, no C1, no targeted Cf) still holds; "no residue" is scoped to ESC-introduced
+  sequences.
 
 ## 5. Environment and anchor
 

@@ -573,7 +573,13 @@ def _read_witness_bindings(
         )
         return None
     version = raw.get("schemaVersion")
-    if version != WITNESS_BINDINGS_SCHEMA_VERSION:
+    # F3 (PR #39 review): a strict int, not a bool (bool is an int subclass)
+    # and not a float -- 2.0 must not pass the v2 gate by numeric equality.
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != WITNESS_BINDINGS_SCHEMA_VERSION
+    ):
         failures.append(
             "claim_matrix_bound_schema_invalid: schemaVersion must be 2 "
             f"(got {version!r}); the v1 array shape is retired"

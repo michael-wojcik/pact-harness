@@ -53,6 +53,10 @@ content provenance is not). Bounds are POLICY, per channel; a cut is marked with
 silently shortened. A payload string that sanitizes to empty is ABSENT and each
 site keeps its existing fallback. Content distrust (prompt injection, homoglyphs)
 remains: the sanitizer removes controls, not meaning.
+
+An unknown permissionDecision or top-level decision value is reported with a
+FIXED sentence ("unknown permissionDecision" / "unknown decision"): the payload
+value is never interpolated into `problem` or into the model-visible message.
 """
 
 from __future__ import annotations
@@ -315,14 +319,6 @@ def _directive_text(value: Any, *, bound: int) -> str | None:
     return sanitized or None
 
 
-def _first_text(*values: Any) -> Any:
-    """The first non-blank value; the additionalContext dual-source fallback."""
-    for value in values:
-        if _string(value) is not None:
-            return value
-    return None
-
-
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
     """Return (payload, parsed). parsed is False only for malformed JSON."""
     text = _text(stdout)
@@ -425,7 +421,12 @@ def decode_hook_output(
     problem: str | None = None
 
     if decision is not None and decision not in _KNOWN_DECISIONS:
-        message = f"unknown permissionDecision {decision!r}"
+        # B1 (PR #39 review): the payload value is NEVER interpolated here.
+        # `problem` must stay a fixed outcome sentence (engine.evaluate()
+        # substring-matches it to classify a gate skip) and the message is
+        # model-visible, so a payload value in either would be both a
+        # classifier seam and an unbounded, unmanifested channel.
+        message = "unknown permissionDecision"
         directives.append(Directive.hook_error(hook, stage="decode", message=message, fatal=True))
         problem = message
     elif decision == "deny":
@@ -449,16 +450,17 @@ def decode_hook_output(
             )
         )
     elif top_decision is not None and not problem:
-        message = f"unknown decision {top_decision!r}"
+        # B1 (PR #39 review): fixed sentence, no payload value (see above).
+        message = "unknown decision"
         directives.append(Directive.hook_error(hook, stage="decode", message=message, fatal=True))
         problem = message
 
+    # F2 (PR #39 review): sanitize each source BEFORE choosing one, so a
+    # nested value that is absent after sanitization still falls back to the
+    # legacy top-level source instead of silently suppressing the advisory.
     context = _directive_text(
-        _first_text(
-            specific.get("additionalContext"), payload.get("additionalContext")
-        ),
-        bound=CONTEXT_MAX_CHARS,
-    )
+        specific.get("additionalContext"), bound=CONTEXT_MAX_CHARS
+    ) or _directive_text(payload.get("additionalContext"), bound=CONTEXT_MAX_CHARS)
     if context:
         directives.append(
             Directive.inject(context, target=inject_target, source=hook, gate=hook)

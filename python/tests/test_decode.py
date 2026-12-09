@@ -506,7 +506,12 @@ def _derived_payload_sites(source: str | None = None) -> dict[str, str]:
                 assert isinstance(keyword.value, ast.Name)
                 bound_name = keyword.value.id
         assert bound_name is not None, f"{channel} does not name its policy bound"
-        assert channel not in sites, f"duplicate extraction site for {channel}"
+        # One channel may have more than one source site (additionalContext
+        # has a nested and a top-level source); the policy bound must agree.
+        assert sites.get(channel, bound_name) == bound_name, (
+            f"{channel} extraction sites disagree on the bound: "
+            f"{sites.get(channel)} vs {bound_name}"
+        )
         sites[channel] = bound_name
     return sites
 
@@ -514,7 +519,10 @@ def _derived_payload_sites(source: str | None = None) -> dict[str, str]:
 def test_every_payload_channel_is_manifested() -> None:
     derived = _derived_payload_sites()
     manifest = {site.channel: site.bound for site in PAYLOAD_EXTRACTION_SITES}
-    assert len(manifest) == len(PAYLOAD_EXTRACTION_SITES) == 6
+    assert len(manifest) == len(PAYLOAD_EXTRACTION_SITES)  # implied by key equality
+    assert len({site.channel for site in PAYLOAD_EXTRACTION_SITES}) == len(
+        PAYLOAD_EXTRACTION_SITES
+    ), "duplicate channel in PAYLOAD_EXTRACTION_SITES"
     assert set(derived) == set(manifest), (
         "unmanifested payload channel(s): "
         f"{sorted(set(derived) - set(manifest))}; "
@@ -538,4 +546,265 @@ def decode_hook_output():
     derived = _derived_payload_sites(source=synthetic)
     manifest = {site.channel for site in PAYLOAD_EXTRACTION_SITES}
     assert set(derived) - manifest == {"newChannel"}
+
+
+# ─── B1/F1 (PR #39 review): a payload value never reaches problem or a directive ───
+
+_PAYLOAD_ROOTS = frozenset({"payload", "specific"})
+_SANITIZING_CALLS = frozenset(
+    {"_directive_text", "sanitize_directive_text", "sanitize_stream_text"}
+)
+
+
+class _PayloadRead(ast.NodeVisitor):
+    """Detect a payload-rooted read, skipping the allowlisted sanitizers."""
+
+    def __init__(self, derived: frozenset[str]) -> None:
+        self.derived = derived
+        self.found = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in _SANITIZING_CALLS:
+            return  # the reviewed path: sanitized before any sink
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if (
+            node.attr == "get"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in _PAYLOAD_ROOTS
+        ):
+            self.found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if isinstance(node.value, ast.Name) and node.value.id in _PAYLOAD_ROOTS:
+            self.found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self.derived:
+            self.found = True
+
+
+def _reads_payload(node: ast.AST, derived: frozenset[str]) -> bool:
+    visitor = _PayloadRead(derived)
+    visitor.visit(node)
+    return visitor.found
+
+
+def _payload_derived_names(tree: ast.AST) -> frozenset[str]:
+    """Locals assigned from a payload read that bypasses a sanitizer."""
+    derived: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                continue
+            name = node.targets[0].id
+            if name in derived:
+                continue
+            if _reads_payload(node.value, frozenset(derived)):
+                derived.add(name)
+                changed = True
+    return frozenset(derived)
+
+
+def _unsafe_payload_sinks(source: str) -> list[str]:
+    """The three sinks a payload value must never reach unsanitized.
+
+    Dataflow-lite and deliberately conservative: it tracks local names assigned
+    from a payload read that bypasses a sanitizer, then keys on the SINKS
+    (f-string interpolation, a `problem` assignment, a `Directive.*` argument),
+    not on payload reads, so legitimate control flow is not flagged. Honest
+    limit: an alias through a helper function, an attribute alias not named
+    payload/specific, or a container-mediated flow is not followed -- review
+    remains the last line for those shapes.
+    """
+    tree = ast.parse(source)
+    derived = _payload_derived_names(tree)
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            if _reads_payload(node, derived):
+                bad.append(f"payload interpolation at line {node.lineno}")
+            continue
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "problem"
+                for target in node.targets
+            ) and _reads_payload(node.value, derived):
+                bad.append(f"payload value in problem at line {node.lineno}")
+            continue
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "Directive"
+            and _reads_payload(node, derived)
+        ):
+            bad.append(
+                f"payload value in Directive.{node.func.attr} at line {node.lineno}"
+            )
+    return bad
+
+
+def test_no_payload_value_reaches_problem_or_a_directive() -> None:
+    """B1/F1: the real decoder has no unsanitized payload sink."""
+    source = Path(decode_module.__file__).read_text(encoding="utf-8")
+    sinks = _unsafe_payload_sinks(source)
+    assert sinks == [], f"payload sink(s) outside the sanitizer: {sinks}"
+
+
+def test_the_payload_sink_rule_detects_a_seventh_site() -> None:
+    """B1/F1: the rule is not a closed loop -- a new unsafe shape fails."""
+    problem_sink = '''
+
+def decode_hook_output(payload, specific):
+    decision = specific.get("permissionDecision")
+    message = f"unknown permissionDecision {decision!r}"
+    problem = message
+    return problem
+
+'''
+    assert _unsafe_payload_sinks(problem_sink), "a seventh problem sink must be reported"
+    directive_sink = '''
+
+def decode_hook_output(payload):
+    return Directive.notify(f"probe {payload.get('e')}")
+
+'''
+    assert _unsafe_payload_sinks(directive_sink), "a payload value in a Directive must be reported"
+
+
+def test_the_payload_sink_rule_allows_a_sanitized_read() -> None:
+    """The control: the reviewed sanitizer path is clean, including via a local."""
+    clean = '''
+
+def decode_hook_output(payload):
+    text = _directive_text(payload.get("systemMessage"), bound=SYSTEM_MESSAGE_MAX_CHARS)
+    return Directive.notify(text)
+
+'''
+    assert _unsafe_payload_sinks(clean) == []
+
+
+def test_unknown_decision_problem_carries_no_payload_text() -> None:
+    """B1/F1: the payload value never enters problem or message, both paths."""
+    killed = "no file_path"
+    cases = (
+        (
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": killed}},
+            "unknown permissionDecision",
+        ),
+        ({"decision": killed}, "unknown decision"),
+    )
+    for payload, expected in cases:
+        decoded = run(stdout=payload)
+        assert decoded.problem == expected
+        assert killed not in (decoded.problem or "")
+        message = decoded.directives[0].message or ""
+        assert killed not in message
+        assert message == expected
+
+
+def test_an_oversized_unknown_decision_is_not_rendered() -> None:
+    """B1/F1: an oversized payload value cannot become an unbounded message."""
+    decoded = run(
+        stdout={
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "A" * 100_000,
+            }
+        }
+    )
+    assert decoded.problem == "unknown permissionDecision"
+    assert decoded.directives[0].message == "unknown permissionDecision"
+    assert len(decoded.directives[0].message or "") < 100
+
+
+def test_the_engine_gate_skip_predicate_ignores_a_payload_no_file_path(monkeypatch) -> None:
+    """B1/F1 end-to-end: a payload 'no file_path' cannot fabricate a GateSkip."""
+    import pact_harness.engine as engine_module
+    from pact_harness.adapters.dsh import DshAdapter
+    from pact_harness.contract.events import ActorRef, EventV1, SessionRef, ToolRef
+    from pact_harness.engine import EngineConfig, evaluate
+    from pact_harness.runtime.abi import HookRun
+    from pact_harness.runtime.launch import HookResult
+    from pact_harness.runtime.registry import HookRegistration
+
+    # Registry and hook run are stubbed: the test asserts the ENGINE's
+    # gate-skip predicate over a decoded payload, so no plugin tree is needed
+    # (and no skip site is added to the frozen G-64 inventory).
+    cwd = Path.cwd()
+    monkeypatch.setattr(engine_module, "registry_for", lambda plugin_root: object())
+
+    stdout = json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "no file_path",
+            }
+        }
+    ).encode("utf-8")
+    decoded = decode_hook_output(
+        hook="worktree_guard", exit_code=0, stdout=stdout, stderr=b""
+    )
+    registration = HookRegistration(
+        event="PreToolUse",
+        group_index=0,
+        command_index=0,
+        matcher="Edit",
+        script=cwd / "probe.py",
+        hook="worktree_guard",
+        timeout_s=5.0,
+        async_=False,
+    )
+    result = HookResult(
+        hook="worktree_guard",
+        script=cwd / "probe.py",
+        exit=0,
+        stdout=stdout,
+        stderr=b"",
+        duration_ms=1,
+    )
+    hook_run = HookRun(registration=registration, result=result, decoded=decoded)
+    monkeypatch.setattr(engine_module, "run_event", lambda *args, **kwargs: (hook_run,))
+    event = EventV1(
+        id="evt_payload_probe",
+        kind="tool.pre",
+        at="2026-12-09T00:00:00Z",
+        adapter="dsh",
+        session=SessionRef(id="probe", cwd=str(cwd), project_dir=str(cwd)),
+        actor=ActorRef(role="lead", name="lead", type="pact-orchestrator"),
+        tool=ToolRef(canonical="Edit", native="edit", input={"file_path": str(cwd / "README.md")}),
+    )
+    config = EngineConfig(
+        adapter_id="dsh",
+        plugin_root=cwd,
+        state_root=Path("/tmp/pact-payload-probe-state"),
+        python="python3",
+    )
+    envelope = evaluate(event, config, adapter=DshAdapter())
+    assert envelope.meta.gate_skips == ()
+    assert envelope.directives
+
+
+def test_a_nested_additional_context_that_sanitizes_to_empty_falls_back() -> None:
+    """F2: a nested value absent after sanitize must not suppress the fallback."""
+    decoded = run(
+        stdout={
+            "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\x1b[2J"},
+            "additionalContext": "legitimate advisory",
+        }
+    )
+    assert [(d.kind, d.text) for d in decoded.directives] == [("inject", "legitimate advisory")]
 

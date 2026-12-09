@@ -823,3 +823,19 @@ def test_a_witnessed_row_without_a_binding_is_named(tmp_path: Path) -> None:
         f"binding in {WITNESS_BINDINGS_RELATIVE}"
     ], failures
 
+
+def test_a_float_or_bool_schema_version_is_a_loud_failure(tmp_path: Path) -> None:
+    """F3: schemaVersion must be an int (not float, not bool) equal to 2."""
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    sidecar = repo / "docs" / "conformance" / "witness-bindings.json"
+    for value, rendered in ((2.0, "2.0"), (True, "True")):
+        sidecar.write_text(
+            json.dumps({"schemaVersion": value, "capabilities": {}}), encoding="utf-8"
+        )
+        failures: list[str] = []
+        assert _read_witness_bindings(repo, failures) is None
+        assert failures == [
+            "claim_matrix_bound_schema_invalid: schemaVersion must be 2 "
+            f"(got {rendered}); the v1 array shape is retired"
+        ], failures
