@@ -23,8 +23,11 @@ store, not guessed):
   hook still writes its bare end plus `cleanup_summary`.
 - Survey of the local store (11 session journals; the event type immediately
   after any `session_end`): `cleanup_summary` 28, `session_consolidated` 12,
-  bare `session_end` 5, and exactly two singleton WORK events
-  (`lifecycle_decision`, `task_metadata_snapshot`) -- the historical defect.
+  bare `session_end` 5, and exactly two singleton BOOKKEEPING events
+  (`lifecycle_decision`, `task_metadata_snapshot`) -- these are canonical
+  wrap-up tail, NOT the historical defect. The defect is WORK in the gap
+  (commit / review / handoff / dispatch ...), and work after ANY close with no
+  new start -- plain or wrap-up -- is the same failure class.
   No `session_paused` appears after an end in that store: branch C is rare, so
   absence from the sample is NOT evidence it is non-canonical; the documented
   branch is the authority here.
@@ -37,6 +40,9 @@ tail inside that gap; every other type there is work.
 
 So the trailing set after a close is `{cleanup_summary, session_consolidated,
 session_paused}` plus at most ONE bare `session_end` following a wrap-up end.
+Any close -- plain or wrap-up -- is terminal for WORK classification: the
+trailing set and that single canonical bare end (wrap-up only) are the allowed
+tail, and only the wrap-up gap additionally tolerates `BOOKKEEPING`.
 Trailing events are never findings. `session_paused` is tolerated after ANY
 close, not only a terminal one: that is a deliberately conservative superset --
 ONLY branch C is documented, and the unconditional tolerance is chosen to avoid
@@ -55,12 +61,14 @@ Rules emitted (the exact strings `check_lifecycle` returns):
   `unknown`, or otherwise undocumented source while an interval is open remains
   a violation.
 - `work_outside_session` -- a WORK event (not a lifecycle event, not in the
-  trailing set, not in `BOOKKEEPING`) before any `session_start`, or after a
-  terminal `source=wrap-up` close with no new `session_start`. The wrap-up gap
-  is terminal: work in it is the 8d763b06 defect even when the SessionEnd hook
-  later writes its canonical bare end. Inside that gap, only the two
-  `BOOKKEEPING` types below are canonical tail; commits, reviews, handoffs,
-  artifacts, variety assessments and dispatches stay work.
+  trailing set, and -- inside a wrap-up gap only -- not in `BOOKKEEPING`)
+  before any `session_start`, or after ANY close (plain or `source=wrap-up`)
+  with no new `session_start`. Any close is terminal for work: the allowed tail
+  is the trailing set (plus the single canonical bare end after a wrap-up end),
+  and the two `BOOKKEEPING` types are canonical only inside the wrap-up gap;
+  commits, reviews, handoffs, artifacts, variety assessments and dispatches are
+  work in either gap. The 8d763b06 defect is work in the wrap-up gap; work
+  resumed after a plain close with no new start is the same failure class.
 - `duplicate_session_end` -- a close that is not the canonical single bare end
   following a wrap-up end: a second bare end for one start, a second wrap-up end,
   or any close after the interval already closed.
@@ -284,17 +292,19 @@ def check_lifecycle(events: Iterable[Mapping[str, Any]]) -> list[Finding]:
                     f"{kind!r} before any session_start",
                 )
             )
-        elif terminal and not canonical_bare_after_wrap_up and kind in BOOKKEEPING:
+        elif not interval_open and terminal and not canonical_bare_after_wrap_up and kind in BOOKKEEPING:
             # Steps 6-7 of the vendor's wrap-up update tasks before SessionEnd
             # writes its bare end; that bookkeeping is canonical wrap-up tail.
+            # A PLAIN close has no such allowance -- bookkeeping there is work.
             continue
-        elif terminal:
+        elif not interval_open:
+            close = "terminal wrap-up" if terminal else "plain"
             findings.append(
                 Finding(
                     "work_outside_session",
                     index,
                     ts,
-                    f"{kind!r} after a terminal wrap-up close with no new session_start",
+                    f"{kind!r} after a {close} close with no new session_start",
                 )
             )
 
@@ -354,7 +364,9 @@ def scan_journals(
         if not has_lifecycle_anchor(events):
             unanchored.append(session)
             continue
-        findings_by_session[session] = check_lifecycle(events)
+        # Key by <project-slug>/<session-id>: two project stores can carry the
+        # same session directory name, and a bare session id would overwrite.
+        findings_by_session[f"{path.parent.parent.name}/{session}"] = check_lifecycle(events)
     return findings_by_session, unanchored, malformed_total
 
 
@@ -455,6 +467,25 @@ def test_known_8d763b06_shape_is_detected() -> None:
     # The canonical trailing bare end is NOT a duplicate, and the gap work is
     # not excused by the bookkeeping allowance.
     assert "duplicate_session_end" not in {finding.rule for finding in findings}
+
+
+def test_work_after_plain_close_is_a_failure() -> None:
+    # The cold-10 blind spot: work after a PLAIN close with no new start must
+    # flag. Bookkeeping is tolerated only in the WRAP-UP gap, so a
+    # lifecycle_decision here is work, not canonical tail.
+    events = [
+        _event("session_start", "2026-12-07T00:00:00Z"),
+        _event("lifecycle_decision", "2026-12-07T00:00:01Z"),
+        _event("session_end", "2026-12-07T00:00:02Z"),
+        _event("lifecycle_decision", "2026-12-07T00:00:03Z"),
+        _event("cleanup_summary", "2026-12-07T00:00:04Z"),
+    ]
+
+    findings = check_lifecycle(events)
+
+    assert [(finding.rule, finding.index) for finding in findings] == [
+        ("work_outside_session", 3)
+    ]
 
 
 def test_work_before_any_start_is_a_failure() -> None:
@@ -584,6 +615,28 @@ def test_start_end_start_end_passes() -> None:
     assert check_lifecycle(events) == []
 
 
+def test_scan_journals_keys_collide_free_across_slugs(tmp_path: Path) -> None:
+    slug_a = tmp_path / "state" / "pact-sessions" / "slug-a" / "sid-dup" / "session-journal.jsonl"
+    slug_b = tmp_path / "state" / "pact-sessions" / "slug-b" / "sid-dup" / "session-journal.jsonl"
+    for path in (slug_a, slug_b):
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}\n'
+            '{"type": "lifecycle_decision", "ts": "2026-12-07T00:00:01Z"}\n'
+            '{"type": "session_end", "ts": "2026-12-07T00:00:02Z"}\n'
+            '{"type": "commit", "ts": "2026-12-07T00:00:03Z"}\n',
+            encoding="utf-8",
+        )
+
+    findings, unanchored, malformed_total = scan_journals([slug_a, slug_b])
+
+    assert unanchored == []
+    assert set(findings) == {"slug-a/sid-dup", "slug-b/sid-dup"}
+    for key in findings:
+        assert [finding.rule for finding in findings[key]] == ["work_outside_session"]
+    assert malformed_total == 0
+
+
 def test_unanchored_journal_is_excluded_from_rule_findings(tmp_path: Path) -> None:
     anchored = tmp_path / "proj" / "sid-lead" / "session-journal.jsonl"
     unanchored = tmp_path / "proj" / "sid-child" / "session-journal.jsonl"
@@ -608,7 +661,7 @@ def test_unanchored_journal_is_excluded_from_rule_findings(tmp_path: Path) -> No
 
     assert unanchored_ids == ["sid-child"]
     assert "sid-child" not in findings
-    assert findings["sid-lead"] == []
+    assert findings["proj/sid-lead"] == []
     assert malformed_total == 0
 
 
@@ -680,7 +733,11 @@ def test_live_store_opt_in_names_the_known_anomaly() -> None:
     print(f"[{LIVE_STORE_ENV}] findings map: {findings_map}")
     print(f"[{LIVE_STORE_ENV}] {unanchored_note}")
 
-    known = findings_by_session.get(KNOWN_SESSION)
+    known_key = next(
+        (key for key in findings_by_session if key.endswith(f"/{KNOWN_SESSION}")),
+        None,
+    )
+    known = findings_by_session.get(known_key) if known_key else None
     if known is None:
         pytest.skip(f"known anomalous session {KNOWN_SESSION} absent from the local store")
 

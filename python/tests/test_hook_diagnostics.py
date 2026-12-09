@@ -312,11 +312,11 @@ def test_a_real_timed_out_child_carries_its_stderr_tail(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Five-second margin: a loaded host must still complete startup + the
+    # Ten-second margin: a loaded host must still complete startup + the
     # write+flush handshake before the timeout can kill the child, or the
     # partial stderr would be empty and the test would flake.
     run = run_hook(
-        _registration(script, timeout_s=5.0),
+        _registration(script, timeout_s=10.0),
         b"{}",
         env=_ENV,
         python=sys.executable,
