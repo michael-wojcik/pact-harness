@@ -246,6 +246,7 @@ itself is vendor-owned and is not changed here.
   from a hook payload reach model-visible directives unsanitized and unbounded by
   design; the sanitizer's scope is stderr-derived text only (the same
   untrusted-text class as G-63; registered as G-66).
+- **The P7 peer-review `artifact_paths` emit was skipped.** The peer-review command dispatch block did run (12 `review_dispatch` events, all PR #37, the cold reviewer listed every round), so its `artifact_paths` emit instruction was in force; the P7 journal carries exactly one `artifact_paths` event in 829 (plan-mode, `docs/plans/p7-post-p6-heads-plan.md`) and zero `peer-review` events. Doc paths in `agent_handoff`, `dispatch_decision` and `task_metadata_snapshot` are incidental mentions, not path-only recovery pointers. Registered as G-67 (registered only, not claimed in P8).
 - **The conformance report carries the hook outcome, not the stderr tail.**
   `conformance/suite.py` `CheckResult` intentionally surfaces only the hook outcome
   (`frame`, `event`, `hook`, `exit_code`, directive *kinds*, `ok`, `detail`), not
