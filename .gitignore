@@ -30,3 +30,4 @@ node_modules/
 .lifecycle-lane/
 .durability-lane/
 .p6-host-lane/
+/.worktrees
