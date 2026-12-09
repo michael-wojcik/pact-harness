@@ -1,0 +1,750 @@
+"""W-DOCS-3 (G-55): bind the P7 evidence ledger to the artifacts it claims.
+
+The P6 review's "Unproven" section was a prose list of class-C debts and nothing
+read it: a row could lose its artifact, its date or its status and every test
+would stay green. Two review rounds shaped the binding:
+
+* round 1 showed substring checks accept "NOT CLOSED" and a swapped run id/headSha;
+* round 2 showed a row's artifact cell could be replaced by an unrelated existing
+  file+date while the test only asserted GLOBAL files existed.
+
+This module therefore binds, per U-row (U1-U7):
+
+* one EXACT status cell - a legitimate re-word is a deliberate test edit;
+* the row's own artifact tokens, its identity date tokens, and the row's allowed
+  path set - a path that is not one of the row's artifacts is a finding even when
+  the file exists, and a missing one is a phantom;
+* per-rule problem prefixes so a bite test asserts WHICH rule fired, not merely
+  that something failed;
+* every file-like repo-relative artifact path named by a U-row exists (a dotted
+  final segment or an explicit trailing-slash directory path; ./ forms, any
+  top-level prefix and bare root files included). Extensionless tokens and `../`
+  traversal are not treated as artifact paths;
+* the re-pinned baselines agree across the ledger, the P6 test report and the P6
+  integration review; the ledger and CHANGELOG carry the measured delivered tuple
+  (pre-slice 821 / +K collected / collected / passed / 1 skipped / release line
+  v0.9.0, never a commit sha); the U2 sha256 appears exactly once and the catalog keeps
+  `exit_plan_mode` at `availability: packaged` (a recorded decision, no flip).
+
+The capture artifact is machine-local and is rewritten on every activation: this
+module never reads it, only the literal identity recorded in the ledger.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+
+LEDGER = "docs/review/p7-evidence-ledger.md"
+CAPTURE_RECORD = "docs/review/p7-catalog-capture.md"
+P6_TEST_REPORT = "docs/review/p6-test-report.md"
+P6_INTEGRATION_REVIEW = "docs/review/p6-integration-review.md"
+CATALOG = "adapters/dsh/lib/tool-catalog.json"
+HOST_LANE_SCRIPT = "tools/p6-host-lane.sh"
+HOST_LANE_DESIGN = "docs/architecture/p6-design.md"
+WITNESS_BINDINGS = "docs/conformance/witness-bindings.json"
+CLAIM_EVALUATOR = "python/src/pact_harness/conformance/claims.py"
+CLAIM_TESTS = "python/tests/test_claim_matrix.py"
+
+CAPTURE_SHA256 = (
+    "ba90840d17e100b7fecd48891317ede5326eb732880bdc2e687f8f864debdc65"
+)
+CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
+
+#: The delivered evidence line: the pre-slice pin, the slice's own test delta, the
+#: measured final count and the release line. A commit sha is deliberately absent:
+#: the tree measured is the commit PLUS this change set, so a pre-commit sha would
+#: be stale by construction. A later drift is a deliberate edit here and in the
+#: pages, never a silent pass.
+PRE_SLICE_BASELINE = 821
+SLICE_TEST_DELTA = 45  # 866 - 821, pinned after collecting the final tree
+COLLECTED = 866  # collected by default at the measured tree (one env-gated skip)
+PASSED = 865  # default run; the skip is the opt-in live-journal leg
+SKIPPED = 1
+RELEASE_LINE = "v0.9.0"
+
+#: The delivered tuple, phrased identically on the ledger and CHANGELOG pages.
+DELIVERED_TUPLE = (
+    f"pre-slice {PRE_SLICE_BASELINE}; slice +{SLICE_TEST_DELTA} collected tests; "
+    f"{COLLECTED} collected / {PASSED} passed + {SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {COLLECTED} passed; "
+    f"release line `{RELEASE_LINE}`"
+)
+
+EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
+
+#: One exact status cell per row. The binding is deliberately a single literal:
+#: re-wording a verdict must be a deliberate change to this map (and to the page),
+#: so an upgraded or reversed verdict cannot pass as a formatting change.
+EXPECTED_STATUS: dict[str, str] = {
+    "U1": "class C (not claimed)",
+    "U2": "record-level CLOSED; catalog flip DEFERRED",
+    "U3": "class C (not claimed)",
+    "U4": "CLOSED",
+    "U5": "pinned + gate (class C after a bump)",
+    "U6": "OUT OF SCOPE (class C)",
+    "U7": "CLOSED by G-54 in this slice",
+}
+
+#: Tokens each row's OWN artifact cell must carry. A row re-pointed at an
+#: unrelated (even existing) file no longer satisfies this map. U2's capture path
+#: is machine-local, so its row token is the trailing file name plus the decision
+#: pointer; U5 also carries the pin literal it is evidence for.
+EXPECTED_ROW_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "U1": (P6_TEST_REPORT,),
+    "U2": ("dsh-activation.json", CAPTURE_RECORD),
+    "U3": (P6_TEST_REPORT,),
+    "U4": (P6_TEST_REPORT,),
+    "U5": (HOST_LANE_SCRIPT, HOST_LANE_DESIGN, "0.2.2-rc.5"),
+    "U6": ("docs/plans/p7-post-p6-heads-plan.md",),
+    "U7": (WITNESS_BINDINGS, CLAIM_EVALUATOR, CLAIM_TESTS),
+}
+
+#: The only repo-relative paths a row may name. An artifact cell that points at
+#: anything else is a finding even when that file exists (the round-2 escape:
+#: replacing the cell with an unrelated existing file+date). A legitimate future
+#: auxiliary pointer is added here deliberately, never by weakening the rule.
+ALLOWED_ROW_PATHS: dict[str, frozenset[str]] = {
+    "U1": frozenset({P6_TEST_REPORT}),
+    "U2": frozenset({CAPTURE_RECORD}),
+    "U3": frozenset({P6_TEST_REPORT}),
+    "U4": frozenset({P6_TEST_REPORT}),
+    "U5": frozenset({HOST_LANE_SCRIPT, HOST_LANE_DESIGN}),
+    "U6": frozenset({"docs/plans/p7-post-p6-heads-plan.md"}),
+    "U7": frozenset({WITNESS_BINDINGS, CLAIM_EVALUATOR, CLAIM_TESTS}),
+}
+
+#: Identity date/timestamp tokens per row. An unrelated standalone date must not
+#: stand in for the row's own dates (round-2 nitpick), so the token is exact.
+EXPECTED_ROW_DATES: dict[str, tuple[str, ...]] = {
+    "U1": ("2026-12-08",),
+    "U2": (CAPTURE_ACTIVATED_AT,),
+    "U3": ("2026-12-08",),
+    "U4": ("2026-12-08T17:54:57Z", "2026-12-08T17:19:31Z"),
+    "U5": ("2026-12-08",),
+    "U6": ("2026-12-08",),
+    "U7": ("2026-12-08",),
+}
+
+#: Run id -> the headSha it certifies. Each pair is matched inside the U4 row so a
+#: swap reds, but the two pairs may appear in any order (not order-brittle).
+U4_RUN_SHA_PAIRS: tuple[tuple[str, str], ...] = (
+    ("48123952830", "922e89e"),
+    ("48116878465", "f3cea0b"),
+)
+
+#: Slash-bearing path-shaped tokens in two bounded forms - a token whose final
+#: segment is file-like (contains a dot, any extension) OR an explicit
+#: repo-relative directory path written with a trailing slash - plus a bare-root
+#: file alternative for names like CHANGELOG.md or p7.png. The extension allowlist
+#: is NOT the detection rule: a phantom captures/p7.png, docs/plans/ghost.html,
+#: docs/.hidden/ghost.md or docs/plans/ghost/ must be tokenised and fail the
+#: existence/allowed-set checks. Dot-prefixed directory components are supported;
+#: a bare root file needs a >=2-char name and a >=2-char alphabetic-led extension
+#: (so prose like "e.g" and version tokens are not paths). Extensionless
+#: non-trailing-slash tokens and "../" traversal are not artifact paths. Tokens
+#: starting with a digit (versions, timestamps), preceded by '/', '~' or a word
+#: character (machine-local absolute paths), are excluded.
+_PATH_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_./~-])"
+    r"((?:\./)?(?!\d)(?:"
+    r"(?:\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9][A-Za-z0-9_.-]*"
+    r"|(?:\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*/){2,}"
+    r"|[A-Za-z_-][A-Za-z0-9_.-]{1,}\.[A-Za-z][A-Za-z0-9]{1,}"
+    r"))"
+)
+_RUN_ARTIFACT = re.compile(r"run\s+`?\d{6,}")
+_PID = re.compile(r"pid\s+`?57493`?")
+_SCOPE = re.compile(r"scope\s+`?agent`?")
+
+
+def harness_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    return root
+
+
+def _page(root: Path, relative: str) -> str:
+    return (root / relative).read_text(encoding="utf-8")
+
+
+def _rows(text: str) -> list[tuple[str, list[str]]]:
+    """The ledger's U-row table, in file order."""
+    rows: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        if not line.startswith("| U"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells and cells[0] in EXPECTED_IDS:
+            rows.append((cells[0], cells))
+    return rows
+
+
+def _normalise_path(token: str) -> str:
+    """Drop a leading ./ so both forms name the same repo path."""
+    return token[2:] if token.startswith("./") else token
+
+
+def _artifact_path_problems(
+    row_id: str,
+    relative: str,
+    root: Path,
+    allowed: frozenset[str] | None = None,
+) -> list[str]:
+    """One parsed artifact path: allowed-path membership first, then presence.
+
+    Directory artifacts are the explicit trailing-slash form, so they test
+    `.exists()`; file artifacts keep `.is_file()`. The optional `allowed` set lets
+    the bite test exercise the directory form without mutating module state.
+    """
+    allowed_paths = ALLOWED_ROW_PATHS[row_id] if allowed is None else allowed
+    problems: list[str] = []
+    if relative not in allowed_paths:
+        problems.append(f"unexpected_artifact:{row_id} {relative}")
+    target = root / relative
+    present = target.exists() if relative.endswith("/") else target.is_file()
+    if not present:
+        problems.append(f"phantom:{row_id} {relative}")
+    return problems
+
+
+def _row_problems(row_id: str, artifact: str, root: Path) -> list[str]:
+    """The row-local bindings: own artifacts, own dates, allowed paths, phantoms."""
+    problems: list[str] = []
+    for token in EXPECTED_ROW_ARTIFACTS[row_id]:
+        if token not in artifact:
+            problems.append(f"row_artifact:{row_id} {token}")
+    for token in EXPECTED_ROW_DATES[row_id]:
+        if token not in artifact:
+            problems.append(f"row_date:{row_id} {token}")
+    named = {_normalise_path(token) for token in _PATH_TOKEN.findall(artifact)}
+    if not named and not _RUN_ARTIFACT.search(artifact):
+        problems.append(f"artifact_ref:{row_id} no repo path or run id")
+    for relative in sorted(named):
+        problems.extend(_artifact_path_problems(row_id, relative, root))
+    return problems
+
+
+def _identity_problems(row_id: str, artifact: str, root: Path) -> list[str]:
+    """The per-row identity checks that read the row or the artifacts it cites."""
+    problems: list[str] = []
+    if row_id == "U2":
+        if CAPTURE_ACTIVATED_AT not in artifact:
+            problems.append("u2_identity:activatedAt")
+        if not _PID.search(artifact):
+            problems.append("u2_identity:pid")
+        if not _SCOPE.search(artifact):
+            problems.append("u2_identity:scope")
+        if "60 names" not in artifact:
+            problems.append("u2_identity:names")
+    elif row_id == "U4":
+        for run_id, head_sha in U4_RUN_SHA_PAIRS:
+            pair = re.compile(
+                re.escape(run_id) + r"[^|]{0,200}?" + re.escape(head_sha)
+            )
+            if not pair.search(artifact):
+                problems.append(f"u4_pair:{run_id}->{head_sha}")
+    elif row_id == "U5":
+        for relative in (HOST_LANE_SCRIPT, HOST_LANE_DESIGN):
+            if not (root / relative).is_file():
+                problems.append(f"u5_file:{relative}")
+        if (root / HOST_LANE_SCRIPT).is_file() and 'HOST_PIN="0.2.2-rc.5"' not in _page(
+            root, HOST_LANE_SCRIPT
+        ):
+            problems.append("u5_pin:HOST_PIN=0.2.2-rc.5")
+    elif row_id == "U7":
+        for relative in (WITNESS_BINDINGS, CLAIM_EVALUATOR, CLAIM_TESTS):
+            if not (root / relative).is_file():
+                problems.append(f"u7_file:{relative}")
+        if (root / CLAIM_EVALUATOR).is_file() and "claim_matrix_bound_witness_missing" not in _page(
+            root, CLAIM_EVALUATOR
+        ):
+            problems.append("u7_token:claim_matrix_bound_witness_missing")
+    return problems
+
+
+def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
+    """The delivered tuple: 821 / +K collected / collected / passed / 1 skipped /
+    v0.9.0, identical on the ledger and CHANGELOG pages, and no stale claim."""
+    problems: list[str] = []
+    expected_delta = COLLECTED - PRE_SLICE_BASELINE
+    if SLICE_TEST_DELTA != expected_delta:
+        problems.append(
+            f"delivered_constant:delta {SLICE_TEST_DELTA} != collected - baseline {expected_delta}"
+        )
+    if COLLECTED - PASSED != SKIPPED:
+        problems.append(
+            f"delivered_constant:skip {COLLECTED - PASSED} != {SKIPPED}"
+        )
+    for label, page in (("ledger", ledger), ("changelog", changelog)):
+        if DELIVERED_TUPLE not in page:
+            problems.append(f"delivered_{label}:tuple")
+        if f"pre-slice {PRE_SLICE_BASELINE}" not in page:
+            problems.append(f"delivered_{label}:pre_slice")
+        if f"slice +{SLICE_TEST_DELTA} collected tests" not in page:
+            problems.append(f"delivered_{label}:delta")
+        if f"{COLLECTED} collected" not in page:
+            problems.append(f"delivered_{label}:collected")
+        if f"{PASSED} passed" not in page:
+            problems.append(f"delivered_{label}:passed")
+        if f"+ {SKIPPED} skipped by default" not in page:
+            problems.append(f"delivered_{label}:skip")
+        if f"release line `{RELEASE_LINE}`" not in page:
+            problems.append(f"delivered_{label}:release")
+        for stale in ("837", "841", "843"):
+            if stale in page:
+                problems.append(f"stale_token:{label}:{stale}")
+    if "841 at `1adeb30`" in roadmap:
+        problems.append("stale_token:roadmap:841 at 1adeb30")
+    for line in roadmap.splitlines():
+        lowered = line.lower()
+        if not line.startswith("|") or not any(
+            token in lowered
+            for token in ("delivered", "prepare", "preparation")
+        ):
+            continue
+        historical = "dispatch-time" in lowered or "superseded" in lowered
+        stale = [token for token in ("843", "+22") if token in line]
+        if stale and not historical:
+            problems.append(f"stale_roadmap_claim:{','.join(stale)}")
+        if (
+            "delivered tuple" in lowered
+            and not historical
+            and f"+{SLICE_TEST_DELTA} collected" not in line
+        ):
+            problems.append("roadmap_delivered_row:delta")
+    return problems
+
+
+def _ledger_problems(text: str, root: Path) -> list[str]:
+    """Every way the ledger fails its binding (empty list = the ledger holds)."""
+    problems: list[str] = []
+    rows = _rows(text)
+    ids = [row_id for row_id, _ in rows]
+    if ids != list(EXPECTED_IDS):
+        problems.append(f"ids:{ids}")
+    for line in text.splitlines():
+        if not line.startswith("| U"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells and cells[0] not in EXPECTED_IDS:
+            problems.append(f"unexpected_row:{cells[0]}")
+    for row_id, cells in rows:
+        if len(cells) < 4:
+            problems.append(f"columns:{row_id} {len(cells)}")
+            continue
+        status = cells[2]
+        artifact = " | ".join(cells[3:])
+        if status != EXPECTED_STATUS[row_id]:
+            problems.append(f"status:{row_id} {status!r}")
+        problems.extend(_row_problems(row_id, artifact, root))
+        problems.extend(_identity_problems(row_id, artifact, root))
+    for claim in ("Python 821", "Node 247", "48/0", "16/16"):
+        if claim not in text:
+            problems.append(f"baseline:{claim}")
+    count = text.count(CAPTURE_SHA256)
+    if count != 1:
+        problems.append(f"sha_count:{count}")
+    return problems
+
+
+def _mutate_row(text: str, row_id: str, change) -> str:
+    """Apply one targeted change to a single U-row line."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"| {row_id} "):
+            lines[index] = change(line)
+            break
+    return "\n".join(lines)
+
+
+def _replace_artifact_cell(text: str, row_id: str, new_cell: str) -> str:
+    """Replace a row's artifact cell (the round-2 blocking mutation)."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"| {row_id} "):
+            parts = line.split("|")
+            lines[index] = "|".join(parts[:4] + [f" {new_cell} ", ""])
+            break
+    return "\n".join(lines)
+
+
+def _append_to_artifact(text: str, row_id: str, addition: str) -> str:
+    """Append a token to a row's artifact cell (the path-escape mutation)."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"| {row_id} "):
+            assert line.endswith(" |"), f"unexpected {row_id} row shape"
+            lines[index] = line[:-2] + addition + " |"
+            break
+    return "\n".join(lines)
+
+
+def _assert_problem(problems: list[str], prefix: str) -> None:
+    assert any(problem.startswith(prefix) for problem in problems), (
+        f"expected a problem starting {prefix!r}; got {problems!r}"
+    )
+
+
+def test_the_ledger_binds_every_u_row_to_a_status_artifact_and_date() -> None:
+    problems = _ledger_problems(_page(harness_root(), LEDGER), harness_root())
+    assert problems == [], "P7 evidence ledger no longer binds its U-rows: " + "; ".join(problems)
+
+
+def test_every_reported_baseline_agrees_across_the_pages() -> None:
+    root = harness_root()
+    ledger = _page(root, LEDGER)
+    report = _page(root, P6_TEST_REPORT)
+    review = _page(root, P6_INTEGRATION_REVIEW)
+
+    report_row = next(
+        (line for line in report.splitlines() if line.startswith("| 2 | Python suite")),
+        None,
+    )
+    review_row = next(
+        (
+            line
+            for line in review.splitlines()
+            if line.startswith("Final measured numbers at this round:")
+        ),
+        None,
+    )
+    assert report_row is not None, "p6-test-report.md lost its Python-suite verdict row"
+    assert review_row is not None, "p6-integration-review.md lost its final-numbers row"
+
+    report_python = re.search(r"\*\*(\d+) passed\*\*", report_row)
+    review_python = re.search(r"Python (\d+)", review_row)
+    ledger_python = re.search(r"Python (\d+)", ledger)
+    assert report_python and review_python and ledger_python, (
+        "one of the pages no longer states the Python baseline"
+    )
+    measured = {
+        ledger_python.group(1),
+        report_python.group(1),
+        review_python.group(1),
+    }
+    assert measured == {"821"}, f"Python baseline disagrees across the pages: {sorted(measured)}"
+
+    # The stale P6 pages must say the number was re-pinned, not silently rewritten.
+    assert "re-pinned" in report_row, "p6-test-report.md no longer marks the re-pin"
+    assert "re-pinned" in review_row, "p6-integration-review.md no longer marks the re-pin"
+
+    # The other three baselines are ledger claims today; keep them explicit.
+    for baseline in ("Node 247", "48/0", "16/16"):
+        assert baseline in ledger, f"P7 evidence ledger lost {baseline!r}"
+
+
+def test_the_delivered_baseline_is_the_measured_evidence_line() -> None:
+    root = harness_root()
+    problems = _delivered_problems(
+        _page(root, LEDGER),
+        _page(root, "CHANGELOG.md"),
+        _page(root, "docs/roadmap.md"),
+    )
+    assert problems == [], (
+        "the delivered evidence line is stale: " + "; ".join(problems)
+    )
+
+
+def test_the_capture_identity_is_recorded_once_and_not_recomputed() -> None:
+    ledger = _page(harness_root(), LEDGER)
+    assert ledger.count(CAPTURE_SHA256) == 1
+    assert "point-in-time" in ledger, "the capture is no longer declared point-in-time"
+    # The machine-local capture is rewritten on every activation. This test must
+    # never read it: only the literal identity recorded in the ledger is bound.
+    source = Path(__file__).read_text(encoding="utf-8")
+    machine_local = "pact-harness/" + "dsh-" + "activation.json"
+    assert machine_local not in source, (
+        "the binding test must not read or recompute the machine-local capture"
+    )
+
+
+def test_the_catalog_keeps_exit_plan_mode_packaged() -> None:
+    root = harness_root()
+    catalog = json.loads((root / CATALOG).read_text(encoding="utf-8"))
+    rows = catalog["tools"] if isinstance(catalog, dict) and "tools" in catalog else catalog
+    if isinstance(rows, dict):
+        rows = list(rows.values())
+    row = next(row for row in rows if row.get("native") == "exit_plan_mode")
+    assert row["availability"] == "packaged", (
+        "exit_plan_mode is no longer packaged; a flip requires the authorized "
+        "four-row slice recorded in docs/review/p7-catalog-capture.md"
+    )
+    record = _page(root, CAPTURE_RECORD)
+    assert "KEEP" in record, "the capture record no longer states the decision"
+    assert "No catalog value is edited" in record, (
+        "the capture record no longer states that no catalog value changed"
+    )
+
+
+def test_the_checker_bites() -> None:
+    root = harness_root()
+    text = _page(root, LEDGER)
+    assert _ledger_problems(text, root) == []
+    # Row presence: removing a row is an ids:finding.
+    without_u4 = "\n".join(
+        line for line in text.splitlines() if not line.startswith("| U4 ")
+    )
+    _assert_problem(_ledger_problems(without_u4, root), "ids:")
+    # Date binding: dropping one row's identity date is a row_date: finding.
+    _assert_problem(
+        _ledger_problems(text.replace("(2026-12-08)", "", 1), root), "row_date:U6 "
+    )
+    # The capture identity must appear exactly once.
+    _assert_problem(
+        _ledger_problems(text + "\n" + CAPTURE_SHA256, root), "sha_count:"
+    )
+    # U4: swapping the two run ids must break the headSha pairing, not just presence.
+    swapped = (
+        text.replace("48123952830", "@@RUN@@")
+        .replace("48116878465", "48123952830")
+        .replace("@@RUN@@", "48116878465")
+    )
+    _assert_problem(_ledger_problems(swapped, root), "u4_pair:48123952830->922e89e")
+    # U4: deleting both run ids must be caught.
+    _assert_problem(
+        _ledger_problems(text.replace("48123952830", "").replace("48116878465", ""), root),
+        "u4_pair:",
+    )
+    # U4: a reversed verdict must fire the exact-status rule.
+    _assert_problem(
+        _ledger_problems(
+            _mutate_row(
+                text,
+                "U4",
+                lambda line: line.replace(
+                    "| CLOSED |", "| NOT CLOSED — Linux CI red as of 2026-12-09 |", 1
+                ),
+            ),
+            root,
+        ),
+        "status:U4",
+    )
+    # U1: appending an upgrade must fire the exact-status rule.
+    _assert_problem(
+        _ledger_problems(
+            _mutate_row(
+                text,
+                "U1",
+                lambda line: line.replace(
+                    "| class C (not claimed) |",
+                    "| class C (not claimed) — upgraded CLOSED |",
+                    1,
+                ),
+            ),
+            root,
+        ),
+        "status:U1",
+    )
+    # U2: a changed pid must fire the identity rule.
+    _assert_problem(
+        _ledger_problems(text.replace("pid 57493", "pid 99999"), root),
+        "u2_identity:pid",
+    )
+    # U2: a changed activation date must fire the row date rule.
+    _assert_problem(
+        _ledger_problems(
+            text.replace(CAPTURE_ACTIVATED_AT, "2026-12-09T18:20:06.708Z"), root
+        ),
+        "row_date:U2 ",
+    )
+    # U5/U7 (round-2 blocking case): replacing the artifact cell with an unrelated
+    # existing file+date must fire the ROW-ARTIFACT rule first, not pass green.
+    for row_id, first_token in (
+        ("U5", HOST_LANE_SCRIPT),
+        ("U7", WITNESS_BINDINGS),
+    ):
+        problems = _ledger_problems(
+            _replace_artifact_cell(text, row_id, "docs/roadmap.md (2026-12-08)"), root
+        )
+        assert problems[0].startswith(f"row_artifact:{row_id} {first_token}"), (
+            f"{row_id}: the row-artifact rule must fire first; got {problems!r}"
+        )
+        _assert_problem(problems, f"unexpected_artifact:{row_id} docs/roadmap.md")
+    # U7: a ghost replacement path must fire the U7-specific row-artifact rule.
+    problems = _ledger_problems(
+        _mutate_row(
+            text,
+            "U7",
+            lambda line: line.replace(
+                CLAIM_TESTS, "python/tests/test_claim_matrix_ghost.py"
+            ),
+        ),
+        root,
+    )
+    assert problems[0].startswith(f"row_artifact:U7 {CLAIM_TESTS}"), (
+        f"U7 ghost must fire the U7-specific binding, not phantom; got {problems!r}"
+    )
+    # Path detection is broad: a vendor/ path, a ./ path and a bare root file.
+    for addition, prefix in (
+        (" vendor/ghost.md", "phantom:U1 vendor/ghost.md"),
+        (" ./docs/review/ghost.md", "phantom:U1 docs/review/ghost.md"),
+        (" CHANGELOG.md", "unexpected_artifact:U1 CHANGELOG.md"),
+        (" pact-plugin/ghost.md", "phantom:U1 pact-plugin/ghost.md"),
+    ):
+        _assert_problem(
+            _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
+        )
+    # S1: detection is not extension-limited - a phantom non-listed file reds.
+    for row_id, addition, prefix in (
+        ("U2", " captures/p7.png", "phantom:U2 captures/p7.png"),
+        ("U1", " docs/plans/ghost.html", "phantom:U1 docs/plans/ghost.html"),
+    ):
+        _assert_problem(
+            _ledger_problems(_append_to_artifact(text, row_id, addition), root), prefix
+        )
+    # Cold-8: dot-prefixed directory components and bare-root any-extension
+    # artifacts are both caught.
+    for addition, prefix in (
+        (" docs/.hidden/ghost.md", "phantom:U1 docs/.hidden/ghost.md"),
+        (" p7.png", "phantom:U1 p7.png"),
+        (" docs/plans/ghost/", "phantom:U1 docs/plans/ghost/"),
+    ):
+        _assert_problem(
+            _ledger_problems(_append_to_artifact(text, "U1", addition), root), prefix
+        )
+    # Cold-11: the advertised trailing-slash directory form passes when it is
+    # allowed and exists; a missing directory is still a phantom, and the
+    # allowed-path membership rule still reds an existing but unlisted directory.
+    assert _artifact_path_problems(
+        "U1", "docs/plans/", root, allowed=frozenset({"docs/plans/"})
+    ) == []
+    _assert_problem(
+        _artifact_path_problems(
+            "U1", "docs/ghost/", root, allowed=frozenset({"docs/ghost/"})
+        ),
+        "phantom:U1 docs/ghost/",
+    )
+    _assert_problem(
+        _artifact_path_problems("U1", "docs/plans/", root, allowed=frozenset()),
+        "unexpected_artifact:U1 docs/plans/",
+    )
+    # Round-12: an ADDED U-row outside U1-U7 must red, not escape the binding.
+    u8_row = (
+        "| U8 | Added claim | class C (not claimed) | docs/roadmap.md (2026-12-08) |"
+    )
+    _assert_problem(
+        _ledger_problems(text + "\n" + u8_row, root), "unexpected_row:U8"
+    )
+    assert _ledger_problems(text, root) == []  # remove it -> green
+    # Delivered evidence line: changing the pinned measured count must red.
+    changelog = _page(root, "CHANGELOG.md")
+    roadmap = _page(root, "docs/roadmap.md")
+    assert _delivered_problems(text, changelog, roadmap) == []
+    broken = text.replace(f"{PASSED} passed", "999999 passed")
+    _assert_problem(
+        _delivered_problems(broken, changelog, roadmap), "delivered_ledger:passed"
+    )
+    # A stale old count in the ledger must red.
+    stale = text.replace(f"{COLLECTED} collected", "843 collected")
+    _assert_problem(
+        _delivered_problems(stale, changelog, roadmap), "stale_token:ledger:843"
+    )
+    # The skip statement must be present, not just the right numbers.
+    no_skip = text.replace(f" + {SKIPPED} skipped by default", "")
+    _assert_problem(
+        _delivered_problems(no_skip, changelog, roadmap), "delivered_ledger:skip"
+    )
+    # B2: a stale 843 in the roadmap DELIVERED row must red (no marker there).
+    stale_roadmap = roadmap.replace(
+        "the delivered tuple (pre-slice 821",
+        "the delivered tuple 843 (pre-slice 821",
+        1,
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_roadmap), "stale_roadmap_claim:"
+    )
+    # B2 tolerance: the historical prepare row may keep 843/+22 when it is
+    # explicitly labelled dispatch-time and superseded - and the control is green.
+    prepare_line = next(
+        line
+        for line in roadmap.splitlines()
+        if line.startswith("| 2026-12-08 | v0.9.0 (prepared)")
+    )
+    assert "843" in prepare_line and "+22" in prepare_line
+    assert "dispatch-time" in prepare_line.lower()
+    assert "superseded" in prepare_line.lower()
+    assert _delivered_problems(text, changelog, roadmap) == []
+    # The delivered row must carry the CURRENT collected delta, not an old one.
+    stale_delta_row = roadmap.replace(
+        f"+{SLICE_TEST_DELTA} collected", "+22 collected", 1
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_delta_row),
+        "stale_roadmap_claim:",
+    )
+    # Cold-9: 'in preparation' rows are scanned too - a stale 843 there reds.
+    preparation_row = next(
+        line
+        for line in roadmap.splitlines()
+        if line.startswith("| 2026-12-08 | v0.9.0 (in preparation)")
+    )
+    stale_preparation = roadmap.replace(
+        preparation_row,
+        preparation_row.replace("P7 evidence integrity", "843 P7 evidence integrity", 1),
+        1,
+    )
+    _assert_problem(
+        _delivered_problems(text, changelog, stale_preparation),
+        "stale_roadmap_claim:843",
+    )
+
+
+def test_the_pinned_collected_count_is_self_measured() -> None:
+    """Cold N3: the pinned collected count is re-measured, not hand-maintained.
+
+    This test is itself collected, so the pinned COLLECTED must be the count
+    measured AFTER this function exists. The subprocess runs with the worktree
+    as cwd and the worktree package first on PYTHONPATH, so a stale installed
+    checkout cannot supply the count.
+    """
+    root = harness_root()
+    env = dict(os.environ)
+    package_root = str(root / "python" / "src")
+    inherited = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        package_root + os.pathsep + inherited if inherited else package_root
+    )
+
+    resolved = subprocess.run(
+        [sys.executable, "-c", "import pact_harness; print(pact_harness.__file__)"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert resolved.returncode == 0, resolved.stdout + resolved.stderr
+    assert package_root in resolved.stdout, (
+        "the measurement subprocess resolved a non-worktree pact_harness: "
+        f"{resolved.stdout.strip()!r}"
+    )
+
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "python/tests", "-q", "--collect-only"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    output = collected.stdout + collected.stderr
+    assert collected.returncode == 0, output
+    match = re.search(r"(\d+) tests collected", output)
+    assert match is not None, (
+        "could not parse the collected count from: " + output[-500:]
+    )
+    measured = int(match.group(1))
+    assert measured == COLLECTED, (
+        f"the pinned collected count is stale: pinned {COLLECTED}, measured {measured}; "
+        "re-measure and update the constants, the ledger and the CHANGELOG together"
+    )

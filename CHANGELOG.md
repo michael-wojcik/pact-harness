@@ -1,5 +1,66 @@
 # Changelog
 
+## v0.9.0 — 2026-12-08 (prepared; PR #37 pending merge)
+
+Prepared: this commit sets the manifests to `0.9.0`; the release tag is created
+after PR #37 merges, and the release-close commit records the tag and its
+verification. Nothing is released yet — `v0.8.0` remains the latest release.
+
+- **G-54 — witness-identity binding.** `docs/conformance/witness-bindings.json`
+  binds each capability to the exact witness entries in
+  `docs/conformance/claim-matrix.json`; `conformance/claims.py` fails with
+  `claim_matrix_bound_witness_missing` when a bound entry is deleted, and
+  `python/tests/test_claim_matrix.py` carries the RED case plus the M1b replay.
+  No matrix schema change and no declaredBy pin bump. The committed pair is
+  COMPLETE (any witness addition/removal/reword/duplicate requires the sidecar
+  edit in the same change) while the runtime evaluator stays ONE-DIRECTIONAL (an
+  added witness is green at evaluation time).
+- **G-55 — class-C ledger re-pinned.** `docs/review/p7-evidence-ledger.md`
+  records every U1–U7 row with its status and artifact/date, the drift
+  measurement, and the re-pinned baselines (Python 821, Node 247,
+  conformance 48/0, class-B 16/16); `python/tests/test_docs_evidence_ledger.py`
+  binds each row and the capture identity.
+- **G-56 — catalog capture decision.** `docs/review/p7-catalog-capture.md`
+  records the desktop agent-scope capture identity and keeps `exit_plan_mode`
+  `packaged`: the capture's composition differs from the committed observed
+  block and is not a superset, so no catalog value is edited.
+- **G-57 — hook diagnostics and journal invariant.** A failing hook's bounded
+  stderr tail is sanitized (ANSI/ESC/CR stripped, newline/tab preserved), labelled
+  `[untrusted hook stderr]`, and bounded AFTER sanitizing before it reaches the
+  model-visible `hook_error` diagnostics (no vendor edit; G-62 closed, stricter
+  OSC/DCS parsing registered as G-63), and a four-rule journal lifecycle
+  **monitor** (`session_start_while_open`, `work_outside_session`,
+  `duplicate_session_end`, `session_end_without_start`) runs test-side, not as
+  enforcement of the vendor write path; the start rule is source-aware (recovery
+  sources `resume`/`compact`/`clear`/`fork`/`prompt` legitimate while open, while
+  `startup`, missing or unknown sources remain violations), a committed fixture
+  reproduces the 8d763b06 terminal-gap shape, and the live-store leg is opt-in
+  (`PACT_JOURNAL_LIVE_STORE=1`, default skip). Refusal reasons (exit-2 fallbacks,
+  payload-less deny/ask/defer) take the same sanitize-and-label path; the
+  sanitization scope is stderr-derived text only — a payload-supplied
+  `permissionDecisionReason` is the hook's own message and passes through
+  unsanitized and unbounded by design; the other payload channels
+  (`systemMessage`, `additionalContext`, `custom_instructions`, top-level `reason`)
+  share that boundary (registered as G-66). The stderr-tail guarantee covers
+  non-zero exits and timeouts only — exit-0 malformed-stdout and unknown-decision
+  hook_errors carry no tail. The surfaced ≤2,000-character tail persists
+  in the model-visible transcript: sanitization removes control characters, not
+  secrets — hooks must not print secrets.
+- **Docs re-pin.** Roadmap header/snapshot/gap rows/milestone/session log,
+  progress, this changelog, the two stale P6 baseline citations (818→821 and
+  801→821), the inventory §6a capture note and the `docs/platforms/dsh.md`
+  catalog sentence.
+
+Honest limits: the sanitizer is not a terminal emulator (unterminated OSC/DCS
+residue is possible even though no control character survives); the post-sanitize
+budget measures surviving diagnostic text; the committed witness snapshot is
+strict (a demotion must drop its binding) while the runtime evaluator is
+one-directional; and the live journal leg reports the findings map, not store
+cleanliness.
+
+Baselines: pre-slice 821; slice +45 collected tests; 866 collected / 865 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 866 passed; release line `v0.9.0` (tag created after merge); Node 247; conformance 48/0.
+Evidence: `docs/review/p7-evidence-ledger.md`.
+
 ## v0.8.0 — 2026-12-07 (released; PR #33 → `c127aea`, PR #34 → `aec75af`, PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm)
 
 P6 — DSH plugin integration, and the PACT v4.9.1 absorption. Both are released

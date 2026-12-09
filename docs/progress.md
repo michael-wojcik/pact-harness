@@ -123,7 +123,7 @@ reads this and [plan.md](plan.md) before touching code.
   generality** is closed and released as `v0.6.1` (PR #14 → `ed84298` plus the
   `0.5.1`→`0.6.1` manifest bump): G-16 approvals, G-18's ABI contract suite and
   spec, G-15/G-17/G-19, plus the G-47 close among the review fixes.
-- **P6 — DSH plugin integration** is the last milestone before the D1–D8 close:
+- **P6 — DSH plugin integration** is the last released milestone before the D1–D8 close:
   merged as PR #33 → `c127aea` (corrected evidence base, the 30-row claim-matrix
   SSOT with its doctor render, the G-16 native-ask defer, the C9 two-listener
   witness, the C2 bundle row and the plan-mode evidence lane) and, with the PACT
@@ -313,6 +313,8 @@ the named changes, so a waiting release turns the lane red with a work order
 instead of going unnoticed.
 
 ## Next
+
+**P7 — evidence integrity** (G-54..G-57) is complete and **prepared for `v0.9.0`** in PR #37 (pending merge): the manifests are `0.9.0`, the CHANGELOG entry is prepared, and the release tag is created after merge. It binds each claim-matrix witness to its identity, re-pins the class-C evidence ledger to the delivered tree (`docs/review/p7-evidence-ledger.md`: pre-slice 821 / +45 collected / 866 collected / 865 passed + 1 skipped / opt-in live leg 866 / conformance 48/0, no sha pin), records the desktop agent-scope catalog capture decision without a flip (`docs/review/p7-catalog-capture.md`), and makes a failing hook diagnosable with a journal lifecycle monitor. `v0.8.0` remains the latest released version.
 
 Everything in plan.md is implemented and published; the universalization roadmap
 (docs/roadmap.md) is the live plan from here. P1–P4 are closed and released

@@ -367,7 +367,10 @@ qualify drift — an `agent` capture makes per-row `catalog_tool_not_live`
 findings meaningful, a `global` capture is reported as one structural
 `catalog_capture_global_scope` warning rather than N row findings, and a legacy
 record without a scope keeps the old per-row behaviour with a
-`catalog_capture_scope_unknown` note.
+`catalog_capture_scope_unknown` note. P7 records a real desktop agent-scope
+capture (60 names incl. `exit_plan_mode`) in `docs/review/p7-catalog-capture.md`;
+`exit_plan_mode` stays `packaged` by decision, so the committed observed block is
+unchanged.
 
 ## Claim matrix
 
@@ -392,6 +395,22 @@ sdk-bindings capture`) — followed by one line per row, and `--json` carries th
 full `claim_matrix` payload with its `rows`, `failures`, `warnings` and
 `summary`. Evaluator failures are doctor errors and evaluator warnings stay
 warnings; an unreadable matrix is a warning, never a crash.
+
+Since P7, `docs/conformance/witness-bindings.json` (committed, never auto-derived)
+binds each capability's witness entries to their exact text: the evaluator fails
+with `claim_matrix_bound_witness_missing` when a bound entry is deleted, and with
+the existing `claim_matrix_schema_invalid` when a binding names an unknown
+capability or a row with witnesses has no binding. The binding is enforced by
+`pact doctor` (exit 1) and by the Python tests (`python/tests/test_claim_matrix.py`);
+the `conformance` subcommand does not include the claim-matrix evaluator, so a
+green `pact conformance` says nothing about witness identity. The binding is a
+two-file contract: deleting a bound witness requires removing it from both the
+matrix row and the sidecar, so a reviewer treats the sidecar edit as the evidence
+deletion — it detects drift, not an authorized retraction. The two surfaces differ
+in direction on purpose: the committed pair is **complete** (any witness
+addition, removal, reword or duplicate requires the sidecar edit in the same
+change, else a later deletion is invisible), while the **runtime evaluator stays
+one-directional** (an added witness is green at evaluation time).
 
 ## State neutrality
 

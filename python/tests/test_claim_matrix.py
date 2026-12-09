@@ -6,6 +6,17 @@ catalog falsifiable: the committed file is evaluated by the real evaluator again
 the real adapter's claim set. The mutation controls prove the schema, rung and
 witness-path bindings bite; witness parentheticals are review-audited (design §1.11).
 
+G-54 adds a second committed file: `docs/conformance/witness-bindings.json`, the
+matrix's complete witness snapshot. Two surfaces, two directions on purpose. The
+runtime evaluator is ONE-DIRECTIONAL: an entry added to a matrix row is green at
+evaluation time. The committed pair is COMPLETE: the sidecar must list exactly the
+matrix's witness multiset per capability, so any witness addition, removal,
+rewording or duplication requires the sidecar edit in the same change -- otherwise
+an added witness would sit unbound and a later deletion of it would be invisible
+(the P6 M1b defect for new witnesses). The sidecar is read through the module's
+containment gate, so a committed symlink that escapes the checkout is a named
+failure and its target is never read.
+
 Evidence classes are A (harness-side CI), B (real headless runtime, scripted) and
 C (recorded real app run with an artifact path). A class-C claim is not proof
 until its artifact exists, which is why the `unproven` state exists.
@@ -14,6 +25,8 @@ until its artifact exists, which is why the `unproven` state exists.
 from __future__ import annotations
 
 import json
+import sys
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -28,13 +41,18 @@ from pact_harness.conformance.claims import (
     CLAIM_MATRIX_RELATIVE,
     CP6_RESERVED,
     STATUSES,
+    WITNESS_BINDINGS_RELATIVE,
     ClaimMatrixError,
     ClaimReport,
+    ClaimRow,
+    _check_witness_bindings,
     _is_runnable_witness,
+    _read_witness_bindings,
     _split_witness,
     claim_matrix_path,
     evaluate_claim_matrix,
     read_claim_matrix,
+    witness_bindings_path,
 )
 
 
@@ -265,6 +283,239 @@ def test_a_deleted_witness_or_upgraded_rung_is_red() -> None:
     ), mutated.failures
 
 
+def test_a_deleted_witness_entry_is_red(tmp_path: Path) -> None:
+    """G-54/F2: deleting one witness entry is now a named failure.
+
+    The old evaluator checked that each remaining witness path exists; an entry
+    whose path exists elsewhere could be deleted and the matrix stayed green
+    (P6 M1b). The committed sidecar names the entries each row must keep, so the
+    omission is reported verbatim. The structural controls prove the sidecar is
+    shipped evidence, not an optional file.
+    """
+    payload = deepcopy(real_payload())
+    key = next(
+        name
+        for name, row in payload["capabilities"].items()
+        if row["status"] == "claimed" and len(row["witnesses"]) >= 3
+    )
+    entry = payload["capabilities"][key]["witnesses"].pop()
+    report = evaluate(payload)
+    assert report.failures == (
+        f"claim_matrix_bound_witness_missing: {key} {entry}",
+    ), report.failures
+
+    missing: list[str] = []
+    assert _read_witness_bindings(tmp_path, missing) is None
+    assert missing == [
+        f"claim_matrix_schema_invalid: witness bindings missing: {WITNESS_BINDINGS_RELATIVE}"
+    ], missing
+
+    known = {member.value for member in Capability}
+    drifted: list[str] = []
+    _check_witness_bindings([], {"ghost.capability": ("a (b)",)}, known, drifted)
+    assert drifted == [
+        "claim_matrix_schema_invalid: witness bindings has unknown capability ghost.capability"
+    ], drifted
+
+    row = ClaimRow(
+        capability=key,
+        declared_by="",
+        rung="CP3",
+        evidence_class="A",
+        witnesses=(entry,),
+        honest_limit="x",
+        status="claimed",
+    )
+    unbound: list[str] = []
+    _check_witness_bindings([row], {}, known, unbound)
+    assert unbound == [
+        f"claim_matrix_schema_invalid: {key}.witnesses has no binding in "
+        f"{WITNESS_BINDINGS_RELATIVE}"
+    ], unbound
+    absent: list[str] = []
+    _check_witness_bindings([row], None, known, absent)
+    assert absent == [], "a missing sidecar reports once, not once per row"
+
+
+def test_a_symlinked_sidecar_cannot_escape_the_checkout(tmp_path: Path) -> None:
+    """S1: the sidecar read is containment-checked before it reads anything.
+
+    git tracks symlinks, so a committed docs/conformance/witness-bindings.json
+    could point outside the checkout and feed the binding out-of-tree evidence.
+    The reader resolves the path through the module's containment helper first:
+    an escaping sidecar reports the named failure and its target is NEVER read --
+    the outside target is a directory, so a read would report "unreadable"
+    instead. The committed normal sidecar still reads through the same gate.
+    """
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    outside = tmp_path / "outside-bindings"
+    outside.mkdir()
+    link = repo / "docs" / "conformance" / "witness-bindings.json"
+    try:
+        link.symlink_to(outside)
+    except OSError:  # pragma: no cover - platform without symlink support
+        pytest.skip("symlinks are not available on this platform")
+
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) is None
+    escaped = (
+        "claim_matrix_schema_invalid: witness bindings path escapes the "
+        f"repository: {WITNESS_BINDINGS_RELATIVE}"
+    )
+    assert failures == [escaped], failures
+    assert not any("unreadable" in failure for failure in failures), (
+        "the escaping target must never be read"
+    )
+
+    # A normal committed sidecar still passes the same containment gate.
+    assert _read_witness_bindings(harness_root(), []) is not None
+
+
+def _deeply_nested_json() -> str:
+    """A payload deep enough to exhaust the JSON scanner's own limit.
+
+    The C scanner is not bounded by `sys.getrecursionlimit()` on every
+    interpreter: CPython 3.12 raises RecursionError at roughly the recursion
+    limit, while 3.14 parses 100k nested arrays cleanly and only overflows its
+    C stack near 1M. The depth therefore takes the recursion limit as a floor
+    and never drops below 1M levels (measured to raise RecursionError on 3.12,
+    3.13 and 3.14). An interpreter that ever parses this iteratively makes the
+    test red loudly instead of silently skipping.
+    """
+    depth = max(sys.getrecursionlimit() * 1_000, 1_000_000)
+    return "[" * depth + "]" * depth
+
+
+def test_a_pathologically_nested_file_is_a_failure_not_a_raise(tmp_path: Path) -> None:
+    """Cold-11: deep nesting raises RecursionError, not JSONDecodeError.
+
+    The sidecar docstring promises a malformed sidecar is reported, never
+    raised, and the matrix reader converts unreadable evidence into
+    ClaimMatrixError. Deeply nested JSON is the one malformed input whose
+    json.loads failure is a RuntimeError, so both readers must catch it
+    alongside JSONDecodeError and keep their documented outcomes.
+    """
+    repo = tmp_path / "repo"
+    (repo / "docs" / "conformance").mkdir(parents=True)
+    nested = _deeply_nested_json()
+    (repo / "docs" / "conformance" / "witness-bindings.json").write_text(
+        nested, encoding="utf-8"
+    )
+
+    failures: list[str] = []
+    assert _read_witness_bindings(repo, failures) is None
+    assert len(failures) == 1, failures
+    assert failures[0].startswith(
+        f"claim_matrix_schema_invalid: witness bindings unreadable: "
+        f"{WITNESS_BINDINGS_RELATIVE}:"
+    ), failures
+
+    matrix = repo / "docs" / "conformance" / "claim-matrix.json"
+    matrix.write_text(nested, encoding="utf-8")
+    with pytest.raises(ClaimMatrixError):
+        read_claim_matrix(matrix)
+
+
+def _assert_committed_snapshot(payload: dict, sidecar: dict) -> None:
+    """S2: the committed sidecar is the matrix's COMPLETE witness multiset.
+
+    This is the committed review artifact, not the runtime rule. Every witnessed
+    row must list exactly the sidecar's entries for that capability (multiset, so
+    order is free) and the sidecar may not name an unwitnessed row: any witness
+    addition, removal, rewording or duplication therefore requires the sidecar
+    edit in the same change. Without that edit an added witness would be unbound
+    and a later deletion of it invisible -- the P6 M1b defect returns for new
+    witnesses. The runtime evaluator stays one-directional and accepts an addition
+    at evaluation time; this snapshot is deliberately stricter and runs only
+    against the committed pair.
+    """
+    capabilities = payload["capabilities"]
+    witnessed = {
+        key: Counter(row["witnesses"])
+        for key, row in capabilities.items()
+        if row["witnesses"]
+    }
+    assert set(sidecar) == set(witnessed), (
+        "committed witness snapshot key set drifted: "
+        f"sidecar-only={sorted(set(sidecar) - set(witnessed))} "
+        f"matrix-only={sorted(set(witnessed) - set(sidecar))}"
+    )
+    for key, expected in witnessed.items():
+        actual = Counter(sidecar[key])
+        assert actual == expected, (
+            f"committed witness snapshot drift on {key}: "
+            f"sidecar={sorted(actual.elements())} "
+            f"matrix={sorted(expected.elements())}"
+        )
+
+
+def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
+    """S2: the committed sidecar is a complete snapshot; the evaluator is not.
+
+    Two surfaces with different directions, on purpose. The committed pair is
+    COMPLETE: the sidecar equals the matrix's witness multiset per capability, so
+    every witness addition or removal requires the sidecar edit in the same
+    change -- otherwise an added witness would be unbound and its later deletion
+    invisible (the P6 M1b defect for new witnesses). The runtime evaluator stays
+    ONE-DIRECTIONAL: an added witness is green at evaluation time. Deletion RED
+    and structural cases live in the mutation-control tests above.
+    """
+    root = harness_root()
+    sidecar = json.loads(witness_bindings_path(root).read_text(encoding="utf-8"))
+    payload = real_payload()
+    assert list(sidecar) == sorted(sidecar), "committed key order is not deterministic"
+    _assert_committed_snapshot(payload, sidecar)
+    assert evaluate(payload).failures == (), "the committed pair must evaluate clean"
+
+    # Runtime surface: the evaluator stays one-directional, so an added witness
+    # is green at evaluation time (this is the runtime contract, not the snapshot).
+    addition = deepcopy(real_payload())
+    added = "adapters/dsh/test/approval.test.js (an added reading of an existing path)"
+    addition["capabilities"]["control.tool.veto"]["witnesses"].append(added)
+    assert evaluate(addition).failures == (), (
+        "the runtime evaluator must stay one-directional"
+    )
+
+    # Counter-case + honest pair: the same UNSYNCED addition reds the committed
+    # snapshot, and the same addition WITH the sidecar edit is green.
+    with pytest.raises(AssertionError, match="snapshot"):
+        _assert_committed_snapshot(addition, sidecar)
+    synced = deepcopy(sidecar)
+    synced["control.tool.veto"] = list(
+        addition["capabilities"]["control.tool.veto"]["witnesses"]
+    )
+    _assert_committed_snapshot(addition, synced)
+
+
+def test_the_m1b_replay_reds_on_the_row_the_record_names() -> None:
+    """G-54 M1b replay: the P6 mutation that stayed green now bites.
+
+    docs/review/p6-test-report.md:108-109 recorded M1b as "delete the W-C9-1
+    witness entry (keep other witnesses)" -> 8 passed. The literal `W-C9-1`
+    string no longer appears in the committed matrix (verified: `grep -c
+    coexistence docs/conformance/claim-matrix.json` -> 0), so this replay
+    targets the row that record names -- `control.tool.veto` -- and deletes one
+    of its current witness entries. Any bound entry deletion must bite; the row
+    keeps a runnable witness, so the binding is the only rule that fires.
+    """
+    payload = deepcopy(real_payload())
+    row = payload["capabilities"]["control.tool.veto"]
+    entry = next(
+        witness
+        for witness in row["witnesses"]
+        if witness.startswith("adapters/dsh/test/approval.test.js")
+    )
+    row["witnesses"].remove(entry)
+    assert any(_is_runnable_witness(witness) for witness in row["witnesses"]), (
+        "the replay must keep a runnable witness"
+    )
+    report = evaluate(payload)
+    assert report.failures == (
+        f"claim_matrix_bound_witness_missing: control.tool.veto {entry}",
+    ), report.failures
+
+
 def test_declared_by_lines_name_the_capability_they_declare() -> None:
     """B1: a path that exists is not a traceable declaration; the line must name it."""
     payload = deepcopy(real_payload())
@@ -292,7 +543,7 @@ def test_cp6_is_recordable_once_the_reservation_is_lifted(monkeypatch) -> None:
     assert not any("CP6" in failure for failure in report.failures), report.failures
 
 
-def test_the_unproven_status_is_exercised() -> None:
+def test_the_unproven_status_is_exercised(monkeypatch) -> None:
     """The class-C state is defined and enforced, not decorative (design §1.4)."""
     payload = deepcopy(real_payload())
     key = next(
@@ -309,6 +560,21 @@ def test_the_unproven_status_is_exercised() -> None:
                 "screenshot is the missing artifact."
             ),
         }
+    )
+    # G-54: demoting a bound row withdraws its evidence, so the same reviewed
+    # change removes its binding. A demotion that kept the binding is exactly the
+    # silent evidence deletion the sidecar exists to catch, so the fixture models
+    # the honest demotion rather than exempting unproven rows in the evaluator.
+    bindings = json.loads(
+        witness_bindings_path(harness_root()).read_text(encoding="utf-8")
+    )
+    bindings.pop(key, None)
+    # The reviewed sidecar content feeds the evaluator directly: the reader's
+    # own containment and file-read path is covered by the committed-pair and
+    # symlink tests, not re-tested through this status fixture.
+    reviewed = {name: tuple(entries) for name, entries in bindings.items()}
+    monkeypatch.setattr(
+        claims_module, "_read_witness_bindings", lambda repo_root, failures: reviewed
     )
     report = evaluate(payload)
     assert report.failures == (), report.failures

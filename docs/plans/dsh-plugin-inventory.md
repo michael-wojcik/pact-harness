@@ -193,6 +193,13 @@ regardless of plan-mode state. P6 repairs the capture by reading
 capture win over the global fallback; `adapters/dsh/test/wire.test.js` proves the
 agent-scoped set and `scope: "agent"` survive a later record write.
 
+6. **Post-P6 desktop capture (2026-12-08).** The desktop profile now has a real
+   agent-scope activation capture (60 names incl. `exit_plan_mode`, sha256
+   `ba90840d…`). It is recorded, not used to re-stamp: `exit_plan_mode` stays
+   `packaged` by decision, because the capture's composition differs from the
+   committed `sdk-bindings` block and is not a superset (`cua` absent, two
+   unmapped names). See `docs/review/p7-catalog-capture.md` (G-56).
+
 ## 7. Top 3 and next actions
 
 1. **session-search** — cheapest real gain: wire the secretary/context skill to the already-present tools.

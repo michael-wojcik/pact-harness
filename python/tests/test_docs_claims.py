@@ -162,7 +162,7 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
         "`0.5.1`→`0.6.1` manifest bump)",
         "the release line has since reached v0.5.0",
         "P5 — platform generality and honest docs",
-        "is the last milestone before the D1–D8 close",
+        "is the last released milestone before the D1–D8 close",
         "G-15..G-19, G-23..G-25",
     ]
     missing = _missing(_page("docs/progress.md"), claims)
