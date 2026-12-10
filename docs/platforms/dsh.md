@@ -549,9 +549,10 @@ this fix closes that gap.
 
 The worker is now bound to a tree identity: a stat-first content digest of
 `<plugin root>/hooks/**` (the registry plus the shared modules) and the pin
-from a parent `harness/pact-pin.json`. The identity is captured before the
-import and re-checked after it, and every request re-checks the cheap stamp
-before dispatching. When the digest or the pin moves, the worker answers
+from a parent `harness/pact-pin.json`. A tree stamp is captured before the
+import and re-checked after it; the identity itself is taken after the import,
+so the worker record carries the validated post-import identity. Every request
+then re-checks the cheap stamp before dispatching. When the digest or the pin moves, the worker answers
 `stale-tree` and exits; the bridge stops it, starts a new worker (a fresh
 socket generation unless a fixed path was configured) and retries the
 evaluation once or more. An unchanged tree keeps the one warm worker, so the

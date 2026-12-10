@@ -198,8 +198,9 @@ def write_identity_record(
 ) -> Path:
     """Record this process's identity for the doctor to compare later.
 
-    Serve passes the identity it captured before the import, so the record
-    cannot describe a second, later read of a tree that moved in between.
+    Serve passes the identity it validated after the import (its stamp was
+    taken before it and re-checked after), so the record describes the tree the
+    worker actually imported rather than a second, later read.
     """
     payload = dict(identity) if identity is not None else identity_payload(plugin_root)
     payload.update(

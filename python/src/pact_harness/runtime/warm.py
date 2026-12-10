@@ -447,9 +447,10 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
             previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
         except (ValueError, OSError):
             previous_term = None
-        # Reuse the identity captured before the import: a second read here
-        # could disagree with the captured one, and a failure would otherwise
-        # escape before the cleanup below runs and leave the socket behind.
+        # Carry the validated post-import identity into the record: the stamp
+        # was taken before the import and re-checked after it, so this payload
+        # describes the tree the worker actually imported. Reusing it (instead
+        # of a second read) also keeps a failure inside the cleanup below.
         try:
             write_identity_record(socket_path, plugin_root, identity=started)
         except TreeUnstableError as exc:
