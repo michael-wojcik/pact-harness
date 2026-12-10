@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
 Status: canonical planning document. Last updated 2026-12-10.
-Current release: v0.10.0 (PR #39 → `e0006f2`; tag `v0.10.0`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`).
+Current release: v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | latest released: `v0.10.0` (PR #39 → `e0006f2`; tag `v0.10.0`; release workflow on the tag); main `e0006f2`; `v0.9.0` (PR #37 → `1f60bbf`) is history. |
+| Repo/release | latest released: `v0.10.1` (PR #41 → `fa04977`; tag `v0.10.1`; release workflow on the tag); main `fa04977`; `v0.9.0` (PR #37 → `1f60bbf`) is history. |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | tier T2; 35/35 registrations emitted or declared unsupported (PreCompact declared); task-file mirror + `pact_task_metadata` (P1); P6 merged and released as `v0.8.0` (claim-matrix SSOT 30 rows, catalog 64 = 51 live / 9 packaged / 4 bridge, G-16 native-ask defer, C9 two-listener witness, plan-mode evidence lane) |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |

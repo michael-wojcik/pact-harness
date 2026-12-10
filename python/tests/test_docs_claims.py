@@ -60,6 +60,7 @@ def _plain(text: str) -> str:
 RELEASED_PIN_VERSIONS: dict[str, str] = {
     "4.8.42": "v0.6.2",
     "4.9.1": "v0.8.0",
+    "4.9.4": "v0.10.1",
 }
 
 

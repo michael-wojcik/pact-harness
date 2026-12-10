@@ -1,10 +1,9 @@
 # Changelog
 
-## v0.10.1 — prepared (not tagged; PR pending)
+## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; npm publish step succeeded, registry propagation unconfirmed at close-out)
 
 Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A
-matcher/vocabulary seam. Prepared on the release branch; the tag and the release-close commit
-are a separate user decision.
+matcher/vocabulary seam. Released from the merge commit `fa04977`; this close-out commit is the released-state record.
 
 - **Matcher seam (PR #40).** One shared parser replaces five ad-hoc readers. The anchored
   alternation matcher is understood whole-string, so the runtime no longer silently misses
