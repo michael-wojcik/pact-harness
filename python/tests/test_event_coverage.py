@@ -273,9 +273,11 @@ def test_the_frame_map_is_single_sourced() -> None:
 
 
 def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
-    # N5: a MATCHER-GAP row is a registration whose gate would never fire on
-    # this platform. It is accounted for, but it is not reachable, and the
-    # doctor summary (JSON and text) must say so.
+    # A MATCHER-GAP row is a registration whose matcher names a token outside
+    # the gate vocabulary, so the gate can never be dispatched on this platform.
+    # It is accounted for but not reachable, and the doctor summary (JSON and
+    # text) must say so. (Adapter deliverability is a separate, non-failing row
+    # note: a canonical name the DSH adapter cannot emit still reads EMITTED.)
     from pact_harness import cli
 
     inventory = fixture_inventory()
@@ -593,9 +595,10 @@ def test_removing_a_declaration_is_visible_to_the_coverage_consumer(
 
     trimmed = dict(vocabulary.DECLARED_UPSTREAM_ONLY)
     trimmed.pop("Task")
+    # Patch ONLY the declaration: coverage.gate_vocabulary() is the production
+    # resolution path and must observe the trimmed set through the live
+    # vocabulary module, not a test lambda that shadows it.
     monkeypatch.setattr(vocabulary, "DECLARED_UPSTREAM_ONLY", MappingProxyType(trimmed))
-    narrowed = vocabulary.CANONICAL_TOOLS | frozenset(trimmed)
-    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
 
     red = evaluate_coverage(tree, "dsh", inventory)
     gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
