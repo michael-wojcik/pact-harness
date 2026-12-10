@@ -102,3 +102,14 @@ tests; the corpus stays committed so neither can return silently.
 The contract lane replays the committed corpus for the pinned version on every
 push and pull request, so a regression in the bridge fails there rather than
 waiting for someone to run the command.
+
+## What a green replay means across a pin bump
+
+A newly registered gate adds cells to the verdict matrix: the first replay after
+its registration reports those cells under `added` with `changes` and
+`removed` empty. That is a review signal, not a failure. The absorb review
+reads the added list, confirms it names only the new gate, and re-baselines at
+the new pin (`pact corpus harvest` then `pact corpus replay`). A change to an
+existing cell's verdict is the red: a gate that answered one way at the old pin
+answers differently at the new one. `tools/sync-upstream.sh` therefore exits 3
+on the added-only case and leaves the baseline to the reviewed completion.
