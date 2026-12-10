@@ -4,7 +4,7 @@ A platform-neutral harness that runs [PACT](https://github.com/Synaptic-Labs-AI/
 
 PACT is a Claude Code plugin: an orchestrator plus twelve specialists, a
 PREPARE → ARCHITECT → CODE → TEST cycle, a task board, persistent memory, a
-durable journal, and 34 hook registrations across 28 modules. This repository
+durable journal, and 35 hook registrations across 29 modules. This repository
 makes that same core installable elsewhere — starting with DeepSeek Harness —
 without forking or patching it.
 
@@ -93,7 +93,7 @@ not replace it and does not intercept it; it ships the same pinned core and a
 `claude --agent PACT:pact-orchestrator` exactly as upstream's launcher does.
 
 There is also an opt-in bridged mode that routes every hook through the harness,
-gated on a byte-parity check across the 48-cell corpus:
+gated on a byte-parity check across the 53-cell corpus:
 
 ```sh
 pact install claude-code --mode bridged --target ~/.pact/claude-bridged
@@ -109,14 +109,14 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
-| `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 48-cell corpus. |
+| `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 53-cell corpus. |
 | `pact hook HOOK` | Run one hook against one frame and print what it did (add `--raw` for the process result). |
 | `pact migrate-state --to DIR` | Move a state root, refusing a partial move; a canonical memory store moves with the root and the compat link is re-pointed atomically. |
 | `pact migrate-memory --to DIR` | Move the legacy home-pinned memory DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback BACKUP_DIR` restores the original bytes and verifies resolution). |
 | `pact capabilities` | The adapter's declared capability set and derived tier. |
 | `pact paths` | Every resolved path, including the upstream-pinned memory location. |
 | `pact memory status` | The memory backend's location and whether a store exists (never opens it). |
-| `pact conformance` | Run every hook registration against the corpus; all 34 must be covered and understood. |
+| `pact conformance` | Run every hook registration against the corpus; all 35 must be covered and understood. |
 | `pact corpus harvest / replay` | Record the corpus verdict matrix for a tree, then replay it against another to name what moved. |
 | `pact upstream inspect / diff / verify / check` | Extract the upstream surface, grade a change L0–L4, check a tree still fits, and report how far the pin is from the latest release. |
 | `pact dev link --plugin DIR` / `pact dev unlink` | Run against a working checkout instead of the pin; `doctor` reports the override and whether that tree is dirty. |
@@ -140,11 +140,12 @@ waits until the mapping is proven.
 
 ## Measured decisions
 
-- **Latency.** A single file edit runs five hooks. First run without bytecode
-  caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm transport: 28–31 ms. See
-  [docs/latency.md](docs/latency.md).
-- **Counts.** 34 registrations on **13** manifest event names (PACT's model folds
-  `PostToolUseFailure` into `PostToolUse`), 28 modules, 3 async.
+- **Latency.** A single file edit ran five hooks when these numbers were
+  measured (six since the v4.9.4 absorb added `acceptance_stall_launcher`). First
+  run without bytecode caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm
+  transport: 28–31 ms. See [docs/latency.md](docs/latency.md).
+- **Counts.** 35 registrations on **13** manifest event names (PACT's model folds
+  `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
 - **Forking.** A transport that forks must never be called from several threads:
   a child forked from a worker thread can deadlock on a lock held at that
   instant. The runtime enforces this with `supports_parallel`.

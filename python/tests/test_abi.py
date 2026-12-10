@@ -48,7 +48,7 @@ def invocation(adapter: ClaudeCodeAdapter, frame: dict, state: Path):
     return event, context, adapter.hook_env(event, context)
 
 
-def test_edit_event_runs_its_five_hooks(registry: HookRegistry, adapter: ClaudeCodeAdapter, tmp_path: Path) -> None:
+def test_edit_event_runs_its_six_hooks(registry: HookRegistry, adapter: ClaudeCodeAdapter, tmp_path: Path) -> None:
     work = tmp_path / "proj"
     work.mkdir()
     state = tmp_path / "state"
@@ -72,8 +72,9 @@ def test_edit_event_runs_its_five_hooks(registry: HookRegistry, adapter: ClaudeC
         tool_name="Edit",
         cwd=str(work),
     )
-    assert len(runs) == 5
+    assert len(runs) == 6
     assert [run.registration.hook for run in runs] == [
+        "acceptance_stall_launcher",
         "bootstrap_gate",
         "worktree_guard",
         "pin_staleness_gate",
@@ -84,6 +85,11 @@ def test_edit_event_runs_its_five_hooks(registry: HookRegistry, adapter: ClaudeC
         assert run.result.launch_error is None
         assert run.result.timed_out is False
         assert run.result.exit in (0, 2)
+        if run.registration.hook == "acceptance_stall_launcher":
+            # With no pending teachback the stall gate emits no directive; the
+            # witness is that it ran at all (exit 0, no decode problem).
+            assert run.decoded.problem is None, run.decoded.problem
+            continue
         assert run.decoded.directives, run.registration.hook
 
 
@@ -189,6 +195,7 @@ def test_a_sequential_transport_runs_every_hook_in_order(
         cwd=str(work),
     )
     assert [run.registration.hook for run in runs] == [
+        "acceptance_stall_launcher",
         "bootstrap_gate",
         "worktree_guard",
         "pin_staleness_gate",

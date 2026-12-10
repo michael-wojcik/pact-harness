@@ -42,10 +42,10 @@ def registry() -> HookRegistry:
     return HookRegistry.from_plugin_root(plugin_root())
 
 
-def test_the_matrix_has_the_fourteen_declared_rows() -> None:
+def test_the_matrix_has_the_fifteen_declared_rows() -> None:
     loaded = matrix()
-    assert len(loaded.rows) == 14
-    assert len(loaded.gates()) == 12
+    assert len(loaded.rows) == 15
+    assert len(loaded.gates()) == 13
     assert len(loaded.policies()) == 2
     assert set(loaded.gate_ids()) == {
         "merge_guard_pre",
@@ -62,6 +62,7 @@ def test_the_matrix_has_the_fourteen_declared_rows() -> None:
         "validate_handoff",
         "run_code_capability",
         "native_dispatch",
+        "acceptance_stall_launcher",
     }
     assert set(loaded.by_id["native_dispatch"].events) == {"agent.spawn.pre", "tool.pre"}
 

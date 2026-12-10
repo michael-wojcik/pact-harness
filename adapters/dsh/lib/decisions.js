@@ -90,6 +90,7 @@ export const MATRIX_GATE_IDS = Object.freeze([
   'handoff_ordering_gate',
   'stop_background_gate',
   'validate_handoff',
+  'acceptance_stall_launcher',
 ]);
 
 /**

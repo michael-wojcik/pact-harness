@@ -43,10 +43,10 @@
       "sha256": "ec7229b08178c7c7e04425a0af9144ed8da9044c6004b084db13b3a2ff0d4f7d"
     },
     {
-      "bytes": 88252,
+      "bytes": 90470,
       "kind": "agents",
       "path": "agents/pact-orchestrator.md",
-      "sha256": "b5492bc704561cc8ad6445a2676d669da2da177aa228df3227662b3e3afba330"
+      "sha256": "605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b"
     },
     {
       "bytes": 8775,
@@ -193,10 +193,10 @@
       "sha256": "46ff824eb7e229509926c18368ff4e7ed57af2d6d318811adaebdf30e56cd98c"
     },
     {
-      "bytes": 30190,
+      "bytes": 35482,
       "kind": "protocols",
       "path": "protocols/pact-completion-authority.md",
-      "sha256": "246263921d484c4d11ececa55374e1fc18028f485efc713526b37960ff22e0ff"
+      "sha256": "31976b7f74f46c132b6f9f5dfdf6c1ec113c1ffe2abba7aeb9d310d51e1c3074"
     },
     {
       "bytes": 10988,
@@ -211,10 +211,10 @@
       "sha256": "a9880867cbbab0264760b7cb39b6d2f11753151309ae0004fd023e7ab4cc227f"
     },
     {
-      "bytes": 187841,
+      "bytes": 193133,
       "kind": "protocols",
       "path": "protocols/pact-protocols.md",
-      "sha256": "ff67ea910a2adbf9f311648e69a34042495aaf73e95d87ac5b7977be60fcfc78"
+      "sha256": "d48f8492603a41cecd67f8c8c4f4eda154149cdba3933da860212aebb340aaf3"
     },
     {
       "bytes": 3245,
@@ -355,10 +355,10 @@
       "sha256": "e4d16a16db4723b35f81f8e4146b0310b87961ad9fe4f1bdef619a19604670d5"
     },
     {
-      "bytes": 62716,
+      "bytes": 63874,
       "kind": "skills",
       "path": "skills/pact-agent-teams/SKILL.md",
-      "sha256": "8327b8645ece009bdc7f629e392bdb3f265b732f23f37d8fbb337f06c4278364"
+      "sha256": "ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839"
     },
     {
       "bytes": 11915,
@@ -379,10 +379,10 @@
       "sha256": "2c5aa64acafe5e7994539ef5e1a95044a024711cb47d029fe79235b8303d2236"
     },
     {
-      "bytes": 57498,
+      "bytes": 59885,
       "kind": "skills",
       "path": "skills/pact-memory/SKILL.md",
-      "sha256": "d534a914398b50d51b07a6f34b0f15035c63b6d65e5f16088601caa85b1a6301"
+      "sha256": "eb593f9c9065cd0bf96bd53cfdfc901fa74a467d4ed1b5944bbe2728807bebef"
     },
     {
       "bytes": 8434,
@@ -440,18 +440,18 @@
     }
   ],
   "decision_tokens": {
-    "additionalContext": 108,
+    "additionalContext": 109,
     "custom_instructions": 15,
-    "decision": 289,
-    "hookSpecificOutput": 64,
-    "permissionDecision": 58,
-    "suppressOutput": 69,
-    "systemMessage": 51
+    "decision": 349,
+    "hookSpecificOutput": 66,
+    "permissionDecision": 60,
+    "suppressOutput": 71,
+    "systemMessage": 52
   },
   "env_reads": [
     {
       "file": "hooks/shared/pact_context.py",
-      "line": 1960,
+      "line": 1968,
       "name": "CLAUDE_CODE_REMOTE"
     },
     {
@@ -461,12 +461,12 @@
     },
     {
       "file": "hooks/session_end.py",
-      "line": 1758,
+      "line": 1834,
       "name": "CLAUDE_CODE_TASK_LIST_ID"
     },
     {
-      "file": "hooks/bootstrap_gate.py",
-      "line": 267,
+      "file": "hooks/acceptance_stall_gate.py",
+      "line": 502,
       "name": "CLAUDE_CONFIG_DIR"
     },
     {
@@ -528,7 +528,8 @@
     "Edit|Write|Bash",
     "Skill",
     "TaskCreate|TaskUpdate",
-    "TaskUpdate"
+    "TaskUpdate",
+    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
   ],
   "modules": [
     {
@@ -536,28 +537,36 @@
       "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
     },
     {
+      "path": "hooks/acceptance_stall_gate.py",
+      "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+    },
+    {
+      "path": "hooks/acceptance_stall_launcher.py",
+      "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+    },
+    {
       "path": "hooks/agent_handoff_emitter.py",
-      "sha256": "51d545831b23a7739da1ddf9765b9e13ec38d058c1f02d40ef1e485c39232bef"
+      "sha256": "e8fac5a14f07e70e874385d577affe006729431841e1fbe077df7b2d04a2f3e0"
     },
     {
       "path": "hooks/bootstrap_gate.py",
-      "sha256": "9f0d8b168ec84068a43c8ed24d0546bd8e64bec354964591571ba11f8ef3464b"
+      "sha256": "7ecfd1dff0e4ab94128e12b504f62d35788a3b1a0cf97d397ce25291c6f80b63"
     },
     {
       "path": "hooks/bootstrap_marker_writer.py",
-      "sha256": "c0828d0cd6246beaa5f5cf1a7613765cd2ac36e4162c7294a77d71fea84e0ca7"
+      "sha256": "03e4a1fb941f0f9f4426ef52ea67adf4f8ed454962b5a25a67c9354652b9a49e"
     },
     {
       "path": "hooks/bootstrap_prompt_gate.py",
-      "sha256": "ba4043636743382516d318576a1a11d467d5b3856ce2d4ab324e05ce88451cb1"
+      "sha256": "51e5b755a6f5664557940475161849bcf07ffefe51a949d85110a46efca5149d"
     },
     {
       "path": "hooks/dispatch_gate.py",
-      "sha256": "6b2ac0378856549296b6c1dd360b8d449f05e3c4a99da69e67cc96bace2bc681"
+      "sha256": "633b84031a7a425ef7fd6eae07989ec44532ecf1a5793524ed41acf276601017"
     },
     {
       "path": "hooks/file_tracker.py",
-      "sha256": "cfac9a45c967dab2b9cce501160422f70a4d3108118b2fcf410456a4f0626d95"
+      "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
     },
     {
       "path": "hooks/git_commit_check.py",
@@ -565,27 +574,27 @@
     },
     {
       "path": "hooks/handoff_ordering_gate.py",
-      "sha256": "692937a0963e881439d1b349ac12ae1cccb499b0f9965ba8a2cef87f735274bf"
+      "sha256": "b11f6fc861316250727182c5f2ef033bdf812d2d00d06c5988f6643d82e1e5cd"
     },
     {
       "path": "hooks/merge_guard_post.py",
-      "sha256": "0725df597faa919319bbd757672be7fd96d512c21aeac51c1a55dfb482789fe7"
+      "sha256": "5025323730e0f9281306a7ff52ab9cb7f5b87386c81ff1d993583682b1294b51"
     },
     {
       "path": "hooks/merge_guard_pre.py",
-      "sha256": "b064c3f7f391418bfa56bc32e8c9a726ebda98955b563ee8e8bc5757db31b619"
+      "sha256": "4c471265cc61d747f91c20837f275a985176556163f651a4be4f2e17586bcfba"
     },
     {
       "path": "hooks/missed_wake_scan.py",
-      "sha256": "d5ce7e75557ad59d14e7c31f96ffae46b88d6cf6c0e3d6c5701da8f8c1d495be"
+      "sha256": "5b67e9c58efd24bc52b3ddaac6c211f14be6cc7f57e53b96cf1d2a2e73ba9fc9"
     },
     {
       "path": "hooks/pact_wait.py",
-      "sha256": "5a45baba1cb6fadaef9ca21606ca6402f1f5e24b83358b872def989fc615b07f"
+      "sha256": "32ae52d306c6aee5ea3f01a2a0e9bf1f7a90479000541deabdd26cf1dc412a39"
     },
     {
       "path": "hooks/peer_inject.py",
-      "sha256": "f38717d9c8f3c909570712557f329477f26da31bae7ea6751933e2b3d846fe15"
+      "sha256": "27c3ba2e63e19b98a45a62690696f25fe0dcc8f100cdd677aba1b33d79acc518"
     },
     {
       "path": "hooks/pin_caps.py",
@@ -593,7 +602,7 @@
     },
     {
       "path": "hooks/pin_caps_gate.py",
-      "sha256": "ec90a713a291a37acce4337659d69b545e027b30fb3bd2f8ae327080405dd7fe"
+      "sha256": "54d5952adcc8f8fe38e44375bb13f8fad04253283576730688335e2cb45a5d47"
     },
     {
       "path": "hooks/pin_marker_writer.py",
@@ -601,15 +610,15 @@
     },
     {
       "path": "hooks/pin_staleness_gate.py",
-      "sha256": "4a83cb83fbb630182949fd1b955d156e5b6029e7893482f15bd37a668084e43d"
+      "sha256": "3d6a7658071e33bfbffa1d58897667a81e70139bd85c35ff29ff35f5204378b7"
     },
     {
       "path": "hooks/postcompact_archive.py",
-      "sha256": "4fc08a76c16e7e5726a3f985fb48f59bf779e5af59064065eeb1053240073de6"
+      "sha256": "ecd9e19564978b9fa87537d38d9706d40ae1be1f7bc8dd4b2154afa5f5f91f0b"
     },
     {
       "path": "hooks/precompact_state_reminder.py",
-      "sha256": "f269b98559ba971f34160396bd64e65a6ee67290cd99d3c195ae6986c96e6f28"
+      "sha256": "2a8b52d398ad393ab540aad6d728b2b4859f277a8d29e7466f562eb9302e55a8"
     },
     {
       "path": "hooks/roster_writer.py",
@@ -617,11 +626,11 @@
     },
     {
       "path": "hooks/session_end.py",
-      "sha256": "fc154fda0d57e0bfd4e81c18be865b4b880614221d75c89c2e8a95c81e6b5f34"
+      "sha256": "9143b5ff5cc28db36e161a31d48c6b5ae99bc1d5d60a7be87fd219d0c22c0bbf"
     },
     {
       "path": "hooks/session_init.py",
-      "sha256": "bd0c676e56ab28d4c6887b55a0e0eb96faa807a3fa1ab568e902b81d3518d5c0"
+      "sha256": "b571fba4fdef1a0c17896a8e3144d148897dc7ceeb70e81e8756960a0078e736"
     },
     {
       "path": "hooks/staleness.py",
@@ -629,35 +638,35 @@
     },
     {
       "path": "hooks/stop_background_gate.py",
-      "sha256": "2a79f5ecbbb9736058a22752620c456cf89ccfae235ca0d7fda71437b5a46780"
+      "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
     },
     {
       "path": "hooks/task_claim_gate.py",
-      "sha256": "90ec39e9a4d8162712f213654ed17f2dfa0eb001eb2a6e0ebde7be0a67fc0cb9"
+      "sha256": "99d40f54128cf6cada6e8403c48569489adbe31493fb68194cd5df3bca610ced"
     },
     {
       "path": "hooks/task_lifecycle_gate.py",
-      "sha256": "3c8a7450755855c0f2f90376df7509193a3a6f67e53d8f7763b7780c25bde993"
+      "sha256": "e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97"
     },
     {
       "path": "hooks/teammate_idle.py",
-      "sha256": "06bedeca3e088c622efc47d703204848a09ad6ae9087518fbe32026333b939d2"
+      "sha256": "c51f315a16281b7ee9ed0963d943e44a240ae2aec43bd25d9e3808661a4da4d6"
     },
     {
       "path": "hooks/track_files.py",
-      "sha256": "8d7245deb05e8c77008d413b677e4be99604d6cc09ef7aa99b5c4527c8734be3"
+      "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
     },
     {
       "path": "hooks/validate_handoff.py",
-      "sha256": "a4c7593f0e82dd316f1982c5a478c32e776e32629ebc22c788168d7b049f79b7"
+      "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
     },
     {
       "path": "hooks/wait_filler_gate.py",
-      "sha256": "4f397761546bad09572f3a562205173eb7acbae66348965b7e115a5cdc0b220e"
+      "sha256": "d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516"
     },
     {
       "path": "hooks/worktree_guard.py",
-      "sha256": "6956a6f530c37626be482d2c47e50fcc6ac63741c7dca3451e6211078a486599"
+      "sha256": "26a53d44e0b753eb084e164db1771f69867c2c92c9bc6264e4abd1de3b46b2d6"
     },
     {
       "path": "hooks/shared/__init__.py",
@@ -665,7 +674,7 @@
     },
     {
       "path": "hooks/shared/actor_identity.py",
-      "sha256": "c83dcc3e044eab2506aa9ce487b709e67174bb63778592174d382e17482f3109"
+      "sha256": "ed7d370638d8f2274e169d9423420f932fcc659b32d07aa9b77296458f0a4df5"
     },
     {
       "path": "hooks/shared/agent_handoff_marker.py",
@@ -677,7 +686,7 @@
     },
     {
       "path": "hooks/shared/background_work.py",
-      "sha256": "479eb559c0bfab131b470e5f678cc802cd71b00cfaaac3ac474e931dc5faed8a"
+      "sha256": "bc4b26efd4fd1f3dd5215210cff3744a7f55775dc2e5501beb9dcfa86f6d797b"
     },
     {
       "path": "hooks/shared/backlog.py",
@@ -685,7 +694,7 @@
     },
     {
       "path": "hooks/shared/backlog_store.py",
-      "sha256": "ad96eb65e8a8d6b2211311f8eddaabf14ce293e7ef54f95ad377cb3f85f84625"
+      "sha256": "fd4496dc12bdca83f8bf25d9d30280274751b0a316a5abfdd1a50a97221613d8"
     },
     {
       "path": "hooks/shared/canonical_json.py",
@@ -693,7 +702,7 @@
     },
     {
       "path": "hooks/shared/claude_md_drift.py",
-      "sha256": "f0ae961edc3431b07b3ddceb2afc758c5302bc8708ea12ff73bd818b927eccf8"
+      "sha256": "6146c9fa8df452f1553566faef3c8824921b0e525ea6f46c51afbc190961b650"
     },
     {
       "path": "hooks/shared/claude_md_manager.py",
@@ -737,7 +746,7 @@
     },
     {
       "path": "hooks/shared/gh_helpers.py",
-      "sha256": "5307ab028336f0f7da310367f00d1990dec139b8c26411194bf0475488a58b55"
+      "sha256": "22c5728ff1969d21e8a39b7c06bfcbd59a33dd4f824d16be0190b763a3f6f03c"
     },
     {
       "path": "hooks/shared/git_helpers.py",
@@ -753,7 +762,7 @@
     },
     {
       "path": "hooks/shared/hook_infra_classifier.py",
-      "sha256": "ebb7be706d591e7a754c63323b53119bb41b6ea14e0bbb3fe9b792a1e71df6b9"
+      "sha256": "425613e6960d31b6b88ed36595c51cb260cb588089fb5873fbd618c476293467"
     },
     {
       "path": "hooks/shared/intentional_wait.py",
@@ -765,7 +774,7 @@
     },
     {
       "path": "hooks/shared/merge_guard_common.py",
-      "sha256": "5330b001ee2f4b631e253ba039d760167f4f7010fc958f9ce6244c8468be2571"
+      "sha256": "231e3898ab5188132c757207fd74bed929f7d260041ef5e20ebdde52ffc2821c"
     },
     {
       "path": "hooks/shared/pact_config.py",
@@ -773,11 +782,11 @@
     },
     {
       "path": "hooks/shared/pact_context.py",
-      "sha256": "0e1a43bda9b5df419fc437b732259c2c15c31c0cf4308975fb7c76bb2eadec7e"
+      "sha256": "ae18171f4944c5dbaedd2c65b1a4e2d93fe96e6e5a574410489abdf7d775c53c"
     },
     {
       "path": "hooks/shared/pact_harvest.py",
-      "sha256": "077bc2c2fb80d5b6a14d6049f629074f95f512f56eb2f881b80f39bb565553be"
+      "sha256": "c4aed6e89783508749eb60b4fcb9ab060b140cf52c505db162cb78da6d0fcca8"
     },
     {
       "path": "hooks/shared/paths.py",
@@ -785,11 +794,11 @@
     },
     {
       "path": "hooks/shared/peer_context.py",
-      "sha256": "bca175f22aa2307ef29379e3703a03cbca798688ee72eb3cee901a5f6336fc6c"
+      "sha256": "a1c0bacb6dff66b8f912716cd9a77433e8ec62a4f56b41bcc3b75e7c58f12c3a"
     },
     {
       "path": "hooks/shared/pin_credit.py",
-      "sha256": "01fca3978d9590d452a86e0e9e362a59e8fc97a2a46ff0d64b95d652356bfe35"
+      "sha256": "9113ff8f05670474e8b6735940907fafe5c48170c12fdbc62b70f2268ac8b89b"
     },
     {
       "path": "hooks/shared/pin_growth.py",
@@ -801,7 +810,7 @@
     },
     {
       "path": "hooks/shared/plugin_manifest.py",
-      "sha256": "0e8f031feb6799f546cb7f0d44837eb22998bee8cf07e01a9e1f8e1c27275556"
+      "sha256": "8fa6589cdadca3d5512964e7518a58074b6ea080d08ad088e2cec7263966031f"
     },
     {
       "path": "hooks/shared/project_scope.py",
@@ -809,15 +818,15 @@
     },
     {
       "path": "hooks/shared/realign_team.py",
-      "sha256": "7cde0a4862b901c9b6f99cd89ed1017706a82e82745495793f94dae9cd53b763"
+      "sha256": "e1728ed6b6ee0ad9240e3718e52941b02aa1a9ea98bb40d6185ea6c05f5544f3"
     },
     {
       "path": "hooks/shared/session_journal.py",
-      "sha256": "20c053edb3cd7b4ab389c37b5bbb4fee34ba2c30e4ea8f83d7310d0c52d1c7f3"
+      "sha256": "bba58e3f37a0811d38f9b8eec5219fbed463b85fdd8c70db3e4ed949d511ce77"
     },
     {
       "path": "hooks/shared/session_registry.py",
-      "sha256": "3ebe851bf1fc61181bbfc22a9df86cc7de20cf8bd51b114ae28a59b85e9dd912"
+      "sha256": "da3144f91363fa1f94d28fc97983b86992e52e5d72d4b14fa653ae9899cf525c"
     },
     {
       "path": "hooks/shared/session_resume.py",
@@ -825,7 +834,7 @@
     },
     {
       "path": "hooks/shared/session_state.py",
-      "sha256": "c627524ef9381be8b47bd87a5b8fdf4375b1b691ff97773a7f1889af25a080ce"
+      "sha256": "05adc2b1bf9f31c27dafcd95bd2f933a2fe0d567492758faa60e827ed1a4fe51"
     },
     {
       "path": "hooks/shared/stale_session.py",
@@ -833,11 +842,11 @@
     },
     {
       "path": "hooks/shared/state_file.py",
-      "sha256": "25c645e38a07a40ef606380a5da31a294f22e630cdb6575965000c080bdcb7a0"
+      "sha256": "630dd426729551c033f9be33eecbfe31200dfee7a67a4d91211a56cea312900f"
     },
     {
       "path": "hooks/shared/subagent_meta.py",
-      "sha256": "a1ecfd782cc8b2b1a4b4b88352f167362c4b00195cf9435b8eef93331453dae8"
+      "sha256": "29fee071f648bd2a8b100952ac5294aeea54f4e5f5a72ce2a25e9f39a4c4dbec"
     },
     {
       "path": "hooks/shared/symlinks.py",
@@ -849,11 +858,11 @@
     },
     {
       "path": "hooks/shared/task_utils.py",
-      "sha256": "dc654b66c0b3596cf1f239fb64d63f1aa5b1f980fb975f74c4034dcc89ae8adf"
+      "sha256": "65f04a80484b3f8fde3a8fd41fd570d5250453180e9844a8fee5406470409816"
     },
     {
       "path": "hooks/shared/teachback_schema.py",
-      "sha256": "8e4bba7d1ec10e559eae5d5d9983fa18ecb0e3cba3675fb6f024a445d5888a29"
+      "sha256": "46f2f3a9058f07b2ba9a154c67a1599a0c24b3d72d9021d2e24f77d8680a2e09"
     },
     {
       "path": "hooks/shared/teammate_mode.py",
@@ -865,7 +874,7 @@
     },
     {
       "path": "hooks/shared/turn_end_gate.py",
-      "sha256": "3d832c008c28cf116b3d064aeb95b7d8263545dab2452180c1941b1fe30410f4"
+      "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
     },
     {
       "path": "hooks/shared/turn_end_jobs.py",
@@ -881,17 +890,17 @@
     },
     {
       "path": "hooks/shared/wait_target.py",
-      "sha256": "f60f301e2ed340bdbd833fcffffcd52c95dd5eac5998ad37c1e72b2a9ca4a458"
+      "sha256": "0438e16266d528b6df9e731e1d71f85501255ab49bf59d71975a1d2bd39bcfa4"
     },
     {
       "path": "hooks/shared/wrap_up_record.py",
-      "sha256": "a44b136153ac36589d657355efb3f240aad5dda83fac01f3171914d8bd9f8eab"
+      "sha256": "62fc1e35b56e294523a75db8a7681bbb086f7affbc51809a6623e59f44fd4659"
     }
   ],
   "pact": {
-    "commit": "664a0e33062b450bd4453af91637da0224d8418b",
-    "tag": "v4.9.1",
-    "version": "4.9.1"
+    "commit": "25030f89b95bc7575e80eb5fa68b39c1e29017db",
+    "tag": "v4.9.4",
+    "version": "4.9.4"
   },
   "plugin_root": "<plugin>",
   "registry": {
@@ -982,6 +991,16 @@
         "command": 0,
         "event": "PreToolUse",
         "group": 0,
+        "hook": "acceptance_stall_launcher",
+        "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$",
+        "script": "acceptance_stall_launcher.py",
+        "timeout_s": 15.0
+      },
+      {
+        "async": false,
+        "command": 0,
+        "event": "PreToolUse",
+        "group": 1,
         "hook": "bootstrap_gate",
         "matcher": null,
         "script": "bootstrap_gate.py",
@@ -991,7 +1010,7 @@
         "async": false,
         "command": 0,
         "event": "PreToolUse",
-        "group": 1,
+        "group": 2,
         "hook": "git_commit_check",
         "matcher": "Bash",
         "script": "git_commit_check.py",
@@ -1001,7 +1020,7 @@
         "async": false,
         "command": 1,
         "event": "PreToolUse",
-        "group": 1,
+        "group": 2,
         "hook": "merge_guard_pre",
         "matcher": "Bash",
         "script": "merge_guard_pre.py",
@@ -1011,7 +1030,7 @@
         "async": false,
         "command": 2,
         "event": "PreToolUse",
-        "group": 1,
+        "group": 2,
         "hook": "wait_filler_gate",
         "matcher": "Bash",
         "script": "wait_filler_gate.py",
@@ -1021,7 +1040,7 @@
         "async": false,
         "command": 0,
         "event": "PreToolUse",
-        "group": 2,
+        "group": 3,
         "hook": "dispatch_gate",
         "matcher": "Agent",
         "script": "dispatch_gate.py",
@@ -1031,7 +1050,7 @@
         "async": false,
         "command": 0,
         "event": "PreToolUse",
-        "group": 3,
+        "group": 4,
         "hook": "worktree_guard",
         "matcher": "Edit|Write",
         "script": "worktree_guard.py",
@@ -1041,7 +1060,7 @@
         "async": false,
         "command": 1,
         "event": "PreToolUse",
-        "group": 3,
+        "group": 4,
         "hook": "pin_staleness_gate",
         "matcher": "Edit|Write",
         "script": "pin_staleness_gate.py",
@@ -1051,7 +1070,7 @@
         "async": false,
         "command": 2,
         "event": "PreToolUse",
-        "group": 3,
+        "group": 4,
         "hook": "pin_caps_gate",
         "matcher": "Edit|Write",
         "script": "pin_caps_gate.py",
@@ -1061,7 +1080,7 @@
         "async": false,
         "command": 0,
         "event": "PreToolUse",
-        "group": 4,
+        "group": 5,
         "hook": "handoff_ordering_gate",
         "matcher": "TaskUpdate",
         "script": "handoff_ordering_gate.py",
@@ -1071,7 +1090,7 @@
         "async": false,
         "command": 0,
         "event": "PreToolUse",
-        "group": 5,
+        "group": 6,
         "hook": "task_claim_gate",
         "matcher": "Edit|Write|Bash",
         "script": "task_claim_gate.py",
@@ -1238,8 +1257,8 @@
         "timeout_s": null
       }
     ],
-    "modules": 28,
-    "registrations": 34
+    "modules": 29,
+    "registrations": 35
   },
   "schemaVersion": 1,
   "tool_sets": {
@@ -1247,6 +1266,27 @@
       "Agent",
       "Edit",
       "NotebookEdit",
+      "Write"
+    ],
+    "_COUNTED_TOOL_NAMES": [
+      "Agent",
+      "Bash",
+      "CronCreate",
+      "CronDelete",
+      "Edit",
+      "EnterWorktree",
+      "ExitWorktree",
+      "KillShell",
+      "MultiEdit",
+      "NotebookEdit",
+      "PushNotification",
+      "RemoteTrigger",
+      "SendMessage",
+      "Task",
+      "TaskCreate",
+      "TaskStop",
+      "TaskUpdate",
+      "Workflow",
       "Write"
     ],
     "_DEGRADED_ASK_TOOLS": [
@@ -1265,6 +1305,10 @@
       "ToolSearch",
       "WebFetch",
       "WebSearch"
+    ],
+    "_WRAPPER_TOOLS": [
+      "Poll",
+      "REPL"
     ]
   }
 }

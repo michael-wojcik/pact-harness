@@ -10,7 +10,7 @@ This module is deliberately not named test_* so pytest does not collect it.
 from __future__ import annotations
 
 #: The anchored PreToolUse matcher at upstream 25030f8 (v4.9.4). Twenty-one
-#: tokens, no regex residue; the pinned v4.9.1 tree does not carry it yet.
+#: tokens, no regex residue; the pinned v4.9.4 tree carries it.
 ANCHORED_V494 = (
     "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
     "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"

@@ -98,7 +98,7 @@ def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
     assert payload["adapter"] == "mcp"
     assert payload["tier"] == "T0"
     assert payload["advisory"] is True
-    assert payload["hook_registry"]["registrations"] == 34
+    assert payload["hook_registry"]["registrations"] == 35
     assert payload["pact"]["version"] == pin.pact_version
 
 

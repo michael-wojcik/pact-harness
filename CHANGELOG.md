@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.10.1 — prepared (not tagged; PR pending)
+
+Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A
+matcher/vocabulary seam. Prepared on the release branch; the tag and the release-close commit
+are a separate user decision.
+
+- **Matcher seam (PR #40).** One shared parser replaces five ad-hoc readers. The anchored
+  alternation matcher is understood whole-string, so the runtime no longer silently misses
+  `Agent` and `Write`; the gate language declares the twelve upstream-only names with reason,
+  owner and counted/mutating provenance, and the exact delta against the bridge vocabulary is 14
+  (the twelve plus the pre-existing `NotebookEdit` / `ToolSearch` baseline).
+- **Absorb v4.9.4.** L2 / 73 classified differences: one new registration
+  (`acceptance_stall_launcher`), one matcher group and 15 matcher tokens, two new modules, 49
+  changed modules and five artifact texts. The plan's pre-PR-A estimate of 75 counted two parser
+  artifacts that the matcher seam removed. `upstream verify` reports 0 errors; conformance is 53
+  checks / 24 frames / 35-of-35 registrations / 0 failures; the verdict corpus
+  `harness/corpus/pact-4.9.4.json` (53 cells) is harvested and replays with 0 changed cells; the
+  surface manifest is re-inspected L0. (Measured at the absorb commit; after the inspect tool-set extension the same comparison is 75, the two additional entries being tool-set additions, not matcher tokens.)
+- **Gate matrix.** `acceptance_stall_launcher` row: PreToolUse, the exact anchored matcher,
+  control deny, `mode: shadow`, parity absent, promotion blocked pending a DSH-frame parity
+  witness. The rendered `docs/platforms/dsh.md` block, `MATRIX_GATE_IDS` and the row/gate
+  constants moved with it.
+- **Known residual (deferred, not shipped).** Plan step 8b — refusing global-mode inheritance for
+  a rule missing from the installed table — is not part of this release. Changing `modeOf`'s
+  fallback for every unlisted rule is a second behavioural change that needs its own witness and
+  security review; the shipped profile enforces `merge_guard_pre` and `git_commit_check`, so a
+  missing row cannot go fully quiet in the default, and an all-shadow deployment keeps its warning
+  path. The unlisted-rule fallback is a declared follow-up.
+- **Evidence.** Python 1000 passed + 1 skipped (1001 collected, re-measured), Node 247/247,
+  conformance 53 checks / 0 failures, doctor T0 exit 0, upstream verify on the pinned tree 0
+  errors.
+
 ## v0.10.0 — 2026-12-10 (PR #39 → `e0006f2`; tag `v0.10.0`)
 
 P8 residual close-out: the five evidence and diagnostics gaps left open by P7 are closed and the

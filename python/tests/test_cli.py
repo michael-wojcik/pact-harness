@@ -180,7 +180,7 @@ def test_doctor_reports_the_live_hook_registry(capsys: pytest.CaptureFixture[str
         pytest.skip("not running inside the harness checkout")
     cli.main(["doctor", "--adapter", "claude-code", "--json"])
     payload = json.loads(capsys.readouterr().out)
-    assert payload["registry"] == {"registrations": 34, "events": 13, "modules": 28}
+    assert payload["registry"] == {"registrations": 35, "events": 13, "modules": 29}
     assert payload["adapter_implemented"] is True
     assert payload["tier"] == "T3"
 

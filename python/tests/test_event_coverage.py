@@ -162,8 +162,8 @@ def event_for(kind: str) -> EventV1:
 
 def test_every_registration_is_accounted_for() -> None:
     report = fixture_report()
-    assert report.registrations == 34
-    assert len(report.rows) == 34
+    assert report.registrations == 35
+    assert len(report.rows) == 35
     assert {row.verdict for row in report.rows} == {EMITTED, DECLARE_UNSUPPORTED}
     assert report.failures == ()
     # AR-S2: the summary may not contradict the table. Reachable is the EMITTED
@@ -172,9 +172,23 @@ def test_every_registration_is_accounted_for() -> None:
     declared_unsupported = [
         row for row in report.rows if row.verdict == DECLARE_UNSUPPORTED
     ]
-    assert len(emitted) == 33
+    assert len(emitted) == 34
     assert len(declared_unsupported) == 1
     assert summarize(report)["reachable"] == len(emitted)
+
+
+#: The exact PreToolUse row detail at the absorbed pin. The launcher's anchored
+#: matcher names fourteen tools the DSH adapter cannot emit: the twelve declared
+#: names plus the pre-existing NotebookEdit and TaskStop. Exact set equality is
+#: the point: containment stays green if a regression drops a declared name but
+#: keeps NotebookEdit (architect N2).
+PRETOOL_EMITTED_DETAIL = "emitted by kinds tool.pre, agent.spawn.pre"
+PRETOOL_UNEMITTABLE_DETAIL = (
+    "emitted by kinds tool.pre, agent.spawn.pre; dsh adapter cannot emit: "
+    "CronCreate, CronDelete, EnterWorktree, ExitWorktree, KillShell, MultiEdit, "
+    "NotebookEdit, Poll, PushNotification, REPL, RemoteTrigger, Task, TaskStop, "
+    "Workflow"
+)
 
 
 def test_the_p1_emitters_are_witnessed() -> None:
@@ -192,8 +206,12 @@ def test_the_p1_emitters_are_witnessed() -> None:
     # it depends on the spawn emitter. PreToolUse carries tool.pre + agent.spawn.pre.
     pretool = [row for row in report.rows if row.event == "PreToolUse"]
     assert pretool
+    # Exact set equality, not containment: the note must carry every declared
+    # name (plus NotebookEdit and TaskStop), so a regression that drops one
+    # declared name while keeping NotebookEdit reds here.
     assert {row.detail for row in pretool} == {
-        "emitted by kinds tool.pre, agent.spawn.pre"
+        PRETOOL_EMITTED_DETAIL,
+        PRETOOL_UNEMITTABLE_DETAIL,
     }
     assert task_completed[0].detail == "emitted by kind task.completed"
 
@@ -225,27 +243,31 @@ def test_the_unsupported_warning_reaches_the_doctor(
     assert code == 0
     assert payload["tier"] == "T2"
     assert payload["event_coverage"] is not None
-    assert payload["event_coverage"]["registrations"] == 34
+    assert payload["event_coverage"]["registrations"] == 35
     unsupported = payload["event_coverage"]["unsupported"]
     assert len(unsupported) == 1
     assert unsupported[0]["warning"].strip()
     assert unsupported[0]["warning"] in payload["warnings"]
     assert not payload["event_coverage"]["failures"]
     # AR-S2: PreCompact is accounted for but NOT reachable.
-    assert payload["event_coverage"]["reachable"] == 33
+    assert payload["event_coverage"]["reachable"] == 34
     pretool_rows = [
         row
         for row in payload["event_coverage"]["rows"]
         if row["event"] == "PreToolUse"
     ]
     assert pretool_rows
+    # Exact set equality of the doctor's rendered details, not containment: the
+    # note must carry every declared name plus NotebookEdit and TaskStop, so a
+    # regression that drops one declared name reds here (architect N2).
     assert {row["detail"] for row in pretool_rows} == {
-        "emitted by kinds tool.pre, agent.spawn.pre"
+        PRETOOL_EMITTED_DETAIL,
+        PRETOOL_UNEMITTABLE_DETAIL,
     }
 
     cli.main(["doctor", "--adapter", "dsh"])
     text = capsys.readouterr().out
-    assert "event coverage: 33/34 registrations reachable, 1 declared unsupported" in text
+    assert "event coverage: 34/35 registrations reachable, 1 declared unsupported" in text
 
 
 def test_the_frame_map_is_single_sourced() -> None:
@@ -273,9 +295,11 @@ def test_the_frame_map_is_single_sourced() -> None:
 
 
 def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
-    # N5: a MATCHER-GAP row is a registration whose gate would never fire on
-    # this platform. It is accounted for, but it is not reachable, and the
-    # doctor summary (JSON and text) must say so.
+    # A MATCHER-GAP row is a registration whose matcher names a token outside
+    # the gate vocabulary, so the gate can never be dispatched on this platform.
+    # It is accounted for but not reachable, and the doctor summary (JSON and
+    # text) must say so. (Adapter deliverability is a separate, non-failing row
+    # note: a canonical name the DSH adapter cannot emit still reads EMITTED.)
     from pact_harness import cli
 
     inventory = fixture_inventory()
@@ -286,9 +310,10 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
     report = evaluate_coverage(plugin_root(), "dsh", inventory)
     gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
     emitted_rows = [row for row in report.rows if row.verdict == EMITTED]
-    # Every matcher naming Bash becomes a gap: 3 PreToolUse hooks + task_claim_gate
-    # + track_files + merge_guard_post + 2 PostToolUseFailure hooks.
-    assert len(gap_rows) == 8
+    # Every matcher naming Bash becomes a gap, now four PreToolUse hooks
+    # (the anchored launcher matcher names Bash too) + task_claim_gate +
+    # track_files + merge_guard_post + 2 PostToolUseFailure hooks.
+    assert len(gap_rows) == 9
     assert {row.event for row in gap_rows} == {
         "PreToolUse",
         "PostToolUse",
@@ -301,6 +326,7 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
         for failure in report.failures
     )
     summary = summarize(report)
+    # 35 rows - 9 gap rows - 1 declared-unsupported row.
     assert summary["reachable"] == len(emitted_rows) == 25
     assert summary["reachable"] < report.registrations
 
@@ -312,11 +338,11 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert code == 1  # the gaps are failures, and failures are errors
     assert payload["event_coverage"]["reachable"] == 25
-    assert payload["event_coverage"]["registrations"] == 34
+    assert payload["event_coverage"]["registrations"] == 35
     assert any("matcher_gap" in error for error in payload["errors"])
     cli.main(["doctor", "--adapter", "dsh"])
     text = capsys.readouterr().out
-    assert "event coverage: 25/34 registrations reachable, 1 declared unsupported" in text
+    assert "event coverage: 25/35 registrations reachable, 1 declared unsupported" in text
 
 def test_a_missing_emitter_is_reported() -> None:
     # The mutation test: if the declaration is edited to drop an emitter, the
@@ -433,10 +459,10 @@ def test_the_real_bridge_declaration_matches_the_frozen_shape() -> None:
     assert len(inventory.unsupported) == 1
     assert inventory.unsupported[0].manifest == "PreCompact"
     report = evaluate_coverage(plugin_root(), "dsh", inventory)
-    assert report.registrations == 34
+    assert report.registrations == 35
     assert report.failures == (), report.failures
     summary = summarize(report)
-    assert summary["reachable"] == 33
+    assert summary["reachable"] == 34
 
 
 def test_the_canonical_vocabulary_covers_every_bridge_tool_name() -> None:
@@ -593,9 +619,10 @@ def test_removing_a_declaration_is_visible_to_the_coverage_consumer(
 
     trimmed = dict(vocabulary.DECLARED_UPSTREAM_ONLY)
     trimmed.pop("Task")
+    # Patch ONLY the declaration: coverage.gate_vocabulary() is the production
+    # resolution path and must observe the trimmed set through the live
+    # vocabulary module, not a test lambda that shadows it.
     monkeypatch.setattr(vocabulary, "DECLARED_UPSTREAM_ONLY", MappingProxyType(trimmed))
-    narrowed = vocabulary.CANONICAL_TOOLS | frozenset(trimmed)
-    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
 
     red = evaluate_coverage(tree, "dsh", inventory)
     gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
@@ -682,4 +709,20 @@ def test_an_unemittable_token_is_a_note_not_a_failure(tmp_path: Path) -> None:
         "matcher_gap" in failure or "not a gate vocabulary name" in failure
         for failure in report.failures
     ), report.failures
+
+
+def test_the_declared_mutating_flags_are_bound_to_the_absorbed_gate() -> None:
+    # Contract 3.2: a declaration's mutating flag is the absorbed gate's own
+    # counted-set membership, not a hand-maintained opinion.
+    from pact_harness.runtime.vocabulary import DECLARED_UPSTREAM_ONLY
+    from pact_harness.upstream.inspect import inspect_surface
+
+    surface = inspect_surface(plugin_root())
+    counted = set(surface.tool_sets["_COUNTED_TOOL_NAMES"])
+    wrappers = set(surface.tool_sets["_WRAPPER_TOOLS"])
+    assert counted and wrappers
+    for name, entry in DECLARED_UPSTREAM_ONLY.items():
+        assert entry.mutating == (name in counted), name
+    assert wrappers == {"REPL", "Poll"}
+    assert not (wrappers & counted)
 

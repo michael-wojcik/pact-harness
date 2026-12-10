@@ -7,7 +7,7 @@ turns that into a checked cell.
 
 Two independent sources are compared:
 
-* the vendored registry (hooks/hooks.json, 34 registrations over 13 events) --
+* the vendored registry (hooks/hooks.json, 35 registrations over 13 events) --
   what would run if the platform delivered the event; and
 * the bridge's own declaration (adapters/dsh/lib/events.js, read through ONE
   node subprocess) -- what the platform normaliser actually builds.

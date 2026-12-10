@@ -68,7 +68,7 @@ def run_of(
 def test_the_corpus_exercises_every_registration(report: ConformanceReport) -> None:
     assert report.uncovered == ()
     assert report.exercised == report.total_registrations
-    assert report.total_registrations == 34
+    assert report.total_registrations == 35
 
 
 def test_every_hook_output_is_understood(report: ConformanceReport) -> None:
@@ -80,7 +80,7 @@ def test_every_hook_output_is_understood(report: ConformanceReport) -> None:
 def test_the_report_serialises(report: ConformanceReport) -> None:
     payload = report.to_dict()
     assert payload["ok"] is True
-    assert payload["counts"]["total_registrations"] == 34
+    assert payload["counts"]["total_registrations"] == 35
     assert payload["counts"]["uncovered"] == 0
 
 

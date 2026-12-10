@@ -419,6 +419,54 @@
       }
     },
     {
+      "gate": "acceptance_stall_launcher",
+      "kind": "hook",
+      "hook": "acceptance_stall_launcher",
+      "module": "hooks/acceptance_stall_launcher.py",
+      "event": "PreToolUse",
+      "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$",
+      "control": "deny",
+      "reads": [
+        "command",
+        "task_id",
+        "taskId",
+        "status",
+        "metadata",
+        "shell_id",
+        "message",
+        "to",
+        "summary",
+        "owner",
+        "subject",
+        "description",
+        "activeForm",
+        "addBlocks",
+        "addBlockedBy",
+        "run_in_background"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "tools/pre-execute"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [
+        "python/tests/test_matcher_bridge_witness.py (W-B2: the real v4.9.4 launcher runs for Agent and Write through the Claude Code adapter frame on the harness ABI path; launch_error None, no timeout, exit 0, no traceback. W-B2 does not exercise the DSH bridge, so P3 verdict parity stays absent)",
+        "adapters/dsh/test/approval.test.js (W-APR-1 acceptance_stall_launcher: deny rendered only when enforced)"
+      ],
+      "sideEffects": [
+        "counts non-resolution lead calls in wait_filler_gate's per-session pact-filler-state file and stops the turn after the counted-call bound"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2 input parity: unproven",
+          "P3 verdict parity: no DSH-frame parity witness",
+          "the gate's origin/host assumptions are Claude-Code-shaped; shadow only until a DSH-frame parity witness exists"
+        ]
+      }
+    },
+    {
       "gate": "run_code_capability",
       "kind": "policy",
       "hook": null,

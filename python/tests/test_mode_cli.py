@@ -210,7 +210,7 @@ def test_all_sets_every_matrix_gate(tmp_path: Path, capsys, monkeypatch) -> None
     assert code == 0, err
     table = read_profile_table(resolve_target(home, "pact"))
     assert table is not None
-    assert len(table.gates) == 14
+    assert len(table.gates) == 15
     assert set(table.gates.values()) == {"shadow"}
 
 

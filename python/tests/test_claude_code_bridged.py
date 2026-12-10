@@ -83,7 +83,7 @@ def test_the_real_tree_rewrites_completely() -> None:
         for group in groups
         for entry in group["hooks"]
     ]
-    assert len(commands) == 34
+    assert len(commands) == 35
     assert unsupported == []
     assert all(command.startswith("python3 -m pact_harness hook ") for command in commands)
 
@@ -96,7 +96,7 @@ def test_parity_holds_on_the_pinned_tree() -> None:
         for failure in report.failures:
             print("PARITY FAILURE:", failure)
     assert report.ok
-    assert len(report.cells) == 48
+    assert len(report.cells) == 53
     assert report.frames == 24
 
 
@@ -125,7 +125,7 @@ def test_install_refuses_a_non_empty_target(tmp_path: Path) -> None:
 def test_a_bridged_install_is_reversible(tmp_path: Path) -> None:
     target = tmp_path / "bridged"
     result = install_bridged(target, pin_plugin_root(), verify_parity=False)
-    assert result.commands == 34
+    assert result.commands == 35
     rewritten = json.loads((target / "hooks" / "hooks.json").read_text())
     commands = [
         entry["command"]
@@ -135,13 +135,13 @@ def test_a_bridged_install_is_reversible(tmp_path: Path) -> None:
     ]
     assert all(command.startswith("python3 -m pact_harness hook ") for command in commands)
     manifest = json.loads((target / MANIFEST_NAME).read_text())
-    assert manifest["commands"] == 34
+    assert manifest["commands"] == 35
     assert manifest["sourcePlugin"] == str(pin_plugin_root().resolve())
     # The copy is a real copy, not a reference into the pin.
     assert (target / "hooks" / "session_init.py").is_file()
 
     removed = uninstall_bridged(target)
-    assert removed["commands"] == 34
+    assert removed["commands"] == 35
     assert not target.exists()
 
 
@@ -155,4 +155,4 @@ def test_uninstall_refuses_a_foreign_directory(tmp_path: Path) -> None:
 def test_the_install_is_gated_by_parity(tmp_path: Path) -> None:
     """The gate is real: install runs parity instead of trusting a document."""
     result = install_bridged(tmp_path / "bridged", pin_plugin_root(), verify_parity=True)
-    assert result.parity_cells == 48
+    assert result.parity_cells == 53

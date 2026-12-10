@@ -26,10 +26,10 @@ from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
 
 from matcher_fixtures import ANCHORED_V494, anchored
 
-#: Distinct non-empty matchers in the pinned v4.9.1 registry (34 registrations,
-#: measured). W-A asserts this so the equivalence witness cannot silently iterate
-#: zero matchers; re-measure with any pin bump.
-PINNED_MATCHER_COUNT = 8
+#: Distinct non-empty matchers in the pinned v4.9.4 registry (35 registrations,
+#: 9 matchers, measured). W-A asserts this so the equivalence witness cannot
+#: silently iterate zero matchers; re-measure with any pin bump.
+PINNED_MATCHER_COUNT = 9
 
 
 def plugin_root() -> Path:
@@ -135,7 +135,7 @@ def test_fullmatch_is_exactly_set_membership_for_pinned_matchers(name: str) -> N
     registry = HookRegistry.from_plugin_root(plugin_root())
     matchers = sorted({item.matcher for item in registry.registrations if item.matcher})
     # Pin the measured size: an empty set would make this loop report a green
-    # witness without executing a single assertion. v4.9.1 carries 8; re-measure
+    # witness without executing a single assertion. v4.9.4 carries 9; re-measure
     # with any pin bump rather than deleting the assertion.
     assert len(matchers) == PINNED_MATCHER_COUNT, matchers
     for matcher in matchers:
