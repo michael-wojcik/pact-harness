@@ -24,11 +24,12 @@ from pact_harness.runtime.matchers import (
 from pact_harness.runtime.registry import HookRegistry
 from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
 
-ANCHORED_V494 = (
-    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
-    "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"
-    "Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
-)
+from matcher_fixtures import ANCHORED_V494, anchored
+
+#: Distinct non-empty matchers in the pinned v4.9.1 registry (34 registrations,
+#: measured). W-A asserts this so the equivalence witness cannot silently iterate
+#: zero matchers; re-measure with any pin bump.
+PINNED_MATCHER_COUNT = 8
 
 
 def plugin_root() -> Path:
@@ -132,10 +133,19 @@ def test_matcher_without_tool_name_admits_one_call() -> None:
 @pytest.mark.parametrize("name", sorted(CANONICAL_TOOLS))
 def test_fullmatch_is_exactly_set_membership_for_pinned_matchers(name: str) -> None:
     registry = HookRegistry.from_plugin_root(plugin_root())
-    for matcher in sorted({item.matcher for item in registry.registrations if item.matcher}):
+    matchers = sorted({item.matcher for item in registry.registrations if item.matcher})
+    # Pin the measured size: an empty set would make this loop report a green
+    # witness without executing a single assertion. v4.9.1 carries 8; re-measure
+    # with any pin bump rather than deleting the assertion.
+    assert len(matchers) == PINNED_MATCHER_COUNT, matchers
+    for matcher in matchers:
         assert matcher_matches(matcher, name) == (name in matcher_tokens(matcher)), (matcher, name)
-        # Wrapping an exact alternation in anchors does not widen it.
-        assert matcher_matches(f"^({matcher})$", name) == (
+        # Wrapping an exact alternation in anchors does not widen it. A matcher
+        # that already carries the anchors (v4.9.4 ships one) is used as-is:
+        # re-wrapping would produce '^(^(...)$)$' and raise MatcherSyntaxError.
+        anchored_form = anchored(matcher)
+        assert anchored(anchored_form) == anchored_form, matcher
+        assert matcher_matches(anchored_form, name) == (
             name in matcher_tokens(matcher)
         ), (matcher, name)
 

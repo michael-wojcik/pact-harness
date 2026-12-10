@@ -18,6 +18,8 @@ from pact_harness.upstream.inspect import (
 )
 from pact_harness.upstream.verify import verify_surface
 
+from matcher_fixtures import ANCHORED_V494
+
 
 def plugin_root() -> Path:
     root = paths.find_harness_root()
@@ -570,13 +572,6 @@ def test_the_cli_inspects_and_verifies(tmp_path: Path) -> None:
     assert cli.main(["upstream", "verify", "--json"]) == 0
 
 
-ANCHORED_V494 = (
-    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
-    "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"
-    "Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
-)
-
-
 def test_an_anchored_matcher_naming_declared_tools_verifies() -> None:
     report = verify_surface(minimal_surface(matchers=(ANCHORED_V494,)))
     assert report.ok, report.errors
@@ -602,7 +597,7 @@ def test_verify_membership_drift_reads_the_wrong_set(
     monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
     report = verify_surface(surface)
     assert len(report.errors) == 12, report.errors
-    assert all("outside the canonical tool vocabulary" in error for error in report.errors)
+    assert all("outside the gate vocabulary" in error for error in report.errors)
 
 
 def test_verify_tool_set_membership_uses_the_gate_vocabulary(

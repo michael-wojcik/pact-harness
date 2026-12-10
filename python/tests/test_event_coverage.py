@@ -44,6 +44,8 @@ from pact_harness.contract import ActorRef, EventV1, SessionRef, TaskRef, ToolRe
 from pact_harness import engine
 from pact_harness.runtime.manifest import KIND_BY_MANIFEST, MANIFEST_BY_KIND
 
+from matcher_fixtures import ANCHORED_V494
+
 #: The declaration design section 3.1 freezes. Fixture-driven so checks 1-6 do
 #: not depend on coder-bridge having landed; test 7 reads the real file.
 EMITTED_FIXTURE = (
@@ -277,16 +279,11 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
     from pact_harness import cli
 
     inventory = fixture_inventory()
-    gapped = BridgeInventory(
-        emitted=inventory.emitted,
-        unsupported=inventory.unsupported,
-        canonical_tools=inventory.canonical_tools - {"Bash"},
-    )
     # Membership is the gate language, not the adapter inventory: narrow the
     # gate vocabulary to manufacture the gap rows this test is about.
     narrowed = frozenset(name for name in gate_vocabulary() if name != "Bash")
     monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
-    report = evaluate_coverage(plugin_root(), "dsh", gapped)
+    report = evaluate_coverage(plugin_root(), "dsh", inventory)
     gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
     emitted_rows = [row for row in report.rows if row.verdict == EMITTED]
     # Every matcher naming Bash becomes a gap: 3 PreToolUse hooks + task_claim_gate
@@ -297,7 +294,7 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
         "PostToolUse",
         "PostToolUseFailure",
     }
-    assert all("not a canonical tool name: Bash" in row.detail for row in gap_rows)
+    assert all("not a gate vocabulary name: Bash" in row.detail for row in gap_rows)
     assert any(
         f"matcher_gap: {row.event}" in failure
         for row in gap_rows
@@ -309,7 +306,7 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
 
     # The doctor surface derives its count from the same value.
     monkeypatch.setattr(
-        coverage, "read_bridge_inventory", lambda *args, **kwargs: gapped
+        coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory
     )
     code = cli.main(["doctor", "--adapter", "dsh", "--json"])
     payload = json.loads(capsys.readouterr().out)
@@ -456,11 +453,8 @@ def test_the_canonical_vocabulary_covers_every_bridge_tool_name() -> None:
     assert missing == [], missing
 
 
-ANCHORED_V494 = (
-    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
-    "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"
-    "Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
-)
+#: Every declared entry enters from the one anchored v4.9.4 matcher (contract 3.2).
+DECLARED_SOURCE = "matcher:PreToolUse:acceptance_stall_launcher"
 
 DECLARED_EXPECTED = frozenset(
     {
@@ -538,7 +532,7 @@ def test_the_declared_vocabulary_is_exactly_the_frozen_structure() -> None:
     for name, entry in DECLARED_UPSTREAM_ONLY.items():
         assert entry.reason.strip(), name
         assert entry.owner.strip(), name
-        assert entry.source.startswith("matcher:"), name
+        assert entry.source == DECLARED_SOURCE, name
         assert isinstance(entry.mutating, bool), name
         assert name in gate_vocabulary()
     assert not (DECLARED_EXPECTED & MUTATING_TOOLS)
@@ -580,23 +574,34 @@ def test_the_declared_gap_baseline_names_carry_their_provenance() -> None:
     assert not (DECLARED_EXPECTED & catalog_names)
 
 
-def test_removing_a_declaration_breaks_the_delta(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_removing_a_declaration_is_visible_to_the_coverage_consumer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # COLD N2: the previous form recomputed the exact-delta arithmetic locally, so
+    # it could not fail for a consumer reason. Delete one declared name from the
+    # accepted set and drive the real coverage consumer instead: the anchored
+    # registration is green under the real declaration and reports exactly that
+    # name as a MATCHER_GAP once the declaration is gone.
     from types import MappingProxyType
 
     from pact_harness.runtime import vocabulary
 
+    tree = anchored_tree(tmp_path)
+    inventory = fixture_inventory()
+    green = evaluate_coverage(tree, "dsh", inventory)
+    assert not [row for row in green.rows if row.verdict == MATCHER_GAP], green.rows
+
     trimmed = dict(vocabulary.DECLARED_UPSTREAM_ONLY)
     trimmed.pop("Task")
     monkeypatch.setattr(vocabulary, "DECLARED_UPSTREAM_ONLY", MappingProxyType(trimmed))
-    monkeypatch.setattr(
-        vocabulary,
-        "gate_vocabulary",
-        lambda: vocabulary.CANONICAL_TOOLS | frozenset(trimmed),
-    )
-    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
-    js_values = set(read_bridge_inventory(events_js, tools_js).canonical_tools)
-    delta = vocabulary.gate_vocabulary() - js_values
-    assert delta != DECLARED_EXPECTED | {"NotebookEdit", "ToolSearch"}
+    narrowed = vocabulary.CANONICAL_TOOLS | frozenset(trimmed)
+    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
+
+    red = evaluate_coverage(tree, "dsh", inventory)
+    gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
+    assert len(gaps) == 1, red.rows
+    assert gaps[0].detail.startswith("not a gate vocabulary name: Task"), gaps[0].detail
+    assert any("matcher_gap:" in failure for failure in red.failures)
 
 
 def test_coverage_membership_drift_is_red(
@@ -620,4 +625,61 @@ def test_coverage_membership_drift_is_red(
     assert "CronCreate" in gaps[0].detail
     assert "NotebookEdit" in gaps[0].detail
     assert any("matcher_gap:" in failure for failure in red.failures)
+
+
+def test_an_unemittable_token_is_a_note_not_a_failure(tmp_path: Path) -> None:
+    # Security fix 7f3b74e restored the adapter-emittability signal as a
+    # non-failing row detail: a gate may name a tool the DSH adapter cannot emit,
+    # and that is dead weight on this platform, not a coverage failure. The note
+    # must ride an EMITTED row, and a matcher naming only unemittable tokens must
+    # still produce no matcher-gap failure.
+    note = "; dsh adapter cannot emit: "
+    inventory = fixture_inventory()
+
+    anchored = evaluate_coverage(anchored_tree(tmp_path), "dsh", inventory)
+    rows = [row for row in anchored.rows if row.event == "PreToolUse"]
+    assert len(rows) == 1, anchored.rows
+    assert rows[0].verdict == EMITTED, rows[0]
+    assert note in rows[0].detail, rows[0].detail
+    unemittable = set(rows[0].detail.split(note, 1)[1].split(", "))
+    assert unemittable
+    assert not (unemittable & inventory.canonical_tools)
+    assert not [failure for failure in anchored.failures if "matcher_gap" in failure]
+
+    # Synthetic matcher naming only gate-vocabulary names the adapter cannot emit.
+    tree = tmp_path / "unemittable"
+    (tree / "hooks").mkdir(parents=True)
+    (tree / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "^(Task|Workflow)$",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks/launcher.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = evaluate_coverage(tree, "dsh", inventory)
+    unemittable_rows = [row for row in report.rows if row.event == "PreToolUse"]
+    assert len(unemittable_rows) == 1, report.rows
+    assert unemittable_rows[0].verdict == EMITTED, unemittable_rows[0]
+    assert unemittable_rows[0].detail.endswith(note + "Task, Workflow"), (
+        unemittable_rows[0].detail
+    )
+    # This one-event tree has its own never_emitted/dead_declaration failures; the
+    # claim is that the unemittable tokens contribute no matcher failure.
+    assert not any(
+        "matcher_gap" in failure or "not a gate vocabulary name" in failure
+        for failure in report.failures
+    ), report.failures
 
