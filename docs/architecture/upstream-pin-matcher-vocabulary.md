@@ -381,6 +381,7 @@ These three tokens join the doctor/catalog failure vocabulary; no other output s
 | File | Status | Contents |
 |---|---|---|
 | `python/tests/test_matchers.py` | NEW | grammar accept/reject table, reason strings, caching, fullmatch equivalence (W-A) |
+| `python/tests/matcher_fixtures.py` | NEW | shared idempotent `anchored()` helper and the single `ANCHORED_V494` constant, so W-A and the bridge witness cannot desynchronize when the pin moves |
 | `python/tests/test_matcher_bridge_witness.py` | NEW | anchored fixture tree + stub script through the real adapter/registry/run_event (W-B1); real vendored gate (W-B2, skip-gated until PR B) |
 | `python/tests/fixtures/anchored-tree/hooks/hooks.json` | NEW | one PreToolUse registration, exact anchored matcher, command pointing at `${CLAUDE_PLUGIN_ROOT}/hooks/marker_writer.py` |
 | `python/tests/fixtures/anchored-tree/hooks/marker_writer.py` | NEW | small stub: on `PreToolUse`, append the frame's `tool_name` to `$CLAUDE_CONFIG_DIR/marker.txt`, print `{}`, exit 0 |
@@ -397,7 +398,7 @@ No production test constant moves in PR A: the pin is unchanged, so the 34/13/28
 
 - Every row of §2.2 is a parametrised case, accepted and rejected, asserting the token tuple or the exact reason string.
 - Mutation control: each rejected form must fail for the *stated* reason, not by coincidentally failing compile. The test asserts `str(exc)` rather than `pytest.raises(Exception)`.
-- Equivalence control: for all 22 canonical names and all 8 pinned matcher strings, `matcher_matches(raw, name)` equals `name in matcher_tokens(raw)` — proves the grammar never became a pattern in the matching sense. A second assertion runs the same matrix with an anchored-wrapped version of each pinned matcher and expects identical results (wrapping an exact alternation does not widen it).
+- Equivalence control: for all 22 canonical names and all 8 pinned matcher strings, `matcher_matches(raw, name)` equals `name in matcher_tokens(raw)` — proves the grammar never became a pattern in the matching sense. A second assertion runs the same matrix with the anchored form of each pinned matcher, produced by the shared idempotent anchored() helper in python/tests/matcher_fixtures.py (never re-wrap an already-anchored matcher) and expects identical results (wrapping an exact alternation does not widen it).
 - Cache control: `parse_matcher(x) is parse_matcher(x)`.
 
 ### 6.3 W-B1 / W-B2 — bridge witnesses (sequence matters)
@@ -438,7 +439,7 @@ PR B's acceptance requires this witness to RUN, not skip; a PR B evidence run th
 - Structure: 12 names exactly; every entry has a non-empty `reason` and `owner` and the exact frozen `source` string `matcher:PreToolUse:acceptance_stall_launcher` (§3.2) — a prefix check is not enough; `mutating` is a bool; the 10-name mutating subset is asserted as the frozen constant (justified in a comment by the v4.9.4 tree and `_COUNTED_TOOL_NAMES`).
 - Delta: `gate_vocabulary() − JS_CANONICAL_VALUES == set(DECLARED) | {"NotebookEdit","ToolSearch"}`; the two baseline names carry their provenance assertions (catalog entry exists for NotebookEdit; the pinned surface's `_READ_ONLY_TOOLS` contains ToolSearch).
 - Boundaries: declared ∩ `MUTATING_TOOLS` = ∅; declared ∩ JS values = ∅; declared ∩ catalog canonicals (rows + unsupportedCanonical) = ∅.
-- Undeclared unknown: a synthetic surface whose matcher carries `Frobnicate` fails verify. Mutation control: deleting one entry from `DECLARED_UPSTREAM_ONLY` in a monkeypatched copy makes the exact-delta and structure tests RED.
+- Undeclared unknown: a synthetic surface whose matcher carries `Frobnicate` fails verify. Mutation control: deleting one entry from `DECLARED_UPSTREAM_ONLY` in a monkeypatched copy turns the registration to MATCHER-GAP through the coverage consumer (witnessed by `test_removing_a_declaration_breaks_the_delta` driving `evaluate_coverage`); the structure and exact-delta tests also red.
 
 ### 6.5 W-D — membership drift negatives (PR A, pin-independent)
 
@@ -479,7 +480,7 @@ These are the tests that make §4.3 mechanical rather than prose.
 | `python/src/pact_harness/conformance/coverage.py` | `matcher_tokens`; membership `gate_vocabulary()`; adapter-unemittable note in the row detail |
 | `python/src/pact_harness/conformance/catalog.py` | declared-name boundary checks (§5.3) |
 | `python/src/pact_harness/conformance/gates.py` | parse matrix matchers at load (§1.4) |
-| `python/tests/` (8 files + 2 fixtures) | §6.1 |
+| `python/tests/` (9 files + 2 fixtures) | §6.1 |
 
 ### 7.2 Not touched by PR A (no-touch list)
 

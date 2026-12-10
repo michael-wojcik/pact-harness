@@ -115,7 +115,7 @@ Nothing here blocks a merge on f7270fb: the pinned tree is green in both suites 
 
 | # | Disposition |
 |---|---|
-| N7 | **deferred to PR B, and mandatory before PR B opens**: contract §6.2/§6.4/§6.1/§7.1 resync with the remediated witness + matcher_fixtures.py seam |
+| N7 | **resolved** in the follow-up docs commit: §6.2 uses the shared idempotent `anchored()` helper, §6.4 describes the coverage-consumer witness, §6.1 lists `matcher_fixtures.py`, §7.1 count is 9 files + 2 fixtures |
 | N8 | **deferred to PR B**: stale MATCHER-GAP comment in test_event_coverage.py |
 | N9 | **deferred to PR B**: redundant double-stub in the rewritten witness |
 
