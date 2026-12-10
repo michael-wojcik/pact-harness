@@ -337,6 +337,54 @@ def test_sigterm_during_a_request_still_cleans_up(tmp_path: Path) -> None:
         shutil.rmtree(short_root, ignore_errors=True)
 
 
+def test_a_truncated_command_does_not_hide_a_stale_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    # The process is live and its ps line is truncated before the socket path:
+    # the guard cannot prove reuse, so the stale worker must still be reported.
+    truncated = "python3 -m pact_harness serve --sock"
+    monkeypatch.setattr(worker_identity, "_proc_command", lambda pid: None)
+    monkeypatch.setattr(
+        worker_identity,
+        "_ps_command",
+        lambda args: None if "-ww" in args else truncated,
+    )
+    (root / "hooks" / "shared" / "version.py").write_text(
+        'MARKER = "B"\\n', encoding="utf-8"
+    )
+    findings = worker_identity.stale_worker_findings(state, root)
+    assert findings and findings[0].startswith(f"stale_worker: pid {os.getpid()}")
+    assert "digest" in findings[0]
+
+
+def test_a_full_command_proves_ownership_and_a_foreign_one_proves_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    (root / "hooks" / "shared" / "version.py").write_text(
+        'MARKER = "B"\\n', encoding="utf-8"
+    )
+    command = f"python3 -m pact_harness serve --socket {socket}"
+    monkeypatch.setattr(worker_identity, "_proc_command", lambda pid: command)
+    monkeypatch.setattr(worker_identity, "_ps_command", lambda args: None)
+    findings = worker_identity.stale_worker_findings(state, root)
+    assert findings
+    # A non-truncating command that lacks the socket proves the pid was reused.
+    monkeypatch.setattr(
+        worker_identity,
+        "_proc_command",
+        lambda pid: "python3 -m some.other.worker",
+    )
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
 def test_a_huge_pid_is_dead_not_an_overflow(tmp_path: Path) -> None:
     root = tree(tmp_path)
     state = tmp_path / "state"

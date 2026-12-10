@@ -264,13 +264,65 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
+def _proc_command(pid: int) -> str | None:
+    """The full command line from /proc (Linux), or None where absent."""
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or None
+
+
+def _ps_command(args: list[str]) -> str | None:
+    try:
+        completed = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout.strip() or None
+
+
+def _process_command(pid: int) -> tuple[str | None, bool]:
+    """Best-effort command line plus whether the source cannot truncate it.
+
+    /proc/<pid>/cmdline and wide ps (-ww) report the full argv; the plain ps
+    fallback may cut the line before the socket path, so its absence of a path
+    proves nothing. The caller must not treat such a truncated line as reuse.
+    """
+    command = _proc_command(pid)
+    if command is not None:
+        return command, True
+    for args in (
+        ["ps", "-ww", "-p", str(pid), "-o", "command="],
+        ["ps", "-ww", "-p", str(pid), "-o", "args="],
+    ):
+        command = _ps_command(args)
+        if command is not None:
+            return command, True
+    for args in (
+        ["ps", "-p", str(pid), "-o", "args="],
+        ["ps", "-p", str(pid), "-o", "command="],
+    ):
+        command = _ps_command(args)
+        if command is not None:
+            return command, False
+    return None, False
+
+
 def _pid_owns_record(record: Mapping[str, Any]) -> bool:
     """Whether a live pid still belongs to the worker that wrote this record.
 
     A bare kill(0) cannot distinguish our worker from a reused pid. The record
-    carries its socket path, and the worker command line contains it, so the
-    command is the cheap ownership check. Where the platform cannot report the
-    command, liveness is the honest fallback and the limit text says so.
+    carries its socket path and the worker command line contains it, so the
+    command is the ownership check. A NON-truncating source (procfs, wide ps)
+    that lacks the socket proves reuse; a truncated or absent command proves
+    nothing, so the record is kept rather than silently dropped: a real stale
+    worker must not become invisible because ps cut the line.
     """
     pid = record.get("pid")
     if not _pid_alive(pid):
@@ -278,20 +330,12 @@ def _pid_owns_record(record: Mapping[str, Any]) -> bool:
     socket = record.get("socket")
     if not isinstance(socket, str) or not socket:
         return True
-    try:
-        completed = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    command, reliable = _process_command(pid)
+    if command is None:
         return True
-    command = completed.stdout.strip()
-    if not command:
-        return False
-    return socket in command
+    if socket in command:
+        return True
+    return not reliable
 
 
 def _short_digest(value: Any) -> str:
@@ -354,8 +398,9 @@ def worker_identity_limit() -> str:
         f"(<state root>/{WORKER_DIR}/*.sock.identity.json); a worker started under a "
         "different PACT_HOME is out of view, a caller-configured socket path is "
         "recorded but its namespace is the caller's, and pid ownership is checked "
-        "through the recorded socket in the process command (liveness only where "
-        "the platform cannot report it)."
+        "through the recorded socket in a non-truncating command source (procfs or "
+        "wide ps): a truncated or absent command is treated as owned and reported, "
+        "never as reuse, and liveness is the fallback where no command can be read."
     )
 
 
