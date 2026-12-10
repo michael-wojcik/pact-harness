@@ -536,7 +536,7 @@ The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle
 35 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
 host transitions (G-41: release/reassign and the declared frame omission),
 worktrees, agent memory, doctor and live isolation, with a completeness guard and
-an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-once).
+an abort seam. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
 
 ## Troubleshooting
 

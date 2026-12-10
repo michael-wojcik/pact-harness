@@ -932,8 +932,10 @@ function reconcileAdoptionSessions({ deps, settings, agent }) {
  * close. Adoption is the reliable repair point (mirroring G-51): the current
  * session's journal is checked after the session.start hook has had its chance,
  * and a close-ending journal gains one synthesized start (source=adopted,
- * synthesized=true) through the vendored journal CLI. Fire-and-forget: a
- * reconciliation failure must never fail the session it runs on.
+ * synthesized=true) through the vendored journal CLI. The write is a bounded
+ * synchronous spawn (30 s timeout), so a slow write can delay this adoption by
+ * up to that bound; the wrapper never throws, so a reconciliation failure
+ * cannot fail the session it runs on.
  */
 function reconcileAdoptionStart({ deps, settings, agent }) {
   try {
@@ -2032,7 +2034,9 @@ export function wire(ctx, settings, deps) {
     // journal still ends in a close (session_start is a lead-only vendor write,
     // #877). Lead-only, and AFTER the session.start evaluation above: a
     // successful hook write is already on disk, and no startup start can arrive
-    // behind a synthesized one. Fire-and-forget: it never blocks the session.
+    // behind a synthesized one. The journal write is a bounded synchronous
+    // spawn (30 s timeout), so it can delay this adoption by up to that bound;
+    // the wrapper never throws.
     if (events.roleOf(ctx, payload?.agent) === 'lead') {
       void reconcileAdoptionStart({ deps, settings, agent: payload?.agent });
     }

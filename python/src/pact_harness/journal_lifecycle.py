@@ -104,6 +104,14 @@ The production consumer (`pact doctor`) stays INFORMATIONAL; `--strict-journal`
 must not be run against the live store -- it is meaningful only over a complete
 anchor stream (the synthetic fixtures and the lanes).
 
+The synthesized start also satisfies the vendor's liveness predicate
+(`hooks/shared/pact_context.py` `_last_lifecycle_event`/`_is_live`): the adopted
+session reads LIVE until G-51 reconciles the lost end. That flips team realign
+and resume-census consumers toward skipping this session. The direction is
+fail-safe -- a live session is skipped rather than realigned or re-adopted -- but
+it is a cross-consumer effect of this repair, so it is declared here rather than
+left implicit.
+
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics and run
 on CI, including a committed fixture reproducing the 8d763b06 shape that MUST be

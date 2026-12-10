@@ -27,6 +27,7 @@ import * as decisions from '../lib/decisions.js';
 import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
+import { sessionsRootFor } from '../lib/reconcile.js';
 import { HarnessWorker } from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
@@ -95,6 +96,58 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 const repoRoot = path.resolve(here, '..', '..', '..');
 const pluginRoot = path.join(repoRoot, 'vendor', 'pact-plugin', 'pact-plugin');
 const pythonRoot = path.join(repoRoot, 'python', 'src');
+const JOURNAL_CLI = path.join(pluginRoot, 'hooks', 'shared', 'session_journal.py');
+const TEST_PYTHON = process.env.PACT_TEST_PYTHON ?? 'python3';
+
+/**
+ * G-69: the adoption-start wiring witness must not silently skip. The vendored
+ * journal CLI is what the bridge writes through, so its absence is a broken
+ * checkout, not an excuse to pass.
+ */
+function requireJournalCli() {
+  assert.ok(
+    fs.existsSync(JOURNAL_CLI),
+    'the vendored journal CLI is required for the G-69 adoption wiring witness; ' +
+      'run git submodule update --init vendor/pact-plugin',
+  );
+}
+
+/** Seed the current session's journal ending in a close (the adoption case). */
+function seedCloseEndingJournal(stateRoot, projectDir, sessionId) {
+  const dir = path.join(sessionsRootFor({ stateRoot, projectDir }), sessionId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'session-journal.jsonl'),
+    [
+      { v: 1, type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' },
+      { v: 1, type: 'lifecycle_decision', ts: '2026-12-10T10:00:01Z' },
+      { v: 1, type: 'session_end', ts: '2026-12-10T10:00:02Z' },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n') + '\n',
+  );
+  return dir;
+}
+
+function readJournalRows(dir) {
+  return fs
+    .readFileSync(path.join(dir, 'session-journal.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** The synthesized starts the G-69 direction writes: source=adopted, marked. */
+function adoptedStarts(dir) {
+  return readJournalRows(dir).filter(
+    (row) => row.type === 'session_start' && row.synthesized === true && row.source === 'adopted',
+  );
+}
+
+/** Settings for a G-69 wire test: throwaway state root, real vendored writer. */
+function adoptionSettings(stateRoot) {
+  return settings({ stateRoot, python: TEST_PYTHON, pluginRoot });
+}
 
 /** The vendored tree plus the importable Python package, or the engine test skips. */
 function engineAvailable() {
@@ -371,6 +424,99 @@ test('a teammate does not re-select the task board', async () => {
     source: 'startup',
   });
   assert.deepEqual(calls, []);
+});
+
+test('a lead adoption with a lost session_start gets exactly one synthesized start (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-lead';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const ctx = fakeCtx();
+  const seen = [];
+  const deps = depsFor(async (event) => {
+    seen.push(event.kind);
+    return envelope([]);
+  }, ctx);
+  wire(ctx, adoptionSettings(stateRoot), deps);
+
+  await ctx.emit('agent/created', {
+    agent: { session: { id: sessionId, header: { cwd: projectDir } }, inject: () => {} },
+    source: 'resume',
+  });
+
+  assert.deepEqual(seen, ['session.start'], 'the SessionStart hook is evaluated before reconciliation');
+  const synthesized = adoptedStarts(dir);
+  assert.equal(synthesized.length, 1, 'exactly one synthesized start for the adopted lead session');
+  assert.equal(synthesized[0].reason, 'adopted-after-close');
+  assert.equal(synthesized[0].session_id, sessionId);
+});
+
+test('a teammate adoption never synthesizes a start (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-teammate';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const ctx = fakeCtx();
+  wire(ctx, adoptionSettings(stateRoot), depsFor(async () => envelope([]), ctx));
+
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: sessionId, header: { cwd: projectDir } },
+      name: 'architect',
+      parentSessionId: 'parent-1',
+      inject: () => {},
+    },
+    source: 'resume',
+  });
+
+  assert.equal(adoptedStarts(dir).length, 0, 'a teammate frame is not the adopted lead session');
+});
+
+test('the adoption synthesis runs after the session.start hook (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-order';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const journalPath = path.join(dir, 'session-journal.jsonl');
+  const ctx = fakeCtx();
+  wire(ctx, adoptionSettings(stateRoot), depsFor(async (event) => {
+    if (event.kind === 'session.start') {
+      fs.appendFileSync(
+        journalPath,
+        JSON.stringify({ v: 1, type: 'session_start', source: 'resume', ts: '2026-12-10T10:00:03Z' }) + '\n',
+      );
+    }
+    return envelope([]);
+  }, ctx));
+
+  await ctx.emit('agent/created', {
+    agent: { session: { id: sessionId, header: { cwd: projectDir } }, inject: () => {} },
+    source: 'resume',
+  });
+
+  const starts = readJournalRows(dir).filter((row) => row.type === 'session_start');
+  assert.equal(starts.length, 2, 'the seeded start plus the hook-written start');
+  assert.equal(
+    adoptedStarts(dir).length,
+    0,
+    'the hook start is visible before reconciliation, so no synthesized start is added',
+  );
+  assert.equal(starts.at(-1).source, 'resume', 'the hook write is the last lifecycle event');
 });
 
 test('turn end refusal steers in enforce mode', async () => {

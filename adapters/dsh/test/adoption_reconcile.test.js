@@ -26,6 +26,14 @@ function cliAvailable() {
   return fs.existsSync(journalCli);
 }
 
+/** G-69: the adoption witnesses must not silently skip a missing vendored CLI. */
+function requireCli() {
+  assert.ok(
+    cliAvailable(),
+    'vendored journal CLI missing; the G-69 adoption witness must not skip silently',
+  );
+}
+
 /** A pid that is certainly dead: a child that has already exited. */
 function deadPid() {
   return new Promise((resolve, reject) => {
@@ -313,7 +321,7 @@ test('sessions older than the window are not backfilled (G-51)', async (t) => {
 });
 
 test('an adopted journal ending in a close gains one synthesized start (G-69)', async (t) => {
-  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  requireCli();
   const { stateRoot, projectDir } = tempRoots('pact-g69a');
   cleanup(t, stateRoot, projectDir);
   const pid = await deadPid();
@@ -343,7 +351,7 @@ test('an adopted journal ending in a close gains one synthesized start (G-69)', 
 });
 
 test('an adopted journal that is already open gains no start (G-69)', async (t) => {
-  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  requireCli();
   const { stateRoot, projectDir } = tempRoots('pact-g69b');
   cleanup(t, stateRoot, projectDir);
   const pid = await deadPid();
@@ -367,7 +375,7 @@ test('an adopted journal that is already open gains no start (G-69)', async (t) 
 });
 
 test('two adoptions still write exactly one synthesized start (G-69)', async (t) => {
-  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  requireCli();
   const { stateRoot, projectDir } = tempRoots('pact-g69c');
   cleanup(t, stateRoot, projectDir);
   const pid = await deadPid();
@@ -394,7 +402,7 @@ test('two adoptions still write exactly one synthesized start (G-69)', async (t)
 });
 
 test('the live-shape close/work/no-start fixture turns green after adoption synthesis (G-69)', async (t) => {
-  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  requireCli();
   // Synthetic reproduction of the preparer's recorded 6e06297b shape, modelled
   // at the adoption boundary: the journal ends in a close, the bridge
   // synthesizes the start, and the resumed work follows it. No live journal is
@@ -445,7 +453,7 @@ test('the live-shape close/work/no-start fixture turns green after adoption synt
 });
 
 test('a missing current journal is reported and never created (G-69)', async (t) => {
-  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  requireCli();
   const { stateRoot, projectDir } = tempRoots('pact-g69e');
   cleanup(t, stateRoot, projectDir);
   const pid = await deadPid();
