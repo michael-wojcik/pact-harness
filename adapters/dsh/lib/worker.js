@@ -131,6 +131,9 @@ export class HarnessWorker {
     this.pluginRoot = options.pluginRoot;
     this.stateRoot = options.stateRoot;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    //: How long a start may wait for the handshake. A test seam: production
+    //: uses the default.
+    this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.env = options.env ?? process.env;
     this.logger = options.logger;
     //: A configured path is honoured for every generation (the old child is
@@ -145,10 +148,9 @@ export class HarnessWorker {
     this.generation = 0;
     //: How many times the client refused a stale/dead worker.
     this.respawns = 0;
-    //: The last handshake reply (identity digest and pin), diagnostic only.
-    this.workerIdentity = null;
-    //: True while a worker is intentionally stopped, so its exit is not logged
-    //: as a crash (a respawn kills the old child on purpose).
+    //: True while an intentional stop/respawn is killing the old child, so its
+    //: exit is not logged as a crash. It is never a lifecycle guard: only
+    //: stopped (set by stop()) is terminal.
     this.stopping = false;
     //: Set by stop() and never cleared: a disposed client refuses to start a
     //: replacement, so an in-flight or queued call cannot resurrect the worker.
@@ -207,7 +209,7 @@ export class HarnessWorker {
       }
     });
 
-    const deadline = Date.now() + START_TIMEOUT_MS;
+    const deadline = Date.now() + this.startTimeoutMs;
     while (Date.now() < deadline) {
       if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
       try {
@@ -215,9 +217,11 @@ export class HarnessWorker {
         if (reply?.status === 'stale-tree') {
           // The tree moved between spawn and handshake; let the caller retry.
           await this.#stopChild(child);
+          // #stopChild marks the kill as intentional; the next attempt is not a
+          // user stop, so clear the warning-suppression flag before unwinding.
+          this.stopping = false;
           throw staleTreeError('worker tree changed during startup');
         }
-        this.workerIdentity = reply ?? null;
         return this;
       } catch (error) {
         if (error?.staleTree) throw error;
@@ -225,6 +229,7 @@ export class HarnessWorker {
       }
     }
     await this.#stopChild(child);
+    this.stopping = false;
     throw new Error('worker did not accept a connection in time');
   }
 
@@ -281,9 +286,6 @@ export class HarnessWorker {
         if (this.stopped) {
           throw new Error('worker was stopped before dispatch; refusing to evaluate');
         }
-        if (this.stopping) {
-          throw new Error('worker is stopping; not starting a replacement');
-        }
         try {
           await this.start();
         } catch (error) {
@@ -309,7 +311,7 @@ export class HarnessWorker {
           // hook, so retrying it could duplicate the dispatch - one logical
           // session_end becoming two journal events. A hook timeout keeps the
           // worker alive and is never retried either.
-          if (error?.preDispatch === true && !this.stopping) {
+          if (error?.preDispatch === true && !this.stopped) {
             throw staleTreeError(
               `worker unreachable before dispatch: ${error?.message ?? error}`,
             );
@@ -317,7 +319,7 @@ export class HarnessWorker {
           throw error;
         }
         if (response?.status === 'stale-tree') {
-          if (this.stopping) {
+          if (this.stopped) {
             throw new Error('worker was stopped during evaluation; not retrying');
           }
           throw staleTreeError(
@@ -332,7 +334,7 @@ export class HarnessWorker {
       },
       {
         onRetry: async () => {
-          if (this.stopped || this.stopping) {
+          if (this.stopped) {
             throw new Error('worker stopped during evaluation; refusing to retry');
           }
           await this.#respawn();

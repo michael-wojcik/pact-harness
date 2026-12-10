@@ -366,6 +366,63 @@ test(
 );
 
 
+const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'fake_worker.mjs');
+
+function stubWorker(mode, root, stateRoot) {
+  const stub = path.join(stateRoot, 'fake-worker-' + mode + '.mjs');
+  fs.copyFileSync(FIXTURE, stub);
+  fs.chmodSync(stub, 0o755);
+  return new HarnessWorker({
+    python: stub,
+    pluginRoot: root,
+    stateRoot,
+    env: { ...process.env, STUB_MODE: mode, STUB_STATE: stateRoot },
+    timeoutMs: 2000,
+    startTimeoutMs: 600,
+  });
+}
+
+test(
+  'a stale startup ping is retried and later evaluations recover',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = stubWorker('stale', root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+    const envelope = await worker.evaluate(event(root));
+    assert.equal(envelope.v, 1);
+    assert.equal(worker.respawns, 1);
+    assert.equal(worker.generation, 2);
+    const again = await worker.evaluate(event(root));
+    assert.equal(again.v, 1);
+  },
+);
+
+test(
+  'a startup timeout is retried and later evaluations recover',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = stubWorker('timeout', root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+    const envelope = await worker.evaluate(event(root));
+    assert.equal(envelope.v, 1);
+    assert.equal(worker.respawns, 1);
+    assert.equal(worker.generation, 2);
+    const again = await worker.evaluate(event(root));
+    assert.equal(again.v, 1);
+  },
+);
+
+
 
 // ── B1/B2 remediation witnesses ────────────────────────────────────────────
 
