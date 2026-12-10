@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1001  # re-measured after the S2/N2 fixer witnesses (six new committed tests)
+P8_COLLECTED = 1009  # re-measured after the G-68 skip-census witnesses (eight new committed tests)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -965,16 +965,50 @@ _XFAIL_NAME = "xfail"
 
 
 class _SkipScanner(ast.NodeVisitor):
-    """Collect skip/xfail call, decorator and pytestmark sites in source order."""
+    """Collect skip/xfail call, decorator and pytestmark sites in source order.
+
+    G-68: the census resolves pytest's import spellings before it classifies a
+    node. A bare name is only a skip name when it was imported FROM pytest;
+    an aliased module (import pytest as pt), a from-import name
+    (from pytest import skip) and an aliased mark (from pytest import mark as m)
+    all resolve, and a local function that happens to be called skip is not a
+    site. A pytest.param(..., marks=...) is a skip site, the shape the G-64
+    census missed. A marks value passed through a variable is not resolved:
+    the census admits literal marker expressions only.
+    """
 
     def __init__(self, relative: str) -> None:
         self.relative = relative
         self.stack: list[str] = []
         self.sites: list[tuple[str, str, str, int, int]] = []
         self.xfail_sites: list[tuple[str, str, int, int]] = []
+        self.pytest_aliases: set[str] = set()
+        self.imported: dict[str, str] = {}
 
     def _qualname(self) -> str:
         return ".".join(self.stack) if self.stack else "pytestmark"
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name == "pytest":
+                self.pytest_aliases.add(alias.asname or "pytest")
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module == "pytest":
+            for alias in node.names:
+                self.imported[alias.asname or alias.name] = alias.name
+        self.generic_visit(node)
+
+    def _is_pytest_module(self, name: str) -> bool:
+        return name in self.pytest_aliases
+
+    def _classify_marker(self, attr: str) -> tuple[str | None, bool]:
+        if attr in _SKIP_MARKER_KINDS:
+            return _SKIP_MARKER_KINDS[attr], False
+        if attr == _XFAIL_NAME:
+            return None, True
+        return None, False
 
     def _marker_kind(self, node: ast.expr) -> tuple[str | None, bool]:
         if isinstance(node, ast.Call):
@@ -984,19 +1018,52 @@ class _SkipScanner(ast.NodeVisitor):
                 isinstance(node.value, ast.Attribute)
                 and node.value.attr == "mark"
                 and isinstance(node.value.value, ast.Name)
-                and node.value.value.id == "pytest"
+                and self._is_pytest_module(node.value.value.id)
             ):
-                if node.attr in _SKIP_MARKER_KINDS:
-                    return _SKIP_MARKER_KINDS[node.attr], False
-                if node.attr == _XFAIL_NAME:
-                    return None, True
+                return self._classify_marker(node.attr)
+            if (
+                isinstance(node.value, ast.Name)
+                and self.imported.get(node.value.id) == "mark"
+            ):
+                return self._classify_marker(node.attr)
             return None, False
         if isinstance(node, ast.Name):
-            if node.id in _SKIP_MARKER_KINDS:
-                return _SKIP_MARKER_KINDS[node.id], False
-            if node.id == _XFAIL_NAME:
+            imported = self.imported.get(node.id)
+            if imported in _SKIP_MARKER_KINDS:
+                return _SKIP_MARKER_KINDS[imported], False
+            if imported == _XFAIL_NAME:
                 return None, True
         return None, False
+
+    def _call_kind(self, node: ast.Call) -> tuple[str | None, bool]:
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            if isinstance(func.value, ast.Name) and self._is_pytest_module(
+                func.value.id
+            ):
+                if func.attr in _SKIP_CALL_KINDS:
+                    return _SKIP_CALL_KINDS[func.attr], False
+                if func.attr == _XFAIL_NAME:
+                    return None, True
+            return None, False
+        if isinstance(func, ast.Name):
+            imported = self.imported.get(func.id)
+            if imported in _SKIP_CALL_KINDS:
+                return _SKIP_CALL_KINDS[imported], False
+            if imported == _XFAIL_NAME:
+                return None, True
+        return None, False
+
+    def _is_param_call(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Attribute):
+            return (
+                isinstance(func.value, ast.Name)
+                and self._is_pytest_module(func.value.id)
+                and func.attr == "param"
+            )
+        if isinstance(func, ast.Name):
+            return self.imported.get(func.id) == "param"
+        return False
 
     def _record(self, node: ast.AST, kind: str | None, is_xfail: bool = False) -> None:
         lineno = getattr(node, "lineno", 0)
@@ -1006,14 +1073,31 @@ class _SkipScanner(ast.NodeVisitor):
         else:
             self.sites.append((self.relative, self._qualname(), str(kind), lineno, col))
 
+    def _record_param_marks(self, node: ast.Call) -> None:
+        for keyword in node.keywords:
+            if keyword.arg != "marks":
+                continue
+            marks = keyword.value
+            items = (
+                marks.elts
+                if isinstance(marks, (ast.List, ast.Tuple, ast.Set))
+                else [marks]
+            )
+            for item in items:
+                kind, is_xfail = self._marker_kind(item)
+                if is_xfail:
+                    self._record(item, None, True)
+                elif kind is not None:
+                    self._record(item, "param_mark")
+
     def _visit_scope(self, node: ast.AST, name: str) -> None:
+        self.stack.append(name)
         for decorator in getattr(node, "decorator_list", []):
             kind, is_xfail = self._marker_kind(decorator)
             if is_xfail:
                 self._record(decorator, None, True)
             elif kind is not None:
                 self._record(decorator, kind)
-        self.stack.append(name)
         self.generic_visit(node)
         self.stack.pop()
 
@@ -1027,16 +1111,13 @@ class _SkipScanner(ast.NodeVisitor):
         self._visit_scope(node, node.name)
 
     def visit_Call(self, node: ast.Call) -> None:
-        func = node.func
-        if (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "pytest"
-        ):
-            if func.attr in _SKIP_CALL_KINDS:
-                self._record(node, _SKIP_CALL_KINDS[func.attr])
-            elif func.attr == _XFAIL_NAME:
-                self._record(node, None, True)
+        kind, is_xfail = self._call_kind(node)
+        if is_xfail:
+            self._record(node, None, True)
+        elif kind is not None:
+            self._record(node, kind)
+        if self._is_param_call(node.func):
+            self._record_param_marks(node)
         self.generic_visit(node)
 
     def _visit_pytestmark(self, value: ast.expr) -> None:
@@ -1289,3 +1370,187 @@ def test_the_p8_delivered_baseline_is_the_measured_evidence_line() -> None:
     )
     assert f"{P7_DELIVERED_COLLECTED} collected" not in p8_row, p8_row
 
+
+
+def _synthetic_skip_tree(tmp_path: Path, source: str) -> Path:
+    """One synthetic repo whose only test file carries the probe source."""
+    root = tmp_path / "repo"
+    synthetic = root / "python" / "tests" / "test_synthetic.py"
+    synthetic.parent.mkdir(parents=True)
+    synthetic.write_text(source, encoding="utf-8")
+    return root
+
+
+def test_an_aliased_pytest_module_is_detected(tmp_path: Path) -> None:
+    """G-68: an aliased pytest module import must not blind the census."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """import pytest as pt
+
+def test_one() -> None:
+    pt.skip('aliased module')
+
+def test_two() -> None:
+    pt.importorskip('missing_dependency')
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (
+        "python/tests/test_synthetic.py::test_one[skip_call#0]",
+        "python/tests/test_synthetic.py::test_two[importorskip_call#0]",
+    )
+    assert xfail_sites == ()
+
+
+def test_a_from_import_skip_and_decorator_are_detected(tmp_path: Path) -> None:
+    """G-68: a from-import skip call and an aliased mark decorator are sites."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """from pytest import mark as m
+from pytest import skip
+
+def test_one() -> None:
+    skip('from-import call')
+
+@m.skip
+def test_two() -> None:
+    pass
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (
+        "python/tests/test_synthetic.py::test_one[skip_call#0]",
+        "python/tests/test_synthetic.py::test_two[skip_decorator#0]",
+    )
+    assert xfail_sites == ()
+
+
+def test_a_param_mark_is_detected(tmp_path: Path) -> None:
+    """G-68: a pytest.param marks= skip is a skip site."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """import pytest
+
+@pytest.mark.parametrize(
+    'flag',
+    [pytest.param(True, marks=pytest.mark.skip), pytest.param(False)],
+)
+def test_one(flag) -> None:
+    assert flag
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (
+        "python/tests/test_synthetic.py::test_one[param_mark#0]",
+    )
+    assert xfail_sites == ()
+
+
+def test_an_aliased_xfail_is_detected_as_a_skip_class_marker(tmp_path: Path) -> None:
+    """G-68: an aliased xfail is forbidden, not silently ignored."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """from pytest import mark as m
+
+@m.xfail
+def test_one() -> None:
+    pass
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == ()
+    assert xfail_sites == (
+        "python/tests/test_synthetic.py::test_one[xfail#0]",
+    )
+
+
+def test_a_local_skip_name_is_not_a_false_positive(tmp_path: Path) -> None:
+    """G-68 negative control: only pytest's own skip names are sites."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """from helpers import skip as local_skip
+
+def skip(reason):
+    return reason
+
+@skip
+def test_one() -> None:
+    pass
+
+@local_skip
+def test_two() -> None:
+    pass
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (), identities
+    assert xfail_sites == (), xfail_sites
+
+
+def test_the_run_audit_flags_a_converted_site() -> None:
+    """G-68: an unexpected skip is named by nodeid (the conversion witness)."""
+    from skip_audit import audit_run_skips
+
+    problems = audit_run_skips(
+        reported={"t.py::test_one", "t.py::test_two"},
+        skipped={"t.py::test_two": "not running inside the harness checkout"},
+        xfailed=(),
+        expected={"t.py::test_live": "PACT_JOURNAL_LIVE_STORE"},
+    )
+    assert problems == ("unexpected_skip: t.py::test_two",)
+
+
+def test_the_run_audit_is_subset_safe_and_notices_a_missing_expected_skip() -> None:
+    """G-68: focused and interrupted runs stay green; a converted counted skip reds."""
+    from skip_audit import audit_run_skips
+
+    # Focused subset: the counted entry was not collected, so it is not checked.
+    assert (
+        audit_run_skips(
+            reported={"t.py::test_other"},
+            skipped={},
+            xfailed=(),
+            expected={"t.py::test_live": "X"},
+        )
+        == ()
+    )
+    # Interrupted run (-x): collected but never reported, so it is not checked.
+    assert (
+        audit_run_skips(
+            reported=set(),
+            skipped={},
+            xfailed=(),
+            expected={"t.py::test_live": "X"},
+        )
+        == ()
+    )
+    # The counted entry ran instead of skipping: reverse conversion is named.
+    assert audit_run_skips(
+        reported={"t.py::test_live"},
+        skipped={},
+        xfailed=(),
+        expected={"t.py::test_live": "X"},
+    ) == ("expected_skip_missing: t.py::test_live",)
+    # The counted entry skipped as the registry says: clean.
+    assert (
+        audit_run_skips(
+            reported={"t.py::test_live"},
+            skipped={"t.py::test_live": "opt-in leg"},
+            xfailed=(),
+            expected={"t.py::test_live": "X"},
+        )
+        == ()
+    )
+
+
+def test_the_run_audit_forbids_xfail_reports() -> None:
+    """G-68: an xfail report is a skip-class marker and is named."""
+    from skip_audit import audit_run_skips
+
+    problems = audit_run_skips(
+        reported={"t.py::test_one"},
+        skipped={},
+        xfailed={"t.py::test_one"},
+        expected={},
+    )
+    assert problems == ("xfail_forbidden: t.py::test_one",)
