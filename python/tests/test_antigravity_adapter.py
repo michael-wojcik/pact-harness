@@ -228,8 +228,8 @@ def test_emitted_and_unsupported_events_and_applicability() -> None:
     assert CANONICAL_TOOL_NAMES == frozenset(ANTIGRAVITY_TOOLS.values())
 
     rows = applicability_for(plugin_root(), AntigravityAdapter().capabilities)
-    assert len(rows) == 28
-    assert sum(1 for row in rows if row.applies is Applies.RUN) == 20
+    assert len(rows) == 29
+    assert sum(1 for row in rows if row.applies is Applies.RUN) == 21
     assert sum(1 for row in rows if row.applies is Applies.DISABLE) == 8
 
 
@@ -389,7 +389,7 @@ def test_legacy_stdin_and_hook_env_match_abi_spec(tmp_path: Path) -> None:
             "Edit",
             {"file_path": "/a/b.py", "old_string": "a", "new_string": "b", "replace_all": False},
         ),
-        ("define_subagent", {"TypeName": "pact-coder", "Role": "coder", "Prompt": "go"}, "Agent", {"subagent_type": "pact-coder", "name": "coder", "prompt": "go"}),
+        ("define_subagent", {"TypeName": "pact-coder", "Role": "coder", "Prompt": "go"}, "define_subagent", {"TypeName": "pact-coder", "Role": "coder", "Prompt": "go"}),
         ("find_by_name", {"Pattern": "*.py", "SearchDirectory": "/src"}, "Glob", {"pattern": "*.py", "path": "/src"}),
         ("list_dir", {"DirectoryPath": "/src"}, "Glob", {"path": "/src"}),
         ("grep_search", {"Query": "TODO", "SearchPath": "/src"}, "Grep", {"pattern": "TODO", "path": "/src"}),
@@ -4995,3 +4995,467 @@ def test_cold_r05_s1_and_s3_shared_pending_lock_zero_idle_leaks_and_mixed_spawn_
     )
     assert role_unam == "teammate"
     assert type_unam == "pact-secretary"
+
+
+# ─── Cycle 6 Regression Coverage (R06-S1..S4, R06-N1..N2, FUT-03) ───────────
+
+
+def test_r06_s1_simultaneous_edit_file_hunks_against_real_pin_caps_gate(
+    tmp_path: Path,
+) -> None:
+    """R06-S1: simultaneous pre-call edit_file(Edits) stops chained rewrite bypasses and avoids false denials."""
+    from pact_harness.adapters.antigravity import _simulate_cumulative_edit
+
+    repo = tmp_path / "repo-r06-s1"
+    state_root = tmp_path / "state-r06-s1"
+    _init_git_repo(repo)
+    conv_id = "c6000001-1111-4222-8333-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # 1. Size-cap bypass attempt: [SLOT_A -> TAG_*450 (1800 chars), TAG_ -> x].
+    #    Sequential replacement would shrink TAG_*450 down to 450 chars and bypass the 1500 cap;
+    #    simultaneous pre-call matching leaves the pin at 1800 chars -> DENIED by real pin_caps_gate.
+    bypass_doc = (
+        "# Header\nTAG_\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Bypass Pin\nSLOT_A\n",
+            1,
+        )
+    )
+    claude_md.write_text(bypass_doc, encoding="utf-8")
+    deny_bypass = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_r06_s1_bypass",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": "TAG_" * 450},
+                        {"Target": "TAG_", "Replacement": "x"},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_bypass["decision"] == "deny"
+    assert "1500" in deny_bypass["reason"] or "size" in deny_bypass["reason"].lower()
+
+    # 2. Benign simultaneous rename: [OLD_REF -> OUTSIDE_SECTION, OUTSIDE_SECTION -> Z*1700].
+    #    Simultaneous pre-call matching keeps the pin short ("OUTSIDE_SECTION") and expands only
+    #    the non-pinned section outside PACT_MANAGED -> ALLOWED by real pin_caps_gate.
+    benign_doc = (
+        "# Header\nOUTSIDE_SECTION\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Short Pin\nOLD_REF\n",
+            1,
+        )
+    )
+    claude_md.write_text(benign_doc, encoding="utf-8")
+    allow_rename = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_r06_s1_benign",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "OLD_REF", "Replacement": "OUTSIDE_SECTION"},
+                        {"Target": "OUTSIDE_SECTION", "Replacement": "Z" * 1700},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert allow_rename == {"decision": "allow"}
+
+    # 3. Overlapping, duplicate-target, and unmatched edit_file hunks return None
+    sim_md = tmp_path / "sim" / "CLAUDE.md"
+    sim_md.parent.mkdir()
+    sim_md.write_text("abcd foo bar\n", encoding="utf-8")
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "abc", "Replacement": "X"}, {"Target": "bcd", "Replacement": "Y"}],
+    ) is None
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "foo", "Replacement": "X"}, {"Target": "foo", "Replacement": "Y"}],
+    ) is None
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "foo", "Replacement": "X"}, {"Target": "nonexistent", "Replacement": "Y"}],
+    ) is None
+
+
+def test_r06_s2_write_file_append_claude_md_pin_caps_credit_staleness_and_guards(
+    tmp_path: Path,
+) -> None:
+    """R06-S2: write_file(Append=True) on CLAUDE.md enforces pin_caps_gate, pin_credit, pin_staleness_gate, and guards."""
+    repo = tmp_path / "repo-r06-s2"
+    state_root = tmp_path / "state-r06-s2"
+    _init_git_repo(repo)
+    conv_id = "c6000002-1111-4222-8333-000000000002"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce", "pin_staleness_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # (a) Real pin_caps_gate.py denies appending Pin 13 onto a 12-pin CLAUDE.md
+    #     (without append synthesis, pin_caps_gate would see only the 1 appended pin and allow)
+    twelve_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Existing Pin {i}\nBody {i}."
+        for i in range(1, 13)
+    )
+    doc_12_open = (
+        "<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->\n"
+        "<!-- PACT_MEMORY_START -->\n"
+        "## Pinned Context\n\n"
+        f"{twelve_pins}\n"
+    )
+    claude_md.write_text(doc_12_open, encoding="utf-8")
+    pin13_append = (
+        "\n<!-- pinned: 2026-12-09 -->\n"
+        "### Pin 13\nAppended pin.\n"
+        "<!-- PACT_MEMORY_END -->\n"
+        "<!-- PACT_MANAGED_END -->\n"
+    )
+    deny_append_13 = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_append_13",
+                "name": "write_file",
+                "args": {"Path": str(claude_md), "Content": pin13_append, "Append": True},
+            },
+        ),
+        cfg,
+    )
+    assert deny_append_13["decision"] == "deny"
+    assert "12" in deny_append_13["reason"] or "cap" in deny_append_13["reason"].lower()
+
+    # (b) Real pin_caps_gate.py preserves pin_credit across:
+    #     remove Pin 13 (edit_file) -> write_file(Append=True, footer) -> re-insert Pin 13 (edit_file)
+    pin13_block = "<!-- pinned: 2026-12-01 -->\n### Moveable Pin 13\nBody 13."
+    thirteen_pins = twelve_pins + "\n\n" + pin13_block
+    doc_13 = base_doc.replace(
+        "## Pinned Context\n",
+        f"## Pinned Context\n\n{thirteen_pins}\n\nREINSERT_SLOT\n",
+        1,
+    )
+    claude_md.write_text(doc_13, encoding="utf-8")
+
+    # Step 1: remove Pin 13 (13 -> 12, ALLOWED, earns 1 pin credit)
+    rem_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_rm",
+                "name": "edit_file",
+                "args": {"Path": str(claude_md), "Target": pin13_block, "Replacement": ""},
+            },
+        ),
+        cfg,
+    )
+    assert rem_res == {"decision": "allow"}
+    after_rm = doc_13.replace(pin13_block, "")
+    claude_md.write_text(after_rm, encoding="utf-8")
+
+    # Step 2: write_file(Append=True, footer) outside Pinned Context preserves pin_credit hash chain
+    footer = "\n<!-- appended footer -->\n"
+    app_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_app",
+                "name": "write_file",
+                "args": {"Path": str(claude_md), "Content": footer, "Append": True},
+            },
+        ),
+        cfg,
+    )
+    assert app_res == {"decision": "allow"}
+    claude_md.write_text(after_rm + footer, encoding="utf-8")
+
+    # Step 3: re-insert Pin 13 (12 -> 13) is ALLOWED because pin_credit survived the append!
+    reinsert_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_reinsert",
+                "name": "edit_file",
+                "args": {"Path": str(claude_md), "Target": "REINSERT_SLOT", "Replacement": pin13_block},
+            },
+        ),
+        cfg,
+    )
+    assert reinsert_res == {"decision": "allow"}
+
+    # (c) Real pin_staleness_gate.py denies appending a new pin via write_file(Append=True)
+    #     when pin-staleness-pending marker is present in session_dir.
+    doc_stale_open = (
+        "<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->\n"
+        "<!-- PACT_MEMORY_START -->\n"
+        "## Pinned Context\n\n"
+        "<!-- pinned: 2026-01-01 -->\n### Old Pin\nBody.\n"
+    )
+    claude_md.write_text(doc_stale_open, encoding="utf-8")
+    session_dir = state_root / "pact-sessions" / repo.name / conv_id
+    assert session_dir.is_dir()
+    (session_dir / "pin-staleness-pending").write_text("stale\n", encoding="utf-8")
+    deny_stale = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_stale_app",
+                "name": "write_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Content": (
+                        "\n<!-- pinned: 2026-12-09 -->\n"
+                        "### New Pin\nBlocked by staleness.\n"
+                        "<!-- PACT_MEMORY_END -->\n"
+                        "<!-- PACT_MANAGED_END -->\n"
+                    ),
+                    "Append": True,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_stale["decision"] == "deny"
+    assert "stale" in deny_stale["reason"].lower()
+
+    # (d) Missing target, symlink target, and PostToolUse guards
+    adapter = AntigravityAdapter()
+    missing_path = str(tmp_path / "missing-sub" / "CLAUDE.md")
+    ev_missing = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_miss", "name": "write_file", "args": {"Path": missing_path, "Content": "fresh\r\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_missing.tool is not None and ev_missing.tool.input["content"] == "fresh\n"
+
+    sym_dir = tmp_path / "sym-append"
+    sym_dir.mkdir()
+    sym_md = sym_dir / "CLAUDE.md"
+    sym_md.symlink_to(claude_md)
+    ev_sym = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_sym", "name": "write_file", "args": {"Path": str(sym_md), "Content": "tail\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_sym.tool is not None and ev_sym.tool.input["content"] == "tail\n"
+
+    ev_post = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_post_app", "name": "write_file", "args": {"Path": str(claude_md), "Content": "tail\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_post.kind == "tool.post"
+    assert ev_post.tool is not None and ev_post.tool.input["content"] == "tail\n"
+
+
+def test_r06_s3_s4_n1_n2_fut03_bridge_and_adapter_hardening(tmp_path: Path) -> None:
+    """R06-S3/S4/N1/N2 & FUT-03: spawn batch typing, mismatched hookEventName, agentName spoofing, SKILL.md race, define_subagent."""
+    from pact_harness.adapters.antigravity_bridge import _unambiguous_spawn_agent_type
+
+    adapter = AntigravityAdapter()
+
+    # R06-S3: _unambiguous_spawn_agent_type returns None on empty/mixed/blank/lead batches, type on homogeneous
+    def _spawn_ev(stype: Any) -> EventV1:
+        payload = {"name": "w", "prompt": "p"}
+        if stype is not None:
+            payload["subagent_type"] = stype
+        return EventV1(
+            id="evt-s3",
+            kind="agent.spawn.pre",
+            at="2026-12-10T00:00:00Z",
+            adapter="antigravity",
+            session=SessionRef(id="s3", cwd="/repo", project_dir="/repo"),
+            actor=ActorRef(role="lead", name="lead", id="l1", type=LEAD_AGENT_TYPE),
+            payload=payload,
+        )
+
+    assert _unambiguous_spawn_agent_type([]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev(None)]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("   ")]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("pact-orchestrator")]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("pact-secretary")]) == "pact-secretary"
+
+    # R06-S4: run_cli_hook --event PreToolUse with non-empty mismatched hookEventName fails closed
+    enforced_cfg = tmp_path / "enforced.json"
+    enforced_cfg.write_text(json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}), encoding="utf-8")
+    off_cfg = tmp_path / "off.json"
+    off_cfg.write_text(json.dumps({"mode": "off", "enforceGates": []}), encoding="utf-8")
+    for wrong_name in ("PRE_TOOL_USE", "PostToolUse"):
+        wrong_payload = json.dumps(_base_frame(wrong_name))
+        out_enf = io.StringIO()
+        assert run_cli_hook(["--config", str(enforced_cfg), "--event", "PreToolUse"], stdin=io.StringIO(wrong_payload), stdout=out_enf, stderr=io.StringIO()) == 0
+        parsed_enf = json.loads(out_enf.getvalue())
+        assert parsed_enf["decision"] == "deny"
+        assert "mismatched hookEventName" in parsed_enf["reason"]
+
+        out_off = io.StringIO()
+        assert run_cli_hook(["--config", str(off_cfg), "--event", "PreToolUse"], stdin=io.StringIO(wrong_payload), stdout=out_off, stderr=io.StringIO()) == 0
+        assert json.loads(out_off.getvalue()) == {"decision": "allow"}
+
+    # R06-N1: teammate frame with agentName="pact-orchestrator" or "PACT:pact-orchestrator" emits pact-teammate
+    for spoof_name in ("pact-orchestrator", "PACT:pact-orchestrator"):
+        ev_n1 = adapter.normalize(
+            _base_frame("SessionStart", role="teammate", agentName=spoof_name),
+            default_role="unknown",
+        )
+        assert ev_n1.actor.role == "teammate"
+        legacy_n1 = json.loads(adapter.legacy_stdin(ev_n1).data.decode("utf-8"))
+        assert legacy_n1["agent_type"] == "pact-teammate"
+
+    # R06-N2: during active 5s spawn window from lead-1, unpinned lead-2 reading skills/pact-bootstrap/SKILL.md
+    # promotes to lead and queues late SessionStart injectSteps, while pinned teammate stays teammate.
+    repo = tmp_path / "repo-r06-n2"
+    state_root = tmp_path / "state-r06-n2"
+    _init_git_repo(repo)
+    lead1 = "c6n20001-1111-4222-8333-000000000001"
+    lead2 = "c6n20002-1111-4222-8333-000000000002"
+    mate1 = "c6n20003-1111-4222-8333-000000000003"
+    cfg_n2 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    record_spawn_window(state_root, lead_session_id=lead1, project_dir=str(repo), agent_type="pact-backend-coder")
+    boot_read_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=lead2,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": "t_n2_boot", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+        ),
+        cfg_n2,
+    )
+    assert boot_read_res == {"decision": "allow"}
+    roles_n2 = json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))
+    assert roles_n2["sessions"][lead2]["role"] == "lead"
+    drained_n2 = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=lead2, invocationNum=1, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg_n2,
+    )
+    assert "injectSteps" in drained_n2 and len(drained_n2["injectSteps"]) >= 1
+
+    # Already-pinned teammate (pinned via SessionStart during window) is still refused SKILL.md promotion
+    record_spawn_window(state_root, lead_session_id=lead1, project_dir=str(repo), agent_type="pact-tester")
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=mate1, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg_n2,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][mate1]["role"] == "teammate"
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=mate1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": "t_n2_mate_try", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+        ),
+        cfg_n2,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][mate1]["role"] == "teammate"
+
+    # FUT-03: PreToolUse(define_subagent) emits tool.pre (not agent.spawn.pre), allows under enforced
+    # dispatch_gate, and does NOT open a 5s spawn window.
+    fut_state = tmp_path / "state-fut03"
+    fut_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"dispatch_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=fut_state,
+        python=sys.executable,
+    )
+    def_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c6fut003-1111-4222-8333-000000000003",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_fut03_def",
+            "name": "define_subagent",
+            "args": {"TypeName": "custom-dynamic-worker", "Prompt": "Define dynamic template"},
+        },
+    )
+    def_events = normalize_events(def_frame, default_role="lead")
+    assert len(def_events) == 1
+    assert def_events[0].kind == "tool.pre"
+    assert def_events[0].tool is not None and def_events[0].tool.canonical == "define_subagent"
+    assert handle_hook_payload(def_frame, fut_cfg) == {"decision": "allow"}
+    fut_roles = roles_state_path(fut_state)
+    if fut_roles.exists():
+        assert json.loads(fut_roles.read_text(encoding="utf-8")).get("spawnWindows", []) == []

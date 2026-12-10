@@ -1441,11 +1441,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
-            if activation_payload:
-                print(
-                    "activation   : "
-                    f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
-                )
+            if activation_payload is not None:
+                if activation_payload:
+                    print(
+                        "activation   : "
+                        f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
+                    )
+                else:
+                    print("activation   : recorded (no allowlisted fields)")
             elif activation_error:
                 print(f"activation   : error ({activation_error})")
             else:

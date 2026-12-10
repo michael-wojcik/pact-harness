@@ -201,7 +201,6 @@ ANTIGRAVITY_TOOLS: dict[str, str] = {
     "google_search": "WebSearch",
     "read_url_content": "WebFetch",
     "invoke_subagent": "Agent",
-    "define_subagent": "Agent",
     "send_message": "SendMessage",
     "ask_question": "AskUserQuestion",
     "lookup_skill": "Skill",
@@ -510,6 +509,22 @@ def _order_multi_replace_hunks(
     return [item[2] for item in reversed(ranged)]
 
 
+def _find_non_overlapping_occurrences(
+    haystack: str, needle: str
+) -> list[tuple[int, int]]:
+    """Return all non-overlapping ``(start, end)`` spans of ``needle`` in ``haystack``."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    step = len(needle)
+    while True:
+        idx = haystack.find(needle, pos)
+        if idx == -1:
+            break
+        spans.append((idx, idx + step))
+        pos = idx + step
+    return spans
+
+
 def _simulate_cumulative_edit(
     native_name: str,
     file_path: str | None,
@@ -517,14 +532,22 @@ def _simulate_cumulative_edit(
     *,
     base_dir: str | None = None,
 ) -> tuple[str, str] | None:
-    """Apply multi-hunk or ranged edits sequentially in memory on CLAUDE.md targets.
+    """Apply multi-hunk or ranged edits in memory on CLAUDE.md targets.
+
+    * ``edit_file(Edits=[...])`` matches every hunk's ``Target`` simultaneously
+      against the pre-call file ``before`` (all non-overlapping occurrences),
+      rejecting overlapping or unmatched edits just as Antigravity's ``edit_file``
+      does.
+    * ``multi_replace_file_content`` / ``replace_file_content`` honor 1-based
+      inclusive ``StartLine``/``EndLine`` slices (applying strictly non-overlapping
+      ranged chunks bottom-to-top so original line numbers hold).
 
     Scoped strictly to ``CLAUDE.md`` targets (matching ``pin_caps_gate`` /
     ``pin_staleness_gate``) so non-CLAUDE.md source files are never read from
     disk or serialized into hook stdin. Returns ``None`` if the target is not
     ``CLAUDE.md``, does not exist, is a symlink/non-regular file, exceeds
-    256 KiB, any hunk fails to match, or the resulting content is unchanged —
-    allowing the caller to fall back cleanly to plain Edit normalization.
+    256 KiB, any hunk fails to match or overlaps, or the resulting content is
+    unchanged — allowing the caller to fall back cleanly to plain Edit normalization.
     """
     if not _is_claude_md_target(file_path):
         return None
@@ -532,24 +555,40 @@ def _simulate_cumulative_edit(
     if before is None:
         return None
 
-    ordered_hunks = (
-        _order_multi_replace_hunks(hunks)
-        if native_name == "multi_replace_file_content"
-        else list(hunks)
-    )
-    current = before
-    for hunk in ordered_hunks:
-        if native_name == "edit_file":
+    if native_name == "edit_file":
+        spans: list[tuple[int, int, str]] = []
+        for hunk in hunks:
             raw_target = hunk.get("Target")
             raw_replacement = hunk.get("Replacement")
             if not isinstance(raw_target, str) or not isinstance(raw_replacement, str):
                 return None
             target = _normalize_newlines(raw_target)
             replacement = _normalize_newlines(raw_replacement)
-            if not target or target not in current:
+            if not target:
                 return None
-            current = current.replace(target, replacement)
-        elif native_name in ("multi_replace_file_content", "replace_file_content"):
+            matches = _find_non_overlapping_occurrences(before, target)
+            if not matches:
+                return None
+            for start, end in matches:
+                spans.append((start, end, replacement))
+        spans.sort(key=lambda item: (item[0], item[1]))
+        for idx in range(1, len(spans)):
+            if spans[idx][0] < spans[idx - 1][1] or (
+                spans[idx][0] == spans[idx - 1][0]
+                and spans[idx][1] == spans[idx - 1][1]
+            ):
+                return None
+        current = before
+        for start, end, replacement in reversed(spans):
+            current = current[:start] + replacement + current[end:]
+    elif native_name in ("multi_replace_file_content", "replace_file_content"):
+        ordered_hunks = (
+            _order_multi_replace_hunks(hunks)
+            if native_name == "multi_replace_file_content"
+            else list(hunks)
+        )
+        current = before
+        for hunk in ordered_hunks:
             raw_target = hunk.get("TargetContent")
             raw_replacement = hunk.get("ReplacementContent")
             if not isinstance(raw_target, str) or not isinstance(raw_replacement, str):
@@ -586,12 +625,47 @@ def _simulate_cumulative_edit(
                     if allow_multiple
                     else current.replace(target, replacement, 1)
                 )
-        else:
-            return None
+    else:
+        return None
 
     if current == before:
         return None
     return before, current
+
+
+def _apply_claude_md_append_simulation(
+    raw_args: Mapping[str, Any],
+    normalized_args: dict[str, Any],
+    *,
+    base_dir: str | None = None,
+) -> None:
+    """For PreToolUse write_file(..., Append=True) on CLAUDE.md, synthesize post-append content."""
+    if raw_args.get("Append") is not True:
+        return
+    file_path = normalized_args.get("file_path")
+    raw_content = normalized_args.get("content")
+    if not isinstance(file_path, str) or not isinstance(raw_content, str):
+        return
+    if not _is_claude_md_target(file_path):
+        return
+
+    appended = _normalize_newlines(raw_content)
+    target = Path(file_path)
+    if not target.is_absolute() and base_dir:
+        target = Path(base_dir) / target
+    try:
+        if target.is_symlink():
+            return
+        exists = target.exists()
+    except OSError:
+        return
+    if not exists:
+        normalized_args["content"] = appended
+        return
+    before = _read_regular_file_for_simulation(file_path, base_dir=base_dir)
+    if before is None:
+        return
+    normalized_args["content"] = before + appended
 
 
 def _post_tool_outcome(frame: Mapping[str, Any]) -> tuple[str, Mapping[str, Any] | None]:
@@ -702,7 +776,7 @@ def normalize_tool_arguments(
     elif native_name == "read_url_content":
         if isinstance(args.get("Url"), str):
             args["url"] = args["Url"]
-    elif native_name in ("invoke_subagent", "define_subagent"):
+    elif native_name == "invoke_subagent":
         specs = _extract_subagent_specs(args)
         if specs:
             args.update(_spawn_payload_from_spec(specs[0]))
@@ -835,7 +909,17 @@ def _agent_type_for(event: EventV1) -> str | None:
     if event.actor.role == "lead":
         return LEAD_AGENT_TYPE
     if event.actor.role == "teammate":
-        return event.actor.type or event.actor.name or TEAMMATE_FALLBACK_AGENT_TYPE
+        safe_type = (
+            event.actor.type
+            if event.actor.type and event.actor.type.strip() not in LEAD_AGENT_TYPES
+            else None
+        )
+        safe_name = (
+            event.actor.name
+            if event.actor.name and event.actor.name.strip() not in LEAD_AGENT_TYPES
+            else None
+        )
+        return safe_type or safe_name or TEAMMATE_FALLBACK_AGENT_TYPE
     return None
 
 
@@ -1002,6 +1086,10 @@ class AntigravityAdapter:
                 sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
             )
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
+            if canonical == "Write":
+                _apply_claude_md_append_simulation(
+                    raw_args, normalized_args, base_dir=session.cwd
+                )
             return EventV1(
                 id=_event_id(session.id, "tool.pre", frame),
                 kind="tool.pre",

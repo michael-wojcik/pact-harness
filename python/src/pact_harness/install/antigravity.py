@@ -50,6 +50,7 @@ from .modes import MODES
 MANIFEST_NAME = ".pact-antigravity.json"
 PLUGIN_NAME = "pact"
 CONFIG_NAME = "pact-config.json"
+LOGO_REL_PATH = "assets/logo.svg"
 MAX_RULE_BYTES = 24000
 MAX_SKILL_BODY_BYTES = 24000
 MAX_MANIFEST_BYTES = 262144
@@ -134,7 +135,8 @@ _DEFAULT_ORCHESTRATOR_NOTES = (
     "- Active Antigravity tool mapping: Bash->run_command (and manage_task with "
     'Action="send_input"), Edit->edit_file, Write->write_file, Read->read_file, '
     "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
-    "Agent->invoke_subagent (and define_subagent on pact-orchestrator), "
+    "Agent->invoke_subagent (pact-orchestrator also has define_subagent to declare "
+    "dynamic subagent templates), "
     "SendMessage->send_message, AskUserQuestion->ask_question, "
     "Skill->/<skill> or read_file on SKILL.md (and references/full.md when split).\n"
     "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
@@ -142,6 +144,15 @@ _DEFAULT_ORCHESTRATOR_NOTES = (
     "- Honest T2 limits: no SessionEnd, SubagentStart/Stop, TeammateIdle, "
     "TaskCompleted, or Pre/PostCompact hooks; no native task board; PostToolUse "
     "does not receive tool output."
+)
+
+#: Minimal self-contained SVG plugin icon bundled at ``assets/logo.svg`` (FUT-04).
+_PACT_LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">\n'
+    '  <rect width="64" height="64" rx="14" fill="#182230"/>\n'
+    '  <path d="M16 18h20a10 10 0 0 1 0 20H24v8h-8V18zm8 8v4h12a2 2 0 0 0 0-4H24z" fill="#4FD1C5"/>\n'
+    '  <circle cx="46" cy="44" r="6" fill="#F6AD55"/>\n'
+    '</svg>\n'
 )
 
 #: Wrapped SKILL.md body target (well under Antigravity's 24,000-byte body cap).
@@ -385,6 +396,7 @@ def _render_plugin_json() -> dict[str, Any]:
             "PACT multi-agent orchestration framework for Antigravity "
             "(Tier T2 lifecycle hooks, agent personas, skills, and MCP tools)."
         ),
+        "logo": LOGO_REL_PATH,
         "license": "MIT",
         "repository": "https://github.com/michael-wojcik/pact-harness",
         "keywords": ["pact", "orchestration", "agents", "guardrails", "workflow"],
@@ -634,7 +646,7 @@ def _render_rules_md(
         "| `Read` | `read_file` |\n"
         "| `Glob` / `Grep` | `run_command` (for example `find`, `rg`/`grep`) or `read_file` when read-only |\n"
         "| `WebSearch` / `WebFetch` | `search_web` |\n"
-        "| `Agent` | `invoke_subagent` (plus `define_subagent` on `pact-orchestrator`) |\n"
+        "| `Agent` | `invoke_subagent` (spawns subagents; `pact-orchestrator` also has `define_subagent` for dynamic templates) |\n"
         "| `SendMessage` | `send_message` |\n"
         "| `AskUserQuestion` | `ask_question` |\n"
         "| `Skill` | `/<skill>` slash command or `read_file` on `SKILL.md` (`references/full.md` when split) |\n"
@@ -964,6 +976,24 @@ def _ensure_contained_dirs(base: Path, rel_parts: tuple[str, ...]) -> Path:
         current = current / part
         _ensure_real_dir(current)
     return _assert_contained_destination(base, rel_parts, action="install")
+
+
+def _assert_absent_or_real_dir(path: Path, label: str) -> None:
+    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4)."""
+    _assert_not_symlink(path, label)
+    if path.exists() and not path.is_dir():
+        raise AntigravityInstallError(
+            f"{path} exists and is not a directory; refusing to overwrite {label}"
+        )
+
+
+def _assert_absent_or_non_dir_file(path: Path, label: str) -> None:
+    """Ensure ``path`` is not a symlink and not a directory."""
+    _assert_not_symlink(path, label)
+    if path.exists() and path.is_dir():
+        raise AntigravityInstallError(
+            f"{path} is a directory; refusing to overwrite {label}"
+        )
 
 
 def _ensure_real_dir(path: Path) -> None:
@@ -1410,6 +1440,7 @@ def _build_manifest_payload(
     vendored_skills_list: Sequence[str],
     wrapped_skills: Sequence[str],
     wrapped_vendored_skills: Sequence[str],
+    owned_assets: Sequence[str] = (),
     include_mcp: bool,
     include_skills: bool,
     installed: bool = True,
@@ -1430,6 +1461,7 @@ def _build_manifest_payload(
         "vendoredSkillNames": list(vendored_skills_list),
         "wrappedSkillNames": sorted(set(wrapped_skills)),
         "wrappedVendoredSkillNames": list(wrapped_vendored_skills),
+        "ownedAssets": list(owned_assets),
         "includeMcp": include_mcp,
         "includeSkills": include_skills,
     }
@@ -1814,11 +1846,14 @@ def install_antigravity(
             f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
         )
 
-    # Pre-flight symlink audit on every installer-owned file and subdirectory
-    # before writing a single byte so a planted symlink cannot corrupt external
-    # files or leave a half-written reinstall.
+    # Pre-flight symlink and type-collision audit on every installer-owned file
+    # and subdirectory before writing a single byte so a planted symlink or
+    # regular-file collision (R06-N4) cannot corrupt external files or leave a
+    # half-written reinstall.
     plugin_json_path = destination / "plugin.json"
     hooks_path = destination / "hooks.json"
+    assets_dir = destination / "assets"
+    logo_path = assets_dir / "logo.svg"
     scripts_dir = destination / "scripts"
     hook_shim_path = scripts_dir / "pact-hook.py"
     mcp_target_path = destination / "mcp_config.json"
@@ -1833,20 +1868,26 @@ def install_antigravity(
         (plugin_json_path, "plugin manifest"),
         (hooks_path, "hooks file"),
         (mcp_target_path, "MCP config"),
+    ):
+        _assert_absent_or_non_dir_file(path, label)
+    for path, label in (
+        (assets_dir, "assets directory"),
         (scripts_dir, "scripts directory"),
         (rules_dir, "rules directory"),
         (agents_dir, "agents directory"),
         (skills_dir, "skills directory"),
     ):
-        _assert_not_symlink(path, label)
+        _assert_absent_or_real_dir(path, label)
+    if assets_dir.is_dir():
+        _assert_absent_or_non_dir_file(logo_path, "plugin logo")
     if scripts_dir.is_dir():
-        _assert_not_symlink(hook_shim_path, "hook shim")
+        _assert_absent_or_non_dir_file(hook_shim_path, "hook shim")
     if rules_dir.is_dir():
-        _assert_not_symlink(rules_path, "rules file")
+        _assert_absent_or_non_dir_file(rules_path, "rules file")
     if agents_dir.is_dir():
         for persona in playbook.personas:
             agent_name = _validate_safe_entry_name(persona.name, "agent")
-            _assert_not_symlink(agents_dir / f"{agent_name}.md", "agent file")
+            _assert_absent_or_non_dir_file(agents_dir / f"{agent_name}.md", "agent file")
     command_skill_names: list[str] = [
         _validate_safe_entry_name(command.name, "command skill")
         for command in playbook.commands
@@ -1858,7 +1899,10 @@ def install_antigravity(
     if skills_dir.is_dir():
         for cmd_name in command_skill_names:
             cmd_dir = skills_dir / cmd_name
-            _assert_not_symlink(cmd_dir, "command skill directory")
+            if include_skills:
+                _assert_absent_or_real_dir(cmd_dir, "command skill directory")
+            else:
+                _assert_not_symlink(cmd_dir, "command skill directory")
             if cmd_dir.is_dir():
                 _assert_not_symlink(cmd_dir / "SKILL.md", "command skill file")
                 cmd_refs = cmd_dir / "references"
@@ -1903,11 +1947,13 @@ def install_antigravity(
                 json.dumps(initial_manifest, indent=2, sort_keys=True) + "\n",
             )
 
-        # 1) plugin.json
+        # 1) plugin.json + assets/logo.svg
         _write_text_nofollow(
             plugin_json_path,
             json.dumps(_render_plugin_json(), indent=2) + "\n",
         )
+        _ensure_real_dir(assets_dir)
+        _write_text_nofollow(logo_path, _PACT_LOGO_SVG)
 
         # 2) hooks.json at plugin root (NEVER hooks/hooks.json)
         _write_text_nofollow(
@@ -2162,6 +2208,7 @@ def install_antigravity(
             vendored_skills_list=linked_vendored,
             wrapped_skills=wrapped_command_skills + wrapped_vendored_skills,
             wrapped_vendored_skills=wrapped_vendored_skills,
+            owned_assets=(LOGO_REL_PATH,),
             include_mcp=include_mcp,
             include_skills=include_skills,
         )
@@ -2259,6 +2306,22 @@ def uninstall_antigravity(
         file_path = destination / root_file
         if file_path.is_file() and not file_path.is_symlink():
             file_path.unlink()
+
+    # FUT-04: remove installer-owned assets (assets/logo.svg) while preserving user files.
+    owned_assets = _extract_manifest_str_list(loaded, "ownedAssets")
+    assets_dir = destination / "assets"
+    if assets_dir.is_dir() and not assets_dir.is_symlink():
+        asset_rel_paths = owned_assets if owned_assets else [LOGO_REL_PATH]
+        for rel_asset in asset_rel_paths:
+            asset_parts = Path(rel_asset).parts
+            if len(asset_parts) != 2 or asset_parts[0] != "assets":
+                continue
+            safe_asset = _validate_safe_entry_name(asset_parts[1], "asset")
+            asset_file = assets_dir / safe_asset
+            if asset_file.is_file() and not asset_file.is_symlink():
+                asset_file.unlink()
+        if not any(assets_dir.iterdir()):
+            assets_dir.rmdir()
 
     # Remove scripts/pact-hook.py
     scripts_dir = destination / "scripts"

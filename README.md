@@ -74,16 +74,17 @@ agy --agent pact-orchestrator
 
 That installs a native Antigravity plugin into `~/.gemini/config/plugins/pact/`
 (or `.agents/plugins/pact/` with `pact install antigravity --scope workspace --target .`),
-bundling `plugin.json`, root `hooks.json` (`<python> -P <abs_shim_path>`), `mcp_config.json`,
-`rules/AGENTS.md`, all 13 least-privilege personas in `agents/*.md` (omitting `commandExecutionPolicy`
-so host confirmation rules apply), 21 vendored skills, and 13 compiled `/pact-*` command skills.
-The 11 skills whose bodies exceed Antigravity's 24,000-byte inline `SKILL.md` cap are automatically
-split into `<= 24 KB` wrappers pointing to `references/full.md` so `agy plugin validate --strict`
-passes with 0 errors and 0 warnings. A fresh install runs in `shadow` mode enforcing
-`git_commit_check` with fail-safe `defaultRole: "unknown"` (lead identity is claimed on
-`/pact-bootstrap`, while `--mode enforce` auto-pins Tier T2-incompatible `dispatch_gate` and
-`merge_guard_pre` to `shadow` unless explicitly opted in); remove cleanly (preserving user-owned
-skills) with `pact uninstall antigravity`.
+bundling `plugin.json`, `assets/logo.svg`, root `hooks.json` (`<python> -P <abs_shim_path> --event <HookEventName>`),
+`mcp_config.json`, `rules/AGENTS.md`, all 13 least-privilege personas in `agents/*.md`
+(omitting `commandExecutionPolicy` so host confirmation rules apply), 21 vendored skills,
+and 13 compiled `/pact-*` command skills. The 11 skills whose bodies exceed Antigravity's
+24,000-byte inline `SKILL.md` cap are automatically split into `<= 24 KB` wrappers pointing
+to `references/full.md` so `agy plugin validate --strict` passes with 0 errors, 0 warnings,
+and 0 info notes. A fresh install runs in `shadow` mode enforcing `git_commit_check` with
+fail-safe `defaultRole: "unknown"` (lead identity is claimed on `/pact-bootstrap`, while
+`--mode enforce` auto-pins Tier T2-incompatible `dispatch_gate` and `merge_guard_pre` to
+`shadow` unless explicitly opted in); remove cleanly (preserving user-owned skills) with
+`pact uninstall antigravity`.
 
 Full guide, event/tool tables, and declared limits:
 [docs/platforms/antigravity.md](docs/platforms/antigravity.md).

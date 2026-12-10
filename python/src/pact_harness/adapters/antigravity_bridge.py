@@ -1571,7 +1571,6 @@ def _mirror_spawned_member(
         or event.actor.role != "lead"
         or event.tool is None
         or event.tool.canonical != "Agent"
-        or event.tool.native == "define_subagent"
     ):
         return
     tool_input = event.tool.input
@@ -1754,6 +1753,8 @@ def _log_shadow_safe(
 
 
 def _unambiguous_spawn_agent_type(events: Sequence[EventV1]) -> str | None:
+    if not events:
+        return None
     types: set[str] = set()
     for event in events:
         if event.kind == "agent.spawn.pre":
@@ -1762,8 +1763,10 @@ def _unambiguous_spawn_agent_type(events: Sequence[EventV1]) -> str | None:
             raw = event.tool.input.get("subagent_type")
         else:
             raw = None
-        if isinstance(raw, str) and raw.strip():
-            types.add(raw.strip())
+        cleaned = _sanitize_teammate_agent_type(raw)
+        if cleaned is None:
+            return None
+        types.add(cleaned)
     return next(iter(types)) if len(types) == 1 else None
 
 
@@ -2079,36 +2082,43 @@ def handle_hook_payload(
             else {}
         )
 
-        effective_payload, effective_role, bootstrapped = resolve_effective_payload()
-
-        # Claim-on-Bootstrap (skills/pact-bootstrap/SKILL.md read trigger):
-        # promotes an unpinned "unknown" conversation to lead (never a pinned
-        # teammate), runs late SessionStart once (retrying if a previous late
-        # SessionStart failed transiently), and queues its injectSteps for
-        # PreInvocation(invocationNum=1) inside Turn 1 before secretary spawns.
-        if (
-            (effective_role == "unknown" or (effective_role == "lead" and not bootstrapped))
-            and not _frame_has_explicit_identity(payload)
-            and _is_bootstrap_read_trigger(payload)
-        ):
+        # Claim-on-Bootstrap (skills/pact-bootstrap/SKILL.md or lookup_skill
+        # trigger): check BEFORE resolve_effective_payload() consults spawn
+        # windows (symmetric with PreInvocation) so an unpinned lead tab is not
+        # misclassified by another session's active 5s spawn window. Any
+        # already-persisted immutable "teammate" pin still takes precedence.
+        bootstrap_read_claimed = False
+        if not _frame_has_explicit_identity(payload) and _is_bootstrap_read_trigger(payload):
             try:
-                promoted_role, should_run_init = claim_lead_role(
-                    state_root,
-                    session_id=session_id,
-                    project_dir=project_dir,
-                    mark_session_init=False,
+                pinned_role, _pinned_type, _already_init = _lookup_pinned_role(
+                    state_root, session_id
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
-                print(f"pact-antigravity: bootstrap claim skipped: {exc}", file=err_stream)
-                promoted_role, should_run_init = "unknown", False
-            if promoted_role == "lead":
-                effective_role = "lead"
-                effective_payload = _with_resolved_role(payload, "lead")
-                if should_run_init:
-                    late_steps, late_ok = run_late_session_start()
-                    _enqueue_pending_safe(state_root, session_id, late_steps, stderr=err_stream)
-                    if late_ok:
-                        _mark_session_init_complete()
+                print(f"pact-antigravity: role lookup skipped: {exc}", file=err_stream)
+                pinned_role = None
+            if pinned_role != "teammate":
+                try:
+                    promoted_role, should_run_init = claim_lead_role(
+                        state_root,
+                        session_id=session_id,
+                        project_dir=project_dir,
+                        mark_session_init=False,
+                    )
+                except (OSError, ValueError, PactHarnessError) as exc:
+                    print(f"pact-antigravity: bootstrap claim skipped: {exc}", file=err_stream)
+                    promoted_role, should_run_init = "unknown", False
+                if promoted_role == "lead":
+                    bootstrap_read_claimed = True
+                    effective_role = "lead"
+                    effective_payload = _with_resolved_role(payload, "lead")
+                    if should_run_init:
+                        late_steps, late_ok = run_late_session_start()
+                        _enqueue_pending_safe(state_root, session_id, late_steps, stderr=err_stream)
+                        if late_ok:
+                            _mark_session_init_complete()
+
+        if not bootstrap_read_claimed:
+            effective_payload, effective_role, _bootstrapped = resolve_effective_payload()
 
         try:
             events = adapter.normalize_events(
@@ -2561,13 +2571,18 @@ def run_cli_hook(
         _write_json_line(out_stream, {})
         return 0
 
-    hook_event = _normalized_hook_event_name(payload) or resolved_event_hint
-    if not _normalized_hook_event_name(payload) and resolved_event_hint == "PreToolUse":
-        detail = "missing hookEventName in PreToolUse stdin payload"
+    payload_hook_event = _normalized_hook_event_name(payload)
+    if resolved_event_hint == "PreToolUse" and payload_hook_event != "PreToolUse":
+        detail = (
+            "missing hookEventName in PreToolUse stdin payload"
+            if not payload_hook_event
+            else f"mismatched hookEventName {payload_hook_event!r} for PreToolUse hook"
+        )
         print(f"pact-antigravity: {detail}", file=err_stream)
         return _emit_pretooluse_stdin_failure(
             args, detail, out_stream=out_stream, err_stream=err_stream
         )
+    hook_event = payload_hook_event or resolved_event_hint
 
     try:
         config = _load_effective_config(args)

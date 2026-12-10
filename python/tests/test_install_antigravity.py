@@ -901,8 +901,8 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     assert payload["activation"]["activatedAt"] == "2026-12-09T21:00:00Z"
     assert payload["activation_error"] is None
     assert payload["event_coverage"] is not None
-    assert payload["event_coverage"]["registrations"] == 34
-    assert payload["event_coverage"]["reachable"] == 24
+    assert payload["event_coverage"]["registrations"] == 35
+    assert payload["event_coverage"]["reachable"] == 25
     assert payload["event_coverage"]["declared_unsupported"] == 10
     assert payload["event_coverage"]["failures"] == []
     assert len(payload["event_coverage"]["unsupported"]) == 7
@@ -920,7 +920,7 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     assert code == 0
     assert "activation   : mode shadow at 2026-12-09T21:00:00Z" in text
     assert (
-        "event coverage: 24/34 registrations reachable, 10 declared unsupported (7 events, 2 tools)"
+        "event coverage: 25/35 registrations reachable, 10 declared unsupported (7 events, 2 tools)"
         in text
     )
 
@@ -2186,3 +2186,92 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
     rules_off = (res_off.plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
     assert "Enforced gates in shadow mode" not in rules_off
     assert "**Gate enforcement**: disabled" in rules_off
+
+
+# ---------------------------------------------------------------------------
+# Cycle 6 installer, doctor & CI regression tests (R06-N3/N4, FUT-04/05)
+# ---------------------------------------------------------------------------
+
+
+def test_r06_n3_n4_fut04_fut05_doctor_empty_activation_preflight_assets_logo_and_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R06-N3/N4 & FUT-04/05: doctor empty activation text, pre-flight dir/file collision, logo lifecycle, CI workflow."""
+    import shutil
+    import xml.etree.ElementTree as ET
+
+    _home, state = _isolate_home(monkeypatch, tmp_path)
+    source = pin_plugin_root()
+
+    # R06-N3: doctor prints `activation   : recorded (no allowlisted fields)` on {} and {"unrelated": 42}
+    harness_dir = state / "pact-harness"
+    harness_dir.mkdir(parents=True)
+    act_path = harness_dir / "antigravity-activation.json"
+    for raw_obj in ({}, {"unrelated": 42}):
+        act_path.write_text(json.dumps(raw_obj), encoding="utf-8")
+        rc_txt = cli.main(["doctor", "--adapter", "antigravity"])
+        out_txt = capsys.readouterr().out
+        assert rc_txt == 0
+        assert "activation   : recorded (no allowlisted fields)" in out_txt
+        assert "none recorded for this adapter" not in out_txt
+
+        rc_js = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        out_js = json.loads(capsys.readouterr().out)
+        assert rc_js == 0
+        assert out_js["activation"] == {}
+        assert out_js["activation_error"] is None
+
+    # R06-N4: regular file at each of assets/scripts/rules/agents/skills fails pre-flight BEFORE mutating sentinels
+    for blocked_subdir in ("assets", "scripts", "rules", "agents", "skills"):
+        agy_home = tmp_path / f"agy-r06-n4-{blocked_subdir}"
+        installed = install_antigravity(source, antigravity_home=agy_home)
+        pdir = installed.plugin_dir
+        plugin_sentinel = '{"sentinel": "plugin.json untouched"}\n'
+        hooks_sentinel = '{"sentinel": "hooks.json untouched"}\n'
+        (pdir / "plugin.json").write_text(plugin_sentinel, encoding="utf-8")
+        (pdir / "hooks.json").write_text(hooks_sentinel, encoding="utf-8")
+        target_sub = pdir / blocked_subdir
+        shutil.rmtree(target_sub)
+        target_sub.write_text("file blocking subdir", encoding="utf-8")
+
+        with pytest.raises(AntigravityInstallError, match="not a directory"):
+            install_antigravity(source, antigravity_home=agy_home)
+
+        assert (pdir / "plugin.json").read_text(encoding="utf-8") == plugin_sentinel
+        assert (pdir / "hooks.json").read_text(encoding="utf-8") == hooks_sentinel
+
+    # FUT-04: plugin.json["logo"] == "assets/logo.svg", valid SVG, ownedAssets, clean & preserved uninstall
+    agy_logo = tmp_path / "agy-fut04"
+    res_logo = install_antigravity(source, antigravity_home=agy_logo)
+    pdir_logo = res_logo.plugin_dir
+    plugin_json = json.loads((pdir_logo / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin_json["logo"] == "assets/logo.svg"
+    logo_svg_path = pdir_logo / "assets" / "logo.svg"
+    assert logo_svg_path.is_file()
+    svg_root = ET.fromstring(logo_svg_path.read_text(encoding="utf-8"))
+    assert svg_root.tag.endswith("svg")
+    manifest = json.loads((pdir_logo / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["ownedAssets"] == ["assets/logo.svg"]
+
+    # Clean uninstall removes assets/logo.svg AND empty assets/ directory
+    un_clean = uninstall_antigravity(antigravity_home=agy_logo)
+    assert un_clean.removed is True
+    assert not pdir_logo.exists()
+
+    # Reinstall, plant user-owned assets/custom.png, uninstall preserves custom.png & writes installed=False stub
+    install_antigravity(source, antigravity_home=agy_logo)
+    custom_png = pdir_logo / "assets" / "custom.png"
+    custom_png.write_bytes(b"\x89PNG\r\n\x1a\ncustom")
+    un_pres = uninstall_antigravity(antigravity_home=agy_logo)
+    assert un_pres.removed is True
+    assert not logo_svg_path.exists()
+    assert custom_png.read_bytes() == b"\x89PNG\r\n\x1a\ncustom"
+    stub = json.loads((pdir_logo / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert stub["installed"] is False
+
+    # FUT-05: .github/workflows/contract.yml exercises `doctor --adapter antigravity`
+    repo_root = paths.find_harness_root()
+    assert repo_root is not None
+    workflow_text = (repo_root / ".github" / "workflows" / "contract.yml").read_text(encoding="utf-8")
+    assert "Doctor at Antigravity tier" in workflow_text
+    assert "doctor --adapter antigravity" in workflow_text

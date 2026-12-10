@@ -14,14 +14,15 @@ containing:
 
 | File / directory | Purpose |
 |---|---|
-| `plugin.json` | Native Antigravity plugin manifest (`name: "pact"`). |
+| `plugin.json` | Native Antigravity plugin manifest (`name: "pact"`, `logo: "assets/logo.svg"`). |
+| `assets/logo.svg` | Self-contained SVG PACT icon tracked in `.pact-antigravity.json` (removed cleanly on uninstall while leaving any user-owned assets intact). |
 | `hooks.json` | Lifecycle hooks placed directly at the **plugin root** (not `hooks/hooks.json`, as required for native Antigravity plugins). Registers `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop`, invoking `<python> -P <abs_shim_path> --event <HookEventName>` so `PreToolUse` can fail closed even when stdin is oversized or malformed. |
 | `scripts/pact-hook.py` | Executable Python shim (`0755`) that pins the checkout's `python/src` when installed from source, forwards `--event <HookEventName>` as `event_hint`, and invokes `pact_harness.adapters.antigravity_bridge.run_cli_hook`. |
 | `pact-config.json` | Bridge configuration: enforcement `mode`, `enforceGates`, per-gate `gates`, `defaultRole` (default `"unknown"`), pinned `pluginRoot`, optional `stateRoot` and explicit `warmSocket`, and interpreter path. |
 | `mcp_config.json` | Optional stdio MCP server entry running `<python> -P -m pact_harness mcp serve --adapter antigravity` (using `-P` so an untrusted workspace directory cannot shadow `pact_harness`) for advisory, memory, and journal tools (omitted with `--no-mcp`). |
 | `rules/AGENTS.md` | Plain Markdown operating guide (no YAML frontmatter, strictly <= 24,000 UTF-8 bytes) describing the tier, mode-accurate gate enforcement summary, active Antigravity tool mapping, `/pact-bootstrap`, and dynamically derived hook/coverage counts. |
 | `agents/*.md` | All 13 compiled PACT personas with **omitted `commandExecutionPolicy`** (so Antigravity respects the user's configured host command-approval policy) and least-privilege role-scoped `tools:`: `pact-orchestrator` (`mainAgent: true`, `subagent: false`, including `invoke_subagent` and `define_subagent` without unmapped `manage_subagents`/`schedule`), read-only reviewers (`pact-auditor` and `pact-security-engineer` with `read_file`, `search_web`, `send_message`, `ask_question` only — no `write_file`, `edit_file`, `run_command`, or `manage_task`), and 10 active build/research/memory/test specialists (`mainAgent: false`, `subagent: true`). |
-| `skills/` | All 21 vendored PACT skills plus 13 compiled `/pact-*` command skills (`skills/pact-*/SKILL.md`; Claude-only `telegram-setup` is excluded). Any skill whose body exceeds Antigravity's 24,000-byte inline `SKILL.md` cap (11 of 34 PACT skills: 7 commands + 4 vendored skills `pact-agent-teams`, `pact-handoff-harvest`, `pact-memory`, `pact-testing-strategies`) is automatically wrapped into a concise `<= 24,000`-byte `SKILL.md` pointing to `references/full.md` (preserving vendored sibling symlinks such as `skills/pact-memory/scripts/` and existing `references/` entries) so `agy plugin validate --strict` passes with **0 errors and 0 warnings**. Skipped (and previously installed owned skills cleaned up on reinstall) with `--no-skills`. |
+| `skills/` | All 21 vendored PACT skills plus 13 compiled `/pact-*` command skills (`skills/pact-*/SKILL.md`; Claude-only `telegram-setup` is excluded). Any skill whose body exceeds Antigravity's 24,000-byte inline `SKILL.md` cap (11 of 34 PACT skills: 7 commands + 4 vendored skills `pact-agent-teams`, `pact-handoff-harvest`, `pact-memory`, `pact-testing-strategies`) is automatically wrapped into a concise `<= 24,000`-byte `SKILL.md` pointing to `references/full.md` (preserving vendored sibling symlinks such as `skills/pact-memory/scripts/` and existing `references/` entries) so `agy plugin validate --strict` passes with **0 errors, 0 warnings, and 0 info notes**. Skipped (and previously installed owned skills cleaned up on reinstall) with `--no-skills`. |
 | `.pact-antigravity.json` | Strict installer ownership manifest (`schemaVersion` + `scope` + owned agents/skills inventory) used to protect foreign directories and user-owned skills during reinstall and uninstall. |
 
 ## Install
@@ -74,10 +75,13 @@ arguments (emitting a note whenever prior workspace settings were discarded).
 
 Both install and uninstall enforce full ancestor-symlink containment from the
 configured root (`antigravity_home` or `target`) down to the plugin directory,
-validate `.pact-antigravity.json` strictly (`schemaVersion` and `scope`), write
-generated files atomically (`mkstemp` + `fchmod` + `os.replace`, refusing
-symlinks), prune stale owned agents and skills on upgrade reinstall, and skip
-user-owned skill directories rather than overwriting them.
+reject regular-file or non-directory collisions on generated subdirectories
+(`assets`, `scripts`, `rules`, `agents`, `skills`) during pre-flight before
+mutating any root files, validate `.pact-antigravity.json` strictly
+(`schemaVersion` and `scope`), write generated files atomically (`mkstemp` +
+`fchmod` + `os.replace`, refusing symlinks), prune stale owned agents and
+skills on upgrade reinstall, and skip user-owned skill directories rather than
+overwriting them.
 
 ### Verify the installation
 
@@ -87,9 +91,9 @@ agy --agent pact-orchestrator
 pact doctor --adapter antigravity
 ```
 
-`agy plugin validate --strict` exits `0` with **0 errors and 0 warnings**
-(all 34 skills stay within Antigravity's 24,000-byte inline `SKILL.md` body
-limit).
+`agy plugin validate --strict` exits `0` with **0 errors, 0 warnings, and 0
+info notes** (`assets/logo.svg` is bundled and all 34 skills stay within
+Antigravity's 24,000-byte inline `SKILL.md` body limit).
 
 On `SessionStart`, the bridge writes an activation record to
 `~/.pact/pact-harness/antigravity-activation.json` (or under `PACT_HOME`).
@@ -97,8 +101,10 @@ On `SessionStart`, the bridge writes an activation record to
 `O_DIRECTORY | O_NOFOLLOW` and opens `antigravity-activation.json` relative to
 that directory descriptor with `O_NOFOLLOW | O_NONBLOCK` (`S_ISREG`, 64 KiB
 cap, strict schema field projection) alongside the derived tier, registry
-counts, event coverage, and applicability table, surfacing any activation read
-or symlink errors directly in both `--json` and text output.
+counts, event coverage, and applicability table, distinguishing an empty
+projected activation object (`recorded (no allowlisted fields)`) from an absent
+record (`none recorded for this adapter`) and surfacing any activation read or
+symlink errors directly in both `--json` and text output.
 
 ## Uninstall
 
@@ -137,19 +143,19 @@ adapter's `CapabilitySet`, never configured:
   Antigravity's `hooks.json` also does not expose `event.session.end`,
   `event.agent.idle`, `event.task.completed`, or `ui.compact.instructions`.
 
-Across the vendored PACT hook registry (**34 registrations, 13 manifest events,
-28 hook modules**):
+Across the vendored PACT hook registry (**35 registrations, 13 manifest events,
+29 hook modules**):
 
 ```text
-hook registry: 34 registrations, 13 events, 28 modules
-applicability: 8 disable, 20 run
-event coverage: 24/34 registrations reachable, 10 declared unsupported (7 events, 2 tools)
+hook registry: 35 registrations, 13 events, 29 modules
+applicability: 8 disable, 21 run
+event coverage: 25/35 registrations reachable, 10 declared unsupported (7 events, 2 tools)
 ```
 
 - **Surfaced events (6 of 13 manifest events, 7 `pact.event.v1` kinds):**
   `SessionStart`, `UserPromptSubmit`, `PreToolUse` (`tool.pre` and
   `agent.spawn.pre`), `PostToolUse`, `PostToolUseFailure`, and `Stop` —
-  covering **26/34 registrations**, of which **24/34 are reachable** and **2**
+  covering **27/35 registrations**, of which **25/35 are reachable** and **2**
   (`handoff_ordering_gate` on `TaskUpdate` and `task_lifecycle_gate` on
   `TaskCreate|TaskUpdate`) are declared unsupported via `UNSUPPORTED_TOOLS`
   (`native.task.board`).
@@ -158,8 +164,8 @@ event coverage: 24/34 registrations reachable, 10 declared unsupported (7 events
   `roster_writer`), `SubagentStop` (`validate_handoff`), `TeammateIdle`
   (`teammate_idle`), `TaskCompleted` (`agent_handoff_emitter`), `PreCompact`
   (`precompact_state_reminder`), and `PostCompact` (`postcompact_archive`).
-  Together with the 2 unsupported tool-matcher registrations, **10/34**
-  registrations carry verdict `DECLARE-UNSUPPORTED` (`24 + 10 = 34`).
+  Together with the 2 unsupported tool-matcher registrations, **10/35**
+  registrations carry verdict `DECLARE-UNSUPPORTED` (`25 + 10 = 35`).
 - **Module applicability note:** `applicability_for` marks a module `disable`
   whenever any of its required manifest events is unsurfaced. Because
   `roster_writer` registers on both `SubagentStart` and `PostToolUse`, it is
@@ -184,7 +190,7 @@ strict single-line protojson with exit code `0` and no unknown top-level keys:
 | `SessionStart` | `session.start` | `source` (`frame.source` or `"startup"`); writes `antigravity-activation.json`, resolves conversation role via `antigravity-roles.json` (pinning conversations started inside an active spawn window as non-lead), and mirrors the session team under `PACT_HOME/teams/{team}/config.json` for leads only. | `{"injectSteps": [...]}` when visible `inject`/`notify` directives exist, else `{}`. |
 | `PreInvocation` (`invocationNum == 0` or omitted) | `prompt.submit` | `payload.prompt` from `lastUserInput` (when non-empty). Submitting `/pact-bootstrap` claims the `lead` role for that conversation in `antigravity-roles.json`; `/pact-pin-memory` and `/pact-prune-memory` are translated to `/PACT:pin-memory` and `/PACT:prune-memory` so unmodified `pin_marker_writer.py` recognizes them. | Drains validated queued `PreToolUse`/`PostToolUse` steps, then evaluates `prompt.submit`. Returns `{"injectSteps": [...]}` (with `"terminationBehavior": "terminate"` and an `errorMessage` step on enforced block/deny) or `{}`. |
 | `PreInvocation` (`invocationNum > 0`) | *(none)* | Follow-up model call within the same turn; **never** re-runs `prompt.submit`. | Drains validated queued `PreToolUse`/`PostToolUse` `injectSteps` only, or `{}` if the queue is empty. |
-| `PreToolUse` | `tool.pre` or `agent.spawn.pre` | Maps `toolCall.name`/`args` to canonical PACT vocabulary. `invoke_subagent` / `define_subagent` upgrade to `agent.spawn.pre` (one event per `Subagents` entry; opens a spawn window in `antigravity-roles.json`). Multi-hunk `edit_file(Edits=[...])` and `multi_replace_file_content(ReplacementChunks=[...])`, as well as ranged `replace_file_content` / single-chunk `multi_replace_file_content` carrying `StartLine`/`EndLine`, targeting `CLAUDE.md` run cumulative/ranged in-memory `Edit` simulation (with `replace_all: true` on `edit_file`) so pin gates inspect exact cumulative post-edit content; non-`CLAUDE.md` multi-hunk edits emit a single normalized `tool.pre` event without reading disk. Enforced denials return before optional side-effect writes. | `{"decision": "allow"\|"deny"\|"ask", "reason": ...}` (exit code `0`). Enforced `deny` returns immediately; visible gate-less `Directive.ask` renders directly as `"ask"` (never downgraded to `"allow"`, preserving G-16 / W-APR-2 parity); shadowed `deny` logs redacted summaries to `antigravity-shadow.jsonl`. |
+| `PreToolUse` | `tool.pre` or `agent.spawn.pre` | Maps `toolCall.name`/`args` to canonical PACT vocabulary. `invoke_subagent` upgrades to `agent.spawn.pre` (one event per `Subagents` entry; opens a spawn window in `antigravity-roles.json`), while `define_subagent` passes through unmapped since it defines a subagent template rather than spawning one. On `CLAUDE.md`, `edit_file(Edits=[...])` simulates all hunks simultaneously against pre-call content, `multi_replace_file_content(ReplacementChunks=[...])` and ranged `replace_file_content` simulate cumulative/ranged edits, and `write_file(Append=True)` simulates appended full content so pin gates inspect exact post-edit content; non-`CLAUDE.md` multi-hunk edits emit a single normalized `tool.pre` event without reading disk. Reading `skills/pact-bootstrap/SKILL.md` or calling `lookup_skill` for `pact-bootstrap` claims `lead` symmetrically before consulting spawn windows. Enforced denials return before optional side-effect writes. | `{"decision": "allow"\|"deny"\|"ask", "reason": ...}` (exit code `0`). Enforced `deny` returns immediately; visible gate-less `Directive.ask` renders directly as `"ask"` (never downgraded to `"allow"`, preserving G-16 / W-APR-2 parity); shadowed `deny` logs redacted summaries to `antigravity-shadow.jsonl`. |
 | `PostToolUse` | `tool.post` (no error) / `tool.fail` (non-empty `error`) | Sets `tool.error` when `error` is non-empty; omits `tool.result` because Antigravity does not provide tool output. Multi-subagent `invoke_subagent` calls emit one event per `Subagents` entry; successful lead spawns of PACT specialists mirror into `PACT_HOME/teams/{team}/` (`config.json` + `inboxes/<name>.json`, `flock`-synchronized) before vendored hooks run so unmodified `bootstrap_marker_writer.py` stamps `bootstrap-complete`. Non-PACT `general-purpose` subagents are not mirrored into the PACT roster. | Always `{}`. Any visible `inject`/`notify` directives are queued to `PACT_HOME/pact-harness/antigravity-pending-<session>.jsonl` and drained on the next `PreInvocation`. |
 | `Stop` | `turn.stop` | Maps `continuationActive` to `payload.stop_hook_active`; preserves `terminationReason` and `fullyIdle` in `raw`. Queues visible `inject`/`notify` diagnostics to `antigravity-pending-<session>.jsonl`. | `{"decision": "continue", "reason": ...}` on enforced block when `continuationActive` is false, else `{}`. |
 
@@ -207,13 +213,17 @@ tool names pass through unchanged.
 | `run_command` | `Bash` | `CommandLine` → `command` (propagates `Cwd` when supplied) |
 | `manage_task` (`Action == "send_input"`) | `Bash` | `Input` → `command` (all other `Action` values pass through unmapped as `manage_task`) |
 | `read_file` | `Read` | `Path` → `file_path` |
-| `write_file` | `Write` | `Path` → `file_path`, `Content` → `content` |
-| `edit_file` | `Edit` | `Path` → `file_path`, `Target` → `old_string`, `Replacement` → `new_string`, `replace_all: true`; `Edits` uses cumulative multi-hunk simulation on `CLAUDE.md` (and emits a single normalized `tool.pre` event on non-`CLAUDE.md` files without reading disk) |
+| `write_file` | `Write` | `Path` → `file_path`, `Content` → `content`; `Append=True` on `CLAUDE.md` runs in-memory append simulation so pin gates inspect the resulting full file |
+| `edit_file` | `Edit` | `Path` → `file_path`, `Target` → `old_string`, `Replacement` → `new_string`, `replace_all: true`; `Edits` runs simultaneous pre-call multi-hunk simulation on `CLAUDE.md` (and emits a single normalized `tool.pre` event on non-`CLAUDE.md` files without reading disk) |
 | `search_web` | `WebSearch` | `query` → `query` |
 | `invoke_subagent` | `Agent` | Upgrades `PreToolUse` to `agent.spawn.pre`; `TypeName` → `subagent_type`, `Role` → `name` & `description`, `Prompt` → `prompt` |
-| `define_subagent` | `Agent` | Upgrades `PreToolUse` to `agent.spawn.pre` on `pact-orchestrator` (for dynamic subagent definitions such as the Cold Reviewer Lane) |
 | `send_message` | `SendMessage` | `Recipient` → `recipient`, `Message` → `message` |
 | `ask_question` | `AskUserQuestion` | `questions` → `questions` |
+
+`define_subagent` remains granted on `pact-orchestrator` to declare dynamic
+subagent templates (such as the Cold Reviewer Lane), but passes through
+unmapped rather than mapping to `Agent` because defining a template does not
+spawn a subagent.
 
 ### Legacy and extended Antigravity tools
 
@@ -286,8 +296,10 @@ orchestrator privileges, clobber `.claude/CLAUDE.md`, and spawn rogue
   reading the installed `skills/pact-bootstrap/SKILL.md` skill via `read_file`
   (not arbitrary reads of vendored `commands/bootstrap.md`), or loading
   `pact-bootstrap` via `lookup_skill` / `lookup_skills`, promotes that
-  conversation ID to `lead` in `antigravity-roles.json`, activating lead hooks
-  (`session_init`, team mirroring, `bootstrap_gate`, etc.) for that
+  conversation ID to `lead` in `antigravity-roles.json` before consulting
+  spawn windows (symmetrically on `PreInvocation` and `PreToolUse`, while
+  preserving any already-persisted immutable `teammate` pin), activating lead
+  hooks (`session_init`, team mirroring, `bootstrap_gate`, etc.) for that
   conversation only.
 - **Spawn-window teammate pinning and immutability:** When a lead invokes
   `invoke_subagent` on `PreToolUse`, the bridge records an active spawn window
@@ -335,10 +347,10 @@ When no `warmSocket` is configured or the configured socket refuses connections
 (`ECONNREFUSED` on Linux/macOS or `ENOENT`), the bridge falls back cleanly to
 cold `engine.evaluate()`.
 
-If hook evaluation fails during `PreToolUse` — including oversized (> 8 MiB) or
-malformed JSON stdin detected via `hooks.json`'s `--event PreToolUse` hint —
-while **any** gate is enforced, the bridge fails closed by exiting `0` and
-emitting:
+If hook evaluation fails during `PreToolUse` — including oversized (> 8 MiB),
+malformed JSON, or missing/mismatched `hookEventName` stdin detected via
+`hooks.json`'s `--event PreToolUse` hint — while **any** gate is enforced, the
+bridge fails closed by exiting `0` and emitting:
 
 ```json
 {"decision": "deny", "reason": "PACT harness unavailable: ..."}
@@ -350,7 +362,7 @@ an unavailable harness logs the error and emits `{"decision": "allow"}`.
 ## Declared residuals and honest limits
 
 - **Seven unsupported manifest events (8 registrations) + 2 unsupported tool
-  matchers (10/34 registrations total).** Antigravity `hooks.json` has no
+  matchers (10/35 registrations total).** Antigravity `hooks.json` has no
   `SessionEnd`, `SubagentStart`, `SubagentStop`, `TeammateIdle`, `TaskCompleted`,
   `PreCompact`, or `PostCompact` hook events, and no native task-board tools
   (`TaskCreate`/`TaskUpdate`). All 7 Antigravity-absent capabilities are

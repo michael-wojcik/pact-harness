@@ -146,9 +146,9 @@ P8_DELIVERED_TUPLE = (
 #: Tier 2 -- current-tree collected pin per docs/architecture/p8-residual-closeout.md §3.2.
 #: P7 (v0.9.0, 866) and P8 (v0.10.0, 914) are released Tier 1 records and remain
 #: immutable; this pin tracks the current tree and moves deliberately whenever a
-#: post-v0.10.0 slice adds or removes collected tests (here +142 Antigravity
-#: adapter/installer/contract/coverage/regression tests: 914 -> 1056).
-CURRENT_TREE_COLLECTED = 1056
+#: post-v0.10.0 slice adds or removes collected tests (here +146 Antigravity
+#: adapter/installer/contract/coverage/regression tests over origin/main's 1001: 1001 -> 1147).
+CURRENT_TREE_COLLECTED = 1147
 
 #: G-64: the frozen completeness inventory, generated from the final tree by the
 #: one shared AST scan below. Identity format (line-number-free):
