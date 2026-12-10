@@ -927,9 +927,10 @@ function reconcileAdoptionSessions({ deps, settings, agent }) {
 /**
  * G-69: synthesize a missing session_start at adoption.
  *
- * The vendor writes session_start only for a lead frame (#877), so an adopted
- * lead session can resume with its journal's last lifecycle event still a
- * close. Adoption is the reliable repair point (mirroring G-51): the current
+ * The vendor writes session_start on the normal lead path (#877); a lost or
+ * skipped SessionStart write on the adoption leaves the journal's last
+ * lifecycle event a close. Adoption is the reliable repair point (mirroring
+ * G-51): the current
  * session's journal is checked after the session.start hook has had its chance,
  * and a close-ending journal gains one synthesized start (source=adopted,
  * synthesized=true) through the vendored journal CLI. The write is a bounded
@@ -2031,8 +2032,9 @@ export function wire(ctx, settings, deps) {
       void dispatchTaskCompleted({ deps, settings, ...pending });
     }
     // G-69: complete the anchor stream for an adopted LEAD session whose
-    // journal still ends in a close (session_start is a lead-only vendor write,
-    // #877). Lead-only, and AFTER the session.start evaluation above: a
+    // journal still ends in a close (the vendor writes the start on the normal
+    // lead path, #877; a lost/skipped SessionStart write leaves the close).
+    // Lead-only, and AFTER the session.start evaluation above: a
     // successful hook write is already on disk, and no startup start can arrive
     // behind a synthesized one. The journal write is a bounded synchronous
     // spawn (30 s timeout), so it can delay this adoption by up to that bound;

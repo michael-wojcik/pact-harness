@@ -90,13 +90,18 @@ not treat a missing start as a defect.
 G-69 SCOPE -- THE RULES ASSUME A COMPLETE ANCHOR STREAM: `check_lifecycle`
 is defined over a stream in which every working interval opens with a
 `session_start` and closes with at most one `session_end`. The LIVE store's
-stream is incomplete: `session_start` is a lead-only vendor write (#877) while
-`session_end` is NOT lead-only (no frame guard; a phantom close is
-vendor-permitted), and headless DSH delivers SessionEnd at most once (G-51), so
-an adoption can resume a lead session whose journal ends in a close with no new
-start. The live-store findings are therefore adjudicated EXPECTED host/vendor
-patterns, not defects (G-69); 45 findings in the recorded store have no later
-anchor and are unverifiable rather than proven expected. The bridge now
+stream is incomplete: the vendor writes `session_start` on the normal lead path
+(#877), but an adoption can lose or skip that write; `session_end` is NOT
+lead-only (no frame guard; a phantom close is vendor-permitted); and headless
+DSH delivers SessionEnd at most once (G-51). An adoption can therefore resume a
+lead session whose journal ends in a close with no new start. The live-store
+findings are therefore adjudicated EXPECTED host/vendor patterns, not defects
+(G-69); 45 findings in the later 1,343-finding re-scan (the registered P8 scan
+recorded 1,301) have no later anchor and are unverifiable rather than proven
+expected. The adjudication criterion -- a later `session_start` exists -- cannot
+discriminate the recorded `8d763b06` defect: that shape is observationally
+identical to normal multi-arc operation, so the committed defect fixture stays
+RED as the capability guard, not as proof the shape is expected. The bridge now
 synthesizes the missing start at adoption (`source=adopted`,
 `synthesized=true`; `adapters/dsh/lib/reconcile.js`), so the stream is complete
 from that adoption forward; historical journals are not retroactively repaired.

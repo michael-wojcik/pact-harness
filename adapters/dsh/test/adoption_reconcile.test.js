@@ -401,13 +401,14 @@ test('two adoptions still write exactly one synthesized start (G-69)', async (t)
   assert.equal(second.result.alreadyStarted, 1);
 });
 
-test('the live-shape close/work/no-start fixture turns green after adoption synthesis (G-69)', async (t) => {
+test('the synthesized start anchors work that follows the adoption (G-69)', async (t) => {
   requireCli();
-  // Synthetic reproduction of the preparer's recorded 6e06297b shape, modelled
-  // at the adoption boundary: the journal ends in a close, the bridge
-  // synthesizes the start, and the resumed work follows it. No live journal is
-  // copied. The red twin proves the rule is not vacuous; the green twin proves
-  // the synthesized start anchors the resumed interval.
+  // Models the RESUMED interval, not the recorded pre-adoption shape: the
+  // journal ends in a close, the bridge synthesizes the start, and the work
+  // follows the start. No live journal is copied. The red twin proves the rule
+  // is not vacuous; the green twin proves the synthesized start anchors only
+  // work that comes after it. The pre-adoption residue case is the separate
+  // recorded-shape witness below.
   const { stateRoot, projectDir } = tempRoots('pact-g69d');
   cleanup(t, stateRoot, projectDir);
   const pid = await deadPid();
@@ -469,4 +470,117 @@ test('a missing current journal is reported and never created (G-69)', async (t)
   assert.equal(result.synthesized, 0);
   assert.equal(result.missing, 1);
   assert.equal(fs.existsSync(path.join(dir, 'session-journal.jsonl')), false);
+});
+
+test('an adopted session lost end is repairable after the synthesized start (G-69/B1)', async (t) => {
+  requireCli();
+  const { stateRoot, projectDir } = tempRoots('pact-g69b1');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69b1',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:01Z' }) + '\n',
+  });
+
+  const synth = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69b1' });
+  assert.equal(synth.result.synthesized, 1, 'the adoption synthesizes the start after the close');
+  assert.equal(
+    readJournal(dir).filter((row) => row.type === 'session_start').length,
+    2,
+    'close-ending journal: original start + synthesized start',
+  );
+
+  // The adopted session's own end is then lost. G-51's sibling scan must see an
+  // OPEN interval (last lifecycle event is a start) and append exactly one end;
+  // keying on "the journal has any session_end" would skip it forever.
+  const repair = run({ stateRoot, projectDir, currentSessionId: 'sess-sibling' });
+  const ends = readJournal(dir).filter((row) => row.type === 'session_end');
+  assert.equal(ends.length, 2, 'the original end plus exactly one repaired end');
+  assert.equal(ends[1].source, 'reconciled');
+  assert.equal(ends[1].synthesized, true);
+  assert.equal(ends[1].reason, 'disposed-without-session_end');
+  assert.equal(repair.result.reconciled, 1);
+
+  // The repaired end closes the interval, so a further adoption is a no-op.
+  const again = run({ stateRoot, projectDir, currentSessionId: 'sess-sibling' });
+  assert.equal(readJournal(dir).filter((row) => row.type === 'session_end').length, 2);
+  assert.equal(again.result.reconciled, 0);
+});
+
+test('the recorded close/work/no-start shape keeps its pre-adoption residue after synthesis (G-69)', async (t) => {
+  requireCli();
+  // The recorded shape: the work was appended to the journal BEFORE the
+  // adoption (and before any synthesized start). A start appended at adoption
+  // cannot retroactively anchor it, so the residue must stay red; the separate
+  // green twin covers the resumed interval.
+  const { stateRoot, projectDir } = tempRoots('pact-g69res');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69-residue',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'lifecycle_decision', ts: '2026-12-10T10:00:01Z' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:02Z' }) + '\n' +
+      line({ type: 'cleanup_summary', ts: '2026-12-10T10:00:03Z' }) + '\n' +
+      line({ type: 'dispatch_decision', ts: '2026-12-10T11:00:00Z', decision: 'allow' }) + '\n' +
+      line({ type: 'agent_handoff', ts: '2026-12-10T11:00:01Z' }) + '\n',
+  });
+
+  assert.deepEqual(
+    checkJournalRules(dir),
+    ['work_outside_session', 'work_outside_session'],
+    'the recorded shape is red before any synthesis',
+  );
+
+  runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69-residue' });
+
+  assert.deepEqual(
+    checkJournalRules(dir),
+    ['work_outside_session', 'work_outside_session'],
+    'pre-adoption work is not retroactively anchored by the synthesized start',
+  );
+  assert.equal(
+    readJournal(dir).filter((row) => row.type === 'session_start' && row.synthesized === true).length,
+    1,
+    'the adopted interval is still anchored for future work',
+  );
+});
+
+test('a later adopted interval is repaired again after an earlier repair (G-69/B1)', async (t) => {
+  requireCli();
+  const { stateRoot, projectDir } = tempRoots('pact-g69b1b');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69b1b',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:01Z' }) + '\n',
+  });
+
+  runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69b1b' });
+  const first = run({ stateRoot, projectDir, currentSessionId: 'sess-sibling' });
+  assert.equal(first.result.reconciled, 1);
+  assert.equal(readJournal(dir).filter((row) => row.type === 'session_end').length, 2);
+
+  // The same session is adopted again: a NEW open interval starts after the
+  // repaired end, and the marker from the earlier repair must not cover it.
+  const synthAgain = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69b1b' });
+  assert.equal(synthAgain.result.synthesized, 1);
+
+  const second = run({ stateRoot, projectDir, currentSessionId: 'sess-sibling' });
+  assert.equal(second.result.reconciled, 1, 'the later open interval is repaired too');
+  assert.equal(readJournal(dir).filter((row) => row.type === 'session_end').length, 3);
 });

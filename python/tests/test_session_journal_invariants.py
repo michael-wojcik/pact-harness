@@ -111,6 +111,10 @@ def test_known_8d763b06_shape_is_detected() -> None:
     # after a terminal wrap-up end with no new start, before the later bare end.
     # The gap uses WORK types, not bookkeeping -- steps 6-7 bookkeeping is
     # canonical tail and must not mask the defect.
+    # G-69: the live-store adjudication criterion (a later session_start exists)
+    # cannot discriminate this shape from normal multi-arc operation, so this
+    # fixture stays RED as the capability guard, not as evidence the shape is
+    # expected.
     events = [
         _event("session_start", "2026-12-07T17:00:00Z"),
         _event("lifecycle_decision", "2026-12-07T17:10:00Z"),
