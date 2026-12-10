@@ -24,7 +24,11 @@
  * on one name with exactly one winner -- there is no read/unlink/rewrite window
  * (G-69/NEW-1). A failed write removes only that interval's marker. Count-less
  * markers from earlier releases are not covering for an open interval
- * (G-69/NEW-2 migration).
+ * (G-69/NEW-2 migration). A crash between the per-interval marker claim and the
+ * end write leaves that interval marked and unrepairable until a later adoption
+ * appends a new session_start (a new interval count); until then the session
+ * keeps reading LIVE to realign and resume-census consumers -- the same
+ * fail-safe direction as the synthesized start, declared rather than hidden.
  *
  * The journal path is the documented state contract (the same rule G-50 reads):
  * {stateRoot}/pact-sessions/{resolved project slug}/{session id}/, with the
