@@ -17,7 +17,7 @@ are a separate user decision.
   artifacts that the matcher seam removed. `upstream verify` reports 0 errors; conformance is 53
   checks / 24 frames / 35-of-35 registrations / 0 failures; the verdict corpus
   `harness/corpus/pact-4.9.4.json` (53 cells) is harvested and replays with 0 changed cells; the
-  surface manifest is re-inspected L0.
+  surface manifest is re-inspected L0. (Measured at the absorb commit; after the inspect tool-set extension the same comparison is 75, the two additional entries being tool-set additions, not matcher tokens.)
 - **Gate matrix.** `acceptance_stall_launcher` row: PreToolUse, the exact anchored matcher,
   control deny, `mode: shadow`, parity absent, promotion blocked pending a DSH-frame parity
   witness. The rendered `docs/platforms/dsh.md` block, `MATRIX_GATE_IDS` and the row/gate
