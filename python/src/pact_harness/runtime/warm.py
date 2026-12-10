@@ -47,12 +47,16 @@ from typing import Any, Mapping
 
 from ..errors import PactHarnessError
 from .launch import HookResult
+import signal
+
 from .transport import warm_supported
 from .worker_identity import (
+    TreeUnstableError,
     identity_payload,
     pin_identity,
     remove_identity_record,
     tree_digest,
+    tree_stamp,
     write_identity_record,
 )
 
@@ -388,6 +392,11 @@ class WarmTransport:
         )
 
 
+def _terminate_worker(signum: int, frame: Any) -> None:
+    """Turn SIGTERM into an unwind so the worker's cleanup runs."""
+    raise SystemExit(0)
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         path.resolve().relative_to(root.resolve())
@@ -404,10 +413,20 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
-    warm_import(hooks_dir)
-    # This process imports the tree once and the engine caches the registry, so
-    # the identity captured here is what every later request is judged against.
-    started = identity_payload(plugin_root)
+    # Capture the tree BEFORE the import and re-check after: an identity taken
+    # only afterwards could describe a tree whose first half was already
+    # imported. A move during the import means this process is mixed, so it
+    # refuses to serve and the client starts a worker on the settled tree.
+    try:
+        before = tree_stamp(plugin_root)
+        warm_import(hooks_dir)
+        started = identity_payload(plugin_root)
+        if tree_stamp(plugin_root) != before:
+            raise WarmTransportError(
+                "plugin tree changed while the warm worker imported it; restart the worker"
+            )
+    except TreeUnstableError as exc:
+        raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -420,6 +439,14 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     os.chmod(socket_path, 0o600)
     server.listen(16)
     write_identity_record(socket_path, plugin_root)
+    # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
+    # would leave the identity record (and the socket) behind, which the doctor
+    # would then read as a live worker. Raising SystemExit unwinds the finally.
+    previous_term = None
+    try:
+        previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
+    except (ValueError, OSError):
+        previous_term = None
     try:
         while True:
             try:
@@ -457,6 +484,11 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                     # start a worker on the new tree.
                     break
     finally:
+        if previous_term is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_term)
+            except (ValueError, OSError):
+                pass
         server.close()
         remove_identity_record(socket_path)
         try:
@@ -472,14 +504,31 @@ def _handle(
 ) -> dict[str, Any]:
     """Dispatch one worker request, refusing one that outlived its tree."""
     if started is not None:
-        current = tree_digest(plugin_root)
-        if current != started.get("digest"):
+        current_pin = pin_identity(plugin_root)
+        try:
+            current = tree_digest(plugin_root)
+        except TreeUnstableError as exc:
+            return {
+                "type": str(request.get("type") or "script"),
+                "status": "stale-tree",
+                "started_digest": started.get("digest"),
+                "current_digest": "unreadable",
+                "pin": started.get("pin") or current_pin,
+                "current_pin": current_pin,
+                "reason": str(exc),
+            }
+        if current != started.get("digest") or current_pin != (started.get("pin") or {}):
+            # The pin is compared too: a pin file that changed without changing
+            # hooks/** is still a different contract than the one this worker
+            # imported under.
             return {
                 "type": str(request.get("type") or "script"),
                 "status": "stale-tree",
                 "started_digest": started.get("digest"),
                 "current_digest": current,
-                "pin": started.get("pin") or pin_identity(plugin_root),
+                "pin": started.get("pin") or current_pin,
+                "current_pin": current_pin,
+                "reason": "tree digest or pin changed",
             }
     if request.get("type") == "ping":
         return {

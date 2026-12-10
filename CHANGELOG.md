@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — warm worker tree identity (PR #43)
+
+A host that spanned an upstream pin bump kept one warm worker: it had imported
+the old `hooks/shared` modules and the engine caches the registry per tree, so
+the new gates reached stale helpers and older gates failed open until a restart.
+The worker is now bound to the plugin-tree identity (digest over
+`<plugin root>/hooks/**` plus the pin): a changed tree answers `stale-tree`,
+the bridge refuses and respawns, evaluations are serialised so a concurrent
+call is never lost, a SIGKILLed worker is detected from `signalCode`, and
+`pact doctor` reports a live stale worker. The v0.10.1 npm line above now
+records the verified registry state. Limits and the doctor's coverage are
+documented in `docs/platforms/dsh.md` (Warm worker and plugin-tree identity).
+
 ## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release, PyPI and npm verified — the npm registry serves 0.10.1 as latest)
 
 Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A

@@ -538,6 +538,38 @@ host transitions (G-41: release/reassign and the declared frame omission),
 worktrees, agent memory, doctor and live isolation, with a completeness guard and
 an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-once).
 
+## Warm worker and plugin-tree identity
+
+The bridge evaluates hooks through one warm Python worker per session. That
+worker imports `<plugin root>/hooks` once and the engine caches the hook
+registry for the tree, so a tree swap under a live host would otherwise be
+served with stale shared modules and a stale registry. Before v0.10.1 a host
+that spanned an upstream pin bump kept running the previous tree until restart.
+
+The worker is now bound to a tree identity: a stat-first content digest of
+`<plugin root>/hooks/**` (the registry plus the shared modules) and the pin
+from a parent `harness/pact-pin.json`. The identity is captured before the
+import and re-checked after it, and every request re-checks the cheap stamp
+before dispatching. When the digest or the pin moves, the worker answers
+`stale-tree` and exits; the bridge stops it, starts a new worker (a fresh
+socket generation unless a fixed path was configured) and retries the
+evaluation once or more. An unchanged tree keeps the one warm worker, so the
+warm path is unchanged in the steady state.
+
+The worker writes `<socket>.identity.json` beside its socket for diagnostics.
+`pact doctor --adapter dsh` reports a `stale_worker` warning for a live pid
+whose recorded digest, pin or plugin root differs from the current tree. The
+record is removed on a clean exit, including SIGTERM.
+
+Limits, stated rather than hidden: the identity covers `hooks/**` only (an
+environment read, adapter code or installed-package change is outside it); it
+is a point-in-time observation (a tree that moves after the check is served
+until the next request notices); the doctor sees records under its own resolved
+state root, so a worker started under a different `PACT_HOME` is out of view; a
+caller-configured socket path is honoured but its namespace is the caller's;
+pid ownership is checked through the recorded socket in the process command,
+with liveness only where the platform cannot report it.
+
 ## Troubleshooting
 
 - **`did not activate` on stderr** — the profile composed but a plugin failed to

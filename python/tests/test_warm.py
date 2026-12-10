@@ -253,3 +253,45 @@ def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
     assert "outlived its plugin tree" in evaluation["error"]
     socket_path.unlink(missing_ok=True)
     short_root.rmdir()
+
+
+def test_a_tree_move_during_import_refuses_to_serve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pact_harness.runtime import warm
+
+    root = tmp_path / "tree"
+    hooks = root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    (hooks / "shared" / "version.py").write_text('MARKER = "A"\\n', encoding="utf-8")
+
+    def moving_import(hooks_dir: Path) -> int:
+        (hooks_dir / "shared" / "version.py").write_text(
+            'MARKER = "B"\\n', encoding="utf-8"
+        )
+        return 1
+
+    monkeypatch.setattr(warm, "warm_import", moving_import)
+    with pytest.raises(warm.WarmTransportError, match="changed while"):
+        warm.serve(tmp_path / "worker.sock", root)
+
+
+def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
+    from pact_harness.runtime.warm import _handle
+    from pact_harness.runtime.worker_identity import identity_payload
+
+    root = tmp_path / "tree"
+    hooks = root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    (hooks / "shared" / "version.py").write_text('MARKER = "A"\\n', encoding="utf-8")
+
+    started = dict(identity_payload(root))
+    started["pin"] = {"pactVersion": "0.0.0", "commit": "0" * 40}
+    response = _handle({"type": "ping"}, root, started)
+    assert response["status"] == "stale-tree"
+    assert response["current_pin"] != started["pin"]
+    assert response["current_digest"] == started["digest"]

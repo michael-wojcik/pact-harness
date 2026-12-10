@@ -22,9 +22,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
+
+from ..errors import PactHarnessError
 
 #: The state-root subdirectory the DSH bridge keeps its worker sockets in.
 #: Mirrors adapters/dsh/lib/worker.js; the two must stay one convention.
@@ -32,6 +35,15 @@ WORKER_DIR = "pact-harness"
 
 #: PACT's pin file, relative to the harness checkout that contains the tree.
 PIN_RELATIVE = Path("harness") / "pact-pin.json"
+
+
+class TreeUnstableError(PactHarnessError):
+    """The tree could not be read as one consistent observation.
+
+    A vanishing or unreadable file means the identity cannot be trusted: it is
+    treated as changed, never as stable. The worker refuses the request and the
+    doctor reports the identity as unreadable rather than crashing.
+    """
 
 _DIGEST_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
 _FILES_CACHE: dict[Path, tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]] = {}
@@ -82,9 +94,9 @@ def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
     for relative, path in _entries(root):
         try:
             stat = path.stat()
-        except OSError:
+        except OSError as exc:
             # A tree vanishing under the check is a change, never a stable tree.
-            return ()
+            raise TreeUnstableError(f"cannot stat {relative}: {exc}") from exc
         stamp.append((relative, stat.st_size, stat.st_mtime_ns))
     return tuple(stamp)
 
@@ -94,12 +106,17 @@ def digest_of(plugin_root: Path) -> str:
     root = plugin_root.resolve()
     hasher = hashlib.sha256()
     for relative, path in _entries(root):
-        stat = path.stat()
+        try:
+            stat = path.stat()
+            content = path.read_bytes()
+        except OSError as exc:
+            # Unreadable is a change, not a stable tree: fail the observation.
+            raise TreeUnstableError(f"cannot read {relative}: {exc}") from exc
         hasher.update(relative.encode("utf-8"))
         hasher.update(b"\0")
         hasher.update(str(stat.st_size).encode("ascii"))
         hasher.update(b"\0")
-        hasher.update(path.read_bytes())
+        hasher.update(content)
         hasher.update(b"\0")
     return hasher.hexdigest()
 
@@ -227,31 +244,79 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
+def _pid_owns_record(record: Mapping[str, Any]) -> bool:
+    """Whether a live pid still belongs to the worker that wrote this record.
+
+    A bare kill(0) cannot distinguish our worker from a reused pid. The record
+    carries its socket path, and the worker command line contains it, so the
+    command is the cheap ownership check. Where the platform cannot report the
+    command, liveness is the honest fallback and the limit text says so.
+    """
+    pid = record.get("pid")
+    if not _pid_alive(pid):
+        return False
+    socket = record.get("socket")
+    if not isinstance(socket, str) or not socket:
+        return True
+    try:
+        completed = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    command = completed.stdout.strip()
+    if not command:
+        return False
+    return socket in command
+
+
+def _short_digest(value: Any) -> str:
+    return value[:12] if isinstance(value, str) and value else "unreadable"
+
+
 def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     """Report live workers whose identity differs from this tree.
 
-    A worker is stale when its recorded digest differs from the current tree's,
-    or when the recorded pin differs from the current pin (a pin change that
-    does not alter hooks/** is still a different contract). Dead workers and
-    unreadable records are ignored: the record is a diagnostic, not a lock.
+    A worker is stale when its recorded digest, pin or plugin root differs from
+    the current tree's (a pin change that does not alter hooks/** is still a
+    different contract). Dead pids, reused pids and records whose process cannot
+    be tied to the recorded socket are ignored; unreadable tree identity raises
+    TreeUnstableError for the doctor to report.
     """
     current = identity_payload(plugin_root)
     current_digest = current["digest"]
     current_pin = current["pin"]
+    current_root = current["plugin_root"]
     findings: list[str] = []
     for record in worker_records(state_root):
+        if not _pid_owns_record(record):
+            continue
         pid = record.get("pid")
         started_digest = record.get("digest")
-        if not _pid_alive(pid):
-            continue
         started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
-        if started_digest == current_digest and started_pin == current_pin:
+        recorded_root = record.get("plugin_root")
+        reasons: list[str] = []
+        if started_digest != current_digest:
+            reasons.append(
+                f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
+            )
+        if started_pin != current_pin:
+            reasons.append(
+                f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
+            )
+        if isinstance(recorded_root, str) and recorded_root != current_root:
+            reasons.append(f"plugin root {recorded_root} -> {current_root}")
+        if not reasons:
             continue
+        if started_digest == current_digest:
+            reasons.insert(0, "digest matches")
         findings.append(
             "stale_worker: pid "
-            f"{pid} started against {pin_label(started_pin)} "
-            f"digest {str(started_digest)[:12]}, current tree is {pin_label(current_pin)} "
-            f"digest {current_digest[:12]} ({record.get('socket', 'unknown socket')})"
+            f"{pid} ({record.get('socket', 'unknown socket')}): " + "; ".join(reasons)
         )
     return findings
 
@@ -262,14 +327,21 @@ def worker_identity_limit() -> str:
         "worker identity covers <plugin root>/hooks/** (hooks.json and the shared "
         "modules): a gate whose behaviour changes from an input outside that tree "
         "(environment read, adapter code, the installed package) is not visible to "
-        "it. The doctor sees identity records under its own resolved state root "
+        "it. The identity is a point-in-time observation: the worker captures it "
+        "before importing and re-checks after, and a tree that moves after the "
+        "record is written is served until the next request notices. The doctor "
+        "sees identity records under its own resolved state root "
         f"(<state root>/{WORKER_DIR}/*.sock.identity.json); a worker started under a "
-        "different PACT_HOME is out of view."
+        "different PACT_HOME is out of view, a caller-configured socket path is "
+        "recorded but its namespace is the caller's, and pid ownership is checked "
+        "through the recorded socket in the process command (liveness only where "
+        "the platform cannot report it)."
     )
 
 
 __all__ = [
     "WORKER_DIR",
+    "TreeUnstableError",
     "clear_cache",
     "digest_of",
     "identity_payload",

@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { HarnessWorker } from '../lib/worker.js';
+import { HarnessWorker, retryStale, staleTreeError } from '../lib/worker.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'python', 'src');
@@ -206,3 +206,111 @@ test(
     assert.equal(worker.child.pid, pid);
   },
 );
+
+
+
+// ── B1/B2 remediation witnesses ────────────────────────────────────────────
+
+
+test(
+  'concurrent evaluates are serialised: neither call is lost and no gate runs twice',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A' });
+    await worker.evaluate(event(root));
+    writeTree(root, { marker: 'B', extra: 'new-code' });
+
+    // Both calls start while the tree is swapped and the worker is stale: one
+    // triggers the respawn, the other must queue behind it. A lost call rejects;
+    // a double-applied gate writes an extra marker.
+    const results = await Promise.allSettled([
+      worker.evaluate(event(root)),
+      worker.evaluate(event(root)),
+    ]);
+    assert.deepEqual(
+      results.map((item) => item.status),
+      ['fulfilled', 'fulfilled'],
+    );
+    assert.deepEqual(markerLines(stateRoot), ['A:absent', 'B:new-code', 'B:new-code']);
+    assert.equal(worker.respawns, 1);
+  },
+);
+
+test(
+  'a SIGKILLed worker is detected from signalCode and restarted',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const warnings = [];
+    const worker = new HarnessWorker({
+      python: 'python3',
+      pluginRoot: root,
+      stateRoot,
+      env: { ...process.env, PYTHONPATH: SRC },
+      timeoutMs: 20000,
+      logger: { warn: (message) => warnings.push(String(message)) },
+    });
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A' });
+    await worker.evaluate(event(root));
+    const child = worker.child;
+    const firstPid = child.pid;
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    process.kill(firstPid, 'SIGKILL');
+    await exited;
+
+    // The client must clear a signalled child (exitCode is null on SIGKILL),
+    // then start a fresh one on the next call instead of reusing the corpse.
+    assert.equal(child.signalCode, 'SIGKILL');
+    assert.equal(worker.child, null);
+    await worker.evaluate(event(root));
+    await worker.evaluate(event(root));
+    assert.notEqual(worker.child.pid, firstPid);
+    assert.ok(worker.generation >= 2);
+  },
+);
+
+test('retryStale retries more than once and stops at the bound', async () => {
+  let attempts = 0;
+  const recovered = await retryStale(async () => {
+    attempts += 1;
+    if (attempts < 3) throw staleTreeError('moved');
+    return 'ok';
+  });
+  assert.equal(recovered, 'ok');
+  assert.equal(attempts, 3);
+
+  let bounded = 0;
+  await assert.rejects(
+    retryStale(async () => {
+      bounded += 1;
+      throw staleTreeError('moved');
+    }, { maxRetries: 2 }),
+    /moved/,
+  );
+  assert.equal(bounded, 3);
+
+  let hard = 0;
+  await assert.rejects(
+    retryStale(async () => {
+      hard += 1;
+      throw new Error('a gate failure is not retried');
+    }),
+    /gate failure/,
+  );
+  assert.equal(hard, 1);
+});
+

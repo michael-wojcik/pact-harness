@@ -682,16 +682,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     worker_identity_payload: dict[str, Any] | None = None
     if adapter == "dsh" and plugin is not None:
         from .runtime.worker_identity import (
+            TreeUnstableError,
             stale_worker_findings,
             worker_identity_limit,
         )
 
-        worker_findings = stale_worker_findings(state.path, plugin)
-        warnings.extend(worker_findings)
         worker_identity_payload = {
-            "findings": worker_findings,
+            "findings": [],
+            "unreadable": None,
             "limit": worker_identity_limit(),
         }
+        try:
+            worker_findings = stale_worker_findings(state.path, plugin)
+        except (OSError, TreeUnstableError) as exc:
+            # An unreadable tree is a finding, never a crash: the identity is
+            # exactly what cannot be trusted, and the doctor must say so.
+            worker_identity_payload["unreadable"] = str(exc)
+            warnings.append(f"worker_identity_unreadable: {exc}")
+        else:
+            worker_identity_payload["findings"] = worker_findings
+            warnings.extend(worker_findings)
 
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict

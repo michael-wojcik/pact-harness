@@ -5,6 +5,15 @@
  * forks a child per hook, so a tool call pays a socket round trip and a fork
  * instead of a fresh interpreter start per hook. The bridge starts it lazily
  * and stops it when the plugin is disposed.
+ *
+ * A worker is only warm for ONE tree. The Python side imports hooks/shared and
+ * the engine caches the hook registry, so a tree swap under a live host would
+ * otherwise be served with stale gates. Every request therefore carries the
+ * worker's tree identity and a changed tree answers 'stale-tree'; this client
+ * refuses that worker, starts a new one (a fresh socket generation unless the
+ * caller configured a fixed path) and retries the evaluation. Evaluations are
+ * serialised because one worker has one socket and one registry: two calls
+ * racing a respawn could interleave and lose a reply.
  */
 
 import { spawn } from 'node:child_process';
@@ -15,6 +24,13 @@ import path from 'node:path';
 
 const START_TIMEOUT_MS = 20000;
 const DEFAULT_TIMEOUT_MS = 60000;
+//: How long a respawn waits for the old child to leave before SIGKILL.
+const CHILD_EXIT_TIMEOUT_MS = 5000;
+
+//: How many tree moves one evaluation may absorb. The worker refuses a stale
+//: request BEFORE it dispatches any hook, so a retry cannot double-apply a
+//: gate; the bound only stops a pathological tree that keeps changing.
+export const MAX_TREE_RETRIES = 4;
 
 let socketCounter = 0;
 
@@ -60,6 +76,35 @@ export function requestOverSocket(socketPath, payload, timeoutMs = DEFAULT_TIMEO
   });
 }
 
+/** An error that a respawn may fix: a moved tree or a dead worker. */
+export function staleTreeError(message) {
+  const error = new Error(message);
+  error.staleTree = true;
+  return error;
+}
+
+/**
+ * Retry an operation that may fail because the tree moved.
+ *
+ * Only errors marked staleTree are retried, and only up to maxRetries; any
+ * other error (a gate's own failure, a hook timeout) is thrown on the first
+ * attempt. onRetry is awaited so a caller can stop the old worker and wait for
+ * its exit before the next attempt reuses a fixed socket path.
+ */
+export async function retryStale(asyncFn, { maxRetries = MAX_TREE_RETRIES, onRetry } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await asyncFn(attempt);
+    } catch (error) {
+      lastError = error;
+      if (!error?.staleTree || attempt === maxRetries) throw error;
+      if (onRetry) await onRetry(attempt);
+    }
+  }
+  throw lastError ?? new Error('worker evaluation failed');
+}
+
 export class HarnessWorker {
   constructor(options = {}) {
     this.python = options.python ?? 'python3';
@@ -68,22 +113,41 @@ export class HarnessWorker {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.env = options.env ?? process.env;
     this.logger = options.logger;
+    //: A configured path is honoured for every generation (the old child is
+    //: reaped before the new one binds); otherwise each generation gets a new
+    //: path, which keeps a closing worker from racing its replacement.
     this.optionsSocketPath = options.socketPath ?? null;
     this.socketPath = options.socketPath ?? socketPathFor(this.stateRoot);
     this.child = null;
     this.starting = null;
-    //: How many workers this client has started. A respawn moves the socket to
-    //: a new generation so a closing worker cannot race the replacement.
+    //: How many workers this client has started.
     this.generation = 0;
-    //: How many times the client refused a stale worker and started a new one.
+    //: How many times the client refused a stale/dead worker.
     this.respawns = 0;
     this.workerIdentity = null;
+    //: True while a worker is intentionally stopped, so its exit is not logged
+    //: as a crash (a respawn kills the old child on purpose).
+    this.stopping = false;
+    //: Serialises evaluations: one worker is one socket and one registry.
+    this.queue = Promise.resolve();
+  }
+
+  /** Whether a child has ended, by exit code or by signal. */
+  #isDead(child) {
+    return !child || child.exitCode !== null || child.signalCode !== null;
+  }
+
+  /** The socket path for the next worker generation. */
+  #nextSocketPath(keepConstructorPath) {
+    if (this.optionsSocketPath) return this.optionsSocketPath;
+    if (keepConstructorPath) return this.socketPath;
+    return socketPathFor(this.stateRoot);
   }
 
   /** Start the worker, or return the in-flight start. */
   start() {
-    if (this.child && this.child.exitCode !== null) {
-      // A worker that died is not a warm worker; the next call starts a new one.
+    if (this.child && this.#isDead(this.child)) {
+      // A worker that died (exit OR signal) is not a warm worker.
       this.starting = null;
       this.child = null;
     }
@@ -94,10 +158,8 @@ export class HarnessWorker {
 
   async #start() {
     this.generation += 1;
-    // Generation 1 keeps the path the constructor allocated (one socket-path
-    // allocation per worker); a respawn must move to a fresh path so the
-    // closing worker cannot race the replacement on the same inode.
-    if (this.generation > 1) this.socketPath = socketPathFor(this.stateRoot);
+    this.stopping = false;
+    this.socketPath = this.#nextSocketPath(this.generation === 1);
     mkdirSync(path.dirname(this.socketPath), { recursive: true });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
@@ -112,98 +174,135 @@ export class HarnessWorker {
       stderr += String(chunk);
     });
     let exited = false;
-    child.once('exit', (code) => {
+    child.once('exit', (code, signal) => {
       exited = true;
-      if (code !== 0 && this.logger?.warn) {
-        this.logger.warn(`pact-dsh: worker exited with ${code}: ${stderr.trim()}`);
+      if (this.child === child) {
+        this.starting = null;
+        this.child = null;
+      }
+      if (!this.stopping && (code !== 0 || signal !== null) && this.logger?.warn) {
+        const reason = code === null ? signal : code;
+        this.logger.warn(`pact-dsh: worker exited with ${reason}: ${stderr.trim()}`);
       }
     });
 
     const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      if (exited) throw new Error(`worker exited during startup: ${stderr.trim()}`);
+      if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
       try {
         const reply = await requestOverSocket(this.socketPath, { type: 'ping' }, 500);
         if (reply?.status === 'stale-tree') {
-          // The tree changed between the spawn and the handshake. Kill this
-          // worker and let the caller retry on a fresh generation.
-          this.stop();
-          throw new Error('worker tree changed during startup');
+          // The tree moved between spawn and handshake; let the caller retry.
+          await this.#stopChild(child);
+          throw staleTreeError('worker tree changed during startup');
         }
         this.workerIdentity = reply ?? null;
         return this;
       } catch (error) {
-        if (String(error?.message).includes('tree changed during startup')) throw error;
+        if (error?.staleTree) throw error;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
-    this.stop();
+    await this.#stopChild(child);
     throw new Error('worker did not accept a connection in time');
   }
 
-  /** Evaluate one normalised event, refusing a worker whose tree changed. */
-  async evaluate(event) {
-    let lastError = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        await this.start();
-      } catch (error) {
-        lastError = error;
-        if (attempt === 0) {
-          this.#respawn();
-          continue;
+  /** Kill one child and wait for it to leave (bounded, then SIGKILL). */
+  async #stopChild(child) {
+    if (!child || this.#isDead(child)) return;
+    this.stopping = true;
+    child.kill();
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already gone
         }
-        throw error;
-      }
-      let response;
-      try {
-        response = await requestOverSocket(
-          this.socketPath,
-          {
-            type: 'evaluate',
-            event,
-            state_root: this.stateRoot,
-            timeout_s: Math.max(1, Math.floor(this.timeoutMs / 1000)),
-          },
-          this.timeoutMs,
-        );
-      } catch (error) {
-        // A crashed worker is cleaned up so the next call can start a fresh
-        // one; a hook timeout is a real evaluation failure and is not retried.
-        if (this.child && this.child.exitCode !== null) this.stop();
-        throw error;
-      }
-      if (response?.status === 'stale-tree') {
-        lastError = new Error(
-          'worker tree identity changed while running; refusing to serve stale gates',
-        );
-        if (attempt === 0) {
-          this.#respawn();
-          continue;
-        }
-        throw lastError;
-      }
-      if (response?.status === 'error') {
-        throw new Error(response.error ?? 'worker reported an evaluation error');
-      }
-      if (!response?.envelope) throw new Error('worker returned no envelope');
-      return response.envelope;
-    }
-    throw lastError ?? new Error('worker evaluation failed');
+        finish();
+      }, CHILD_EXIT_TIMEOUT_MS);
+      child.once('exit', finish);
+    });
   }
 
-  /** Stop the stale worker; the next start allocates a new socket generation. */
-  #respawn() {
+  /** Stop the stale worker; the next start binds a new generation. */
+  async #respawn() {
     this.respawns += 1;
-    this.stop();
+    const child = this.child;
+    this.starting = null;
+    this.child = null;
+    await this.#stopChild(child);
+    this.stopping = false;
+  }
+
+  /** Evaluate one normalised event, serialised behind earlier evaluations. */
+  evaluate(event) {
+    const run = () => this.#evaluateOnce(event);
+    const next = this.queue.then(run, run);
+    // Keep the chain usable after a failure; the caller still sees the error.
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async #evaluateOnce(event) {
+    return retryStale(
+      async () => {
+        await this.start();
+        let response;
+        try {
+          response = await requestOverSocket(
+            this.socketPath,
+            {
+              type: 'evaluate',
+              event,
+              state_root: this.stateRoot,
+              timeout_s: Math.max(1, Math.floor(this.timeoutMs / 1000)),
+            },
+            this.timeoutMs,
+          );
+        } catch (error) {
+          // A worker that died mid-request (crash, SIGKILL) is refused like a
+          // stale tree: the request produced no directive, so a retry cannot
+          // double-apply a gate. A hook timeout keeps the worker alive and is
+          // a real evaluation failure, never retried here.
+          if (this.#isDead(this.child)) {
+            throw staleTreeError(
+              `worker died during evaluation: ${error?.message ?? error}`,
+            );
+          }
+          throw error;
+        }
+        if (response?.status === 'stale-tree') {
+          throw staleTreeError(
+            'worker tree identity changed while running; refusing to serve stale gates',
+          );
+        }
+        if (response?.status === 'error') {
+          throw new Error(response.error ?? 'worker reported an evaluation error');
+        }
+        if (!response?.envelope) throw new Error('worker returned no envelope');
+        return response.envelope;
+      },
+      { onRetry: () => this.#respawn() },
+    );
   }
 
   /** Stop the worker. */
   stop() {
+    this.stopping = true;
     this.starting = null;
-    if (this.child && this.child.exitCode === null) {
-      this.child.kill();
-    }
+    const child = this.child;
     this.child = null;
+    if (child && !this.#isDead(child)) child.kill();
   }
 }
