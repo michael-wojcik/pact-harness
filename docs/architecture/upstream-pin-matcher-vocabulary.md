@@ -108,6 +108,10 @@ Line numbers are as of `29e91ee`. Every row is a required edit in PR A.
 
 Reason: `catalog.py:294` calls `matcher_matches` on a matrix row. If the row's matcher is a string the parser rejects, the doctor would otherwise traceback inside catalog evaluation. Validating at matrix load turns it into a clean matrix error. This is a sixth consumer of the helper, not a sixth reader of the "five sites" the plan names — the plan's five stay as listed; this one guards the input the catalog reader receives.
 
+> PR A measured correction: only `kind == "hook"` rows are parsed. Policy rows
+> carry a descriptive `matcher` ("dispatch channels") that never reaches the
+> predicate. See §8.3 C-6.
+
 ### 1.5 Honest limit
 
 The parser knows the grammar in §2 and nothing else. A future upstream form (globs, brace expansion, negated alternation) is rejected loudly and forces a deliberate code change. That is the intended cost of not letting the matcher language widen by accident.
@@ -187,6 +191,10 @@ A `None` or empty (`"".strip() == ""`) matcher admits every call and yields `tok
 7. Duplicate part → `duplicate tool name {name!r}`. More than `MAX_MATCHER_TOKENS` → `too many alternatives`.
 8. `pattern = re.compile("|".join(parts))`. Runtime predicate is `pattern.fullmatch(tool_name) is not None`.
 9. Return `Matcher(raw, tuple(parts), pattern)`.
+
+> PR A measured correction: a group is legal only as the outer group of an
+> anchored matcher, and §2.4's step order otherwise accepts a bare group. See
+> §8.3 C-5 for the precedence implemented and tested.
 
 ### 2.5 Why `re.fullmatch` and not set membership
 
@@ -411,6 +419,10 @@ the pinned tree predates the anchored matcher (acceptance_stall_launcher enters 
 
 PR B's acceptance requires this witness to RUN, not skip; a PR B evidence run that still shows the skip is a red. This split is a correction of plan step 5(b) — see §8.3 C-3.
 
+> PR A measured correction: W-B2 and its frozen skip move to PR B. A
+> default-firing skip in PR A would falsify the G-64 skip registry for a gate
+> absent from the v4.9.1 pin. See §8.3 C-7.
+
 ### 6.4 W-C — vocabulary and catalog negatives (PR A)
 
 - Structure: 12 names exactly; every entry has non-empty reason/owner/source; `mutating` is a bool; the 10-name mutating subset is asserted as the frozen constant (justified in a comment by the v4.9.4 tree and `_COUNTED_TOOL_NAMES`).
@@ -505,6 +517,11 @@ Appendix A lists the sibling pins on the in-scope files and their PR A dispositi
 | C-2 | Step 3: "`MUTATING_TOOLS` gains only the names whose counted semantics the gates model" | `vocabulary.py:45` documents the set as adapter completeness; adding host-less names forces 10 synthetic catalog rows | Ruled 2026-12-10 and corrected at `29e91ee`: set unchanged, `mutating` flag on declarations, catalog rule extended. |
 | C-3 | Step 5(b): a real-hook witness "must reach the REAL vendored acceptance-stall gate" **in PR A** | PR A's pin is v4.9.1 (`664a0e33`): 0 anchored matchers, no `acceptance_stall_launcher.py`. The real gate exists only from v4.9.3 | Split: W-B1 (fixture bridge, PR A, green) + W-B2 (real gate, skip-gated in PR A, required green in PR B). PR B's acceptance must show the skip gone. |
 | C-4 | Step 4: "Catalog: `unsupportedCanonical` entries with reasons for each admitted-but-unmapped mutating name" | Under C-2 the 12 are not in `MUTATING_TOOLS`, so the rule does not reach them | Ruling 2 refinement: no catalog entries for the 12; item 4 continues to govern adapter-emittable mutating canonicals (NotebookEdit today). §5.2. |
+| C-5 | §2.4 validation order; §2.2 rows `(Edit\|Write)` and `^(Edit\|Write\)$` | §2.4 as written accepts a bare group (no anchors) and yields token `Write\` for the escaped-close-paren case; the §2.2 table requires `unanchored pattern` and a token naming `Write\)` | Implemented: parentheses are legal only as the outer group of an anchored matcher; a bare balanced group is `unanchored pattern`, any other placement is `unbalanced group`; the escaped-close-paren case reports the measured token `Write\`. Recorded by `test_matchers.py::test_escaped_close_paren_reports_the_measured_token`. |
+| C-6 | §1.4 "validates every row at matrix load" | The committed matrix has policy rows whose `matcher` is prose (`dispatch channels`), and `catalog.py` only feeds hook-row matchers to `matcher_matches` | Parse validation applies to `kind == "hook"` rows only; policy prose is not a grammar input. Recorded by `test_gate_matrix.py::test_a_policy_rows_descriptive_matcher_is_not_parsed`. |
+| C-7 | §6.3 W-B2 skip-gated in PR A | A default-firing skip in PR A would falsify the G-64 skip registry (P8_SKIPPED models one counted default skip) for a gate the v4.9.1 pin does not contain; task-24's dispatch lists W-A/W-B1/W-C/W-D | W-B2 moves to PR B, where it must run green. W-B1's fixture covers frame → registration → execution in PR A. |
+| C-8 | §6.4 evidence-ledger constants | `P8_COLLECTED` was both the current-tree pin and the v0.10.0 delivered record, so the first post-release collected-test change would rewrite a released tuple | Split: `P8_DELIVERED_COLLECTED/PASSED/SKIPPED` frozen at 914/913/1 for the delivered tuple; `P8_COLLECTED` is the current-tree pin (991 after PR A). The skip inventory gains the two `test_matchers.py` sites (95 total). |
+| C-9 | §4.4 inspect raises `InspectError` on a bad matcher | `inspect_surface` builds through `HookRegistry`, whose load now fails closed first, so the failure arrives as `RegistryError` | `inspect_surface` translates a `RegistryError` whose cause is `MatcherSyntaxError` into the §4.4 `InspectError`; other registry failures still propagate. Recorded by `test_upstream.py::test_inspect_rejects_an_unparseable_matcher`. |
 
 ### 8.4 Pre-conditions CODE must confirm
 
