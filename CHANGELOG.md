@@ -28,7 +28,7 @@ are a separate user decision.
   security review; the shipped profile enforces `merge_guard_pre` and `git_commit_check`, so a
   missing row cannot go fully quiet in the default, and an all-shadow deployment keeps its warning
   path. The unlisted-rule fallback is a declared follow-up.
-- **Evidence.** Python 994 passed + 1 skipped (995 collected, re-measured), Node 247/247,
+- **Evidence.** Python 1000 passed + 1 skipped (1001 collected, re-measured), Node 247/247,
   conformance 53 checks / 0 failures, doctor T0 exit 0, upstream verify on the pinned tree 0
   errors.
 
