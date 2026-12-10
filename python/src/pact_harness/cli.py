@@ -13,9 +13,11 @@ intended, and exits non-zero when a claim cannot be backed.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shutil
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -590,6 +592,141 @@ def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
     return entry
 
 
+#: Maximum activation-record bytes read by doctor (BLK-10).
+_MAX_ACTIVATION_BYTES = 65536
+
+#: Allowlisted schema fields projected from antigravity-activation.json (BLK-10).
+_ANTIGRAVITY_ACTIVATION_FIELDS: tuple[str, ...] = (
+    "schemaVersion",
+    "adapter",
+    "mode",
+    "enforceGates",
+    "gates",
+    "defaultRole",
+    "activatedAt",
+)
+
+
+def _read_antigravity_activation(
+    state_root: Path,
+) -> tuple[dict[str, object] | None, str | None, list[str]]:
+    """Read ``antigravity-activation.json`` safely (BLK-10 / G-49 / Cold r05 S4).
+
+    Refuses symlinks on both ``pact-harness/`` and ``antigravity-activation.json``,
+    opens ``pact-harness/`` with ``O_DIRECTORY | O_NOFOLLOW`` and opens
+    ``antigravity-activation.json`` relative to that directory descriptor with
+    ``O_NOFOLLOW | O_NONBLOCK`` (closing the ancestor-symlink TOCTOU window),
+    checks ``S_ISDIR`` and ``S_ISREG``, caps the read at 64 KiB, and projects
+    only the known activation schema fields so arbitrary symlinked or unexpected
+    JSON fields are never disclosed by ``pact doctor``.
+    """
+    errors: list[str] = []
+    harness_dir = Path(state_root) / "pact-harness"
+    activation_path = harness_dir / "antigravity-activation.json"
+
+    if harness_dir.is_symlink():
+        msg = f"antigravity activation directory is a symlink, not a directory: {harness_dir}"
+        errors.append(msg)
+        return None, msg, errors
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dir_fd = os.open(str(harness_dir), dir_flags)
+    except FileNotFoundError:
+        return None, None, errors
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            msg = (
+                "antigravity activation directory is a symlink, not a directory: "
+                f"{harness_dir}"
+            )
+            errors.append(msg)
+            return None, msg, errors
+        if exc.errno == errno.ENOTDIR:
+            if harness_dir.is_symlink():
+                msg = (
+                    "antigravity activation directory is a symlink, not a directory: "
+                    f"{harness_dir}"
+                )
+            else:
+                msg = f"antigravity activation directory is not a directory: {harness_dir}"
+            errors.append(msg)
+            return None, msg, errors
+        return None, f"cannot read {harness_dir}: {exc}", errors
+
+    try:
+        try:
+            dir_st = os.fstat(dir_fd)
+        except OSError as exc:
+            return None, f"cannot stat {harness_dir}: {exc}", errors
+        if not stat.S_ISDIR(dir_st.st_mode):
+            msg = f"antigravity activation directory is not a directory: {harness_dir}"
+            errors.append(msg)
+            return None, msg, errors
+
+        file_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            fd = os.open("antigravity-activation.json", file_flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return None, None, errors
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                msg = (
+                    "antigravity activation file is a symlink, not a regular file: "
+                    f"{activation_path}"
+                )
+                errors.append(msg)
+                return None, msg, errors
+            return None, f"cannot read {activation_path}: {exc}", errors
+
+        fd_owned = True
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                msg = f"antigravity activation file is not a regular file: {activation_path}"
+                errors.append(msg)
+                return None, msg, errors
+            fd_owned = False
+            with os.fdopen(fd, "rb") as handle:
+                raw_bytes = handle.read(_MAX_ACTIVATION_BYTES + 1)
+        except OSError as exc:
+            return None, f"cannot read {activation_path}: {exc}", errors
+        finally:
+            if fd_owned:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    finally:
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+
+    if len(raw_bytes) > _MAX_ACTIVATION_BYTES:
+        return (
+            None,
+            f"cannot read {activation_path}: exceeds {_MAX_ACTIVATION_BYTES} bytes",
+            errors,
+        )
+    try:
+        loaded = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        return None, f"cannot read {activation_path}: {exc}", errors
+    if not isinstance(loaded, dict):
+        return {"unreadable": True}, None, errors
+    projected: dict[str, object] = {
+        key: loaded[key]
+        for key in _ANTIGRAVITY_ACTIVATION_FIELDS
+        if key in loaded
+    }
+    return projected, None, errors
+
+
 def _bundle_state(value: object) -> str:
     """One bundle-service state; None means the record never probed it."""
     if value is True:
@@ -728,32 +865,51 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             applicability_payload = None
 
     event_coverage_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and plugin is not None:
+    if adapter in ("dsh", "antigravity") and plugin is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
+            read_antigravity_inventory,
             read_bridge_inventory,
             summarize,
         )
 
-        events_js, tools_js = bridge_inventory_paths(root)
-        try:
-            report = evaluate_coverage(
-                plugin, adapter, read_bridge_inventory(events_js, tools_js)
-            )
-        except CoverageError as exc:
-            # An installed wheel need not ship adapters/dsh, and node may be
-            # absent: the evidence is unreadable, not the platform broken. One
-            # warning keeps the doctor usable while saying the check did not run.
-            warnings.append(f"event coverage unavailable: {exc}")
-        except PactHarnessError as exc:
-            warnings.append(f"event coverage unavailable: {exc}")
+        if adapter == "dsh":
+            if root is not None:
+                events_js, tools_js = bridge_inventory_paths(root)
+                try:
+                    report = evaluate_coverage(
+                        plugin, adapter, read_bridge_inventory(events_js, tools_js)
+                    )
+                except CoverageError as exc:
+                    # An installed wheel need not ship adapters/dsh, and node may be
+                    # absent: the evidence is unreadable, not the platform broken. One
+                    # warning keeps the doctor usable while saying the check did not run.
+                    warnings.append(f"event coverage unavailable: {exc}")
+                except PactHarnessError as exc:
+                    warnings.append(f"event coverage unavailable: {exc}")
+                else:
+                    event_coverage_payload = summarize(report)
+                    for declaration in report.unsupported:
+                        warnings.append(declaration.warning)
+                    for tool_declaration in report.unsupported_tools:
+                        warnings.append(tool_declaration.warning)
+                    errors.extend(report.failures)
         else:
-            event_coverage_payload = summarize(report)
-            for declaration in report.unsupported:
-                warnings.append(declaration.warning)
-            errors.extend(report.failures)
+            try:
+                report = evaluate_coverage(
+                    plugin, adapter, read_antigravity_inventory()
+                )
+            except (CoverageError, PactHarnessError) as exc:
+                warnings.append(f"event coverage unavailable: {exc}")
+            else:
+                event_coverage_payload = summarize(report)
+                for declaration in report.unsupported:
+                    warnings.append(declaration.warning)
+                for tool_declaration in report.unsupported_tools:
+                    warnings.append(tool_declaration.warning)
+                errors.extend(report.failures)
 
     matrix_obj: Any = None
     matrix_error: str | None = None
@@ -775,13 +931,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
-    activation_path = state.path / "pact-harness" / "dsh-activation.json"
-    if adapter == "dsh" and activation_path.is_file():
-        try:
-            loaded = json.loads(activation_path.read_text(encoding="utf-8"))
-            activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
-        except (OSError, ValueError) as exc:
-            activation_error = f"cannot read {activation_path}: {exc}"
+    if adapter == "antigravity":
+        activation_payload, activation_error, activation_errors = _read_antigravity_activation(
+            state.path
+        )
+        errors.extend(activation_errors)
+    elif adapter == "dsh":
+        activation_path = state.path / "pact-harness" / "dsh-activation.json"
+        if activation_path.is_file():
+            try:
+                loaded = json.loads(activation_path.read_text(encoding="utf-8"))
+                activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
+            except (OSError, ValueError) as exc:
+                activation_error = f"cannot read {activation_path}: {exc}"
 
     profile_settings: Mapping[str, Any] | None = None
     if matrix_obj is not None:
@@ -1109,11 +1271,31 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if event_coverage_payload:
             reachable = event_coverage_payload["reachable"]
             registrations = event_coverage_payload["registrations"]
-            unsupported = len(event_coverage_payload["unsupported"])
+            declared_unsupported = event_coverage_payload.get("declared_unsupported")
+            if not isinstance(declared_unsupported, int):
+                coverage_rows = event_coverage_payload.get("rows")
+                if isinstance(coverage_rows, list):
+                    declared_unsupported = sum(
+                        1
+                        for row in coverage_rows
+                        if isinstance(row, dict)
+                        and row.get("verdict") == "DECLARE-UNSUPPORTED"
+                    )
+                else:
+                    declared_unsupported = 0
+            unsupported_events = event_coverage_payload.get("unsupported", [])
+            unsupported_tools = event_coverage_payload.get("unsupported_tools", [])
+            event_count = len(unsupported_events) if isinstance(unsupported_events, list) else 0
+            tool_count = len(unsupported_tools) if isinstance(unsupported_tools, list) else 0
+            breakdown = (
+                f" ({event_count} events, {tool_count} tools)"
+                if tool_count
+                else ""
+            )
             print(
                 "event coverage: "
                 f"{reachable}/{registrations} registrations reachable, "
-                f"{unsupported} declared unsupported"
+                f"{declared_unsupported} declared unsupported{breakdown}"
             )
         if adapter == "dsh" and lifecycle is not None:
             print(f"lifecycle    : {lifecycle['stop']}")
@@ -1259,11 +1441,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
-            if activation_payload:
-                print(
-                    "activation   : "
-                    f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
-                )
+            if activation_payload is not None:
+                if activation_payload:
+                    print(
+                        "activation   : "
+                        f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
+                    )
+                else:
+                    print("activation   : recorded (no allowlisted fields)")
+            elif activation_error:
+                print(f"activation   : error ({activation_error})")
             else:
                 print("activation   : none recorded for this adapter")
         if bundles_payload is not None:
@@ -1310,7 +1497,7 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
     if plugin_root is None:
         print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
         return EXIT_PROBLEM
-    target = Path(args.target).expanduser()
+    target = Path(args.target or ".").expanduser()
     skills_root = Path(args.skills_root).expanduser() if getattr(args, "skills_root", None) else None
     try:
         if uninstall:
@@ -1348,9 +1535,149 @@ def _cmd_uninstall_generic(args: argparse.Namespace) -> int:
     return _cmd_install_generic(args, uninstall=True)
 
 
+def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> int | None:
+    """Reject conflicting --scope / --target / --antigravity-home combinations (BLK-14)."""
+    scope = getattr(args, "scope", "global")
+    raw_target = getattr(args, "target", None)
+    raw_agy_home = getattr(args, "antigravity_home", None)
+    if scope == "global" and raw_target is not None:
+        print(
+            f"pact: --target cannot be combined with --scope global for `{verb} antigravity`; "
+            f"pass `--scope workspace --target {raw_target}` for a workspace plugin, "
+            "or omit --target (and use --antigravity-home DIR if needed) for a global plugin",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if scope == "workspace" and raw_agy_home is not None:
+        print(
+            f"pact: --antigravity-home cannot be combined with --scope workspace for "
+            f"`{verb} antigravity`; pass `--scope global --antigravity-home DIR` for a global "
+            "plugin, or `--scope workspace --target DIR` for a workspace plugin",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    return None
+
+
+def _cmd_install_antigravity(args: argparse.Namespace) -> int:
+    """Install or update PACT as a native Antigravity plugin."""
+    from .install.antigravity import AntigravityInstallError, install_antigravity
+
+    scope_error = _validate_antigravity_scope_args(args, verb="install")
+    if scope_error is not None:
+        return scope_error
+
+    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
+    if plugin_root is None:
+        print(
+            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
+    scope = getattr(args, "scope", "global")
+    raw_target = getattr(args, "target", None)
+    effective_target = (raw_target or ".") if scope == "workspace" else None
+    antigravity_home = (
+        Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
+    )
+    try:
+        result = install_antigravity(
+            plugin_root,
+            scope=scope,
+            target=effective_target,
+            antigravity_home=antigravity_home,
+            mode=getattr(args, "mode", None),
+            enforce_gates=getattr(args, "enforce_gate", None),
+            default_role=getattr(args, "role", None),
+            reset=getattr(args, "reset", False),
+            include_mcp=not getattr(args, "no_mcp", False),
+            include_skills=not getattr(args, "no_skills", False),
+        )
+    except (AntigravityInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        return EXIT_OK
+    print(f"installed antigravity plugin ({result.scope})")
+    print(f"plugin dir  : {result.plugin_dir}")
+    print(f"config      : {result.config_path}")
+    print(f"hooks       : {result.hooks_path}")
+    print(f"rules       : {result.rules_path}")
+    print(f"mcp         : {result.mcp_config_path or 'disabled (--no-mcp)'}")
+    print(f"mode        : {result.mode}")
+    print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
+    if result.gates:
+        gates_text = ", ".join(
+            f"{gate}={gate_mode}" for gate, gate_mode in sorted(result.gates.items())
+        )
+        print(f"gates       : {gates_text}")
+    else:
+        print("gates       : (none)")
+    print(f"role        : {result.default_role}")
+    if result.state_root is not None:
+        print(f"state root  : {result.state_root}")
+    if result.warm_socket is not None:
+        print(f"warm socket : {result.warm_socket}")
+    print(
+        "contents    : "
+        f"{len(result.agents)} agents, "
+        f"{len(result.command_skills)} command skills, "
+        f"{len(result.vendored_skills)} vendored skills"
+    )
+    for name in result.skipped_skills:
+        print(f"skipped     : {name}")
+    for note in result.notes:
+        if note.startswith("warning:"):
+            print(f"warning     : {note[len('warning:'):].strip()}")
+        else:
+            print(f"note        : {note}")
+    print("next        : agy --agent pact-orchestrator")
+    return EXIT_OK
+
+
+def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
+    """Remove a native Antigravity plugin installed by this harness."""
+    from .install.antigravity import AntigravityInstallError, uninstall_antigravity
+
+    scope_error = _validate_antigravity_scope_args(args, verb="uninstall")
+    if scope_error is not None:
+        return scope_error
+
+    scope = getattr(args, "scope", "global")
+    raw_target = getattr(args, "target", None)
+    effective_target = (raw_target or ".") if scope == "workspace" else None
+    antigravity_home = (
+        Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
+    )
+    try:
+        result = uninstall_antigravity(
+            scope=scope,
+            target=effective_target,
+            antigravity_home=antigravity_home,
+        )
+    except (AntigravityInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        return EXIT_OK
+    print(f"uninstalled antigravity plugin ({result.scope})")
+    print(f"plugin dir  : {result.plugin_dir}")
+    print(f"removed     : {'yes' if result.removed else 'no'}")
+    for note in result.notes:
+        print(f"note        : {note}")
+    return EXIT_OK
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
     from .install.dsh import InstallError, install_dsh, is_gui_profile
+
+    if args.platform == "antigravity":
+        scope_error = _validate_antigravity_scope_args(args, verb="install")
+        if scope_error is not None:
+            return scope_error
 
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
@@ -1365,6 +1692,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
         print(line, file=sys.stderr if args.json else sys.stdout)
 
+    if args.platform == "antigravity":
+        return _cmd_install_antigravity(args)
     if args.platform == "generic":
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
@@ -1415,6 +1744,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     """Remove the bridge from a host platform."""
     from .install.dsh import InstallError, uninstall_dsh
 
+    if args.platform == "antigravity":
+        return _cmd_uninstall_antigravity(args)
     if args.platform == "generic":
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
@@ -2564,6 +2895,24 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_antigravity_hook(args: argparse.Namespace) -> int:
+    """Evaluate one Antigravity hook stdin payload and print strict protojson."""
+    from .adapters.antigravity_bridge import run_cli_hook
+
+    argv: list[str] = []
+    if args.config:
+        argv.extend(["--config", args.config])
+    if args.plugin_root:
+        argv.extend(["--plugin-root", args.plugin_root])
+    if args.state_root:
+        argv.extend(["--state-root", args.state_root])
+    if args.python:
+        argv.extend(["--python", args.python])
+    if getattr(args, "warm_socket", None):
+        argv.extend(["--warm-socket", args.warm_socket])
+    return int(run_cli_hook(argv, event_hint=getattr(args, "event", None)))
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the harness argument parser."""
     parser = argparse.ArgumentParser(
@@ -2608,15 +2957,48 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=_cmd_doctor)
 
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
-    install.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to install into")
-    install.add_argument("--target", default=".", help="project directory for generic installs")
+    install.add_argument(
+        "platform",
+        choices=["antigravity", "dsh", "generic", "claude-code"],
+        help="platform to install into",
+    )
+    install.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity install scope: global (~/.gemini/config/plugins/pact) or workspace (.agents/plugins/pact)",
+    )
+    install.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help="Antigravity configuration root (overrides ANTIGRAVITY_CONFIG_DIR)",
+    )
+    install.add_argument(
+        "--role",
+        choices=["lead", "unknown"],
+        default=None,
+        help=(
+            "Antigravity default actor role when hook stdin omits agent identity "
+            "(default: unknown, preserved on reinstall)"
+        ),
+    )
+    install.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="omit mcp_config.json (antigravity)",
+    )
+    install.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic installs",
+    )
     install.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic installs")
     install.add_argument(
         "--no-skills",
         action="store_true",
-        help="write the section without linking skills (generic)",
+        help="skip linking/installing skills (antigravity, generic)",
     )
-    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link (generic)")
+    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link or install from")
     install.add_argument("--profile", default="pact", help="DSH profile to create or update")
     install.add_argument("--dsh-home", metavar="DIR", help="DSH configuration root")
     install.add_argument("--dsh-cli", metavar="PATH", help="dsh executable to use")
@@ -2624,22 +3006,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         default=None,
         help=(
-            "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
-            "reinstall); claude-code: native (default) or bridged"
+            "antigravity/dsh: off, shadow or enforce (default: shadow for a new install, "
+            "preserved on reinstall); claude-code: native (default) or bridged"
         ),
     )
     install.add_argument(
         "--enforce-gate",
         action="append",
         metavar="GATE",
-        help="gate to enforce in shadow mode (repeatable; defaults to the two command gates)",
+        help="gate to enforce in shadow mode (repeatable)",
     )
     install.add_argument(
         "--reset",
         action="store_true",
         help=(
-            "dsh reinstall: reset mode/enforceGates to the flags/defaults instead of "
-            "preserving the block's current values"
+            "reinstall: reset mode/enforceGates/gates/role to the flags/defaults instead of "
+            "preserving existing values"
         ),
     )
     install.add_argument(
@@ -2667,8 +3049,27 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=_cmd_install)
 
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
-    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to uninstall from")
-    uninstall.add_argument("--target", default=".", help="project directory for generic uninstalls")
+    uninstall.add_argument(
+        "platform",
+        choices=["antigravity", "dsh", "generic", "claude-code"],
+        help="platform to uninstall from",
+    )
+    uninstall.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity uninstall scope: global or workspace",
+    )
+    uninstall.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help="Antigravity configuration root (overrides ANTIGRAVITY_CONFIG_DIR)",
+    )
+    uninstall.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic uninstalls",
+    )
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
     uninstall.add_argument("--plugin-root", metavar="DIR", help="upstream tree whose links are removed")
     uninstall.add_argument("--profile", default="pact", help="DSH profile to update")
@@ -2894,6 +3295,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
     )
     serve.set_defaults(func=_cmd_serve)
+
+    antigravity = subparsers.add_parser("antigravity", help="Antigravity platform hook bridge")
+    antigravity_actions = antigravity.add_subparsers(dest="action", required=True)
+    antigravity_hook = antigravity_actions.add_parser(
+        "hook", help="evaluate one Antigravity lifecycle hook payload from stdin"
+    )
+    antigravity_hook.add_argument("--config", metavar="FILE", help="path to pact-config.json")
+    antigravity_hook.add_argument("--plugin-root", metavar="DIR", help="vendored PACT tree")
+    antigravity_hook.add_argument("--state-root", metavar="DIR", help="state root for this hook")
+    antigravity_hook.add_argument("--python", metavar="PATH", help="interpreter for hook children")
+    antigravity_hook.add_argument("--warm-socket", metavar="PATH", help="warm worker unix socket")
+    antigravity_hook.add_argument(
+        "--event",
+        metavar="EVENT",
+        help="Antigravity hook event hint for fail-closed handling (e.g. PreToolUse)",
+    )
+    antigravity_hook.set_defaults(func=_cmd_antigravity_hook)
 
     return parser
 

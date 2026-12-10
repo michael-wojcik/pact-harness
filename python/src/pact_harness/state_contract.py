@@ -81,7 +81,7 @@ CONTRACT: tuple[ContractRow, ...] = (
         resolved_under="`PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`)",
         owner=PACT_HOME,
         mechanism="redirect + Claude-shaped roster mirror",
-        evidence="`docs/platforms/dsh.md` roster section; bootstrap-marker regression",
+        evidence="`docs/platforms/dsh.md` roster section; `adapters/antigravity_bridge.py` (`ensure_team`, `record_team_member`); bootstrap-marker regression",
     ),
     ContractRow(
         path="tasks",
@@ -201,6 +201,20 @@ CONTRACT: tuple[ContractRow, ...] = (
         owner=HOST,
         mechanism="`DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link)",
         evidence="`install/dsh.py:123-128,338`",
+    ),
+    ContractRow(
+        path="antigravity bridge state",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-roles.json`)",
+        owner=PACT_HOME,
+        mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation",
+        evidence="`adapters/antigravity_bridge.py`; `cli.py` doctor reads `antigravity-activation.json`",
+    ),
+    ContractRow(
+        path="Antigravity plugin (host config)",
+        resolved_under="`$ANTIGRAVITY_CONFIG_DIR/plugins/pact` (default `~/.gemini/config/plugins/pact`; workspace `<project>/.agents/plugins/pact`)",
+        owner=HOST,
+        mechanism="`ANTIGRAVITY_CONFIG_DIR` env (or `--antigravity-home` / `--scope workspace`); skill symlinks resolve into the vendored tree",
+        evidence="`install/antigravity.py` (`resolve_antigravity_home`, `resolve_plugin_target`)",
     ),
 )
 
@@ -357,15 +371,23 @@ def resolve_row(
 
     Raises KeyError for an unknown row: the parity test resolves every row, so a
     row without a resolver is a contract the code cannot back.
+
+    Note: ``Antigravity plugin (host config)`` resolves the global host plugin
+    directory (``$ANTIGRAVITY_CONFIG_DIR/plugins/pact``); workspace-scoped
+    installs live under ``<project>/.agents/plugins/pact`` via
+    ``resolve_plugin_target(scope="workspace", target=...)``.
     """
     environ = os.environ if env is None else env
     resolved_home = Path.home() if home is None else Path(home)
     base = Path.cwd() if cwd is None else Path(cwd)
     state = Path(state_root)
-    # C7: one resolver for the HOST row, not a second copy of its rules.
+    # C7: one resolver per HOST row, not a second copy of its rules.
+    from .install.antigravity import PLUGIN_NAME as ANTIGRAVITY_PLUGIN_NAME
+    from .install.antigravity import resolve_antigravity_home
     from .install.dsh import resolve_dsh_home
 
     dsh_home = resolve_dsh_home(env=environ, home=resolved_home)
+    antigravity_home = resolve_antigravity_home(env=environ, home=resolved_home)
     resolvers = {
         "sessions": lambda: (state / "pact-sessions",),
         "journal + session context": lambda: (state / "pact-sessions",),
@@ -391,6 +413,10 @@ def resolve_row(
         "wake ledger": lambda: (state / "pact-harness",),
         "xdg config root": lambda: (state / "config",),
         "DSH profile (host config)": lambda: (dsh_home / "profiles",),
+        "antigravity bridge state": lambda: (state / "pact-harness",),
+        "Antigravity plugin (host config)": lambda: (
+            antigravity_home / "plugins" / ANTIGRAVITY_PLUGIN_NAME,
+        ),
     }
     resolver = resolvers.get(row_id)
     if resolver is None:

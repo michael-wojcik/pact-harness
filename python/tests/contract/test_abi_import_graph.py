@@ -21,6 +21,8 @@ CONCRETE_ADAPTERS = {
     "pact_harness.adapters.dsh",
     "pact_harness.adapters.claude_code",
     "pact_harness.adapters.portable",
+    "pact_harness.adapters.antigravity",
+    "pact_harness.adapters.antigravity_bridge",
 }
 
 
@@ -126,6 +128,19 @@ def test_spec_only_host_never_imports_a_shipped_adapter() -> None:
             )
 
 
+def test_antigravity_adapter_imports_no_other_concrete_adapter() -> None:
+    other_adapters = {
+        "pact_harness.adapters.dsh",
+        "pact_harness.adapters.claude_code",
+        "pact_harness.adapters.portable",
+    }
+    antigravity = PACKAGE / "adapters" / "antigravity.py"
+    for target, _level in imports_of(antigravity):
+        assert target not in other_adapters and not any(
+            target.startswith(other + ".") for other in other_adapters
+        ), f"adapters/antigravity.py imports {target}; it must implement the ABI independently"
+
+
 def test_importing_the_abi_core_loads_no_concrete_adapter() -> None:
     # A fresh interpreter is the honest check: this pytest process imports the
     # DSH/Claude adapters for the equivalence witness, which would mask it.
@@ -138,7 +153,9 @@ def test_importing_the_abi_core_loads_no_concrete_adapter() -> None:
         "bad=[m for m in sys.modules if m in {"
         "'pact_harness.adapters.dsh',"
         "'pact_harness.adapters.claude_code',"
-        "'pact_harness.adapters.portable'}];"
+        "'pact_harness.adapters.portable',"
+        "'pact_harness.adapters.antigravity',"
+        "'pact_harness.adapters.antigravity_bridge'}];"
         "assert not bad, bad;"
         "print('ABI_CORE_CLEAN')"
     )

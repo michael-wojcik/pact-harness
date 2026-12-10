@@ -59,7 +59,14 @@ def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
     # doctor reported as unimplemented, while the shipped id was `mcp`. An
     # unmarked host now resolves to the adapter that actually ships and claims
     # its honest T0.
-    for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT"):
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "CLAUDE_PLUGIN_ROOT",
+    ):
         monkeypatch.delenv(marker, raising=False)
     assert cli.main(["capabilities", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

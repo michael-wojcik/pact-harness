@@ -1,0 +1,1487 @@
+"""The Antigravity platform adapter.
+
+Implements the PlatformAdapter ABI directly against docs/architecture/abi.md
+without importing any other concrete adapter (dsh, claude_code, or portable).
+
+Antigravity's lifecycle hooks (hooks.json) expose five events that map onto
+PACT's event contract:
+
+  SessionStart   -> session.start
+  PreInvocation  -> prompt.submit (only when invocationNum == 0 or omitted)
+  PreToolUse     -> tool.pre, or agent.spawn.pre for invoke_subagent
+  PostToolUse    -> tool.fail when error is non-empty, else tool.post
+  Stop           -> turn.stop
+
+The capability set is strictly honest (deriving Tier.T2): Antigravity surfaces
+pre/post tool observation and synchronous pre-tool veto/ask, plus turn-stop
+continuation and context injection, but does not expose SessionEnd,
+SubagentStart/Stop, TeammateIdle, TaskCompleted, PreCompact/PostCompact, or a
+native task board. PostToolUse does not supply tool output on stdin, so
+tool.result is withheld rather than guessed.
+"""
+
+from __future__ import annotations
+
+import datetime as _datetime
+import hashlib
+import json
+import os
+import stat
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..capabilities import Capability, CapabilitySet
+from ..contract import (
+    ACTOR_ROLES,
+    ActorRef,
+    Directive,
+    EventV1,
+    SessionRef,
+    TeamRef,
+    ToolRef,
+)
+from ..runtime.env import HookEnv, build_hook_env
+from ..runtime.manifest import MANIFEST_BY_KIND
+from .base import AdapterContext, LegacyFrame
+
+#: The agent_type string the vendored PACT hooks use to identify a team lead.
+LEAD_AGENT_TYPE = "pact-orchestrator"
+
+#: Accepted explicit lead agentType values.
+LEAD_AGENT_TYPES: frozenset[str] = frozenset(
+    {LEAD_AGENT_TYPE, f"PACT:{LEAD_AGENT_TYPE}"}
+)
+
+#: Teammate fallback agent_type per docs/architecture/abi.md §4.3 (byte-equal
+#: with DshAdapter._agent_type_for and SpecOnlyAdapter._role_label). Live
+#: spawned subagents receive their real TypeName from antigravity-roles.json.
+TEAMMATE_FALLBACK_AGENT_TYPE = "pact-teammate"
+
+#: Maximum target file size (bytes) read when building a cumulative multi-hunk
+#: Edit simulation for pin_caps_gate / pin_staleness_gate.
+_MAX_SIMULATION_FILE_BYTES = 256 * 1024
+
+#: Payload fields copied into the synthesised legacy stdin frame, in ABI §4.6 order.
+_PAYLOAD_FIELDS: tuple[str, ...] = (
+    "source",
+    "compact_summary",
+    "last_assistant_message",
+    "background_tasks",
+    "session_crons",
+    "stop_hook_active",
+    "prompt",
+    "subagent_type",
+    "name",
+    "description",
+    "run_in_background",
+)
+
+_ID_ALLOWED = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+)
+
+#: Every pact.event.v1 kind emitted by the Antigravity adapter and the
+#: Antigravity hooks.json event that produces it.
+EMITTED_EVENTS: tuple[dict[str, str], ...] = (
+    {"kind": "session.start", "antigravity_hook": "SessionStart"},
+    {"kind": "prompt.submit", "antigravity_hook": "PreInvocation"},
+    {"kind": "tool.pre", "antigravity_hook": "PreToolUse"},
+    {"kind": "agent.spawn.pre", "antigravity_hook": "PreToolUse"},
+    {"kind": "tool.post", "antigravity_hook": "PostToolUse"},
+    {"kind": "tool.fail", "antigravity_hook": "PostToolUse"},
+    {"kind": "turn.stop", "antigravity_hook": "Stop"},
+)
+
+#: All 7 PACT manifest events that Antigravity hooks.json does not surface.
+UNSUPPORTED_EVENTS: tuple[dict[str, str], ...] = (
+    {
+        "manifest": "SessionEnd",
+        "capability": Capability.EVENT_SESSION_END.value,
+        "reason": "Antigravity hooks.json does not expose a SessionEnd lifecycle event.",
+        "warning": (
+            "SessionEnd hooks (session_end.py) cannot run on Antigravity; "
+            "no SessionEnd hook event exists."
+        ),
+    },
+    {
+        "manifest": "PreCompact",
+        "capability": Capability.EVENT_COMPACT_PRE.value,
+        "reason": (
+            "Antigravity hooks.json does not expose a PreCompact event or a "
+            "custom compaction instructions channel."
+        ),
+        "warning": (
+            "PreCompact hooks (precompact_state_reminder.py) cannot run on Antigravity."
+        ),
+    },
+    {
+        "manifest": "PostCompact",
+        "capability": Capability.EVENT_COMPACT_POST.value,
+        "reason": "Antigravity hooks.json does not expose a PostCompact lifecycle event.",
+        "warning": (
+            "PostCompact hooks (postcompact_archive.py) cannot run on Antigravity."
+        ),
+    },
+    {
+        "manifest": "SubagentStart",
+        "capability": Capability.EVENT_AGENT_START.value,
+        "reason": "Antigravity hooks.json does not expose a SubagentStart lifecycle event.",
+        "warning": (
+            "SubagentStart hooks (peer_inject.py, roster_writer.py) cannot run on Antigravity."
+        ),
+    },
+    {
+        "manifest": "SubagentStop",
+        "capability": Capability.EVENT_AGENT_STOP.value,
+        "reason": "Antigravity hooks.json does not expose a SubagentStop lifecycle event.",
+        "warning": (
+            "SubagentStop hooks (validate_handoff.py) cannot run on Antigravity."
+        ),
+    },
+    {
+        "manifest": "TaskCompleted",
+        "capability": Capability.EVENT_TASK_COMPLETED.value,
+        "reason": "Antigravity has no native task board or TaskCompleted hook event.",
+        "warning": (
+            "TaskCompleted hooks (agent_handoff_emitter.py) cannot run on Antigravity."
+        ),
+    },
+    {
+        "manifest": "TeammateIdle",
+        "capability": Capability.EVENT_AGENT_IDLE.value,
+        "reason": "Antigravity hooks.json does not expose a TeammateIdle lifecycle event.",
+        "warning": (
+            "TeammateIdle hooks (teammate_idle.py) cannot run on Antigravity."
+        ),
+    },
+)
+
+#: Canonical PACT tool matchers on surfaced events that Antigravity has no
+#: native equivalent for (no native task board).
+UNSUPPORTED_TOOLS: tuple[dict[str, str], ...] = (
+    {
+        "tool": "TaskCreate",
+        "capability": Capability.NATIVE_TASK_BOARD.value,
+        "reason": "Antigravity has no native task board; no tool maps to TaskCreate.",
+        "warning": (
+            "TaskCreate matchers (task_lifecycle_gate.py) cannot fire on Antigravity; "
+            "no native task board exists."
+        ),
+    },
+    {
+        "tool": "TaskUpdate",
+        "capability": Capability.NATIVE_TASK_BOARD.value,
+        "reason": "Antigravity has no native task board; no tool maps to TaskUpdate.",
+        "warning": (
+            "TaskUpdate matchers (handoff_ordering_gate.py, task_lifecycle_gate.py) "
+            "cannot fire on Antigravity; no native task board exists."
+        ),
+    },
+)
+
+#: Unconditional Antigravity tool name -> canonical PACT tool name map.
+#: Covers both active Antigravity names and legacy/extended names.
+#: Note: ``manage_task`` is mapped conditionally to ``Bash`` only when
+#: ``Action == "send_input"`` (see :func:`canonicalize_tool`); otherwise it
+#: passes through unchanged as ``"manage_task"``.
+ANTIGRAVITY_TOOLS: dict[str, str] = {
+    "run_command": "Bash",
+    "send_command_input": "Bash",
+    "read_file": "Read",
+    "view_file": "Read",
+    "write_file": "Write",
+    "write_to_file": "Write",
+    "edit_file": "Edit",
+    "replace_file_content": "Edit",
+    "multi_replace_file_content": "Edit",
+    "find_by_name": "Glob",
+    "list_dir": "Glob",
+    "grep_search": "Grep",
+    "search_web": "WebSearch",
+    "google_search": "WebSearch",
+    "read_url_content": "WebFetch",
+    "invoke_subagent": "Agent",
+    "send_message": "SendMessage",
+    "ask_question": "AskUserQuestion",
+    "lookup_skill": "Skill",
+    "lookup_skills": "Skill",
+}
+
+#: Every canonical PACT tool name this adapter maps onto.
+CANONICAL_TOOL_NAMES: frozenset[str] = frozenset(ANTIGRAVITY_TOOLS.values())
+
+
+def sanitize_id(value: str, fallback: str = "unknown") -> str:
+    """Force a platform identifier into the pact.event.v1 id alphabet (<=64 chars)."""
+    text = "".join(character if character in _ID_ALLOWED else "_" for character in value)
+    if not text:
+        text = fallback
+    if text[0] not in _ID_ALLOWED or not text[0].isalnum():
+        text = "x" + text
+    return text[:64]
+
+
+def sanitize_session_id(value: Any, fallback: str = "session") -> str:
+    """Sanitise an Antigravity conversationId into a contract session id.
+
+    Remote Antigravity conversation IDs carry hierarchical path prefixes such as
+    ``v1/default/jetski_remote_agents_3p_devbox/<uuid>``. Extracting the last
+    non-empty ``/``-delimited segment before sanitisation preserves uniqueness
+    within the 64-character contract bound instead of truncating the UUID tail.
+    """
+    raw = _string(value)
+    if raw is None:
+        return sanitize_id("", fallback=fallback)
+    candidate = raw
+    if "/" in raw:
+        segments = [segment.strip() for segment in raw.split("/") if segment.strip()]
+        candidate = segments[-1] if segments else ""
+    return sanitize_id(candidate, fallback=fallback)
+
+
+def _now() -> str:
+    return _datetime.datetime.now(_datetime.timezone.utc).isoformat()
+
+
+def _string(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _object(value: Any) -> Mapping[str, Any] | None:
+    return value if isinstance(value, Mapping) else None
+
+
+def _arg_str(args: Mapping[str, Any], *keys: str) -> str | None:
+    """Return the first string value present among ``keys`` (preserving empty string)."""
+    for key in keys:
+        value = args.get(key)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def canonicalize_tool(
+    native_name: str, raw_args: Mapping[str, Any] | None = None
+) -> str:
+    """Map an Antigravity native tool name onto the canonical PACT vocabulary.
+
+    Unmapped names pass through unchanged so gates treat them as unclassified
+    rather than silently dropping them. ``manage_task`` maps to ``Bash`` only
+    when ``Action`` (or ``action``) == ``"send_input"``.
+    """
+    if native_name == "manage_task":
+        if isinstance(raw_args, Mapping):
+            action = raw_args.get("Action")
+            if action is None:
+                action = raw_args.get("action")
+            if action == "send_input":
+                return "Bash"
+        return "manage_task"
+    return ANTIGRAVITY_TOOLS.get(native_name, native_name)
+
+
+def _extract_subagent_specs(raw_args: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return the list of subagent spawn specs carried by an invoke_subagent call."""
+    raw_list = raw_args.get("Subagents")
+    if not isinstance(raw_list, list):
+        raw_list = raw_args.get("subagents")
+    if isinstance(raw_list, list) and raw_list:
+        specs = [item for item in raw_list if isinstance(item, Mapping)]
+        if specs:
+            return specs
+    return [raw_args]
+
+
+#: Antigravity slash/skill names rewritten to PACT's canonical plugin-qualified
+#: names so unmodified ``pin_marker_writer.py`` fires on Antigravity invocations.
+_PIN_SKILL_REWRITES: dict[str, str] = {
+    "pact-pin-memory": "PACT:pin-memory",
+    "pact-prune-memory": "PACT:prune-memory",
+}
+
+
+def _normalize_newlines(text: str) -> str:
+    """Normalize CRLF/CR line endings to LF to match Path.read_text() universal newlines."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _canonicalize_pin_prompt(prompt: str) -> str:
+    """Rewrite leading /pact-{pin,prune}-memory commands to /PACT:{pin,prune}-memory."""
+    stripped = prompt.lstrip()
+    leading_ws = prompt[: len(prompt) - len(stripped)]
+    lowered = stripped.lower()
+    for native_cmd, canonical_cmd in _PIN_SKILL_REWRITES.items():
+        token = "/" + native_cmd
+        if lowered.startswith(token):
+            rest = stripped[len(token) :]
+            if not rest or rest[0].isspace():
+                return f"{leading_ws}/{canonical_cmd}{rest}"
+    return prompt
+
+
+def _canonicalize_pin_skill_name(skill_name: str) -> str:
+    """Rewrite pact-{pin,prune}-memory skill names to PACT:{pin,prune}-memory."""
+    cleaned = skill_name.strip()
+    bare = cleaned[1:] if cleaned.startswith("/") else cleaned
+    mapped = _PIN_SKILL_REWRITES.get(bare.lower())
+    return mapped if mapped is not None else skill_name
+
+
+def _is_claude_md_target(file_path: str | None) -> bool:
+    """True when ``file_path`` targets a CLAUDE.md file (matching pin gate scope)."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    normalized = file_path.strip().replace("\\", "/")
+    return Path(normalized).name.casefold() == "claude.md"
+
+
+def _strip_pact_namespace(value: str) -> str:
+    """Strip one optional leading ``PACT:`` plugin namespace prefix."""
+    return value[5:] if value.startswith("PACT:") else value
+
+
+def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract canonical agent.spawn.pre payload fields from one subagent spec."""
+    payload: dict[str, Any] = {}
+    raw_subagent_type = (
+        _string(spec.get("TypeName"))
+        or _string(spec.get("subagent_type"))
+        or _string(spec.get("type_name"))
+    )
+    subagent_type = raw_subagent_type.strip() if raw_subagent_type is not None else None
+    role = _string(spec.get("Role")) or _string(spec.get("role"))
+    name = role or _string(spec.get("Name")) or _string(spec.get("name"))
+    description = (
+        _string(spec.get("Description"))
+        or _string(spec.get("description"))
+        or role
+    )
+    prompt = (
+        _string(spec.get("Prompt"))
+        or _string(spec.get("prompt"))
+        or _string(spec.get("Instructions"))
+        or _string(spec.get("instructions"))
+    )
+
+    # Antigravity's invoke_subagent schema invites human job titles for Role
+    # (e.g. "Session Secretary" or "PACT Secretary"), whereas PACT's unmodified
+    # bootstrap_gate carve-out and bootstrap_marker_writer key strictly on the
+    # literal name "secretary" for pact-secretary spawns. Normalize every
+    # pact-secretary spawn consistently with antigravity_bridge.py.
+    if subagent_type is not None and _strip_pact_namespace(subagent_type) == "pact-secretary":
+        name = "secretary"
+
+    if subagent_type is not None:
+        payload["subagent_type"] = subagent_type
+    if name is not None:
+        payload["name"] = name
+    if description is not None:
+        payload["description"] = description
+    if prompt is not None:
+        payload["prompt"] = prompt
+
+    run_bg = spec.get("RunInBackground")
+    if not isinstance(run_bg, bool):
+        run_bg = spec.get("run_in_background")
+    if isinstance(run_bg, bool):
+        payload["run_in_background"] = run_bg
+    return payload
+
+
+def _extract_edit_hunks(
+    native_name: str, raw_args: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """Return multi-hunk edit specs for edit_file(Edits=...) or multi_replace_file_content."""
+    if native_name == "edit_file":
+        target = raw_args.get("Target")
+        if isinstance(target, str) and target != "":
+            return []
+        edits = raw_args.get("Edits")
+        if isinstance(edits, list) and edits:
+            return [item for item in edits if isinstance(item, Mapping)]
+        return []
+    if native_name == "multi_replace_file_content":
+        chunks = raw_args.get("ReplacementChunks")
+        if isinstance(chunks, list) and chunks:
+            return [item for item in chunks if isinstance(item, Mapping)]
+        return []
+    return []
+
+
+def _apply_edit_hunk(
+    native_name: str, args: dict[str, Any], hunk: Mapping[str, Any]
+) -> None:
+    """Populate canonical Edit fields on ``args`` from one edit hunk."""
+    if native_name == "edit_file":
+        if isinstance(hunk.get("Target"), str):
+            args["old_string"] = _normalize_newlines(hunk["Target"])
+        if isinstance(hunk.get("Replacement"), str):
+            args["new_string"] = _normalize_newlines(hunk["Replacement"])
+        args["replace_all"] = True
+    elif native_name == "multi_replace_file_content":
+        if isinstance(hunk.get("TargetContent"), str):
+            args["old_string"] = _normalize_newlines(hunk["TargetContent"])
+        if isinstance(hunk.get("ReplacementContent"), str):
+            args["new_string"] = _normalize_newlines(hunk["ReplacementContent"])
+        if isinstance(hunk.get("AllowMultiple"), bool):
+            args["replace_all"] = hunk["AllowMultiple"]
+
+
+def _read_regular_file_for_simulation(
+    file_path: str, *, base_dir: str | None = None
+) -> str | None:
+    """Safely read a regular non-symlink file (<= 256 KiB) for multi-hunk simulation."""
+    if not file_path or not file_path.strip():
+        return None
+    target = Path(file_path)
+    if not target.is_absolute() and base_dir:
+        target = Path(base_dir) / target
+    if target.is_symlink():
+        return None
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(str(target), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_SIMULATION_FILE_BYTES:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return None
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+    try:
+        with handle:
+            raw = handle.read(_MAX_SIMULATION_FILE_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > _MAX_SIMULATION_FILE_BYTES:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    # Match Path.read_text()'s universal newline normalization used by vendored
+    # pin_caps_gate.py / pin_staleness_gate.py so CRLF CLAUDE.md files match.
+    return _normalize_newlines(text)
+
+
+def _positive_line_number(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return None
+
+
+def _hunk_has_line_range(hunk: Mapping[str, Any]) -> bool:
+    return (
+        _positive_line_number(hunk.get("StartLine")) is not None
+        or _positive_line_number(hunk.get("EndLine")) is not None
+    )
+
+
+def _order_multi_replace_hunks(
+    hunks: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Order strictly non-overlapping ranged chunks bottom-to-top so original line numbers hold."""
+    ranged: list[tuple[int, int, Mapping[str, Any]]] = []
+    for hunk in hunks:
+        start = _positive_line_number(hunk.get("StartLine"))
+        end = _positive_line_number(hunk.get("EndLine"))
+        if start is None or end is None or end < start:
+            return list(hunks)
+        ranged.append((start, end, hunk))
+    ranged.sort(key=lambda item: (item[0], item[1]))
+    for idx in range(1, len(ranged)):
+        if ranged[idx][0] <= ranged[idx - 1][1]:
+            return list(hunks)
+    return [item[2] for item in reversed(ranged)]
+
+
+def _find_non_overlapping_occurrences(
+    haystack: str, needle: str
+) -> list[tuple[int, int]]:
+    """Return all non-overlapping ``(start, end)`` spans of ``needle`` in ``haystack``."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    step = len(needle)
+    while True:
+        idx = haystack.find(needle, pos)
+        if idx == -1:
+            break
+        spans.append((idx, idx + step))
+        pos = idx + step
+    return spans
+
+
+def _simulate_cumulative_edit(
+    native_name: str,
+    file_path: str | None,
+    hunks: Sequence[Mapping[str, Any]],
+    *,
+    base_dir: str | None = None,
+) -> tuple[str, str] | None:
+    """Apply multi-hunk or ranged edits in memory on CLAUDE.md targets.
+
+    * ``edit_file(Edits=[...])`` matches every hunk's ``Target`` simultaneously
+      against the pre-call file ``before`` (all non-overlapping occurrences),
+      rejecting overlapping or unmatched edits just as Antigravity's ``edit_file``
+      does.
+    * ``multi_replace_file_content`` / ``replace_file_content`` honor 1-based
+      inclusive ``StartLine``/``EndLine`` slices (applying strictly non-overlapping
+      ranged chunks bottom-to-top so original line numbers hold).
+
+    Scoped strictly to ``CLAUDE.md`` targets (matching ``pin_caps_gate`` /
+    ``pin_staleness_gate``) so non-CLAUDE.md source files are never read from
+    disk or serialized into hook stdin. Returns ``None`` if the target is not
+    ``CLAUDE.md``, does not exist, is a symlink/non-regular file, exceeds
+    256 KiB, any hunk fails to match or overlaps, or the resulting content is
+    unchanged — allowing the caller to fall back cleanly to plain Edit normalization.
+    """
+    if not _is_claude_md_target(file_path):
+        return None
+    before = _read_regular_file_for_simulation(str(file_path), base_dir=base_dir)
+    if before is None:
+        return None
+
+    if native_name == "edit_file":
+        spans: list[tuple[int, int, str]] = []
+        for hunk in hunks:
+            raw_target = hunk.get("Target")
+            raw_replacement = hunk.get("Replacement")
+            if not isinstance(raw_target, str) or not isinstance(raw_replacement, str):
+                return None
+            target = _normalize_newlines(raw_target)
+            replacement = _normalize_newlines(raw_replacement)
+            if not target:
+                return None
+            matches = _find_non_overlapping_occurrences(before, target)
+            if not matches:
+                return None
+            for start, end in matches:
+                spans.append((start, end, replacement))
+        spans.sort(key=lambda item: (item[0], item[1]))
+        for idx in range(1, len(spans)):
+            if spans[idx][0] < spans[idx - 1][1] or (
+                spans[idx][0] == spans[idx - 1][0]
+                and spans[idx][1] == spans[idx - 1][1]
+            ):
+                return None
+        current = before
+        for start, end, replacement in reversed(spans):
+            current = current[:start] + replacement + current[end:]
+    elif native_name in ("multi_replace_file_content", "replace_file_content"):
+        ordered_hunks = (
+            _order_multi_replace_hunks(hunks)
+            if native_name == "multi_replace_file_content"
+            else list(hunks)
+        )
+        current = before
+        for hunk in ordered_hunks:
+            raw_target = hunk.get("TargetContent")
+            raw_replacement = hunk.get("ReplacementContent")
+            if not isinstance(raw_target, str) or not isinstance(raw_replacement, str):
+                return None
+            target = _normalize_newlines(raw_target)
+            replacement = _normalize_newlines(raw_replacement)
+            if not target:
+                return None
+            start_line = _positive_line_number(hunk.get("StartLine"))
+            end_line = _positive_line_number(hunk.get("EndLine"))
+            allow_multiple = hunk.get("AllowMultiple") is True
+            if start_line is not None or end_line is not None:
+                lines = current.splitlines(keepends=True)
+                start_idx = (start_line - 1) if start_line is not None else 0
+                end_idx = end_line if end_line is not None else len(lines)
+                if start_idx < 0 or end_idx < start_idx or start_idx >= len(lines):
+                    return None
+                prefix = "".join(lines[:start_idx])
+                window = "".join(lines[start_idx:end_idx])
+                suffix = "".join(lines[end_idx:])
+                if target not in window:
+                    return None
+                replaced_window = (
+                    window.replace(target, replacement)
+                    if allow_multiple
+                    else window.replace(target, replacement, 1)
+                )
+                current = prefix + replaced_window + suffix
+            else:
+                if target not in current:
+                    return None
+                current = (
+                    current.replace(target, replacement)
+                    if allow_multiple
+                    else current.replace(target, replacement, 1)
+                )
+    else:
+        return None
+
+    if current == before:
+        return None
+    return before, current
+
+
+def _apply_claude_md_append_simulation(
+    raw_args: Mapping[str, Any],
+    normalized_args: dict[str, Any],
+    *,
+    base_dir: str | None = None,
+) -> None:
+    """For PreToolUse write_file(..., Append=True) on CLAUDE.md, synthesize post-append content."""
+    if raw_args.get("Append") is not True:
+        return
+    file_path = normalized_args.get("file_path")
+    raw_content = normalized_args.get("content")
+    if not isinstance(file_path, str) or not isinstance(raw_content, str):
+        return
+    if not _is_claude_md_target(file_path):
+        return
+
+    appended = _normalize_newlines(raw_content)
+    target = Path(file_path)
+    if not target.is_absolute() and base_dir:
+        target = Path(base_dir) / target
+    try:
+        if target.is_symlink():
+            return
+        exists = target.exists()
+    except OSError:
+        return
+    if not exists:
+        normalized_args["content"] = appended
+        return
+    before = _read_regular_file_for_simulation(file_path, base_dir=base_dir)
+    if before is None:
+        return
+    normalized_args["content"] = before + appended
+
+
+def _post_tool_outcome(frame: Mapping[str, Any]) -> tuple[str, Mapping[str, Any] | None]:
+    """Classify a PostToolUse frame as tool.post vs tool.fail and extract tool_error."""
+    raw_error = frame.get("error")
+    error_text = _string(raw_error)
+    if error_text is not None:
+        return "tool.fail", {"message": error_text}
+    if isinstance(raw_error, Mapping) and raw_error:
+        return "tool.fail", dict(raw_error)
+    return "tool.post", None
+
+
+def normalize_tool_arguments(
+    native_name: str,
+    raw_args: Mapping[str, Any] | None,
+    canonical: str | None = None,
+) -> dict[str, Any]:
+    """Produce canonical PACT tool_input keys while preserving native keys.
+
+    Always returns a fresh dictionary without mutating the caller's mapping.
+    """
+    args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+    resolved = canonical if canonical is not None else canonicalize_tool(native_name, args)
+
+    if native_name == "run_command":
+        cmd = _arg_str(args, "CommandLine", "commandLine")
+        if cmd is not None:
+            args["command"] = cmd
+    elif native_name == "send_command_input":
+        cmd = _arg_str(args, "Input", "input")
+        if cmd is not None:
+            args["command"] = cmd
+    elif native_name == "manage_task" and resolved == "Bash":
+        cmd = _arg_str(args, "Input", "input")
+        if cmd is not None:
+            args["command"] = cmd
+    elif native_name == "read_file":
+        if isinstance(args.get("Path"), str):
+            args["file_path"] = args["Path"]
+    elif native_name == "view_file":
+        if isinstance(args.get("AbsolutePath"), str):
+            args["file_path"] = args["AbsolutePath"]
+    elif native_name == "write_file":
+        if isinstance(args.get("Path"), str):
+            args["file_path"] = args["Path"]
+        if isinstance(args.get("Content"), str):
+            args["content"] = args["Content"]
+    elif native_name == "write_to_file":
+        if isinstance(args.get("TargetFile"), str):
+            args["file_path"] = args["TargetFile"]
+        if isinstance(args.get("CodeContent"), str):
+            args["content"] = args["CodeContent"]
+    elif native_name == "edit_file":
+        if isinstance(args.get("Path"), str):
+            args["file_path"] = args["Path"]
+        # Antigravity's edit_file replaces every occurrence of Target in the file.
+        args["replace_all"] = True
+        hunks = _extract_edit_hunks("edit_file", args)
+        if hunks:
+            _apply_edit_hunk("edit_file", args, hunks[0])
+        else:
+            if isinstance(args.get("Target"), str):
+                args["old_string"] = _normalize_newlines(args["Target"])
+            if isinstance(args.get("Replacement"), str):
+                args["new_string"] = _normalize_newlines(args["Replacement"])
+    elif native_name == "replace_file_content":
+        if isinstance(args.get("TargetFile"), str):
+            args["file_path"] = args["TargetFile"]
+        if isinstance(args.get("TargetContent"), str):
+            args["old_string"] = _normalize_newlines(args["TargetContent"])
+        if isinstance(args.get("ReplacementContent"), str):
+            args["new_string"] = _normalize_newlines(args["ReplacementContent"])
+        if isinstance(args.get("AllowMultiple"), bool):
+            args["replace_all"] = args["AllowMultiple"]
+    elif native_name == "multi_replace_file_content":
+        if isinstance(args.get("TargetFile"), str):
+            args["file_path"] = args["TargetFile"]
+        hunks = _extract_edit_hunks("multi_replace_file_content", args)
+        if hunks:
+            _apply_edit_hunk("multi_replace_file_content", args, hunks[0])
+    elif native_name == "find_by_name":
+        if isinstance(args.get("Pattern"), str):
+            args["pattern"] = args["Pattern"]
+        if isinstance(args.get("SearchDirectory"), str):
+            args["path"] = args["SearchDirectory"]
+    elif native_name == "list_dir":
+        if isinstance(args.get("DirectoryPath"), str):
+            args["path"] = args["DirectoryPath"]
+    elif native_name == "grep_search":
+        if isinstance(args.get("Query"), str):
+            args["pattern"] = args["Query"]
+        if isinstance(args.get("SearchPath"), str):
+            args["path"] = args["SearchPath"]
+    elif native_name == "search_web":
+        if isinstance(args.get("query"), str):
+            args["query"] = args["query"]
+        elif isinstance(args.get("Query"), str):
+            args["query"] = args["Query"]
+    elif native_name == "google_search":
+        queries = args.get("queries")
+        if isinstance(queries, list):
+            parts = [item.strip() for item in queries if isinstance(item, str) and item.strip()]
+            if parts:
+                args["query"] = " ".join(parts)
+        elif isinstance(queries, str) and queries.strip():
+            args["query"] = queries
+    elif native_name == "read_url_content":
+        if isinstance(args.get("Url"), str):
+            args["url"] = args["Url"]
+    elif native_name == "invoke_subagent":
+        specs = _extract_subagent_specs(args)
+        if specs:
+            args.update(_spawn_payload_from_spec(specs[0]))
+    elif native_name == "send_message":
+        if isinstance(args.get("Recipient"), str):
+            args["recipient"] = args["Recipient"]
+        if isinstance(args.get("Message"), str):
+            args["message"] = args["Message"]
+    elif native_name == "ask_question":
+        if "questions" not in args and "Questions" in args:
+            args["questions"] = args["Questions"]
+    elif native_name == "lookup_skill":
+        raw_skill = args.get("skill_name")
+        if not isinstance(raw_skill, str):
+            raw_skill = args.get("name")
+        if isinstance(raw_skill, str):
+            args["skill"] = _canonicalize_pin_skill_name(raw_skill)
+    elif native_name == "lookup_skills":
+        skill_names = args.get("skill_names")
+        if isinstance(skill_names, list):
+            non_empty = [
+                entry for entry in skill_names if isinstance(entry, str) and entry.strip()
+            ]
+            if non_empty:
+                pin_match = next(
+                    (
+                        _canonicalize_pin_skill_name(entry)
+                        for entry in non_empty
+                        if _canonicalize_pin_skill_name(entry)
+                        in _PIN_SKILL_REWRITES.values()
+                    ),
+                    None,
+                )
+                args["skill"] = pin_match or _canonicalize_pin_skill_name(non_empty[0])
+        elif isinstance(skill_names, str) and skill_names.strip():
+            args["skill"] = _canonicalize_pin_skill_name(skill_names)
+
+    return args
+
+
+def _first_workspace_path(frame: Mapping[str, Any]) -> str | None:
+    paths = frame.get("workspacePaths")
+    if isinstance(paths, (list, tuple)):
+        for item in paths:
+            candidate = _string(item)
+            if candidate is not None:
+                return candidate
+    return None
+
+
+def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
+    first_ws = _first_workspace_path(frame)
+    cwd = _string(frame.get("cwd")) or first_ws or "."
+    project_dir = first_ws or cwd
+    transcript_path = _string(frame.get("transcriptPath"))
+    return SessionRef(
+        id=sanitize_session_id(frame.get("conversationId")),
+        cwd=cwd,
+        project_dir=project_dir,
+        transcript_path=transcript_path,
+    )
+
+
+def _session_with_run_command_cwd(
+    session: SessionRef, native_name: str, raw_args: Mapping[str, Any]
+) -> SessionRef:
+    """Propagate legacy/IDE run_command Cwd into session.cwd (keeping project_dir)."""
+    if native_name != "run_command":
+        return session
+    cmd_cwd = _string(raw_args.get("Cwd")) or _string(raw_args.get("cwd"))
+    if cmd_cwd is None:
+        return session
+    return SessionRef(
+        id=session.id,
+        cwd=cmd_cwd.strip(),
+        project_dir=session.project_dir,
+        transcript_path=session.transcript_path,
+    )
+
+
+def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRef:
+    if default_role not in ACTOR_ROLES:
+        raise ValueError(f"invalid default_role: {default_role!r}")
+
+    parent_conv_raw = _string(frame.get("parentConversationId"))
+    parent_conv = parent_conv_raw.strip() if parent_conv_raw is not None else None
+    agent_type_raw = _string(frame.get("agentType"))
+    agent_type = agent_type_raw.strip() if agent_type_raw is not None else None
+    explicit_role_raw = _string(frame.get("role"))
+    explicit_role = explicit_role_raw.strip() if explicit_role_raw is not None else None
+    agent_name_raw = _string(frame.get("agentName"))
+    agent_name = agent_name_raw.strip() if agent_name_raw is not None else None
+    raw_agent_id = _string(frame.get("agentId"))
+    actor_id = sanitize_id(raw_agent_id.strip()) if raw_agent_id else None
+
+    if parent_conv is not None or explicit_role == "teammate":
+        role = "teammate"
+        resolved_type = None if agent_type in LEAD_AGENT_TYPES else agent_type
+    elif agent_type in LEAD_AGENT_TYPES:
+        role = "lead"
+        resolved_type = LEAD_AGENT_TYPE
+    elif explicit_role == "lead":
+        role = "lead"
+        resolved_type = agent_type if agent_type is not None else LEAD_AGENT_TYPE
+    elif explicit_role == "unknown":
+        role = "unknown"
+        resolved_type = agent_type
+    elif agent_type is not None:
+        role = "teammate"
+        resolved_type = agent_type
+    else:
+        role = default_role
+        resolved_type = LEAD_AGENT_TYPE if default_role == "lead" else None
+
+    return ActorRef(
+        role=role,
+        name=agent_name,
+        id=actor_id,
+        type=resolved_type,
+    )
+
+
+def _team_from_frame(frame: Mapping[str, Any]) -> TeamRef | None:
+    name = _string(frame.get("teamName")) or _string(frame.get("team_name"))
+    return TeamRef(name=name) if name is not None else None
+
+
+def _agent_type_for(event: EventV1) -> str | None:
+    """Map the harness role onto the agent_type string per docs/architecture/abi.md §4.3."""
+    if event.actor.role == "lead":
+        return LEAD_AGENT_TYPE
+    if event.actor.role == "teammate":
+        safe_type = (
+            event.actor.type
+            if event.actor.type and event.actor.type.strip() not in LEAD_AGENT_TYPES
+            else None
+        )
+        safe_name = (
+            event.actor.name
+            if event.actor.name and event.actor.name.strip() not in LEAD_AGENT_TYPES
+            else None
+        )
+        return safe_type or safe_name or TEAMMATE_FALLBACK_AGENT_TYPE
+    return None
+
+
+def _is_event_v1_dict(frame: Mapping[str, Any]) -> bool:
+    if "hookEventName" in frame:
+        return False
+    return "v" in frame and "kind" in frame and "adapter" in frame
+
+
+def _event_id(
+    session_id: str,
+    kind: str,
+    frame: Mapping[str, Any],
+    *,
+    spec_index: int | None = None,
+    spec: Mapping[str, Any] | None = None,
+) -> str:
+    tool_call = _object(frame.get("toolCall")) or {}
+    seed = [
+        session_id,
+        kind,
+        frame.get("stepIdx"),
+        frame.get("invocationNum"),
+        frame.get("executionNum"),
+        tool_call.get("id"),
+        tool_call.get("name"),
+        spec_index,
+        spec,
+    ]
+    digest = hashlib.sha256(
+        json.dumps(seed, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    return "evt_" + digest
+
+
+class AntigravityAdapter:
+    """Translate Antigravity hook payloads into pact.event.v1 and vendored hook frames."""
+
+    id = "antigravity"
+
+    capabilities = CapabilitySet(
+        frozenset(
+            {
+                # Events
+                Capability.EVENT_SESSION_START,
+                Capability.EVENT_PROMPT_SUBMIT,
+                Capability.EVENT_TOOL_PRE,
+                Capability.EVENT_TOOL_POST,
+                Capability.EVENT_TOOL_FAIL,
+                Capability.EVENT_AGENT_SPAWN_PRE,
+                Capability.EVENT_TURN_STOP,
+                # Control
+                Capability.CONTROL_TOOL_VETO,
+                Capability.CONTROL_TOOL_ASK,
+                Capability.CONTROL_TURN_BLOCK,
+                # Delivery
+                Capability.UI_CONTEXT_INJECT,
+                Capability.UI_NOTIFY,
+                # Native (NATIVE_TRANSCRIPT and NATIVE_INSTRUCTION_FILE are
+                # intentionally omitted: Antigravity uses its own transcript
+                # schema rather than Claude Code's JSONL format and loads
+                # rules/AGENTS.md / GEMINI.md rather than .claude/CLAUDE.md)
+                Capability.NATIVE_MESSAGING,
+                Capability.NATIVE_SKILLS,
+                Capability.NATIVE_COMMANDS,
+                Capability.NATIVE_SUBAGENTS_NAMED,
+            }
+        )
+    )
+
+    def normalize(
+        self, native: Mapping[str, Any], *, default_role: str = "unknown"
+    ) -> EventV1:
+        """Turn one Antigravity hook stdin payload (or pact.event.v1 dict) into EventV1."""
+        frame = dict(native)
+        if _is_event_v1_dict(frame):
+            return EventV1.from_dict(frame)
+
+        hook_event_raw = _string(frame.get("hookEventName"))
+        if hook_event_raw is None:
+            raise ValueError("missing Antigravity hookEventName")
+        hook_event = hook_event_raw.strip()
+
+        session = _session_from_frame(frame)
+        actor = _actor_from_frame(frame, default_role=default_role)
+        team = _team_from_frame(frame)
+
+        if hook_event == "SessionStart":
+            payload: dict[str, Any] = {"source": _string(frame.get("source")) or "startup"}
+            return EventV1(
+                id=_event_id(session.id, "session.start", frame),
+                kind="session.start",
+                at=_now(),
+                adapter=self.id,
+                session=session,
+                actor=actor,
+                team=team,
+                payload=payload,
+                raw=frame,
+            )
+
+        if hook_event == "PreInvocation":
+            inv_num = frame.get("invocationNum")
+            if inv_num is not None:
+                if isinstance(inv_num, bool) or not isinstance(inv_num, int):
+                    raise ValueError(f"invalid Antigravity invocationNum: {inv_num!r}")
+                if inv_num < 0:
+                    raise ValueError(f"invalid Antigravity invocationNum: {inv_num!r}")
+                if inv_num > 0:
+                    raise ValueError(
+                        f"PreInvocation with invocationNum={inv_num} is a follow-up "
+                        "model call, not a new prompt.submit"
+                    )
+            payload = {}
+            last_input = _string(frame.get("lastUserInput"))
+            if last_input is not None:
+                payload["prompt"] = _canonicalize_pin_prompt(last_input)
+            return EventV1(
+                id=_event_id(session.id, "prompt.submit", frame),
+                kind="prompt.submit",
+                at=_now(),
+                adapter=self.id,
+                session=session,
+                actor=actor,
+                team=team,
+                payload=payload,
+                raw=frame,
+            )
+
+        if hook_event == "PreToolUse":
+            tool_call = _object(frame.get("toolCall"))
+            if tool_call is None:
+                raise ValueError("PreToolUse payload requires toolCall object")
+            native_name = _string(tool_call.get("name"))
+            if native_name is None:
+                raise ValueError("PreToolUse payload requires toolCall.name")
+            raw_args = _object(tool_call.get("args")) or {}
+            canonical = canonicalize_tool(native_name, raw_args)
+
+            if canonical == "Agent":
+                specs = _extract_subagent_specs(raw_args)
+                first_spec = specs[0]
+                return EventV1(
+                    id=_event_id(
+                        session.id,
+                        "agent.spawn.pre",
+                        frame,
+                        spec_index=0,
+                        spec=first_spec,
+                    ),
+                    kind="agent.spawn.pre",
+                    at=_now(),
+                    adapter=self.id,
+                    session=session,
+                    actor=actor,
+                    team=team,
+                    payload=_spawn_payload_from_spec(first_spec),
+                    raw=frame,
+                )
+
+            session = _session_with_run_command_cwd(session, native_name, raw_args)
+
+            call_id = (
+                sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
+            )
+            normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
+            if canonical == "Write":
+                _apply_claude_md_append_simulation(
+                    raw_args, normalized_args, base_dir=session.cwd
+                )
+            return EventV1(
+                id=_event_id(session.id, "tool.pre", frame),
+                kind="tool.pre",
+                at=_now(),
+                adapter=self.id,
+                session=session,
+                actor=actor,
+                team=team,
+                tool=ToolRef(
+                    canonical=canonical,
+                    native=native_name,
+                    input=normalized_args,
+                    call_id=call_id,
+                ),
+                raw=frame,
+            )
+
+        if hook_event == "PostToolUse":
+            tool_call = _object(frame.get("toolCall"))
+            if tool_call is None:
+                raise ValueError("PostToolUse payload requires toolCall object")
+            native_name = _string(tool_call.get("name"))
+            if native_name is None:
+                raise ValueError("PostToolUse payload requires toolCall.name")
+            raw_args = _object(tool_call.get("args")) or {}
+            canonical = canonicalize_tool(native_name, raw_args)
+            session = _session_with_run_command_cwd(session, native_name, raw_args)
+            normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
+            call_id = (
+                sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
+            )
+
+            kind, tool_error = _post_tool_outcome(frame)
+
+            # Antigravity PostToolUse does not supply tool output on stdin;
+            # tool.result is honestly omitted (None) rather than fabricated.
+            return EventV1(
+                id=_event_id(session.id, kind, frame),
+                kind=kind,
+                at=_now(),
+                adapter=self.id,
+                session=session,
+                actor=actor,
+                team=team,
+                tool=ToolRef(
+                    canonical=canonical,
+                    native=native_name,
+                    input=normalized_args,
+                    result=None,
+                    error=tool_error,
+                    call_id=call_id,
+                ),
+                raw=frame,
+            )
+
+        if hook_event == "Stop":
+            payload = {"stop_hook_active": bool(frame.get("continuationActive", False))}
+            if "background_tasks" in frame:
+                payload["background_tasks"] = frame["background_tasks"]
+            if "session_crons" in frame:
+                payload["session_crons"] = frame["session_crons"]
+            last_msg = _string(frame.get("last_assistant_message"))
+            if last_msg is not None:
+                payload["last_assistant_message"] = last_msg
+            return EventV1(
+                id=_event_id(session.id, "turn.stop", frame),
+                kind="turn.stop",
+                at=_now(),
+                adapter=self.id,
+                session=session,
+                actor=actor,
+                team=team,
+                payload=payload,
+                raw=frame,
+            )
+
+        raise ValueError(f"unsupported Antigravity hookEventName: {hook_event!r}")
+
+    def normalize_events(
+        self, native: Mapping[str, Any], *, default_role: str = "unknown"
+    ) -> list[EventV1]:
+        """Normalise one Antigravity hook payload into zero, one, or many EventV1s.
+
+        * ``PreInvocation`` with ``invocationNum > 0`` returns ``[]`` (follow-up
+          model call after tool execution, not a new user prompt).
+        * ``PreToolUse`` on ``invoke_subagent`` with multiple ``Subagents``
+          entries returns one ``agent.spawn.pre`` event per spec, each with a
+          unique event id.
+        * ``PreToolUse`` on ``CLAUDE.md`` edits (multi-hunk ``edit_file`` /
+          ``multi_replace_file_content``, or ranged ``replace_file_content`` /
+          1-chunk ``multi_replace_file_content`` carrying ``StartLine``/``EndLine``)
+          simulates the edit against the existing regular ``CLAUDE.md`` file
+          (<= 256 KiB) into one ``Edit(before -> after)`` ``tool.pre`` event so
+          ``pin_caps_gate`` / ``pin_staleness_gate`` see cumulative pin growth
+          and exact line-slice targets; multi-hunk ``CLAUDE.md`` edits that
+          cannot be simulated fall back to one ``tool.pre`` event per hunk,
+          while non-``CLAUDE.md`` edits emit one normalized ``tool.pre`` event
+          without reading disk.
+        * ``PostToolUse`` on ``invoke_subagent`` with multiple ``Subagents``
+          entries returns one ``tool.post`` (or ``tool.fail``) event per spec,
+          each with a unique event id and its own normalized ``tool.input``.
+        * Everything else returns ``[normalize(native, default_role=default_role)]``.
+        """
+        frame = dict(native)
+        if _is_event_v1_dict(frame):
+            return [EventV1.from_dict(frame)]
+
+        hook_event_raw = _string(frame.get("hookEventName"))
+        hook_event = hook_event_raw.strip() if hook_event_raw is not None else None
+        if hook_event == "PreInvocation":
+            inv_num = frame.get("invocationNum")
+            if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 0:
+                return []
+
+        if hook_event == "PreToolUse":
+            tool_call = _object(frame.get("toolCall"))
+            if tool_call is not None:
+                native_name = _string(tool_call.get("name"))
+                raw_args = _object(tool_call.get("args")) or {}
+                if native_name is not None:
+                    canonical = canonicalize_tool(native_name, raw_args)
+                    if canonical == "Agent":
+                        specs = _extract_subagent_specs(raw_args)
+                        if len(specs) > 1:
+                            session = _session_from_frame(frame)
+                            actor = _actor_from_frame(frame, default_role=default_role)
+                            team = _team_from_frame(frame)
+                            now = _now()
+                            return [
+                                EventV1(
+                                    id=_event_id(
+                                        session.id,
+                                        "agent.spawn.pre",
+                                        frame,
+                                        spec_index=index,
+                                        spec=spec,
+                                    ),
+                                    kind="agent.spawn.pre",
+                                    at=now,
+                                    adapter=self.id,
+                                    session=session,
+                                    actor=actor,
+                                    team=team,
+                                    payload=_spawn_payload_from_spec(spec),
+                                    raw=frame,
+                                )
+                                for index, spec in enumerate(specs)
+                            ]
+                    elif canonical == "Edit":
+                        target_file = (
+                            raw_args.get("Path")
+                            if native_name == "edit_file"
+                            else raw_args.get("TargetFile")
+                        )
+                        target_file_str = target_file if isinstance(target_file, str) else None
+                        if _is_claude_md_target(target_file_str):
+                            if native_name == "replace_file_content":
+                                sim_hunks: list[Mapping[str, Any]] = (
+                                    [raw_args] if _hunk_has_line_range(raw_args) else []
+                                )
+                            else:
+                                extracted = _extract_edit_hunks(native_name, raw_args)
+                                if len(extracted) > 1 or (
+                                    native_name == "multi_replace_file_content"
+                                    and len(extracted) == 1
+                                    and _hunk_has_line_range(extracted[0])
+                                ):
+                                    sim_hunks = extracted
+                                else:
+                                    sim_hunks = []
+
+                            if sim_hunks:
+                                session = _session_from_frame(frame)
+                                actor = _actor_from_frame(frame, default_role=default_role)
+                                team = _team_from_frame(frame)
+                                call_id = (
+                                    sanitize_id(tool_call["id"])
+                                    if _string(tool_call.get("id"))
+                                    else None
+                                )
+                                now = _now()
+                                cumulative = _simulate_cumulative_edit(
+                                    native_name,
+                                    target_file_str,
+                                    sim_hunks,
+                                    base_dir=session.cwd,
+                                )
+                                if cumulative is not None:
+                                    before_text, after_text = cumulative
+                                    cumulative_args = dict(raw_args)
+                                    if target_file_str is not None:
+                                        cumulative_args["file_path"] = target_file_str
+                                    cumulative_args["old_string"] = before_text
+                                    cumulative_args["new_string"] = after_text
+                                    cumulative_args["replace_all"] = False
+                                    return [
+                                        EventV1(
+                                            id=_event_id(session.id, "tool.pre", frame),
+                                            kind="tool.pre",
+                                            at=now,
+                                            adapter=self.id,
+                                            session=session,
+                                            actor=actor,
+                                            team=team,
+                                            tool=ToolRef(
+                                                canonical="Edit",
+                                                native=native_name,
+                                                input=cumulative_args,
+                                                call_id=call_id,
+                                            ),
+                                            raw=frame,
+                                        )
+                                    ]
+                                if len(sim_hunks) > 1:
+                                    edit_events: list[EventV1] = []
+                                    for index, hunk in enumerate(sim_hunks):
+                                        per_hunk_args = dict(raw_args)
+                                        if native_name == "edit_file":
+                                            if isinstance(per_hunk_args.get("Path"), str):
+                                                per_hunk_args["file_path"] = per_hunk_args["Path"]
+                                        elif native_name == "multi_replace_file_content":
+                                            if isinstance(per_hunk_args.get("TargetFile"), str):
+                                                per_hunk_args["file_path"] = per_hunk_args["TargetFile"]
+                                        _apply_edit_hunk(native_name, per_hunk_args, hunk)
+                                        edit_events.append(
+                                            EventV1(
+                                                id=_event_id(
+                                                    session.id,
+                                                    "tool.pre",
+                                                    frame,
+                                                    spec_index=index,
+                                                    spec=hunk,
+                                                ),
+                                                kind="tool.pre",
+                                                at=now,
+                                                adapter=self.id,
+                                                session=session,
+                                                actor=actor,
+                                                team=team,
+                                                tool=ToolRef(
+                                                    canonical="Edit",
+                                                    native=native_name,
+                                                    input=per_hunk_args,
+                                                    call_id=call_id,
+                                                ),
+                                                raw=frame,
+                                            )
+                                        )
+                                    return edit_events
+
+        if hook_event == "PostToolUse":
+            tool_call = _object(frame.get("toolCall"))
+            if tool_call is not None:
+                native_name = _string(tool_call.get("name"))
+                raw_args = _object(tool_call.get("args")) or {}
+                if native_name is not None and canonicalize_tool(native_name, raw_args) == "Agent":
+                    specs = _extract_subagent_specs(raw_args)
+                    if len(specs) > 1:
+                        session = _session_from_frame(frame)
+                        actor = _actor_from_frame(frame, default_role=default_role)
+                        team = _team_from_frame(frame)
+                        call_id = (
+                            sanitize_id(tool_call["id"])
+                            if _string(tool_call.get("id"))
+                            else None
+                        )
+                        kind, tool_error = _post_tool_outcome(frame)
+                        now = _now()
+                        results: list[EventV1] = []
+                        for index, spec in enumerate(specs):
+                            per_spec_args = dict(raw_args)
+                            per_spec_args.update(_spawn_payload_from_spec(spec))
+                            results.append(
+                                EventV1(
+                                    id=_event_id(
+                                        session.id,
+                                        kind,
+                                        frame,
+                                        spec_index=index,
+                                        spec=spec,
+                                    ),
+                                    kind=kind,
+                                    at=now,
+                                    adapter=self.id,
+                                    session=session,
+                                    actor=actor,
+                                    team=team,
+                                    tool=ToolRef(
+                                        canonical="Agent",
+                                        native=native_name,
+                                        input=per_spec_args,
+                                        result=None,
+                                        error=tool_error,
+                                        call_id=call_id,
+                                    ),
+                                    raw=frame,
+                                )
+                            )
+                        return results
+
+        return [self.normalize(frame, default_role=default_role)]
+
+    def legacy_stdin(self, event: EventV1) -> LegacyFrame:
+        """Synthesise the vendored hook stdin frame per docs/architecture/abi.md §4."""
+        frame: dict[str, Any] = {
+            "hook_event_name": MANIFEST_BY_KIND[event.kind],
+            "session_id": event.session.id,
+            "cwd": event.session.cwd,
+            "project_dir": event.session.project_dir,
+            "transcript_path": event.session.transcript_path,
+            "team_name": event.team.name if event.team else None,
+            "agent_type": _agent_type_for(event),
+            "agent_name": event.actor.name,
+            "agent_id": event.actor.id,
+        }
+
+        if event.kind == "agent.spawn.pre":
+            frame["tool_name"] = "Agent"
+            frame["tool_input"] = {
+                key: event.payload[key]
+                for key in (
+                    "subagent_type",
+                    "name",
+                    "prompt",
+                    "description",
+                    "run_in_background",
+                )
+                if key in event.payload
+            }
+        elif event.tool is not None:
+            frame["tool_name"] = event.tool.canonical
+            frame["tool_input"] = dict(event.tool.input)
+            if event.tool.result is not None:
+                frame["tool_response"] = dict(event.tool.result)
+            if event.tool.error is not None:
+                frame["error"] = dict(event.tool.error)
+            frame["tool_use_id"] = event.tool.call_id
+
+        if event.task is not None:
+            frame["task_id"] = event.task.id
+            frame["task_subject"] = event.task.subject
+            frame["team_name"] = event.task.team_name or frame["team_name"]
+            frame["teammate_name"] = event.task.teammate_name
+            frame["task_status"] = event.task.status
+            frame["task_owner"] = event.task.owner
+
+        for field in _PAYLOAD_FIELDS:
+            if field in event.payload:
+                frame[field] = event.payload[field]
+
+        clean = {key: value for key, value in frame.items() if value is not None}
+        data = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return LegacyFrame(data=data, source="antigravity-synthesized")
+
+    def hook_env(self, event: EventV1, context: AdapterContext) -> HookEnv:
+        """Build the child environment for one hook invocation per ABI §5."""
+        return build_hook_env(
+            state_root=context.state_root,
+            plugin_root=context.plugin_root,
+            session_id=event.session.id,
+            project_dir=event.session.project_dir or event.session.cwd,
+            harness_pid=context.harness_pid,
+            base_env=context.env_values(),
+        )
+
+    def render(
+        self, directives: Sequence[Directive], event: EventV1
+    ) -> list[Directive]:
+        """The Antigravity bridge renders directives into protojson; pass through."""
+        return list(directives)
+
+
+def normalize_events(
+    native: Mapping[str, Any], *, default_role: str = "unknown"
+) -> list[EventV1]:
+    """Module-level convenience wrapper around AntigravityAdapter.normalize_events."""
+    return AntigravityAdapter().normalize_events(native, default_role=default_role)
+
+
+__all__ = [
+    "ANTIGRAVITY_TOOLS",
+    "CANONICAL_TOOL_NAMES",
+    "EMITTED_EVENTS",
+    "LEAD_AGENT_TYPE",
+    "LEAD_AGENT_TYPES",
+    "TEAMMATE_FALLBACK_AGENT_TYPE",
+    "UNSUPPORTED_EVENTS",
+    "UNSUPPORTED_TOOLS",
+    "AntigravityAdapter",
+    "canonicalize_tool",
+    "normalize_events",
+    "normalize_tool_arguments",
+    "sanitize_id",
+    "sanitize_session_id",
+]

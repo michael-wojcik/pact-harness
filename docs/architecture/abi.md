@@ -13,7 +13,8 @@ vendored stdin frame, and the hook child environment.
 It does **not** specify or prove a host bridge. A bridge -- the thing that receives
 a platform's native callbacks, decides what is worth reporting, and renders a
 directive back into the platform's decision shape -- is per-host glue outside this
-ABI by design; `adapters/dsh/` is the DSH bridge. A true second host adapter remains
+ABI by design; `adapters/dsh/` is the DSH bridge and `adapters/antigravity_bridge.py`
+is the Antigravity bridge. A true second host adapter remains
 a P6 candidate, and this suite is its precondition.
 
 Anything a platform needs to know about PACT is in this document. Anything PACT
@@ -31,7 +32,7 @@ applicability table.
 | `id` | yes | event id, `[A-Za-z0-9_-]`, at most 64 characters |
 | `kind` | yes | one of the 14 kinds below |
 | `at` | yes | RFC 3339 timestamp string (a naive timestamp is rejected) |
-| `adapter` | yes | the platform id that produced the event (`dsh`, `claude-code`, ...) |
+| `adapter` | yes | the platform id that produced the event (`dsh`, `claude-code`, `antigravity`, ...) |
 | `session` | yes | `{id, cwd}` required; `project_dir`, `transcript_path` optional |
 | `actor` | no | `{role, name, id, type}`; role is `lead`, `teammate` or `unknown` (default) |
 | `team` | no | `{name}` or null |
@@ -293,7 +294,8 @@ three of its four calls — `hook_env` existed in the protocol in
 ### 6.1 Import invariant
 
 `engine.py`, `contract/` and `runtime/` never import a concrete platform adapter
-(`adapters.dsh`, `adapters.claude_code`, `adapters.portable`). Module-level adapter
+(`adapters.dsh`, `adapters.claude_code`, `adapters.portable`, `adapters.antigravity`,
+`adapters.antigravity_bridge`). Module-level adapter
 imports are forbidden in the core; function-local imports are allowed only for the
 composition seam (`adapters.registry`) and the ABI interface (`adapters.base`).
 `runtime/warm.py` uses the registry seam inside its evaluation child, and the engine
