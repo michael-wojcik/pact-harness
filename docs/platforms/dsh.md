@@ -543,8 +543,9 @@ an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-
 The bridge evaluates hooks through one warm Python worker per session. That
 worker imports `<plugin root>/hooks` once and the engine caches the hook
 registry for the tree, so a tree swap under a live host would otherwise be
-served with stale shared modules and a stale registry. Before v0.10.1 a host
-that spanned an upstream pin bump kept running the previous tree until restart.
+served with stale shared modules and a stale registry. Through v0.10.1 a host
+that spanned an upstream pin bump kept running the previous tree until restart;
+this fix closes that gap.
 
 The worker is now bound to a tree identity: a stat-first content digest of
 `<plugin root>/hooks/**` (the registry plus the shared modules) and the pin

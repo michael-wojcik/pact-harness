@@ -272,3 +272,139 @@ def test_a_real_worker_writes_and_removes_its_identity_record(tmp_path: Path) ->
     assert not worker_identity.identity_record_path(socket).exists()
     assert not socket.exists()
     shutil.rmtree(short_root)
+
+
+def test_sigterm_during_a_request_still_cleans_up(tmp_path: Path) -> None:
+    import shutil
+    import socket as socket_module
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    root = tree(tmp_path)
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pws-"))
+    state = short_root
+    socket_path = state / "pact-harness" / "worker.sock"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(worker_identity.__file__).resolve().parents[2])
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "serve",
+            "--socket",
+            str(socket_path),
+            "--plugin-root",
+            str(root),
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    connection = None
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                stderr = process.stderr.read().decode("utf-8", "replace")
+                raise AssertionError(f"worker exited during startup: {stderr}")
+            if socket_path.exists() and worker_identity.identity_record_path(socket_path).is_file():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("worker never became ready")
+
+        # Hold a connection open with no frame: the server is blocked in recv
+        # inside the request handler when SIGTERM arrives. Before the re-raise,
+        # SystemExit was swallowed as a request error and the worker survived.
+        connection = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+        connection.connect(str(socket_path))
+        # Let the server accept and block in recv (inside the request handler):
+        # that is the window where the old code swallowed SystemExit.
+        time.sleep(0.3)
+        process.terminate()
+        process.wait(timeout=10)
+        assert not worker_identity.identity_record_path(socket_path).exists()
+        assert not socket_path.exists()
+    finally:
+        if connection is not None:
+            connection.close()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_a_huge_pid_is_dead_not_an_overflow(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pid"] = 2 ** 200
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+    (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\\n', encoding="utf-8")
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
+def test_a_huge_pid_record_does_not_crash_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pact_harness import cli
+    from pact_harness.paths import StateRoot
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    if plugin is None or not plugin.is_dir():
+        pytest.skip("vendored submodule not checked out")
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, plugin)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pid"] = 2 ** 200
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["worker_identity"]["findings"] == []
+    assert code in (0, 1)
+
+
+def test_a_record_write_failure_cleans_up_the_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+    from pact_harness.runtime import warm
+
+    root = tree(tmp_path)
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pwf-"))
+    socket_path = short_root / "pact-harness" / "worker.sock"
+
+    def unstable(*args, **kwargs):
+        raise worker_identity.TreeUnstableError("moved between identity and record")
+
+    monkeypatch.setattr(warm, "write_identity_record", unstable)
+    try:
+        with pytest.raises(warm.WarmTransportError):
+            warm.serve(socket_path, root)
+        assert not socket_path.exists()
+    finally:
+        import shutil
+        shutil.rmtree(short_root, ignore_errors=True)

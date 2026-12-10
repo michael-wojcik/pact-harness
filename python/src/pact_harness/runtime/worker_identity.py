@@ -190,9 +190,18 @@ def identity_record_path(socket_path: Path) -> Path:
     return Path(str(socket_path) + ".identity.json")
 
 
-def write_identity_record(socket_path: Path, plugin_root: Path) -> Path:
-    """Record this process's identity for the doctor to compare later."""
-    payload = identity_payload(plugin_root)
+def write_identity_record(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    identity: Mapping[str, Any] | None = None,
+) -> Path:
+    """Record this process's identity for the doctor to compare later.
+
+    Serve passes the identity it captured before the import, so the record
+    cannot describe a second, later read of a tree that moved in between.
+    """
+    payload = dict(identity) if identity is not None else identity_payload(plugin_root)
     payload.update(
         {
             "pid": os.getpid(),
@@ -217,7 +226,11 @@ def remove_identity_record(socket_path: Path) -> None:
 
 
 def worker_records(state_root: Path) -> list[dict[str, Any]]:
-    """Every readable identity record under a state root, oldest first."""
+    """Every readable identity record under a state root, in filename order.
+
+    The order is stable, not chronological: the doctor reports all findings, so
+    it does not depend on which record is newest.
+    """
     directory = Path(state_root) / WORKER_DIR
     if not directory.is_dir():
         return []
@@ -232,8 +245,14 @@ def worker_records(state_root: Path) -> list[dict[str, Any]]:
     return records
 
 
+#: The largest value the kernel's pid type can hold. A record above it is
+#: garbage from a broken writer, not a live process; os.kill would raise
+#: OverflowError and take the whole doctor output down with it.
+MAX_PID = 2**31 - 1
+
+
 def _pid_alive(pid: Any) -> bool:
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid > MAX_PID:
         return False
     try:
         os.kill(pid, 0)

@@ -48,16 +48,31 @@ export function requestOverSocket(socketPath, payload, timeoutMs = DEFAULT_TIMEO
     const client = connect(socketPath);
     let buffer = '';
     let settled = false;
+    // True once the server accepted the connection. A failure BEFORE this is a
+    // pre-dispatch failure (the request never reached a worker); a failure
+    // AFTER it may have run a hook, so callers must not retry it blindly.
+    let connected = false;
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
       client.destroy();
-      if (error) reject(error);
-      else resolve(value);
+      if (error) {
+        error.preDispatch = !connected;
+        reject(error);
+      } else {
+        resolve(value);
+      }
     };
     client.setEncoding('utf8');
     client.setTimeout(timeoutMs);
-    client.on('connect', () => client.write(JSON.stringify(payload) + '\n'));
+    client.on('connect', () => {
+      connected = true;
+      try {
+        client.write(JSON.stringify(payload) + '\n');
+      } catch (error) {
+        finish(error);
+      }
+    });
     client.on('data', (chunk) => {
       buffer += chunk;
       const newline = buffer.indexOf('\n');
@@ -74,6 +89,11 @@ export function requestOverSocket(socketPath, payload, timeoutMs = DEFAULT_TIMEO
       if (!settled) finish(new Error('worker closed the connection without a response'));
     });
   });
+}
+
+/** Whether a child process has ended, by exit code or by signal. */
+export function childIsDead(child) {
+  return !child || child.exitCode !== null || child.signalCode !== null;
 }
 
 /** An error that a respawn may fix: a moved tree or a dead worker. */
@@ -120,21 +140,21 @@ export class HarnessWorker {
     this.socketPath = options.socketPath ?? socketPathFor(this.stateRoot);
     this.child = null;
     this.starting = null;
-    //: How many workers this client has started.
+    //: How many start attempts this client has made (one per generation). A
+    //: failed attempt still consumes a generation; the socket moves with it.
     this.generation = 0;
     //: How many times the client refused a stale/dead worker.
     this.respawns = 0;
+    //: The last handshake reply (identity digest and pin), diagnostic only.
     this.workerIdentity = null;
     //: True while a worker is intentionally stopped, so its exit is not logged
     //: as a crash (a respawn kills the old child on purpose).
     this.stopping = false;
+    //: Set by stop() and never cleared: a disposed client refuses to start a
+    //: replacement, so an in-flight or queued call cannot resurrect the worker.
+    this.stopped = false;
     //: Serialises evaluations: one worker is one socket and one registry.
     this.queue = Promise.resolve();
-  }
-
-  /** Whether a child has ended, by exit code or by signal. */
-  #isDead(child) {
-    return !child || child.exitCode !== null || child.signalCode !== null;
   }
 
   /** The socket path for the next worker generation. */
@@ -146,7 +166,8 @@ export class HarnessWorker {
 
   /** Start the worker, or return the in-flight start. */
   start() {
-    if (this.child && this.#isDead(this.child)) {
+    if (this.stopped) throw new Error('worker was stopped; refusing to start');
+    if (this.child && childIsDead(this.child)) {
       // A worker that died (exit OR signal) is not a warm worker.
       this.starting = null;
       this.child = null;
@@ -209,7 +230,7 @@ export class HarnessWorker {
 
   /** Kill one child and wait for it to leave (bounded, then SIGKILL). */
   async #stopChild(child) {
-    if (!child || this.#isDead(child)) return;
+    if (!child || childIsDead(child)) return;
     this.stopping = true;
     child.kill();
     await new Promise((resolve) => {
@@ -257,7 +278,19 @@ export class HarnessWorker {
   async #evaluateOnce(event) {
     return retryStale(
       async () => {
-        await this.start();
+        if (this.stopped) {
+          throw new Error('worker was stopped before dispatch; refusing to evaluate');
+        }
+        if (this.stopping) {
+          throw new Error('worker is stopping; not starting a replacement');
+        }
+        try {
+          await this.start();
+        } catch (error) {
+          // A start failure is provably pre-dispatch: no hook ran, so it is
+          // safe to retry once the cause has been recorded.
+          throw staleTreeError(`worker failed to start: ${error?.message ?? error}`);
+        }
         let response;
         try {
           response = await requestOverSocket(
@@ -271,18 +304,22 @@ export class HarnessWorker {
             this.timeoutMs,
           );
         } catch (error) {
-          // A worker that died mid-request (crash, SIGKILL) is refused like a
-          // stale tree: the request produced no directive, so a retry cannot
-          // double-apply a gate. A hook timeout keeps the worker alive and is
-          // a real evaluation failure, never retried here.
-          if (this.#isDead(this.child)) {
+          // Retry ONLY a provably pre-dispatch failure (the request never
+          // reached a server). A post-connect failure may already have run the
+          // hook, so retrying it could duplicate the dispatch - one logical
+          // session_end becoming two journal events. A hook timeout keeps the
+          // worker alive and is never retried either.
+          if (error?.preDispatch === true && !this.stopping) {
             throw staleTreeError(
-              `worker died during evaluation: ${error?.message ?? error}`,
+              `worker unreachable before dispatch: ${error?.message ?? error}`,
             );
           }
           throw error;
         }
         if (response?.status === 'stale-tree') {
+          if (this.stopping) {
+            throw new Error('worker was stopped during evaluation; not retrying');
+          }
           throw staleTreeError(
             'worker tree identity changed while running; refusing to serve stale gates',
           );
@@ -293,16 +330,24 @@ export class HarnessWorker {
         if (!response?.envelope) throw new Error('worker returned no envelope');
         return response.envelope;
       },
-      { onRetry: () => this.#respawn() },
+      {
+        onRetry: async () => {
+          if (this.stopped || this.stopping) {
+            throw new Error('worker stopped during evaluation; refusing to retry');
+          }
+          await this.#respawn();
+        },
+      },
     );
   }
 
-  /** Stop the worker. */
+  /** Stop the worker; a stopped client is terminal and never respawns. */
   stop() {
+    this.stopped = true;
     this.stopping = true;
     this.starting = null;
     const child = this.child;
     this.child = null;
-    if (child && !this.#isDead(child)) child.kill();
+    if (child && !childIsDead(child)) child.kill();
   }
 }

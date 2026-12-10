@@ -9,7 +9,10 @@ The worker is now bound to the plugin-tree identity (digest over
 `<plugin root>/hooks/**` plus the pin): a changed tree answers `stale-tree`,
 the bridge refuses and respawns, evaluations are serialised so a concurrent
 call is never lost, a SIGKILLed worker is detected from `signalCode`, and
-`pact doctor` reports a live stale worker. The v0.10.1 npm line above now
+`pact doctor` reports a live stale worker. Only provably pre-dispatch failures
+are retried - a post-dispatch transport error is surfaced instead of risking a
+duplicated hook run - and SIGTERM during a request unwinds the server so the
+identity record and socket are always removed. The v0.10.1 npm line above now
 records the verified registry state. Limits and the doctor's coverage are
 documented in `docs/platforms/dsh.md` (Warm worker and plugin-tree identity).
 

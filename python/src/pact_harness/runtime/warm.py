@@ -438,16 +438,24 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     server.bind(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)
-    write_identity_record(socket_path, plugin_root)
     # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
     # would leave the identity record (and the socket) behind, which the doctor
     # would then read as a live worker. Raising SystemExit unwinds the finally.
     previous_term = None
     try:
-        previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
-    except (ValueError, OSError):
-        previous_term = None
-    try:
+        try:
+            previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
+        except (ValueError, OSError):
+            previous_term = None
+        # Reuse the identity captured before the import: a second read here
+        # could disagree with the captured one, and a failure would otherwise
+        # escape before the cleanup below runs and leave the socket behind.
+        try:
+            write_identity_record(socket_path, plugin_root, identity=started)
+        except TreeUnstableError as exc:
+            raise WarmTransportError(
+                f"identity record could not be written: {exc}"
+            ) from exc
         while True:
             try:
                 connection, _ = server.accept()
@@ -465,6 +473,10 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                             break
                     request = json.loads(data.split(b"\n", 1)[0])
                     response = _handle(request, plugin_root, started)
+                except SystemExit:
+                    # SIGTERM delivers SystemExit; swallowing it as a request
+                    # error would keep the worker (and its record/socket) alive.
+                    raise
                 except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
                     response = {
                         "exit": None,

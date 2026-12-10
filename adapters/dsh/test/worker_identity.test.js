@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { HarnessWorker, retryStale, staleTreeError } from '../lib/worker.js';
+import { HarnessWorker, childIsDead, retryStale, staleTreeError } from '../lib/worker.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'python', 'src');
@@ -54,7 +54,18 @@ const HOOK = [
   'print("{}")',
 ].join('\n');
 
-function writeTree(root, { marker, extra = null }) {
+const HOOK_SLOW = [
+  'import os, time',
+  'from shared.version import MARKER',
+  'root = os.environ.get("CLAUDE_CONFIG_DIR", ".")',
+  'os.makedirs(root, exist_ok=True)',
+  'open(os.path.join(root, "marker.txt"), "a", encoding="utf-8").write(MARKER + "\\n")',
+  'open(os.path.join(root, "ready.txt"), "w", encoding="utf-8").write("1")',
+  'time.sleep(1.0)',
+  'print("{}")',
+].join('\n');
+
+function writeTree(root, { marker, extra = null, slow = false }) {
   const hooks = path.join(root, 'hooks');
   fs.mkdirSync(path.join(hooks, 'shared'), { recursive: true });
   fs.writeFileSync(
@@ -83,7 +94,7 @@ function writeTree(root, { marker, extra = null }) {
   const lines = ['MARKER = ' + JSON.stringify(marker)];
   if (extra !== null) lines.push('EXTRA = ' + JSON.stringify(extra));
   fs.writeFileSync(path.join(hooks, 'shared', 'version.py'), lines.join('\n') + '\n');
-  fs.writeFileSync(path.join(hooks, 'marker_gate.py'), HOOK);
+  fs.writeFileSync(path.join(hooks, 'marker_gate.py'), slow ? HOOK_SLOW : HOOK);
 }
 
 function markerLines(stateRoot) {
@@ -204,6 +215,153 @@ test(
     assert.equal(worker.respawns, 0);
     assert.equal(worker.socketPath, socket);
     assert.equal(worker.child.pid, pid);
+  },
+);
+
+
+// ── Round-2 remediation witnesses ──────────────────────────────────────────
+
+
+test('childIsDead binds the signalCode clause', () => {
+  assert.equal(childIsDead({ exitCode: null, signalCode: null }), false);
+  assert.equal(childIsDead({ exitCode: null, signalCode: 'SIGKILL' }), true);
+  assert.equal(childIsDead({ exitCode: 1, signalCode: null }), true);
+  assert.equal(childIsDead(null), true);
+});
+
+test(
+  'a post-dispatch worker death is not retried: one dispatch stays one marker',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A', slow: true });
+    const pending = worker.evaluate(event(root));
+    const ready = path.join(stateRoot, 'ready.txt');
+    const deadline = Date.now() + 20000;
+    while (!fs.existsSync(ready) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(fs.existsSync(ready), 'the hook never started');
+    const firstPid = worker.child.pid;
+    process.kill(firstPid, 'SIGKILL');
+
+    await assert.rejects(pending, /closed|died|without a response/);
+    assert.deepEqual(markerLines(stateRoot), ['A'], 'a retry would write a second marker');
+    assert.equal(worker.respawns, 0);
+
+    // Recovery is still allowed on the NEXT call: one new dispatch, one marker.
+    await worker.evaluate(event(root));
+    assert.deepEqual(markerLines(stateRoot), ['A', 'A']);
+    assert.notEqual(worker.child.pid, firstPid);
+  },
+);
+
+test(
+  'stopping during a request does not enter the retry path',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A', slow: true });
+    const pending = worker.evaluate(event(root));
+    const ready = path.join(stateRoot, 'ready.txt');
+    const deadline = Date.now() + 20000;
+    while (!fs.existsSync(ready) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    worker.stop();
+    await assert.rejects(pending);
+    assert.equal(worker.respawns, 0);
+    assert.equal(worker.child, null);
+  },
+);
+
+test(
+  'a configured socketPath is honoured across a respawn',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { stateRoot } = scratch();
+    const shortRoot = fs.mkdtempSync(path.join('/tmp', 'pact-cfg-'));
+    const configured = path.join(shortRoot, 'worker.sock');
+    const treeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-cfg-tree-'));
+    const worker = new HarnessWorker({
+      python: 'python3',
+      pluginRoot: treeRoot,
+      stateRoot,
+      socketPath: configured,
+      env: { ...process.env, PYTHONPATH: SRC },
+      timeoutMs: 60000,
+    });
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(treeRoot, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+      fs.rmSync(shortRoot, { recursive: true, force: true });
+    });
+
+    writeTree(treeRoot, { marker: 'A' });
+    await worker.evaluate(event(treeRoot));
+    assert.equal(worker.socketPath, configured);
+    const firstPid = worker.child.pid;
+
+    // The new tree also changes the module's size: a same-size edit within the
+    // same mtime second can be masked by CPython's bytecode cache, which is a
+    // separate cache from the worker identity this test is about.
+    writeTree(treeRoot, { marker: 'B', extra: 'new-code' });
+    await worker.evaluate(event(treeRoot));
+    assert.deepEqual(markerLines(stateRoot), ['A:absent', 'B:new-code']);
+    assert.equal(worker.respawns, 1);
+    assert.equal(worker.socketPath, configured, 'the configured path must survive the respawn');
+    assert.notEqual(worker.child.pid, firstPid);
+  },
+);
+
+
+test(
+  'stop() is terminal: in-flight and queued evaluations fail fast with no respawn',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A', slow: true });
+    const first = worker.evaluate(event(root));
+    const second = worker.evaluate(event(root));
+    const ready = path.join(stateRoot, 'ready.txt');
+    const deadline = Date.now() + 20000;
+    while (!fs.existsSync(ready) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(fs.existsSync(ready), 'the hook never started');
+    const generation = worker.generation;
+    worker.stop();
+
+    await assert.rejects(first);
+    await assert.rejects(second);
+    assert.equal(worker.respawns, 0);
+    assert.equal(worker.generation, generation);
+    // A later call must not resurrect the worker after disposal.
+    await assert.rejects(worker.evaluate(event(root)), /stopped/);
+    assert.equal(worker.child, null);
+    assert.equal(worker.generation, generation);
   },
 );
 
