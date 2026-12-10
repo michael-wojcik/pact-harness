@@ -366,7 +366,9 @@ test(
 );
 
 
-const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'fake_worker.mjs');
+// Outside test/: node --test treats every file under a test/ directory as a
+// test, so a protocol fixture there is executed as one on the CI lane.
+const FIXTURE = path.join(import.meta.dirname, '..', 'fixtures', 'fake_worker.mjs');
 
 function stubWorker(mode, root, stateRoot) {
   const stub = path.join(stateRoot, 'fake-worker-' + mode + '.mjs');
