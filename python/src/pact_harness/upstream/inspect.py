@@ -157,25 +157,39 @@ def _relative(path: Path, plugin_root: Path) -> str:
 
 
 def _extract_tool_sets(plugin_root: Path) -> dict[str, tuple[str, ...]]:
-    """Read the literal tool-name sets the gates classify by."""
+    """Read the literal tool-name sets the gates classify by.
+
+    Every configured source is required. A missing module or a named set that
+    yields no values is an InspectError, never a silent omission: the harness
+    classifies tool names against this surface, and a partial surface would make
+    verify green while the gate it cannot see goes unclassified. Before this was
+    a per-file map the single source's absence emptied tool_sets and verify
+    reported it; with several sources the loss would otherwise be invisible.
+    """
     result: dict[str, tuple[str, ...]] = {}
     for file_name, set_names in _TOOL_SET_SOURCES.items():
+        relative = f"hooks/{file_name}"
         path = plugin_root / "hooks" / file_name
         if not path.is_file():
-            continue
+            raise InspectError(f"configured tool-set source missing: {relative}")
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError as exc:
             raise InspectError(f"cannot parse {path}: {exc}") from exc
+        found: dict[str, tuple[str, ...]] = {}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign):
                 continue
             for target in node.targets:
                 if not isinstance(target, ast.Name) or target.id not in set_names:
                     continue
-                values = _literal_strings(node.value)
-                if values:
-                    result[target.id] = tuple(sorted(values))
+                found[target.id] = tuple(sorted(_literal_strings(node.value)))
+        for name in set_names:
+            if not found.get(name):
+                raise InspectError(
+                    f"configured tool-set set is missing or empty: {name} in {relative}"
+                )
+            result[name] = found[name]
     return result
 
 
