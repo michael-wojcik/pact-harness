@@ -82,12 +82,35 @@ esac
 exit 0
 """
 
-#: A GitHub 401 with the auth phrase: the API answered, so auth is the problem.
+#: A GitHub 401 carrying BOTH corroborations (phrase + URL): witness 18.
 GITHUB_401_BAD_CREDENTIALS = """#!/bin/sh
 case "$1" in
   auth) echo 'The token in keyring is invalid.' >&2; exit 1 ;;
   api) echo 'HTTP 401: Bad credentials (https://api.github.com/rate_limit)' >&2; exit 1 ;;
 esac
+exit 0
+"""
+
+#: A 401 corroborated by the GitHub URL ALONE: isolates the URL half of the
+#: "auth phrase, or 401/403 corroborated by a GitHub URL" rule (S1-W).
+GITHUB_401_URL_ONLY = """#!/bin/sh
+case "$1" in
+  auth) echo 'The token in keyring is invalid.' >&2; exit 1 ;;
+  api) echo 'HTTP 401: Unauthorized (https://api.github.com/rate_limit)' >&2; exit 1 ;;
+esac
+exit 0
+"""
+
+#: An auth failure carrying ONLY the phrase: no status, no URL, so deleting the
+#: phrase branch must red this witness (S1-W).
+AUTH_PHRASE_ONLY = """#!/bin/sh
+echo 'Bad credentials: the token has expired' >&2
+exit 1
+"""
+
+#: The auth probe passes; used by the N1-W mapping witnesses with a patched
+#: reachability helper, so the reachability probe here is never called.
+AUTH_PASS_MINIMAL = """#!/bin/sh
 exit 0
 """
 
@@ -414,6 +437,40 @@ def test_a_github_401_with_an_auth_phrase_is_unauthenticated(
     assert len(github_warnings(payload)) == 1
 
 
+def test_a_github_401_with_only_a_github_url_is_unauthenticated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S1-W isolation: URL-only corroboration. Deleting the status+URL branch of
+    # the classifier must red this witness (no auth phrase is present).
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-url-only-401", GITHUB_401_URL_ONLY)
+    monkeypatch.setenv("PACT_GH", str(script))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unauthenticated"
+    assert "GitHub is reachable" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
+def test_a_github_401_with_only_an_auth_phrase_is_unauthenticated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S1-W isolation: phrase-only corroboration. Deleting the auth-phrase branch
+    # must red this witness (there is no 401 status and no GitHub URL).
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-phrase-only", AUTH_PHRASE_ONLY)
+    monkeypatch.setenv("PACT_GH", str(script))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unauthenticated"
+    assert "GitHub is reachable" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
 def test_a_post_auth_timeout_is_unreachable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -478,6 +535,58 @@ def test_a_reachability_probe_exec_failure_is_unavailable(tmp_path: Path) -> Non
     verdict, text = cli._github_reachability(str(script), 5.0)
     assert verdict == "unavailable"
     assert "could not be executed" in text
+
+
+def _patch_reachability_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force the reachability helper into its cannot-execute verdict."""
+
+    def patched(_resolved: str, _timeout: float) -> tuple[str, str]:
+        return "unavailable", "patched: gh api could not be executed"
+
+    monkeypatch.setattr(cli, "_github_reachability", patched)
+
+
+def test_a_reachability_unavailable_on_the_auth_fail_branch_reports_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # N1-W: deleting this mapping branch used to leave the suite green. The auth
+    # probe fails, then the (patched) reachability verdict is "unavailable": the
+    # row must say unavailable, not fall through to unreachable.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-auth-fail-for-unavailable", AUTH_PHRASE_ONLY)
+    monkeypatch.setenv("PACT_GH", str(script))
+    _patch_reachability_unavailable(monkeypatch)
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    assert payload["errors"] == []
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unavailable"
+    assert "could not be executed" in readiness["reason"]
+    assert github_warnings(payload) == [
+        f"github readiness: unavailable -- {readiness['reason']}"
+    ]
+
+
+def test_a_reachability_unavailable_on_the_auth_pass_branch_reports_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # N1-W: the auth probe passes, then the (patched) reachability verdict is
+    # "unavailable": the row must still say unavailable.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-auth-pass-for-unavailable", AUTH_PASS_MINIMAL)
+    monkeypatch.setenv("PACT_GH", str(script))
+    _patch_reachability_unavailable(monkeypatch)
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    assert payload["errors"] == []
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unavailable"
+    assert "could not be executed" in readiness["reason"]
+    assert github_warnings(payload) == [
+        f"github readiness: unavailable -- {readiness['reason']}"
+    ]
 
 
 def test_missing_credentials_is_unauthenticated_and_records_unverified_reachability(
