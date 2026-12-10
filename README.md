@@ -131,10 +131,17 @@ client) and prints one of four states with a one-line reason:
 
 - `ready` — `gh` is installed, authenticated, and a cheap reachability call
   answered. `ready` adds no warning: healthy GitHub leaves the doctor green.
-- `unauthenticated` — `gh` is present but auth fails.
-- `unreachable` — a network/timeout-class failure, including any failure after a
-  successful auth check. When the auth/network split is not clean the row says
-  `unreachable` and carries the captured output rather than guessing.
+- `unauthenticated` — the credentials are absent or rejected. A failed auth
+  probe is never trusted on its own: the row re-probes reachability
+  independently (`gh api --method GET /rate_limit`), and only a *reachable* API
+  with failed auth is `unauthenticated`. When `gh` has no credentials at all it
+  refuses client-side, the row says `unauthenticated` and records that
+  reachability was not tested.
+- `unreachable` — the network path failed: a timeout, a network-shaped `gh`
+  error, or any failure after a successful auth check. A failure that is neither
+  a network class nor a GitHub auth response (for example a proxy 502) is
+  `unreachable` with the captured text, so the ambiguity is visible in the
+  reason rather than guessed away.
 - `unavailable` — no executable `gh` on `PATH`.
 
 Every non-ready state is exactly one warning: the row is warning-class, never an
@@ -142,6 +149,13 @@ error, and never affects the tier gate. It is also doctor-only — no other comm
 runs it, no bridge decision consults it, and forge itself remains untracked.
 `PACT_GH` overrides the command path (tests drive fake `gh` scripts through the
 real classifier).
+
+Two honest limits are recorded here rather than hidden: `gh`'s stderr wording is
+version-dependent, so the classifier re-probes reachability instead of trusting
+the auth probe's text and reports a labelled ambiguity when neither probe is
+decisive; and the reachability probe assumes `gh api --method GET /rate_limit`
+stays cheap and accessible (the endpoint answers anonymously upstream; `gh`
+still needs credentials to issue the call).
 
 Bare `pact`, or `pact` with flags only, passes through to the upstream Claude
 Code launcher. That is deliberate: upstream documents symlinking its own `pact`
