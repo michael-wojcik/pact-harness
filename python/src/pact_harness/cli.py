@@ -598,10 +598,10 @@ def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
 # or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated: this is a
 # warning-class diagnostic, never a bridge decision and never a substitute for a
 # forge consumer -- the adapter still never consults forge. The probe is a
-# short-timeout `gh` subprocess (no HTTP client, no dependency). At most three
-# calls: an auth probe, then an independent reachability probe when auth fails,
-# then the readiness call when auth passes. PACT_GH overrides the command path so
-# tests drive fake scripts through the real subprocess classifier.
+# short-timeout `gh` subprocess (no HTTP client, no dependency). At most two
+# calls: the auth probe, then one reachability/readiness probe (the branches are
+# mutually exclusive, so 2 x 5 s is the worst case). PACT_GH overrides the command
+# path so tests drive fake scripts through the real subprocess classifier.
 
 GITHUB_READINESS_TIMEOUT_SECONDS = 5.0
 
