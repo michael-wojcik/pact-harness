@@ -33,7 +33,7 @@ platforms run one code path. It is opt-in and it owns a directory:
 pact install claude-code --mode bridged --target ~/.pact/claude-bridged
 ```
 
-That copies the plugin, rewrites all 34 commands in `hooks.json` to
+That copies the plugin, rewrites all 35 commands in `hooks.json` to
 
 ```text
 python3 -m pact_harness hook <module> --adapter claude-code --passthrough --plugin-root "${CLAUDE_PLUGIN_ROOT}"
@@ -46,7 +46,7 @@ else.
 ### The gate
 
 The install refuses to happen unless **byte parity currently holds**: for every
-one of the 48 corpus cells, the shim's stdout and exit code must equal running
+one of the 53 corpus cells, the shim's stdout and exit code must equal running
 the hook directly. That is re-run at install time rather than trusted from a
 document, which is why install takes about ten seconds.
 
