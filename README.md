@@ -65,6 +65,29 @@ directly with `dsh plugin --profile <name> add @pact-harness/dsh`. `pact install
 Full quickstart, including how to prove the installation without a model key:
 [docs/platforms/dsh.md](docs/platforms/dsh.md).
 
+### Antigravity
+
+```sh
+pact install antigravity
+agy --agent pact-orchestrator
+```
+
+That installs a native Antigravity plugin into `~/.gemini/config/plugins/pact/`
+(or `.agents/plugins/pact/` with `pact install antigravity --scope workspace --target .`),
+bundling `plugin.json`, root `hooks.json` (`<python> -P <abs_shim_path>`), `mcp_config.json`,
+`rules/AGENTS.md`, all 13 least-privilege personas in `agents/*.md` (omitting `commandExecutionPolicy`
+so host confirmation rules apply), 21 vendored skills, and 13 compiled `/pact-*` command skills.
+The 11 skills whose bodies exceed Antigravity's 24,000-byte inline `SKILL.md` cap are automatically
+split into `<= 24 KB` wrappers pointing to `references/full.md` so `agy plugin validate --strict`
+passes with 0 errors and 0 warnings. A fresh install runs in `shadow` mode enforcing
+`git_commit_check` with fail-safe `defaultRole: "unknown"` (lead identity is claimed on
+`/pact-bootstrap`, while `--mode enforce` auto-pins Tier T2-incompatible `dispatch_gate` and
+`merge_guard_pre` to `shadow` unless explicitly opted in); remove cleanly (preserving user-owned
+skills) with `pact uninstall antigravity`.
+
+Full guide, event/tool tables, and declared limits:
+[docs/platforms/antigravity.md](docs/platforms/antigravity.md).
+
 ### MCP platforms
 
 ```sh
@@ -107,6 +130,8 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 |---|---|
 | `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport. Exits non-zero when a claim cannot be backed. |
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
+| `pact install antigravity` / `pact uninstall antigravity` | Install or remove the native Antigravity plugin (global or `--scope workspace`). |
+| `pact antigravity hook` | Run the Antigravity lifecycle hook bridge against one hook payload on stdin. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
 | `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 53-cell corpus. |

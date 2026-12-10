@@ -60,14 +60,21 @@ class CoverageError(PactHarnessError):
 
 @dataclass(frozen=True, slots=True)
 class EmittedKind:
-    """One event kind the bridge declares it emits, and the DSH hook it rides."""
+    """One event kind the bridge declares it emits, and the host hook it rides."""
 
     kind: str
     dsh_hook: str
     manifest: str
+    host_hook: str | None = None
 
     def to_dict(self) -> dict[str, str]:
         """A JSON-shaped view for the doctor."""
+        if self.host_hook is not None:
+            return {
+                "kind": self.kind,
+                "host_hook": self.host_hook,
+                "manifest": self.manifest,
+            }
         return {"kind": self.kind, "dsh_hook": self.dsh_hook, "manifest": self.manifest}
 
 
@@ -84,6 +91,25 @@ class UnsupportedDeclaration:
         """A JSON-shaped view for the doctor."""
         return {
             "manifest": self.manifest,
+            "capability": self.capability,
+            "reason": self.reason,
+            "warning": self.warning,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UnsupportedToolDeclaration:
+    """One canonical tool matcher the bridge declares it cannot emit, and why."""
+
+    tool: str
+    capability: str
+    reason: str
+    warning: str
+
+    def to_dict(self) -> dict[str, str]:
+        """A JSON-shaped view for the doctor."""
+        return {
+            "tool": self.tool,
             "capability": self.capability,
             "reason": self.reason,
             "warning": self.warning,
@@ -118,6 +144,7 @@ class BridgeInventory:
     emitted: tuple[EmittedKind, ...]
     unsupported: tuple[UnsupportedDeclaration, ...]
     canonical_tools: frozenset[str]
+    unsupported_tools: tuple[UnsupportedToolDeclaration, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +157,7 @@ class CoverageReport:
     failures: tuple[str, ...]
     registrations: int
     canonical_tools: tuple[str, ...]
+    unsupported_tools: tuple[UnsupportedToolDeclaration, ...] = ()
 
 
 def bridge_inventory_paths(harness_root: Path) -> tuple[Path, Path]:
@@ -270,13 +298,59 @@ def _inventory_from(
 def _adapter_unemittable(
     tokens: tuple[str, ...], inventory: BridgeInventory
 ) -> tuple[str, ...]:
-    """The matcher tokens the DSH adapter cannot emit, as an informational detail.
+    """The matcher tokens the adapter cannot emit, as an informational detail.
 
     Gate-language membership decides MATCHER-GAP; this decides only what the row
     detail reports. A token here is dead weight on this platform, never a failure:
     the gate still fires for every token the adapter can emit.
     """
     return tuple(token for token in tokens if token not in inventory.canonical_tools)
+
+
+def read_antigravity_inventory() -> BridgeInventory:
+    """Read the Antigravity adapter's own event/tool declarations directly."""
+    from ..adapters.antigravity import (
+        CANONICAL_TOOL_NAMES,
+        EMITTED_EVENTS,
+        UNSUPPORTED_EVENTS,
+        UNSUPPORTED_TOOLS,
+    )
+
+    emitted: list[EmittedKind] = []
+    for item in EMITTED_EVENTS:
+        kind = item["kind"]
+        emitted.append(
+            EmittedKind(
+                kind=kind,
+                dsh_hook="",
+                manifest=MANIFEST_BY_KIND.get(kind, ""),
+                host_hook=item.get("antigravity_hook", ""),
+            )
+        )
+    unsupported = tuple(
+        UnsupportedDeclaration(
+            manifest=item["manifest"],
+            capability=item["capability"],
+            reason=item["reason"],
+            warning=item["warning"],
+        )
+        for item in UNSUPPORTED_EVENTS
+    )
+    unsupported_tools = tuple(
+        UnsupportedToolDeclaration(
+            tool=item["tool"],
+            capability=item["capability"],
+            reason=item["reason"],
+            warning=item["warning"],
+        )
+        for item in UNSUPPORTED_TOOLS
+    )
+    return BridgeInventory(
+        emitted=tuple(emitted),
+        unsupported=unsupported,
+        canonical_tools=frozenset(CANONICAL_TOOL_NAMES),
+        unsupported_tools=unsupported_tools,
+    )
 
 
 def evaluate_coverage(
@@ -312,10 +386,16 @@ def evaluate_coverage(
         if item.manifest:
             kinds_by_manifest.setdefault(item.manifest, []).append(item.kind)
     unsupported_by_manifest = {item.manifest: item for item in inventory.unsupported}
+    unsupported_tools_by_name = {item.tool: item for item in inventory.unsupported_tools}
     registry_events = set(registry.events)
     # Membership is the gate language, not the adapter's emittable canonicals:
     # a gate may name a tool no adapter can emit, and that is not a gap here.
     accepted = gate_vocabulary()
+    registry_matcher_tokens = {
+        token
+        for registration in registry.registrations
+        for token in matcher_tokens(registration.matcher)
+    }
 
     rows: list[CoverageRow] = []
     for registration in registry.registrations:
@@ -337,25 +417,79 @@ def evaluate_coverage(
             # The registry validated every matcher at load (registry.py), so a
             # MatcherSyntaxError cannot reach this loop.
             tokens = matcher_tokens(registration.matcher)
-            unemittable = _adapter_unemittable(tokens, inventory)
             bad_tokens = [token for token in tokens if token not in accepted]
+            declared_unsupported_tokens = [
+                token for token in tokens if token in unsupported_tools_by_name
+            ]
             if bad_tokens:
+                unemittable = _adapter_unemittable(tokens, inventory)
                 detail = "not a gate vocabulary name: " + ", ".join(bad_tokens)
+                if unemittable:
+                    detail += f"; {adapter_id} adapter cannot emit: " + ", ".join(
+                        unemittable
+                    )
+                rows.append(
+                    CoverageRow(
+                        event=event,
+                        hook=registration.hook,
+                        matcher=registration.matcher,
+                        verdict=MATCHER_GAP,
+                        detail=detail,
+                    )
+                )
+            elif tokens and len(declared_unsupported_tokens) == len(tokens):
+                reasons = "; ".join(
+                    dict.fromkeys(
+                        unsupported_tools_by_name[token].reason
+                        for token in declared_unsupported_tokens
+                    )
+                )
+                rows.append(
+                    CoverageRow(
+                        event=event,
+                        hook=registration.hook,
+                        matcher=registration.matcher,
+                        verdict=DECLARE_UNSUPPORTED,
+                        detail=reasons,
+                    )
+                )
             else:
                 kinds = kinds_by_manifest[event]
                 label = "kind" if len(kinds) == 1 else "kinds"
-                detail = f"emitted by {label} {', '.join(kinds)}"
-            if unemittable:
-                detail += "; dsh adapter cannot emit: " + ", ".join(unemittable)
-            rows.append(
-                CoverageRow(
-                    event=event,
-                    hook=registration.hook,
-                    matcher=registration.matcher,
-                    verdict=MATCHER_GAP if bad_tokens else EMITTED,
-                    detail=detail,
+                if declared_unsupported_tokens:
+                    supported = [
+                        token for token in tokens if token in inventory.canonical_tools
+                    ]
+                    other_unemittable = [
+                        token
+                        for token in _adapter_unemittable(tokens, inventory)
+                        if token not in unsupported_tools_by_name
+                    ]
+                    detail = (
+                        f"emitted by {label} {', '.join(kinds)} "
+                        f"(supported: {', '.join(supported)}; "
+                        f"declared unsupported: {', '.join(declared_unsupported_tokens)})"
+                    )
+                    if other_unemittable:
+                        detail += f"; {adapter_id} adapter cannot emit: " + ", ".join(
+                            other_unemittable
+                        )
+                else:
+                    unemittable = _adapter_unemittable(tokens, inventory)
+                    detail = f"emitted by {label} {', '.join(kinds)}"
+                    if unemittable:
+                        detail += f"; {adapter_id} adapter cannot emit: " + ", ".join(
+                            unemittable
+                        )
+                rows.append(
+                    CoverageRow(
+                        event=event,
+                        hook=registration.hook,
+                        matcher=registration.matcher,
+                        verdict=EMITTED,
+                        detail=detail,
+                    )
                 )
-            )
         else:
             rows.append(
                 CoverageRow(
@@ -420,6 +554,32 @@ def evaluate_coverage(
         if not item.warning.strip():
             failures.append(f"unsupported_warning_empty: {item.manifest}")
 
+    for item in inventory.unsupported_tools:
+        if item.tool not in registry_matcher_tokens:
+            failures.append(
+                f"unsupported_tool_unknown: {item.tool} does not appear in any vendored registry matcher"
+            )
+        if item.tool in inventory.canonical_tools:
+            failures.append(
+                f"declaration_conflict: tool {item.tool} is both mapped and declared unsupported"
+            )
+        try:
+            capability = Capability(item.capability)
+        except ValueError:
+            failures.append(
+                f"unsupported_capability_unknown: {item.capability} is not a Capability"
+            )
+        else:
+            if capability in declared.capabilities:
+                failures.append(
+                    f"unsupported_capability_claimed: {item.capability} is both "
+                    "declared unsupported and claimed by the adapter"
+                )
+        if not item.reason.strip():
+            failures.append(f"unsupported_reason_empty: {item.tool}")
+        if not item.warning.strip():
+            failures.append(f"unsupported_warning_empty: {item.tool}")
+
     for item in inventory.emitted:
         if not item.manifest:
             failures.append(
@@ -438,6 +598,7 @@ def evaluate_coverage(
         failures=tuple(failures),
         registrations=len(registry.registrations),
         canonical_tools=tuple(sorted(inventory.canonical_tools)),
+        unsupported_tools=inventory.unsupported_tools,
     )
 
 
@@ -451,13 +612,18 @@ def summarize(report: CoverageReport) -> dict[str, object]:
     reachable made the summary contradict the table it summarises.
     """
     reachable = sum(1 for row in report.rows if row.verdict == EMITTED)
+    declared_unsupported = sum(
+        1 for row in report.rows if row.verdict == DECLARE_UNSUPPORTED
+    )
     return {
         "rows": [row.to_dict() for row in report.rows],
         "emitted": [item.to_dict() for item in report.emitted],
         "unsupported": [item.to_dict() for item in report.unsupported],
+        "unsupported_tools": [item.to_dict() for item in report.unsupported_tools],
         "failures": list(report.failures),
         "registrations": report.registrations,
         "reachable": reachable,
+        "declared_unsupported": declared_unsupported,
         "canonical_tools": list(report.canonical_tools),
     }
 
@@ -473,8 +639,10 @@ __all__ = [
     "MATCHER_GAP",
     "NEVER_EMITTED",
     "UnsupportedDeclaration",
+    "UnsupportedToolDeclaration",
     "bridge_inventory_paths",
     "evaluate_coverage",
+    "read_antigravity_inventory",
     "read_bridge_inventory",
     "summarize",
 ]

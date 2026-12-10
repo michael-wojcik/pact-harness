@@ -30,7 +30,7 @@ class NotImplementedAdapterError(NotImplementedError):
     """The adapter was named but is not part of this build."""
 
 
-_IMPLEMENTED = ("claude-code", "dsh", "mcp")
+_IMPLEMENTED = ("antigravity", "claude-code", "dsh", "mcp")
 
 #: Ids accepted for an adapter whose canonical id is the value. An alias keeps a
 #: previously documented id resolving instead of failing as unimplemented.
@@ -63,6 +63,11 @@ def detect_adapter(env: Mapping[str, str] | None = None) -> str:
         return normalize_adapter_id(explicit)
     if (environ.get("DSH_SESSION_ID") or "").strip() or (environ.get("DSH_PROFILE") or "").strip():
         return "dsh"
+    if (
+        (environ.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
+        or (environ.get("ANTIGRAVITY_SESSION_ID") or "").strip()
+    ):
+        return "antigravity"
     if (environ.get("CLAUDE_PLUGIN_ROOT") or "").strip():
         return "claude-code"
     return "mcp"
@@ -71,6 +76,10 @@ def detect_adapter(env: Mapping[str, str] | None = None) -> str:
 def get_adapter(adapter_id: str) -> PlatformAdapter:
     """Return the adapter for an id (or an alias of one), refusing everything else."""
     canonical = normalize_adapter_id(adapter_id)
+    if canonical == "antigravity":
+        from .antigravity import AntigravityAdapter
+
+        return AntigravityAdapter()
     if canonical == "claude-code":
         from .claude_code import ClaudeCodeAdapter
 

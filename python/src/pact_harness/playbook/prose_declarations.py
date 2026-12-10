@@ -123,6 +123,30 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
             "only and reported 129, leaving the persona occurrences uncounted."
         ),
     ),
+    ProseDeclaration(
+        platform="antigravity",
+        pattern="ToolSearch",
+        expected_count=15,
+        disposition="declare",
+        rationale=(
+            "The Antigravity platform notes state that ToolSearch does not exist here and that "
+            "all tools are already loaded, so the prose remains accurate once the platform notes "
+            "are read. Rewriting fifteen prose sites would risk altering meaning for no "
+            "behavioural gain."
+        ),
+    ),
+    ProseDeclaration(
+        platform="antigravity",
+        pattern="python3",
+        expected_count=135,
+        disposition="declare",
+        rationale=(
+            "Plugin-relative paths are rewritten absolute, so direct python3 helper invocations "
+            "run unchanged via run_command on Antigravity. The pinned count covers every emitted "
+            "body (135 = 2 persona occurrences + 133 non-excluded command occurrences at PACT "
+            "4.9.1)."
+        ),
+    ),
 )
 
 

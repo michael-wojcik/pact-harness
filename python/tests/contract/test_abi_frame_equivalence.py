@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters.antigravity import AntigravityAdapter
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
@@ -70,10 +71,21 @@ def test_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
 
 
 @pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])
+def test_antigravity_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
+    antigravity_frame = AntigravityAdapter().legacy_stdin(event)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+    assert antigravity_frame.data == dsh_frame.data
+    assert antigravity_frame.data[:1] == b"{" and b": " not in antigravity_frame.data
+    decoded = json.loads(antigravity_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"]
+    assert all(value is not None for value in decoded.values())
+
+
+@pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])
 def test_env_maps_match_for_every_adapter(kind, event, tmp_path: Path) -> None:
     ctx = context(tmp_path)
     expected = expected_env(ctx, event)
-    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter()):
+    for adapter in (SpecOnlyAdapter(), DshAdapter(), AntigravityAdapter(), ClaudeCodeAdapter()):
         produced = adapter.hook_env(event, ctx)
         assert dict(produced.values) == expected
         assert produced.suppressed == ("CLAUDE_ENV_FILE", "CLAUDE_CODE_TASK_LIST_ID")

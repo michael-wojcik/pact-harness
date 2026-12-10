@@ -100,12 +100,13 @@ def _claims(adapter_id: str) -> set[Capability]:
 AVAILABILITY_DIRECTIONS = {
     "No adapter claims it": "absent",
     "Claude Code only": "claude-only",
+    "Claude Code and DSH only": "claude-and-dsh-only",
     "DSH only": "dsh-only",
     # Product-scope rows carry their own availability phrases. They are
     # classified so an unrecognised leading phrase on ANY row fails the test;
-    # only the three claim directions are passed to _assert_availability.
+    # only the four claim directions are passed to _assert_availability.
     "Not shipped on any host": "not-shipped",
-    "Native plan mode on both hosts": "native-plan-mode",
+    "Native plan mode on all three hosts": "native-plan-mode",
     "Human step on DSH": "human-step",
 }
 
@@ -136,18 +137,41 @@ def _assert_availability(capability: Capability, availability: str) -> None:
         assert capability in claude, (
             f"{capability.value} is declared Claude-only but the Claude adapter does not claim it"
         )
-        assert capability not in dsh, (
-            f"{capability.value} is declared absent on DSH but the DSH adapter claims it"
+        for adapter_id in available_adapters():
+            if adapter_id == "claude-code":
+                continue
+            assert capability not in _claims(adapter_id), (
+                f"{capability.value} is declared Claude-only (absent on {adapter_id}) "
+                f"but the {adapter_id} adapter claims it"
+            )
+        return
+    if direction == "claude-and-dsh-only":
+        assert capability in claude, (
+            f"{capability.value} is declared Claude-and-DSH-only but the Claude adapter does not claim it"
         )
+        assert capability in dsh, (
+            f"{capability.value} is declared Claude-and-DSH-only but the DSH adapter does not claim it"
+        )
+        for adapter_id in available_adapters():
+            if adapter_id in ("claude-code", "dsh"):
+                continue
+            assert capability not in _claims(adapter_id), (
+                f"{capability.value} is declared Claude-and-DSH-only (absent on {adapter_id}) "
+                f"but the {adapter_id} adapter claims it"
+            )
         return
     if direction == "dsh-only":
-        # The third claim direction, infrastructure with an empty row set in P6.
+        # The fourth claim direction, infrastructure with an empty row set today.
         assert capability in dsh, (
             f"{capability.value} is declared DSH-only but the DSH adapter does not claim it"
         )
-        assert capability not in claude, (
-            f"{capability.value} is declared DSH-only but Claude Code claims it"
-        )
+        for adapter_id in available_adapters():
+            if adapter_id == "dsh":
+                continue
+            assert capability not in _claims(adapter_id), (
+                f"{capability.value} is declared DSH-only (absent on {adapter_id}) "
+                f"but the {adapter_id} adapter claims it"
+            )
         return
     # S2: product-scope labels are not claim directions. Falling through to the
     # DSH-only branch would validate a product-scope phrase as a capability claim.
@@ -160,7 +184,7 @@ def _assert_availability(capability: Capability, availability: str) -> None:
 def test_a_product_scope_phrase_cannot_validate_as_a_claim_direction() -> None:
     for phrase in (
         "Not shipped on any host",
-        "Native plan mode on both hosts; no PACT integration on either",
+        "Native plan mode on all three hosts; no PACT integration on any",
         "Human step on DSH",
     ):
         with pytest.raises(AssertionError, match="product-scope phrase"):
@@ -193,9 +217,6 @@ def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:
         if row["Kind"] != "event-coverage":
             continue
         capability = _capability(row["Declared where"])
-        assert capability not in _claims("dsh"), (
-            f"{capability.value} is declared unsupported on DSH but the DSH adapter claims it"
-        )
         # N3: the availability directions are enforced for event-coverage rows
         # too, not only capability rows (the docs sentence says both directions).
         _assert_availability(capability, row["Availability"])
@@ -210,6 +231,40 @@ def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:
             assert literal in target.read_text(encoding="utf-8"), (
                 f"{source!r} does not contain {literal!r}"
             )
+
+
+def test_antigravity_unsupported_declarations_are_bound_in_table() -> None:
+    """BLK-15: every capability declared unsupported by Antigravity binds to an event-coverage row."""
+    from pact_harness.adapters.antigravity import UNSUPPORTED_EVENTS, UNSUPPORTED_TOOLS
+
+    declared_caps = {
+        Capability(item["capability"]) for item in UNSUPPORTED_EVENTS
+    } | {Capability(item["capability"]) for item in UNSUPPORTED_TOOLS}
+    # 7 unsupported events (including PreCompact) + 1 native task board capability = 8 total.
+    assert len(declared_caps) == 8
+
+    antigravity_claims = _claims("antigravity")
+    for cap in declared_caps:
+        assert cap not in antigravity_claims, (
+            f"{cap.value} is declared unsupported in adapters/antigravity.py but claimed by Antigravity"
+        )
+
+    table_event_caps = {
+        _capability(row["Declared where"]): row
+        for row in _table_rows()
+        if row["Kind"] == "event-coverage"
+        and "python/src/pact_harness/adapters/antigravity.py::" in row["Declared where"]
+    }
+    assert set(table_event_caps) == declared_caps, (
+        f"unsupported.md Antigravity bindings drifted: "
+        f"missing={sorted(c.value for c in declared_caps - set(table_event_caps))} "
+        f"extra={sorted(c.value for c in set(table_event_caps) - declared_caps)}"
+    )
+    # The 7 Antigravity-only-absent capabilities (all except PreCompact) use "Claude Code and DSH only".
+    antigravity_only_caps = declared_caps - {Capability.EVENT_COMPACT_PRE}
+    assert len(antigravity_only_caps) == 7
+    for cap in antigravity_only_caps:
+        assert _availability_direction(table_event_caps[cap]["Availability"]) == "claude-and-dsh-only"
 
 
 def test_product_scope_rows_cite_a_file_that_states_them() -> None:
@@ -239,12 +294,17 @@ def test_availability_directions_are_exhaustive() -> None:
         assert _availability_direction(row["Availability"]) in {
             "absent",
             "claude-only",
+            "claude-and-dsh-only",
             "dsh-only",
             "not-shipped",
             "native-plan-mode",
             "human-step",
         }
     assert _availability_direction("Claude Code only; DSH declared unsupported") == "claude-only"
+    assert (
+        _availability_direction("Claude Code and DSH only; Antigravity declared unsupported")
+        == "claude-and-dsh-only"
+    )
     # Mutation control: an unknown leading family is an error naming the phrase.
     with pytest.raises(AssertionError, match="Windows only"):
         _availability_direction("Windows only")
@@ -267,21 +327,62 @@ def test_dsh_only_rows_are_bound_both_ways_if_present() -> None:
 
 def test_the_dsh_only_direction_is_enforced(monkeypatch) -> None:
     module = sys.modules[__name__]
-    fake: dict[str, set[Capability]] = {"dsh": {Capability.NATIVE_TRANSCRIPT}, "claude-code": set()}
-    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
+    fake: dict[str, set[Capability]] = {
+        "dsh": {Capability.NATIVE_TRANSCRIPT},
+        "claude-code": set(),
+        "antigravity": set(),
+    }
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake.get(adapter_id, set()))
 
-    # Positive branch: claimed on DSH and not on Claude Code.
+    # Positive branch: claimed on DSH and not on any other adapter.
     _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
 
     # Negative branch: Claude Code also claims it, so the row lies.
     fake["claude-code"] = {Capability.NATIVE_TRANSCRIPT}
-    with pytest.raises(AssertionError, match="Claude Code claims it"):
+    with pytest.raises(AssertionError, match="absent on claude-code"):
+        _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
+
+    # Negative branch: Antigravity also claims it, so the row lies.
+    fake["claude-code"] = set()
+    fake["antigravity"] = {Capability.NATIVE_TRANSCRIPT}
+    with pytest.raises(AssertionError, match="absent on antigravity"):
         _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
 
     # Negative branch: DSH does not claim it, so the row lies the other way.
+    fake["antigravity"] = set()
     fake["dsh"] = set()
     with pytest.raises(AssertionError, match="DSH adapter does not claim it"):
         _assert_availability(Capability.NATIVE_TRANSCRIPT, "DSH only")
+
+
+def test_the_claude_and_dsh_only_direction_is_enforced(monkeypatch) -> None:
+    module = sys.modules[__name__]
+    fake: dict[str, set[Capability]] = {
+        "claude-code": {Capability.EVENT_SESSION_END},
+        "dsh": {Capability.EVENT_SESSION_END},
+        "antigravity": set(),
+    }
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake.get(adapter_id, set()))
+
+    # Positive branch: claimed on Claude Code and DSH, absent on Antigravity.
+    _assert_availability(Capability.EVENT_SESSION_END, "Claude Code and DSH only")
+
+    # Negative branch: Antigravity also claims it.
+    fake["antigravity"] = {Capability.EVENT_SESSION_END}
+    with pytest.raises(AssertionError, match="absent on antigravity"):
+        _assert_availability(Capability.EVENT_SESSION_END, "Claude Code and DSH only")
+
+    # Negative branch: DSH does not claim it.
+    fake["antigravity"] = set()
+    fake["dsh"] = set()
+    with pytest.raises(AssertionError, match="DSH adapter does not claim it"):
+        _assert_availability(Capability.EVENT_SESSION_END, "Claude Code and DSH only")
+
+    # Negative branch: Claude Code does not claim it.
+    fake["dsh"] = {Capability.EVENT_SESSION_END}
+    fake["claude-code"] = set()
+    with pytest.raises(AssertionError, match="Claude adapter does not claim it"):
+        _assert_availability(Capability.EVENT_SESSION_END, "Claude Code and DSH only")
 
 
 def test_a_claude_only_row_cannot_be_claimed_on_dsh(monkeypatch) -> None:
@@ -290,6 +391,17 @@ def test_a_claude_only_row_cannot_be_claimed_on_dsh(monkeypatch) -> None:
         "dsh": {Capability.NATIVE_TRANSCRIPT},
         "claude-code": {Capability.NATIVE_TRANSCRIPT},
     }
-    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
-    with pytest.raises(AssertionError, match="absent on DSH"):
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake.get(adapter_id, set()))
+    with pytest.raises(AssertionError, match="absent on dsh"):
         _assert_availability(Capability.NATIVE_TRANSCRIPT, "Claude Code only")
+
+
+def test_a_claude_only_row_cannot_be_claimed_on_antigravity(monkeypatch) -> None:
+    module = sys.modules[__name__]
+    fake = {
+        "claude-code": {Capability.NATIVE_INSTRUCTION_FILE},
+        "antigravity": {Capability.NATIVE_INSTRUCTION_FILE},
+    }
+    monkeypatch.setattr(module, "_claims", lambda adapter_id: fake.get(adapter_id, set()))
+    with pytest.raises(AssertionError, match="absent on antigravity"):
+        _assert_availability(Capability.NATIVE_INSTRUCTION_FILE, "Claude Code only")

@@ -134,6 +134,7 @@ P8_RELEASE_LINE = "v0.10.0"
 
 #: The P8 delivered tuple, phrased identically on the P8 ledger, the CHANGELOG
 #: and the roadmap P8 row. Written exactly once, at the release record (step 9).
+#: Frozen in Tier 1 now that v0.10.0 is released.
 P8_DELIVERED_TUPLE = (
     f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_DELIVERED_TEST_DELTA} collected tests; "
     f"{P8_DELIVERED_COLLECTED} collected / {P8_DELIVERED_PASSED} passed + "
@@ -141,6 +142,13 @@ P8_DELIVERED_TUPLE = (
     f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P8_DELIVERED_COLLECTED} passed; "
     f"release line `{P8_RELEASE_LINE}`"
 )
+
+#: Tier 2 -- current-tree collected pin per docs/architecture/p8-residual-closeout.md §3.2.
+#: P7 (v0.9.0, 866) and P8 (v0.10.0, 914) are released Tier 1 records and remain
+#: immutable; this pin tracks the current tree and moves deliberately whenever a
+#: post-v0.10.0 slice adds or removes collected tests (here +142 Antigravity
+#: adapter/installer/contract/coverage/regression tests: 914 -> 1056).
+CURRENT_TREE_COLLECTED = 1056
 
 #: G-64: the frozen completeness inventory, generated from the final tree by the
 #: one shared AST scan below. Identity format (line-number-free):
@@ -926,9 +934,10 @@ def test_the_p8_collected_count_is_self_measured() -> None:
         "could not parse the collected count from: " + output[-500:]
     )
     measured = int(match.group(1))
-    assert measured == P8_COLLECTED, (
-        f"the P8 current-tree pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
-        "re-measure and update P8_COLLECTED and the P8 ledger together"
+    assert measured == CURRENT_TREE_COLLECTED, (
+        f"the Tier 2 current-tree pin is stale: pinned {CURRENT_TREE_COLLECTED}, "
+        f"measured {measured}; re-measure and update CURRENT_TREE_COLLECTED "
+        "(keeping frozen Tier 1 P7/P8 delivered tuples untouched)"
     )
 
 
