@@ -70,9 +70,9 @@ def minimal_surface(**overrides) -> Surface:
 
 
 def test_the_registry_is_extracted(surface: Surface) -> None:
-    assert len(surface.registrations) == 34
+    assert len(surface.registrations) == 35
     assert len({item["event"] for item in surface.registrations}) == 13
-    assert len({item["hook"] for item in surface.registrations}) == 28
+    assert len({item["hook"] for item in surface.registrations}) == 29
 
 
 def test_the_matcher_vocabulary_is_extracted(surface: Surface) -> None:
@@ -82,7 +82,13 @@ def test_the_matcher_vocabulary_is_extracted(surface: Surface) -> None:
 
 
 def test_the_gate_tool_sets_are_extracted(surface: Surface) -> None:
-    assert set(surface.tool_sets) == {"_BLOCKED_TOOLS", "_READ_ONLY_TOOLS", "_DEGRADED_ASK_TOOLS"}
+    assert set(surface.tool_sets) == {
+        "_BLOCKED_TOOLS",
+        "_READ_ONLY_TOOLS",
+        "_DEGRADED_ASK_TOOLS",
+        "_COUNTED_TOOL_NAMES",
+        "_WRAPPER_TOOLS",
+    }
     assert "Edit" in surface.tool_sets["_BLOCKED_TOOLS"]
     assert "Bash" in surface.tool_sets["_READ_ONLY_TOOLS"] or "Read" in surface.tool_sets["_READ_ONLY_TOOLS"]
     assert set(surface.tool_sets["_DEGRADED_ASK_TOOLS"]) == {"WebFetch", "WebSearch"}
@@ -124,7 +130,7 @@ def test_extraction_is_deterministic(surface: Surface) -> None:
 def test_a_healthy_tree_verifies(surface: Surface) -> None:
     report = verify_surface(surface)
     assert report.ok, report.errors
-    assert report.facts["registrations"] == 34
+    assert report.facts["registrations"] == 35
     assert report.facts["env_unclassified"] == []
 
 
@@ -172,7 +178,7 @@ def test_an_empty_registry_fails() -> None:
 def test_the_report_serialises(surface: Surface) -> None:
     payload = verify_surface(surface).to_dict()
     assert payload["ok"] is True
-    assert payload["facts"]["modules"] == 28
+    assert payload["facts"]["modules"] == 29
     json.dumps(payload)
 
 
@@ -332,11 +338,17 @@ def test_tool_and_matcher_additions_are_l2_and_removals_l3(surface: Surface) -> 
         "matcher-group-removed",
     }
 
+    # "Agent" now also appears inside the anchored matcher, so removing the
+    # standalone matcher no longer removes the token. "Skill" appears only in
+    # its own matcher, which is what a token removal looks like at this pin.
     token_gone = copy.deepcopy(surface.to_dict())
-    token_gone["matchers"].remove("Agent")
+    token_gone["matchers"].remove("Skill")
     report = diff_surfaces(surface.to_dict(), token_gone)
     assert report.level is Level.L3
-    assert any(difference.kind == "matcher-removed" for difference in report.differences)
+    assert any(
+        difference.kind == "matcher-removed" and difference.identity == "Skill"
+        for difference in report.differences
+    )
 
 
 def test_an_anchored_matcher_is_accepted_and_its_unknown_tokens_error() -> None:
@@ -568,7 +580,7 @@ def test_the_cli_inspects_and_verifies(tmp_path: Path) -> None:
     out = tmp_path / "surface.json"
     assert cli.main(["upstream", "inspect", "--out", str(out)]) == 0
     document = json.loads(out.read_text())
-    assert document["registry"]["registrations"] == 34
+    assert document["registry"]["registrations"] == 35
     assert cli.main(["upstream", "verify", "--json"]) == 0
 
 
@@ -611,4 +623,39 @@ def test_verify_tool_set_membership_uses_the_gate_vocabulary(
     monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
     report = verify_surface(surface)
     assert any("CronCreate" in error for error in report.errors), report.errors
+
+
+def test_the_pinned_surface_is_bound_to_the_gate_vocabulary() -> None:
+    # Contract 3.4: the declared list is an allowlist bound to the absorbed
+    # surface, not a permission. Every candidate (matcher tokens and tool-set
+    # values) is in the gate vocabulary, every declared source resolves to a
+    # registration carrying that name, and every declared name is a requirement
+    # the surface actually carries.
+    from pact_harness.runtime.matchers import matcher_tokens
+    from pact_harness.runtime.vocabulary import DECLARED_UPSTREAM_ONLY, gate_vocabulary
+
+    surface = inspect_surface(plugin_root())
+    candidates: set[str] = set()
+    for matcher in surface.matchers:
+        candidates.update(matcher_tokens(matcher))
+    for values in surface.tool_sets.values():
+        candidates.update(values)
+    assert candidates, "the absorbed surface must name tools"
+    assert candidates <= gate_vocabulary(), sorted(candidates - gate_vocabulary())
+
+    declared = set(DECLARED_UPSTREAM_ONLY)
+    assert declared <= candidates, sorted(declared - candidates)
+    for name, entry in DECLARED_UPSTREAM_ONLY.items():
+        kind, event, hook = entry.source.split(":", 2)
+        assert kind == "matcher", entry.source
+        registrations = [
+            item
+            for item in surface.registrations
+            if item.get("event") == event and item.get("hook") == hook
+        ]
+        assert registrations, (name, entry.source)
+        tokens: set[str] = set()
+        for registration in registrations:
+            tokens.update(matcher_tokens(registration.get("matcher")))
+        assert name in tokens, (name, entry.source)
 

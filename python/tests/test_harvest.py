@@ -46,8 +46,8 @@ def recorded() -> Harvest:
 
 
 def test_the_matrix_covers_the_corpus(recorded: Harvest) -> None:
-    assert len(recorded.cells) == 48
-    assert len({cell.hook for cell in recorded.cells}) == 28
+    assert len(recorded.cells) == 53
+    assert len({cell.hook for cell in recorded.cells}) == 29
     assert len({cell.frame for cell in recorded.cells}) == 24
     kinds = {kind for cell in recorded.cells for kind in cell.directives}
     assert {"deny", "inject", "silent"} <= kinds
@@ -82,7 +82,7 @@ def test_replaying_the_same_tree_reports_nothing(recorded: Harvest) -> None:
     report = replay_harvest(plugin_root(), recorded)
     assert report.ok
     assert report.changes == ()
-    assert report.cells == 48
+    assert report.cells == 53
 
 
 def test_replay_names_every_kind_of_change(recorded: Harvest) -> None:
@@ -139,4 +139,4 @@ def test_the_corpus_cli_records_and_replays(tmp_path: Path, capsys) -> None:
     assert cli.main(["corpus", "replay", str(out)]) == 0
     document = json.loads(out.read_text(encoding="utf-8"))
     assert document["pactVersion"] == pin_values()[0]
-    assert len(document["cells"]) == 48
+    assert len(document["cells"]) == 53

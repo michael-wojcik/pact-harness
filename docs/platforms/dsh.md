@@ -264,9 +264,11 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 | `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate: deny rendered only when enforced); blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
 | `stop_background_gate` | hook | Stop | — | block | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate: block rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness |
 | `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 validate_handoff: block rendered only when enforced); blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
+| `acceptance_stall_launcher` | hook | PreToolUse | `^(Agent\|Bash\|CronCreate\|CronDelete\|Edit\|EnterWorktree\|ExitWorktree\|KillShell\|MultiEdit\|NotebookEdit\|Poll\|PushNotification\|REPL\|RemoteTrigger\|SendMessage\|Task\|TaskCreate\|TaskStop\|TaskUpdate\|Workflow\|Write)$` | deny | shadow | absent | python/tests/test_matcher_bridge_witness.py (W-B2: the real v4.9.4 launcher runs through the DSH frame for Agent and Write; exit 0, no timeout, no traceback); adapters/dsh/test/approval.test.js (W-APR-1 acceptance_stall_launcher: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no DSH-frame parity witness; the gate's origin/host assumptions are Claude-Code-shaped; shadow only until a DSH-frame parity witness exists |
 | `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
 | `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
 <!-- gate-matrix:end -->
+
 
 **Promotion policy (all must hold).**
 

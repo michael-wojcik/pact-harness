@@ -5,10 +5,10 @@ registry, and the execution through run_event. The pre-fix rule is reproduced as
 a local, test-only control so the witness does not depend on a second production
 code path.
 
-W-B2 (the real vendored launcher) lands with the v4.9.4 absorb, where it must run
-green. It is deliberately not collected here: a default-firing skip in PR A would
-falsify the G-64 skip registry (P8_SKIPPED) for a tree in which the gate it
-witnesses does not exist yet.
+W-B2 runs the same frame shape against the real vendored
+`acceptance_stall_launcher` in the absorbed tree. It must RUN, not skip: a skip
+here is a failure, because the gate exists from v4.9.3 and the absorb is the
+moment the harness starts dispatching it.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from pact_harness import paths
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.runtime.abi import run_event
@@ -26,6 +27,16 @@ from pact_harness.runtime.registry import HookRegistry
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "anchored-tree"
 ANCHORED = "^(Agent|Bash|Write)$"
 PLAIN = "Edit|Write"
+
+
+def plugin_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    if candidate is None or not candidate.is_dir():
+        pytest.skip("vendored submodule not checked out")
+    return candidate
 
 
 def frame(tool_name: str, tmp_path: Path) -> dict[str, object]:
@@ -99,3 +110,24 @@ def test_the_frame_reaches_the_fixture_hook(tmp_path: Path, tool_name: str) -> N
     marker = tmp_path / "state" / "marker.txt"
     recorded = marker.read_text(encoding="utf-8").split()
     assert recorded == [tool_name] * (2 if tool_name == "Write" else 1)
+
+
+def test_the_real_stall_gate_receives_agent_and_write(tmp_path: Path) -> None:
+    # W-B2: the real vendored launcher must receive the two tools the pre-fix
+    # split dropped. A missing launcher is a failure, not a skip.
+    root = plugin_root()
+    launcher = root / "hooks" / "acceptance_stall_launcher.py"
+    assert launcher.is_file(), "the absorbed tree must carry the acceptance-stall launcher"
+    registry = HookRegistry.from_plugin_root(root)
+    (tmp_path / "state").mkdir()
+    for tool_name in ("Agent", "Write"):
+        runs = run_frames(registry, root, tmp_path, tool_name)
+        matching = [
+            run for run in runs if run.registration.hook == "acceptance_stall_launcher"
+        ]
+        assert matching, (tool_name, sorted({run.registration.hook for run in runs}))
+        for run in matching:  # type: ignore[union-attr]
+            assert run.result.launch_error is None, run.result.launch_error
+            assert run.result.timed_out is False
+            assert run.result.exit == 0, run.result.stderr_text
+            assert "Traceback" not in run.result.stderr_text

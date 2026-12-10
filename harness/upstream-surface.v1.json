@@ -1268,6 +1268,27 @@
       "NotebookEdit",
       "Write"
     ],
+    "_COUNTED_TOOL_NAMES": [
+      "Agent",
+      "Bash",
+      "CronCreate",
+      "CronDelete",
+      "Edit",
+      "EnterWorktree",
+      "ExitWorktree",
+      "KillShell",
+      "MultiEdit",
+      "NotebookEdit",
+      "PushNotification",
+      "RemoteTrigger",
+      "SendMessage",
+      "Task",
+      "TaskCreate",
+      "TaskStop",
+      "TaskUpdate",
+      "Workflow",
+      "Write"
+    ],
     "_DEGRADED_ASK_TOOLS": [
       "WebFetch",
       "WebSearch"
@@ -1284,6 +1305,10 @@
       "ToolSearch",
       "WebFetch",
       "WebSearch"
+    ],
+    "_WRAPPER_TOOLS": [
+      "Poll",
+      "REPL"
     ]
   }
 }

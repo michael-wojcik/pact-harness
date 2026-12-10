@@ -128,7 +128,7 @@ def test_install_claude_code_reports_native_mode(monkeypatch, capsys) -> None:
     code, out, err = run_cli(monkeypatch, capsys, ["install", "claude-code"])
     assert code == 0, err
     assert "nothing to install" in out
-    assert "34 registrations" in out
+    assert "35 registrations" in out
 
 
 def test_bridged_mode_requires_its_own_directory(monkeypatch, capsys) -> None:
@@ -163,7 +163,7 @@ def test_doctor_reports_modules_and_the_last_activation(
     code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
     payload = json.loads(out)
     assert payload["modules"] is not None
-    assert len(payload["modules"]) == 28
+    assert len(payload["modules"]) == 29
     async_modules = {module["hook"] for module in payload["modules"] if module["async"]}
     assert async_modules == {"file_tracker", "pin_marker_writer", "session_end"}
     assert payload["activation"]["mode"] == "shadow"
@@ -238,7 +238,7 @@ def test_doctor_reports_the_catalog_and_the_gate_matrix(tmp_path: Path, monkeypa
     payload = json.loads(out)
     assert payload["gate_matrix_error"] is None
     assert payload["gates"]["enforced"] == ["merge_guard_pre", "git_commit_check"]
-    assert payload["gates"]["ineligible"] == 12
+    assert payload["gates"]["ineligible"] == 13
     assert payload["gates"]["rows"][0]["parity"] == "proven"
     assert payload["gates"]["source"] == "default"
     catalog = payload["tool_catalog"]
@@ -268,7 +268,7 @@ def test_doctor_text_prints_the_catalog_and_gate_matrix(
     code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
     assert code == 0, err
     assert "tool catalog : " in out
-    assert "gate matrix : 14 controls (12 gates + 2 policies), 2 enforced, 12 ineligible" in out
+    assert "gate matrix : 15 controls (13 gates + 2 policies), 2 enforced, 13 ineligible" in out
     assert "(global mode source: default)" in out
     assert "  merge_guard_pre" in out
 

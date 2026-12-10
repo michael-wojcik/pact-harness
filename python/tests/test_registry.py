@@ -30,15 +30,16 @@ def test_manifest_shape_is_what_we_measured(registry: HookRegistry) -> None:
     # The manifest registers on 13 event names. PACT's own model has 12 because
     # PostToolUseFailure is folded into PostToolUse there; the manifest keeps
     # them apart, and the registry must report what the manifest actually says.
-    assert len(registry) == 34
+    assert len(registry) == 35
     assert len(registry.events) == 13
-    assert len(registry.modules()) == 28
+    assert len(registry.modules()) == 29
 
 
 def test_event_filter_narrows_by_tool(registry: HookRegistry) -> None:
     edit = registry.for_event("PreToolUse", tool_name="Edit")
     bash = registry.for_event("PreToolUse", tool_name="Bash")
     assert {registration.hook for registration in edit} == {
+        "acceptance_stall_launcher",
         "bootstrap_gate",
         "worktree_guard",
         "pin_staleness_gate",

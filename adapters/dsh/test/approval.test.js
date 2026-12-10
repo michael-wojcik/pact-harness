@@ -121,6 +121,7 @@ const FIXTURE_SPECS = Object.freeze({
   handoff_ordering_gate: 'deny',
   stop_background_gate: 'block',
   validate_handoff: 'block',
+  acceptance_stall_launcher: 'deny',
   run_code_capability: 'policy',
   native_dispatch: 'policy',
 });
@@ -134,7 +135,7 @@ const CONTROL_OF_SPEC = Object.freeze({
 });
 
 test('W-APR-0: the fixture family covers every matrix row, its control, and its real mode', () => {
-  assert.equal(rows.length, 14, 'the gate matrix has 14 rows');
+  assert.equal(rows.length, 15, 'the gate matrix has 15 rows');
   assert.deepEqual(
     Object.keys(FIXTURE_SPECS).sort(),
     rows.map((row) => row.gate).sort(),

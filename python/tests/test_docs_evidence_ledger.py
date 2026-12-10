@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 992  # measured after PR A plus the remediation emittability witness
+P8_COLLECTED = 995  # measured after PR B added W-B2, the surface binding and the mutating binding
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -198,6 +198,8 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
     "python/tests/test_journal.py::plugin_root[skip_call#0]",
     "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_matcher_bridge_witness.py::plugin_root[skip_call#0]",
+    "python/tests/test_matcher_bridge_witness.py::plugin_root[skip_call#1]",
     "python/tests/test_matchers.py::plugin_root[skip_call#0]",
     "python/tests/test_matchers.py::plugin_root[skip_call#1]",
     "python/tests/test_mcp.py::plugin_root[skip_call#0]",
@@ -1166,9 +1168,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 95, (
-        "the frozen inventory must hold the tree census: 94 skip calls + 1 "
-        "module-level pytestmark = 95 (architecture section 3.1 erratum)"
+    assert len(inventory) == 97, (
+        "the frozen inventory must hold the tree census: 96 skip calls + 1 "
+        "module-level pytestmark = 97 (architecture section 3.1 erratum)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

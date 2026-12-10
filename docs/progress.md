@@ -15,9 +15,9 @@ reads this and [plan.md](plan.md) before touching code.
   runs one registration against one frame with `--raw`, `pact migrate-state`
   moves a state root and refuses a partial move, and `pact install claude-code`
   reports native mode while refusing bridged mode with its reason. `doctor` now
-  prints the hook-module inventory (28 modules, the 3 async ones), an
+  prints the hook-module inventory (29 modules, the 3 async ones), an
   applicability table derived from each adapter's capability set (claude-code and
-  dsh: 28 run; mcp: 28 disable, each naming the event capability it lacks), and
+  dsh: 29 run; mcp: 29 disable, each naming the event capability it lacks), and
   the last activation record. `tools/run-upstream-tests.sh`
   runs upstream's own suite unmodified against a local clone of the submodule (a
   plain copy fails tests that shell out to git) and the contract lane runs it on
@@ -29,7 +29,7 @@ reads this and [plan.md](plan.md) before touching code.
   and Python 3.12, upstream's certified platform, with no deselects. See
   [docs/upstream-suite.md](upstream-suite.md). Registry, decoder, child environment, launcher, transport
   seam, concurrency, Claude Code adapter, and a real refusal proven end to end.
-  The conformance suite exercises **all 34 registrations** across 24 corpus
+  The conformance suite exercises **all 35 registrations** across 24 corpus
   frames and asserts two things per registration: the adapter re-delivers the
   original frame unchanged, and the hook's output decodes with no problem, no
   fatal decode error, and a refusal whenever the hook exits 2. Judgement is
@@ -78,11 +78,11 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.9.1.json` (48 cells, 28 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.4.json` (53 cells, 29 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
-  whether any of them now answers differently. `pact upstream inspect` extracts the surface: 34
-  registrations, the matcher vocabulary, the three gate tool-sets, 14
+  whether any of them now answers differently. `pact upstream inspect` extracts the surface: 35
+  registrations, the matcher vocabulary, the five gate tool-sets, 14
   environment reads with their sites (including reads that go through a module
   constant), 73 hashed artifacts and the decision-token counts. A baseline is
   committed at `harness/upstream-surface.v1.json` and a test fails if the pin
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.9.1).
+  (the pin now follows upstream's latest, 4.9.4).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -167,7 +167,7 @@ reads this and [plan.md](plan.md) before touching code.
   the suites stand at 724 Python passed and 192 Node.
 - The DSH adapter declares tier **T2** honestly: every `hooks.json`
   registration is emitted or declared unsupported, and `pact doctor` prints the
-  per-registration coverage table (33/34 reachable, PreCompact unsupported).
+  per-registration coverage table (34/35 reachable, PreCompact unsupported).
 
 
 ## Universalization (P1 — event and memory truth, v0.2.0)
@@ -183,7 +183,7 @@ while closing it are recorded in the roadmap as G-33..G-37 rather than claimed a
 Evidence: 401 Python tests (1 skipped), 107 Node tests from the repo root and the
 adapter directory, `g06-memory-lane` 21/21 on the GitHub runner (run 46355035823)
 with the Linux bash leg certifying `CLAUDE_CONFIG_DIR` and the real session-dir
-resolution, `pact doctor` reporting T2 / 33/34 reachable / 0 errors, and the
+resolution, `pact doctor` reporting T2 / 34/35 reachable / 0 errors, and the
 verbatim review record with dispositions in docs/review/p1-event-memory.md.
 
 ## Defects found by measuring, not by reading
@@ -246,7 +246,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.9.1 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.4 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -272,14 +272,33 @@ v4.9.1 is an L2 surface change with 19 classified differences: twelve hook
 modules change and seven artifact texts (the secretary persona gains the C3
 host-retrieval guidance, #1749; the remainder are text changes in one command,
 two protocols, the reference and two skills). Nothing new is registered (still
-34), so no decoder work is needed. The 4.9.1 **verdict** corpus is harvested and
-committed (`harness/corpus/pact-4.9.1.json`, 48 cells); the **upstream parity
-corpus is a CI/recorder artifact not committed for this pin**
-(`harness/corpus/upstream/` has no `pact-4.9.1.json`), with G-53 covering the
-sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors and
-replay shows 0 changed cells against the 4.9.1 baseline. The PACT 4.9.1 absorption is
+34), so no decoder work is needed. The 4.9.1 **verdict** corpus was harvested
+and committed (48 cells at that pin); the **upstream parity corpus is a
+CI/recorder artifact not committed for this pin** (no upstream corpus is
+committed for that pin), with G-53 covering the sync pipeline's corpus-harvest
+gap. `pact upstream verify` reports 0 errors and replay shows 0 changed cells
+against the 4.9.1 baseline. The PACT 4.9.1 absorption is
 released as `v0.8.0` (tag `v0.8.0`; PR #35 → `f3cea0b`; verified GitHub, PyPI and
 npm).
+
+v4.9.4 is an L2 surface change with 73 classified differences: one new
+registration (the `acceptance_stall_launcher` PreToolUse hook), one matcher
+group and 15 matcher tokens (the 12 declared upstream-only names plus
+`NotebookEdit`, `SendMessage` and `TaskStop`), two new hook modules, 49 changed
+modules and five artifact texts. The plan's pre-PR-A estimate of 75 counted two
+parser artifacts (`^(Agent`, `Write)$`) that the shared matcher parser removed;
+73 is the measured count. The absorbed gate gets a gate-matrix row at
+`mode: shadow` with promotion blocked pending a DSH-frame parity witness, and
+`tools/sync-upstream.sh` exits 3 on the added-only corpus delta by design; the
+reviewed completion harvests the new baseline. The 4.9.4 **verdict** corpus is
+committed at `harness/corpus/pact-4.9.4.json` (53 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for this pin**
+(`harness/corpus/upstream/` has no `pact-4.9.4.json`), with G-53 covering the
+sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors,
+conformance exercises 35/35 registrations, and replay shows 0 changed cells
+against the new baseline. The PACT 4.9.4 absorption is prepared on this branch;
+it is not released, and the tag and release-close remain a separate user
+decision.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static

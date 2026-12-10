@@ -29,7 +29,7 @@ from matcher_fixtures import ANCHORED_V494, anchored
 #: Distinct non-empty matchers in the pinned v4.9.1 registry (34 registrations,
 #: measured). W-A asserts this so the equivalence witness cannot silently iterate
 #: zero matchers; re-measure with any pin bump.
-PINNED_MATCHER_COUNT = 8
+PINNED_MATCHER_COUNT = 9
 
 
 def plugin_root() -> Path:

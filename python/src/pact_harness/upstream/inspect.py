@@ -19,17 +19,21 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from ..errors import PactHarnessError
 from ..runtime.matchers import MatcherSyntaxError
 from ..runtime.registry import HookRegistry, RegistryError
 
-#: Files whose frozensets define the tool vocabulary the gates classify by.
-_TOOL_SET_FILES = ("bootstrap_gate.py",)
-
-#: The frozenset names to extract from those files.
-_TOOL_SET_NAMES = ("_BLOCKED_TOOLS", "_READ_ONLY_TOOLS", "_DEGRADED_ASK_TOOLS")
+#: Per-module literal tool-name sets, by file. Only the frozensets and tuples
+#: that name tools are listed: these modules also carry read-only command
+#: vocabularies and git flag sets, and those are not tool sets. Keeping the
+#: source per file (rather than one global name list) is what stops a name from
+#: being looked for in the wrong module.
+_TOOL_SET_SOURCES: Mapping[str, tuple[str, ...]] = {
+    "bootstrap_gate.py": ("_BLOCKED_TOOLS", "_READ_ONLY_TOOLS", "_DEGRADED_ASK_TOOLS"),
+    "acceptance_stall_gate.py": ("_COUNTED_TOOL_NAMES", "_WRAPPER_TOOLS"),
+}
 
 #: Directories that hold model-facing artifacts.
 _ARTIFACT_DIRS = ("agents", "commands", "protocols", "reference")
@@ -153,10 +157,10 @@ def _relative(path: Path, plugin_root: Path) -> str:
 
 
 def _extract_tool_sets(plugin_root: Path) -> dict[str, tuple[str, ...]]:
-    """Read the literal tool-name frozensets the gates classify by."""
+    """Read the literal tool-name sets the gates classify by."""
     result: dict[str, tuple[str, ...]] = {}
-    for name in _TOOL_SET_FILES:
-        path = plugin_root / "hooks" / name
+    for file_name, set_names in _TOOL_SET_SOURCES.items():
+        path = plugin_root / "hooks" / file_name
         if not path.is_file():
             continue
         try:
@@ -167,7 +171,7 @@ def _extract_tool_sets(plugin_root: Path) -> dict[str, tuple[str, ...]]:
             if not isinstance(node, ast.Assign):
                 continue
             for target in node.targets:
-                if not isinstance(target, ast.Name) or target.id not in _TOOL_SET_NAMES:
+                if not isinstance(target, ast.Name) or target.id not in set_names:
                     continue
                 values = _literal_strings(node.value)
                 if values:
