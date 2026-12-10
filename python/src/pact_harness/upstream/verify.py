@@ -24,7 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..runtime.vocabulary import CANONICAL_TOOLS
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens
+from ..runtime.vocabulary import gate_vocabulary
 from .inspect import Surface
 
 #: Variables the harness sets for every hook invocation.
@@ -131,9 +132,15 @@ def verify_surface(surface: Surface, *, allow_unknown_env: bool = False) -> Veri
         if not script:
             errors.append(f"registration {registration.get('event')} names no script")
 
+    accepted = gate_vocabulary()
     for matcher in surface.matchers:
-        for token in (part.strip() for part in matcher.split("|")):
-            if token and token not in CANONICAL_TOOLS:
+        try:
+            tokens = matcher_tokens(matcher)
+        except MatcherSyntaxError as exc:
+            errors.append(f"matcher {matcher!r} is not a valid matcher: {exc.reason}")
+            continue
+        for token in tokens:
+            if token not in accepted:
                 errors.append(
                     f"matcher names {token!r}, which is outside the canonical tool vocabulary"
                 )
@@ -144,7 +151,7 @@ def verify_surface(surface: Surface, *, allow_unknown_env: bool = False) -> Veri
         if not values:
             errors.append(f"{name} is empty")
         for value in values:
-            if value not in CANONICAL_TOOLS:
+            if value not in accepted:
                 errors.append(
                     f"{name} names {value!r}, which is outside the canonical tool vocabulary"
                 )

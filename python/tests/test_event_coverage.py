@@ -39,6 +39,7 @@ from pact_harness.conformance.coverage import (
     read_bridge_inventory,
     summarize,
 )
+from pact_harness.runtime.vocabulary import gate_vocabulary
 from pact_harness.contract import ActorRef, EventV1, SessionRef, TaskRef, ToolRef
 from pact_harness import engine
 from pact_harness.runtime.manifest import KIND_BY_MANIFEST, MANIFEST_BY_KIND
@@ -281,6 +282,10 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
         unsupported=inventory.unsupported,
         canonical_tools=inventory.canonical_tools - {"Bash"},
     )
+    # Membership is the gate language, not the adapter inventory: narrow the
+    # gate vocabulary to manufacture the gap rows this test is about.
+    narrowed = frozenset(name for name in gate_vocabulary() if name != "Bash")
+    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
     report = evaluate_coverage(plugin_root(), "dsh", gapped)
     gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
     emitted_rows = [row for row in report.rows if row.verdict == EMITTED]

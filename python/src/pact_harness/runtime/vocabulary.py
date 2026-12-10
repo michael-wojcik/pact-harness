@@ -12,6 +12,8 @@ unclassified, which looks exactly like a pass.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Mapping
 
 #: Every canonical tool name the vendored gates can reason about.
@@ -57,6 +59,44 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "SendMessage",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class DeclaredName:
+    """A tool name the absorbed gates may name but no adapter can emit.
+
+    The declaration answers "may a matcher or a gate tool-set name this tool?"
+    without widening CANONICAL_TOOLS or claiming the adapter can emit it.
+    """
+
+    reason: str
+    owner: str
+    mutating: bool
+    source: str
+
+
+#: The harness-level declared vocabulary. Every entry is a name the absorbed
+#: gates reason about, with the reason, the accountable role and its provenance.
+#: Filled by the vocabulary commit; the empty structure exists first so the
+#: parser effect can be measured against one membership function.
+DECLARED_UPSTREAM_ONLY: Mapping[str, DeclaredName] = MappingProxyType({})
+
+
+def gate_vocabulary() -> frozenset[str]:
+    """Every name the absorbed gates may name: canonical plus declared."""
+    return CANONICAL_TOOLS | frozenset(DECLARED_UPSTREAM_ONLY)
+
+
+def declared_names() -> tuple[str, ...]:
+    """The declared names, sorted."""
+    return tuple(sorted(DECLARED_UPSTREAM_ONLY))
+
+
+def declared_mutating_names() -> frozenset[str]:
+    """The declared names the absorbed gates count as mutating or messaging."""
+    return frozenset(
+        name for name, entry in DECLARED_UPSTREAM_ONLY.items() if entry.mutating
+    )
 
 
 def canonicalize(tool_name: str | None, native_map: Mapping[str, str] | None = None) -> str | None:

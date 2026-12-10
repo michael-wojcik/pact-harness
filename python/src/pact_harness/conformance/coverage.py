@@ -36,7 +36,9 @@ from ..adapters.registry import get_adapter
 from ..capabilities import Capability
 from ..errors import PactHarnessError
 from ..runtime.manifest import MANIFEST_BY_KIND
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens
 from ..runtime.registry import HookRegistry
+from ..runtime.vocabulary import gate_vocabulary
 
 #: Per-registration verdicts, in the doctor vocabulary.
 EMITTED = "EMITTED"
@@ -258,13 +260,6 @@ def _inventory_from(
     )
 
 
-def _tokens(matcher: str | None) -> tuple[str, ...]:
-    """The exact tool names a matcher admits, with the registry own rule."""
-    if matcher is None or matcher.strip() == "":
-        return ()
-    return tuple(part.strip() for part in matcher.split("|") if part.strip())
-
-
 def evaluate_coverage(
     plugin_root: Path, adapter_id: str, inventory: BridgeInventory
 ) -> CoverageReport:
@@ -298,6 +293,9 @@ def evaluate_coverage(
             kinds_by_manifest.setdefault(item.manifest, []).append(item.kind)
     unsupported_by_manifest = {item.manifest: item for item in inventory.unsupported}
     registry_events = set(registry.events)
+    # Membership is the gate language, not the adapter's emittable canonicals:
+    # a gate may name a tool no adapter can emit, and that is not a gap here.
+    accepted = gate_vocabulary()
 
     rows: list[CoverageRow] = []
     for registration in registry.registrations:
@@ -316,11 +314,20 @@ def evaluate_coverage(
                 )
             )
         elif event in kinds_by_manifest:
-            bad_tokens = [
-                token
-                for token in _tokens(registration.matcher)
-                if token not in inventory.canonical_tools
-            ]
+            try:
+                tokens = matcher_tokens(registration.matcher)
+            except MatcherSyntaxError as exc:
+                rows.append(
+                    CoverageRow(
+                        event=event,
+                        hook=registration.hook,
+                        matcher=registration.matcher,
+                        verdict=MATCHER_GAP,
+                        detail=f"invalid matcher: {exc.reason}",
+                    )
+                )
+                continue
+            bad_tokens = [token for token in tokens if token not in accepted]
             if bad_tokens:
                 rows.append(
                     CoverageRow(
