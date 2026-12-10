@@ -435,7 +435,14 @@
         "shell_id",
         "message",
         "to",
-        "summary"
+        "summary",
+        "owner",
+        "subject",
+        "description",
+        "activeForm",
+        "addBlocks",
+        "addBlockedBy",
+        "run_in_background"
       ],
       "emitter": {
         "kind": "tool.pre",
@@ -444,7 +451,7 @@
       "mode": "shadow",
       "parity": "absent",
       "witness": [
-        "python/tests/test_matcher_bridge_witness.py (W-B2: the real v4.9.4 launcher runs through the DSH frame for Agent and Write; exit 0, no timeout, no traceback)",
+        "python/tests/test_matcher_bridge_witness.py (W-B2: the real v4.9.4 launcher runs for Agent and Write through the Claude Code adapter frame on the harness ABI path; launch_error None, no timeout, exit 0, no traceback. W-B2 does not exercise the DSH bridge, so P3 verdict parity stays absent)",
         "adapters/dsh/test/approval.test.js (W-APR-1 acceptance_stall_launcher: deny rendered only when enforced)"
       ],
       "sideEffects": [

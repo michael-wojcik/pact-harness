@@ -112,4 +112,6 @@ reads the added list, confirms it names only the new gate, and re-baselines at
 the new pin (`pact corpus harvest` then `pact corpus replay`). A change to an
 existing cell's verdict is the red: a gate that answered one way at the old pin
 answers differently at the new one. `tools/sync-upstream.sh` therefore exits 3
-on the added-only case and leaves the baseline to the reviewed completion.
+on the added-only case and leaves the baseline to the reviewed completion. Only
+a run from the pre-bump tree reports the added-only delta and exits 3; a second
+run on the completed tree exits 0 and self-harvests a byte-identical baseline.

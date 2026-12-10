@@ -4,7 +4,7 @@ A platform-neutral harness that runs [PACT](https://github.com/Synaptic-Labs-AI/
 
 PACT is a Claude Code plugin: an orchestrator plus twelve specialists, a
 PREPARE → ARCHITECT → CODE → TEST cycle, a task board, persistent memory, a
-durable journal, and 34 hook registrations across 28 modules. This repository
+durable journal, and 35 hook registrations across 29 modules. This repository
 makes that same core installable elsewhere — starting with DeepSeek Harness —
 without forking or patching it.
 
@@ -140,11 +140,12 @@ waits until the mapping is proven.
 
 ## Measured decisions
 
-- **Latency.** A single file edit runs five hooks. First run without bytecode
-  caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm transport: 28–31 ms. See
-  [docs/latency.md](docs/latency.md).
-- **Counts.** 34 registrations on **13** manifest event names (PACT's model folds
-  `PostToolUseFailure` into `PostToolUse`), 28 modules, 3 async.
+- **Latency.** A single file edit ran five hooks when these numbers were
+  measured (six since the v4.9.4 absorb added `acceptance_stall_launcher`). First
+  run without bytecode caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm
+  transport: 28–31 ms. See [docs/latency.md](docs/latency.md).
+- **Counts.** 35 registrations on **13** manifest event names (PACT's model folds
+  `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
 - **Forking.** A transport that forks must never be called from several threads:
   a child forked from a worker thread can deadlock on a lock held at that
   instant. The runtime enforces this with `supports_parallel`.

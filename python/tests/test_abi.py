@@ -48,7 +48,7 @@ def invocation(adapter: ClaudeCodeAdapter, frame: dict, state: Path):
     return event, context, adapter.hook_env(event, context)
 
 
-def test_edit_event_runs_its_five_hooks(registry: HookRegistry, adapter: ClaudeCodeAdapter, tmp_path: Path) -> None:
+def test_edit_event_runs_its_six_hooks(registry: HookRegistry, adapter: ClaudeCodeAdapter, tmp_path: Path) -> None:
     work = tmp_path / "proj"
     work.mkdir()
     state = tmp_path / "state"

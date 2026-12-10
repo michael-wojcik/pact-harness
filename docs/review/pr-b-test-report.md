@@ -50,7 +50,7 @@ The documented convention matches what the tool computes. The script's exit-3 pa
       python/tests/test_matcher_bridge_witness.py::test_the_real_stall_gate_receives_agent_and_write -q
     -> 1 passed in 2.71 s
 
-The test resolves the real plugin root, asserts `vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py` is a file (measured 1118 bytes, launcher docstring imports `acceptance_stall_gate.py` and calls its main), builds the DSH frame through the real adapter, selects through `HookRegistry.from_plugin_root`, executes through `run_event`, and asserts the launcher's registration ran with `launch_error is None`, `timed_out is False`, `exit == 0` and no `Traceback` for both Agent and Write. No skip marker and no stub path: a missing launcher is an assertion failure.
+The test resolves the real plugin root, asserts `vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py` is a file (measured 1118 bytes, launcher docstring imports `acceptance_stall_gate.py` and calls its main), builds the frame through `ClaudeCodeAdapter` on the harness ABI path (it does not exercise the DSH bridge), selects through `HookRegistry.from_plugin_root`, executes through `run_event`, and asserts the launcher's registration ran with `launch_error is None`, `timed_out is False`, `exit == 0` and no `Traceback` for both Agent and Write. No skip marker and no stub path: a missing launcher is an assertion failure.
 
 ## 4. Shadow matrix row and runtime enforcement
 

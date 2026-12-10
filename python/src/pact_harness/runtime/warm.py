@@ -1,14 +1,17 @@
 """The warm transport: import once, fork per hook.
 
 A cold process pays an interpreter start plus an import of the shared tree on
-every call. For the five hooks on a PreToolUse Edit that is 4.1 to 4.8 seconds,
-which is not a latency a person will tolerate before their file edit runs.
+every call. For the five hooks on a PreToolUse Edit when this was measured
+(six since the v4.9.4 absorb added `acceptance_stall_launcher`), that is 4.1 to
+4.8 seconds, which is not a latency a person will tolerate before their file edit
+runs.
 
 The warm worker pays the import once (0.8 to 0.9 seconds for 55 shared
 modules), then forks a child per hook. A fork inherits the imported modules, so
 the child is isolated exactly as a fresh process is -- same stdin, same exit
 code, same stderr -- and the work it does is the hook body plus its own
-imports, which are already resident. Measured: 261 ms for the same five hooks.
+imports, which are already resident. Measured: 261 ms for the same five hooks
+(the sixth post-absorb hook was not part of that measurement).
 
 Two fork hazards were measured rather than assumed, and both are handled here:
 

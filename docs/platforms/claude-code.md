@@ -8,7 +8,7 @@ the plugin, intercept it, or change how it behaves.
 - The same pinned core, available to other platforms.
 - `pact doctor --adapter claude-code`, which reports the live registry, the
   reference tier and the interpreter.
-- `pact conformance`, which runs all 34 registrations and asserts that the
+- `pact conformance`, which runs all 35 registrations and asserts that the
   adapter re-delivers each frame unchanged and that every hook's output decodes.
 - A `pact` command that passes through to the upstream launcher.
 
@@ -58,7 +58,7 @@ output would differ by the temp directory's name.
 Check it yourself at any time:
 
 ```sh
-pact conformance --parity     # 48 cells across 24 frames
+pact conformance --parity     # 53 cells across 24 frames
 ```
 
 ### Requirements and removal
@@ -78,7 +78,7 @@ cannot delete a tree it did not make.
 
 ```sh
 pact capabilities --adapter claude-code   # T3, the reference tier
-pact conformance                          # 34/34 registrations, 0 failures
+pact conformance                          # 35/35 registrations, 0 failures
 pact doctor --adapter claude-code
 ```
 

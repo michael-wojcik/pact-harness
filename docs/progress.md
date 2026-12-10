@@ -15,9 +15,9 @@ reads this and [plan.md](plan.md) before touching code.
   runs one registration against one frame with `--raw`, `pact migrate-state`
   moves a state root and refuses a partial move, and `pact install claude-code`
   reports native mode while refusing bridged mode with its reason. `doctor` now
-  prints the hook-module inventory (29 modules, the 3 async ones), an
+  prints the hook-module inventory (28 modules, the 3 async ones), an
   applicability table derived from each adapter's capability set (claude-code and
-  dsh: 29 run; mcp: 29 disable, each naming the event capability it lacks), and
+  dsh: 28 run; mcp: 28 disable, each naming the event capability it lacks), and
   the last activation record. `tools/run-upstream-tests.sh`
   runs upstream's own suite unmodified against a local clone of the submodule (a
   plain copy fails tests that shell out to git) and the contract lane runs it on
@@ -29,7 +29,7 @@ reads this and [plan.md](plan.md) before touching code.
   and Python 3.12, upstream's certified platform, with no deselects. See
   [docs/upstream-suite.md](upstream-suite.md). Registry, decoder, child environment, launcher, transport
   seam, concurrency, Claude Code adapter, and a real refusal proven end to end.
-  The conformance suite exercises **all 35 registrations** across 24 corpus
+  The conformance suite exercises **all 34 registrations** across 24 corpus
   frames and asserts two things per registration: the adapter re-delivers the
   original frame unchanged, and the hook's output decodes with no problem, no
   fatal decode error, and a refusal whenever the hook exits 2. Judgement is
@@ -183,7 +183,7 @@ while closing it are recorded in the roadmap as G-33..G-37 rather than claimed a
 Evidence: 401 Python tests (1 skipped), 107 Node tests from the repo root and the
 adapter directory, `g06-memory-lane` 21/21 on the GitHub runner (run 46355035823)
 with the Linux bash leg certifying `CLAUDE_CONFIG_DIR` and the real session-dir
-resolution, `pact doctor` reporting T2 / 34/35 reachable / 0 errors, and the
+resolution, `pact doctor` reporting T2 / 33/34 reachable / 0 errors, and the
 verbatim review record with dispositions in docs/review/p1-event-memory.md.
 
 ## Defects found by measuring, not by reading

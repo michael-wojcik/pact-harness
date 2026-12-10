@@ -7,7 +7,8 @@ the shared modules already imported and forks a child per hook, which is the
 same isolation with the import cost paid once.
 
 The measured difference on this machine, for the five hooks on a PreToolUse
-Edit, was 4.8 s cold against 261 ms warm plus a 0.9 s one-time warm import. That
+Edit when measured (six since the v4.9.4 absorb added `acceptance_stall_launcher`),
+was 4.8 s cold against 261 ms warm plus a 0.9 s one-time warm import. That
 is large enough that the warm transport is a requirement rather than an
 optimization for any platform whose tool calls are interactive.
 
