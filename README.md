@@ -105,7 +105,7 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 
 | Command | What it does |
 |---|---|
-| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport. Exits non-zero when a claim cannot be backed. |
+| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport, and GitHub readiness. Exits non-zero when a claim cannot be backed; the GitHub row is warning-class and never an error. |
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
@@ -123,6 +123,25 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact playbook build --platform dsh --out DIR` | Compile personas, commands, skills and protocols for a platform. |
 | `pact mcp serve` | Advisory tools over MCP stdio. |
 | `pact serve` | The warm hook worker the bridge uses. |
+
+`pact doctor` also reports a **github readiness** row, so an agent that sees an
+unverifiable GitHub ref can tell "GitHub/auth is temporarily broken" apart from
+"the thing genuinely is not there". It runs `gh` with a short timeout (no HTTP
+client) and prints one of four states with a one-line reason:
+
+- `ready` — `gh` is installed, authenticated, and a cheap reachability call
+  answered. `ready` adds no warning: healthy GitHub leaves the doctor green.
+- `unauthenticated` — `gh` is present but auth fails.
+- `unreachable` — a network/timeout-class failure, including any failure after a
+  successful auth check. When the auth/network split is not clean the row says
+  `unreachable` and carries the captured output rather than guessing.
+- `unavailable` — no executable `gh` on `PATH`.
+
+Every non-ready state is exactly one warning: the row is warning-class, never an
+error, and never affects the tier gate. It is also doctor-only — no other command
+runs it, no bridge decision consults it, and forge itself remains untracked.
+`PACT_GH` overrides the command path (tests drive fake `gh` scripts through the
+real classifier).
 
 Bare `pact`, or `pact` with flags only, passes through to the upstream Claude
 Code launcher. That is deliberate: upstream documents symlinking its own `pact`
