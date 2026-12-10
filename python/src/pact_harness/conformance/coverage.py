@@ -16,6 +16,13 @@ There is deliberately no third copy of either list. The kind->manifest half is
 imported from runtime.manifest, the same dict the engine and the adapter use,
 so the declaration cannot drift from the frame map without the tests noticing.
 
+Matcher membership is the harness gate vocabulary (the canonical tools plus the
+declared upstream-only names), not the bridge inventory: MATCHER-GAP means a
+token outside the gate vocabulary. A token the DSH adapter cannot emit is
+reported in the row detail as an informational note -- dead weight on this
+platform, not a coverage failure -- because a gate may legitimately name a tool
+no adapter can emit.
+
 The checks are additive: a report is a table of per-registration verdicts plus a
 list of failure strings, so pact doctor and the contract tests print the same
 evidence. CoverageError means the evidence could not be READ (node absent, the
@@ -36,7 +43,7 @@ from ..adapters.registry import get_adapter
 from ..capabilities import Capability
 from ..errors import PactHarnessError
 from ..runtime.manifest import MANIFEST_BY_KIND
-from ..runtime.matchers import MatcherSyntaxError, matcher_tokens
+from ..runtime.matchers import matcher_tokens
 from ..runtime.registry import HookRegistry
 from ..runtime.vocabulary import gate_vocabulary
 
@@ -260,6 +267,18 @@ def _inventory_from(
     )
 
 
+def _adapter_unemittable(
+    tokens: tuple[str, ...], inventory: BridgeInventory
+) -> tuple[str, ...]:
+    """The matcher tokens the DSH adapter cannot emit, as an informational detail.
+
+    Gate-language membership decides MATCHER-GAP; this decides only what the row
+    detail reports. A token here is dead weight on this platform, never a failure:
+    the gate still fires for every token the adapter can emit.
+    """
+    return tuple(token for token in tokens if token not in inventory.canonical_tools)
+
+
 def evaluate_coverage(
     plugin_root: Path, adapter_id: str, inventory: BridgeInventory
 ) -> CoverageReport:
@@ -269,7 +288,8 @@ def evaluate_coverage(
     1. reachability -- every registration event is emitted or declared
        unsupported. An unsupported declaration WINS its rows: a manifest the
        bridge says it cannot emit never reads as EMITTED;
-    2. matchers -- every matcher token is a real canonical tool name;
+    2. matchers -- every matcher token is a gate vocabulary name; a token the
+       DSH adapter cannot emit is reported in the row detail and is NOT a failure;
     3. witness -- every declared event.* capability has its kind EMITTED, and
        an emitted manifest may not also be declared unsupported (the two claims
        contradict). The kind is derived from the capability value (exact for all
@@ -314,42 +334,28 @@ def evaluate_coverage(
                 )
             )
         elif event in kinds_by_manifest:
-            try:
-                tokens = matcher_tokens(registration.matcher)
-            except MatcherSyntaxError as exc:
-                rows.append(
-                    CoverageRow(
-                        event=event,
-                        hook=registration.hook,
-                        matcher=registration.matcher,
-                        verdict=MATCHER_GAP,
-                        detail=f"invalid matcher: {exc.reason}",
-                    )
-                )
-                continue
+            # The registry validated every matcher at load (registry.py), so a
+            # MatcherSyntaxError cannot reach this loop.
+            tokens = matcher_tokens(registration.matcher)
+            unemittable = _adapter_unemittable(tokens, inventory)
             bad_tokens = [token for token in tokens if token not in accepted]
             if bad_tokens:
-                rows.append(
-                    CoverageRow(
-                        event=event,
-                        hook=registration.hook,
-                        matcher=registration.matcher,
-                        verdict=MATCHER_GAP,
-                        detail="not a canonical tool name: " + ", ".join(bad_tokens),
-                    )
-                )
+                detail = "not a gate vocabulary name: " + ", ".join(bad_tokens)
             else:
                 kinds = kinds_by_manifest[event]
                 label = "kind" if len(kinds) == 1 else "kinds"
-                rows.append(
-                    CoverageRow(
-                        event=event,
-                        hook=registration.hook,
-                        matcher=registration.matcher,
-                        verdict=EMITTED,
-                        detail=f"emitted by {label} {', '.join(kinds)}",
-                    )
+                detail = f"emitted by {label} {', '.join(kinds)}"
+            if unemittable:
+                detail += "; dsh adapter cannot emit: " + ", ".join(unemittable)
+            rows.append(
+                CoverageRow(
+                    event=event,
+                    hook=registration.hook,
+                    matcher=registration.matcher,
+                    verdict=MATCHER_GAP if bad_tokens else EMITTED,
+                    detail=detail,
                 )
+            )
         else:
             rows.append(
                 CoverageRow(
@@ -441,7 +447,7 @@ def summarize(report: CoverageReport) -> dict[str, object]:
     reachable counts EMITTED registrations only. A declared-unsupported
     registration is accounted for but not reachable, and neither is a
     MATCHER-GAP row: an event whose gate would never fire because its matcher
-    names an unknown tool is not reachable in any sense. Counting either as
+    names a tool outside the gate vocabulary is not reachable in any sense. Counting either as
     reachable made the summary contradict the table it summarises.
     """
     reachable = sum(1 for row in report.rows if row.verdict == EMITTED)

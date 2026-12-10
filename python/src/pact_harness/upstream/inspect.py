@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..errors import PactHarnessError
-from ..runtime.matchers import MatcherSyntaxError, parse_matcher
+from ..runtime.matchers import MatcherSyntaxError
 from ..runtime.registry import HookRegistry, RegistryError
 
 #: Files whose frozensets define the tool vocabulary the gates classify by.
@@ -354,15 +354,8 @@ def inspect_surface(
             if registration.matcher
         }
     )
-    # The bump pipeline must see an unparseable matcher at inspect time, before
-    # sync-upstream rewrites the pin, not at a later session's registry load.
-    for matcher in matchers:
-        try:
-            parse_matcher(matcher)
-        except MatcherSyntaxError as exc:
-            raise InspectError(
-                f"{root / 'hooks' / 'hooks.json'}: matcher {matcher!r}: {exc.reason}"
-            ) from exc
+    # Every matcher was validated by the registry load above (a MatcherSyntaxError
+    # arrives as a translated InspectError), so re-parsing here would be dead code.
     return Surface(
         plugin_root=str(root),
         registrations=tuple(registration.to_dict() for registration in registry.registrations),
