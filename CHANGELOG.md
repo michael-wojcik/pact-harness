@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.1 — prepared (not tagged; PR #41)
+## v0.10.1 — prepared (not tagged; PR pending)
 
 Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A
 matcher/vocabulary seam. Prepared on the release branch; the tag and the release-close commit
