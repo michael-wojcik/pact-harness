@@ -39,9 +39,12 @@ from pact_harness.conformance.coverage import (
     read_bridge_inventory,
     summarize,
 )
+from pact_harness.runtime.vocabulary import gate_vocabulary
 from pact_harness.contract import ActorRef, EventV1, SessionRef, TaskRef, ToolRef
 from pact_harness import engine
 from pact_harness.runtime.manifest import KIND_BY_MANIFEST, MANIFEST_BY_KIND
+
+from matcher_fixtures import ANCHORED_V494
 
 #: The declaration design section 3.1 freezes. Fixture-driven so checks 1-6 do
 #: not depend on coder-bridge having landed; test 7 reads the real file.
@@ -276,12 +279,11 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
     from pact_harness import cli
 
     inventory = fixture_inventory()
-    gapped = BridgeInventory(
-        emitted=inventory.emitted,
-        unsupported=inventory.unsupported,
-        canonical_tools=inventory.canonical_tools - {"Bash"},
-    )
-    report = evaluate_coverage(plugin_root(), "dsh", gapped)
+    # Membership is the gate language, not the adapter inventory: narrow the
+    # gate vocabulary to manufacture the gap rows this test is about.
+    narrowed = frozenset(name for name in gate_vocabulary() if name != "Bash")
+    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
+    report = evaluate_coverage(plugin_root(), "dsh", inventory)
     gap_rows = [row for row in report.rows if row.verdict == MATCHER_GAP]
     emitted_rows = [row for row in report.rows if row.verdict == EMITTED]
     # Every matcher naming Bash becomes a gap: 3 PreToolUse hooks + task_claim_gate
@@ -292,7 +294,7 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
         "PostToolUse",
         "PostToolUseFailure",
     }
-    assert all("not a canonical tool name: Bash" in row.detail for row in gap_rows)
+    assert all("not a gate vocabulary name: Bash" in row.detail for row in gap_rows)
     assert any(
         f"matcher_gap: {row.event}" in failure
         for row in gap_rows
@@ -304,7 +306,7 @@ def test_a_matcher_gap_row_is_not_reachable(monkeypatch, capsys) -> None:
 
     # The doctor surface derives its count from the same value.
     monkeypatch.setattr(
-        coverage, "read_bridge_inventory", lambda *args, **kwargs: gapped
+        coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory
     )
     code = cli.main(["doctor", "--adapter", "dsh", "--json"])
     payload = json.loads(capsys.readouterr().out)
@@ -449,3 +451,235 @@ def test_the_canonical_vocabulary_covers_every_bridge_tool_name() -> None:
     inventory = read_bridge_inventory(events_js, tools_js)
     missing = sorted(set(inventory.canonical_tools) - CANONICAL_TOOLS)
     assert missing == [], missing
+
+
+#: Every declared entry enters from the one anchored v4.9.4 matcher (contract 3.2).
+DECLARED_SOURCE = "matcher:PreToolUse:acceptance_stall_launcher"
+
+DECLARED_EXPECTED = frozenset(
+    {
+        "Task",
+        "MultiEdit",
+        "REPL",
+        "Poll",
+        "KillShell",
+        "CronCreate",
+        "CronDelete",
+        "EnterWorktree",
+        "ExitWorktree",
+        "Workflow",
+        "RemoteTrigger",
+        "PushNotification",
+    }
+)
+
+DECLARED_MUTATING_EXPECTED = frozenset(
+    {
+        "Task",
+        "MultiEdit",
+        "KillShell",
+        "CronCreate",
+        "CronDelete",
+        "EnterWorktree",
+        "ExitWorktree",
+        "Workflow",
+        "RemoteTrigger",
+        "PushNotification",
+    }
+)
+
+
+def anchored_tree(tmp_path: Path) -> Path:
+    target = tmp_path / "hooks" / "hooks.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": ANCHORED_V494,
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks/acceptance_stall_launcher.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_the_declared_vocabulary_is_exactly_the_frozen_structure() -> None:
+    # W-C: the declared names are a structure with a reason and an owner, not a
+    # bare widening of CANONICAL_TOOLS.
+    from pact_harness.runtime.vocabulary import (
+        DECLARED_UPSTREAM_ONLY,
+        MUTATING_TOOLS,
+        declared_mutating_names,
+        declared_names,
+        gate_vocabulary,
+    )
+
+    assert declared_names() == tuple(sorted(DECLARED_EXPECTED))
+    assert set(DECLARED_UPSTREAM_ONLY) == DECLARED_EXPECTED
+    assert declared_mutating_names() == DECLARED_MUTATING_EXPECTED
+    for name, entry in DECLARED_UPSTREAM_ONLY.items():
+        assert entry.reason.strip(), name
+        assert entry.owner.strip(), name
+        assert entry.source == DECLARED_SOURCE, name
+        assert isinstance(entry.mutating, bool), name
+        assert name in gate_vocabulary()
+    assert not (DECLARED_EXPECTED & MUTATING_TOOLS)
+
+
+def test_the_declared_gap_is_exactly_fourteen_names() -> None:
+    # C4: Python - JS == the 12 declared names + the pre-existing
+    # {NotebookEdit, ToolSearch} baseline. The JS export is adapter output.
+    from pact_harness.runtime.vocabulary import gate_vocabulary
+
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    inventory = read_bridge_inventory(events_js, tools_js)
+    js_values = set(inventory.canonical_tools)
+    assert len(js_values) == 20
+    assert gate_vocabulary() - js_values == DECLARED_EXPECTED | {
+        "NotebookEdit",
+        "ToolSearch",
+    }
+    assert not (DECLARED_EXPECTED & js_values)
+
+
+def test_the_declared_gap_baseline_names_carry_their_provenance() -> None:
+    from pact_harness.conformance.catalog import catalog_path, read_catalog
+    from pact_harness.upstream.inspect import inspect_surface
+
+    payload = read_catalog(catalog_path(harness_root()))
+    unsupported = {
+        item["canonical"] for item in payload.get("unsupportedCanonical", [])
+    }
+    assert "NotebookEdit" in unsupported
+    surface = inspect_surface(plugin_root())
+    assert "ToolSearch" in surface.tool_sets["_READ_ONLY_TOOLS"]
+
+    catalog_names = {
+        row["canonical"]
+        for row in payload["tools"]
+        if isinstance(row, dict) and row.get("canonical")
+    } | unsupported
+    assert not (DECLARED_EXPECTED & catalog_names)
+
+
+def test_removing_a_declaration_is_visible_to_the_coverage_consumer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # COLD N2: the previous form recomputed the exact-delta arithmetic locally, so
+    # it could not fail for a consumer reason. Delete one declared name from the
+    # accepted set and drive the real coverage consumer instead: the anchored
+    # registration is green under the real declaration and reports exactly that
+    # name as a MATCHER_GAP once the declaration is gone.
+    from types import MappingProxyType
+
+    from pact_harness.runtime import vocabulary
+
+    tree = anchored_tree(tmp_path)
+    inventory = fixture_inventory()
+    green = evaluate_coverage(tree, "dsh", inventory)
+    assert not [row for row in green.rows if row.verdict == MATCHER_GAP], green.rows
+
+    trimmed = dict(vocabulary.DECLARED_UPSTREAM_ONLY)
+    trimmed.pop("Task")
+    monkeypatch.setattr(vocabulary, "DECLARED_UPSTREAM_ONLY", MappingProxyType(trimmed))
+    narrowed = vocabulary.CANONICAL_TOOLS | frozenset(trimmed)
+    monkeypatch.setattr(coverage, "gate_vocabulary", lambda: narrowed)
+
+    red = evaluate_coverage(tree, "dsh", inventory)
+    gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
+    assert len(gaps) == 1, red.rows
+    assert gaps[0].detail.startswith("not a gate vocabulary name: Task"), gaps[0].detail
+    assert any("matcher_gap:" in failure for failure in red.failures)
+
+
+def test_coverage_membership_drift_is_red(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # W-D: over the same anchored registrations, the gate vocabulary is green
+    # and the JS inventory is red. Either consumer on the wrong set is visible.
+    tree = anchored_tree(tmp_path)
+    inventory = fixture_inventory()
+    # The synthetic tree registers only PreToolUse, so the capability/emitter
+    # checks are not this witness; the MATCHER-GAP verdict is.
+    green = evaluate_coverage(tree, "dsh", inventory)
+    assert not [row for row in green.rows if row.verdict == MATCHER_GAP], green.rows
+
+    monkeypatch.setattr(
+        coverage, "gate_vocabulary", lambda: frozenset(inventory.canonical_tools)
+    )
+    red = evaluate_coverage(tree, "dsh", inventory)
+    gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
+    assert len(gaps) == 1, red.rows
+    assert "CronCreate" in gaps[0].detail
+    assert "NotebookEdit" in gaps[0].detail
+    assert any("matcher_gap:" in failure for failure in red.failures)
+
+
+def test_an_unemittable_token_is_a_note_not_a_failure(tmp_path: Path) -> None:
+    # Security fix 7f3b74e restored the adapter-emittability signal as a
+    # non-failing row detail: a gate may name a tool the DSH adapter cannot emit,
+    # and that is dead weight on this platform, not a coverage failure. The note
+    # must ride an EMITTED row, and a matcher naming only unemittable tokens must
+    # still produce no matcher-gap failure.
+    note = "; dsh adapter cannot emit: "
+    inventory = fixture_inventory()
+
+    anchored = evaluate_coverage(anchored_tree(tmp_path), "dsh", inventory)
+    rows = [row for row in anchored.rows if row.event == "PreToolUse"]
+    assert len(rows) == 1, anchored.rows
+    assert rows[0].verdict == EMITTED, rows[0]
+    assert note in rows[0].detail, rows[0].detail
+    unemittable = set(rows[0].detail.split(note, 1)[1].split(", "))
+    assert unemittable
+    assert not (unemittable & inventory.canonical_tools)
+    assert not [failure for failure in anchored.failures if "matcher_gap" in failure]
+
+    # Synthetic matcher naming only gate-vocabulary names the adapter cannot emit.
+    tree = tmp_path / "unemittable"
+    (tree / "hooks").mkdir(parents=True)
+    (tree / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "^(Task|Workflow)$",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks/launcher.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = evaluate_coverage(tree, "dsh", inventory)
+    unemittable_rows = [row for row in report.rows if row.event == "PreToolUse"]
+    assert len(unemittable_rows) == 1, report.rows
+    assert unemittable_rows[0].verdict == EMITTED, unemittable_rows[0]
+    assert unemittable_rows[0].detail.endswith(note + "Task, Workflow"), (
+        unemittable_rows[0].detail
+    )
+    # This one-event tree has its own never_emitted/dead_declaration failures; the
+    # claim is that the unemittable tokens contribute no matcher failure.
+    assert not any(
+        "matcher_gap" in failure or "not a gate vocabulary name" in failure
+        for failure in report.failures
+    ), report.failures
+

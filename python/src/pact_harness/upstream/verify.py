@@ -7,10 +7,14 @@ actionable.
 
 Three classes of finding.
 
-Coverage gaps are errors: a matcher or gate tool-set name outside the canonical
-vocabulary means a gate classifies a tool the adapters cannot map, which is a
-silent bypass. An environment read the harness neither sets, withholds nor
-documents means a hook is reading something it will never see here.
+Coverage gaps are errors: a matcher or gate tool-set name outside the gate
+vocabulary (the canonical tools plus the declared upstream-only names) means a
+name the absorbed gates reason about has no harness accounting -- the silent
+bypass case, because an unaccounted mutating tool reads like a pass. A declared
+upstream-only name the adapters cannot emit is not a bypass: the host cannot
+produce that call, so the token is dead weight, and its declaration records who
+owns it. An environment read the harness neither sets, withholds nor documents
+means a hook is reading something it will never see here.
 
 Documented absences are not findings: some variables are read by upstream and
 deliberately absent on another platform, and the hooks degrade.
@@ -24,7 +28,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..runtime.vocabulary import CANONICAL_TOOLS
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens
+from ..runtime.vocabulary import gate_vocabulary
 from .inspect import Surface
 
 #: Variables the harness sets for every hook invocation.
@@ -131,11 +136,17 @@ def verify_surface(surface: Surface, *, allow_unknown_env: bool = False) -> Veri
         if not script:
             errors.append(f"registration {registration.get('event')} names no script")
 
+    accepted = gate_vocabulary()
     for matcher in surface.matchers:
-        for token in (part.strip() for part in matcher.split("|")):
-            if token and token not in CANONICAL_TOOLS:
+        try:
+            tokens = matcher_tokens(matcher)
+        except MatcherSyntaxError as exc:
+            errors.append(f"matcher {matcher!r} is not a valid matcher: {exc.reason}")
+            continue
+        for token in tokens:
+            if token not in accepted:
                 errors.append(
-                    f"matcher names {token!r}, which is outside the canonical tool vocabulary"
+                    f"matcher names {token!r}, which is outside the gate vocabulary"
                 )
 
     if not surface.tool_sets:
@@ -144,9 +155,9 @@ def verify_surface(surface: Surface, *, allow_unknown_env: bool = False) -> Veri
         if not values:
             errors.append(f"{name} is empty")
         for value in values:
-            if value not in CANONICAL_TOOLS:
+            if value not in accepted:
                 errors.append(
-                    f"{name} names {value!r}, which is outside the canonical tool vocabulary"
+                    f"{name} names {value!r}, which is outside the gate vocabulary"
                 )
 
     unknown_env = [read for read in surface.env_reads if not _env_known(read.name)]

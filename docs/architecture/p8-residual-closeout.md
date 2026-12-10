@@ -403,7 +403,7 @@ P7-scoped literals: `P7_DELIVERED_PRE_SLICE_BASELINE = 821`, `P7_DELIVERED_SLICE
 - `P8_COLLECTED` — the current-tree pin. **Updated in every commit that adds tests**; the step-2 commit sets it to its own
   measured value, steps 4-8 bump it, and no commit leaves a stale pin.
 - `P8_SKIP_REGISTRY` (section 3.3), `P8_SKIPPED = len(P8_SKIP_REGISTRY)`, `P8_PASSED = P8_COLLECTED - P8_SKIPPED`,
-  `P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE`.
+  `P8_DELIVERED_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE`.
 - `P8_SKIP_INVENTORY` (section 3.3), frozen at step 8 against the final tree.
 - Self-measurement test (moved): run `python -m pytest python/tests -q --collect-only` in a subprocess with the worktree package
   first on PYTHONPATH (the existing mechanism, `:702-750`) and assert `measured == P8_COLLECTED` with the message

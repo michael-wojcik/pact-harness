@@ -8,6 +8,7 @@ docs block drifts from the file the lead commits.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -465,3 +466,22 @@ def test_the_runtime_warning_names_enforce_gates_and_global_sources() -> None:
         "gate_enforced_without_parity_runtime: worktree_guard (source: global)"
         in global_report.warnings
     )
+
+
+def test_a_matrix_row_with_an_unparseable_matcher_is_refused(tmp_path: Path) -> None:
+    document = json.loads(gates.harness_matrix_path(harness_root()).read_text())
+    document["rows"][0]["matcher"] = "^(A|B"
+    target = tmp_path / "gate-matrix.json"
+    target.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(gates.GateMatrixError, match="unbalanced group"):
+        gates.load_matrix(target)
+
+
+def test_a_policy_rows_descriptive_matcher_is_not_parsed() -> None:
+    # Policy rows carry prose ("dispatch channels"); only hook rows are fed to
+    # matcher_matches, so only those are validated at load.
+    document = json.loads(gates.harness_matrix_path(harness_root()).read_text())
+    policy = next(row for row in document["rows"] if row["gate"] == "native_dispatch")
+    assert policy["matcher"] == "dispatch channels"
+    gates.matrix_from_dict(document)
+

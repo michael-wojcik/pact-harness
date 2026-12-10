@@ -7,7 +7,9 @@ show up as a different registry instead of as silent drift.
 Matchers are evaluated against the canonical tool name. Upstream's matchers are
 written in Claude Code's vocabulary, and the harness's canonical vocabulary is
 that same vocabulary, so an adapter canonicalises before matching and the
-matcher text never needs rewriting.
+matcher text never needs rewriting. A matcher is a pipe-separated list of exact
+tool names, or that same list wrapped in `^...$` with at most one outer group;
+matching is whole-string (see runtime.matchers).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import PactHarnessError
+from .matchers import MatcherSyntaxError, matcher_matches, parse_matcher
 
 HOOKS_JSON_RELATIVE = Path("hooks/hooks.json")
 
@@ -116,22 +119,6 @@ def _parse_group(raw_group: Any, index: int) -> HookGroup:
     return HookGroup(matcher=matcher, commands=tuple(commands))
 
 
-def matcher_matches(matcher: str | None, tool_name: str | None) -> bool:
-    """Whether a group's matcher admits one tool call.
-
-    An absent or empty matcher admits every call. A matcher is a pipe-separated
-    list of exact tool names, never a pattern: upstream relies on that, and a
-    prefix or substring rule here would widen every gate's surface.
-    """
-    if matcher is None or matcher.strip() == "":
-        return True
-    if tool_name is None:
-        # A matcher on an event that carries no tool is upstream's own choice;
-        # admitting it keeps the harness from silently dropping a registration.
-        return True
-    return tool_name in [part.strip() for part in matcher.split("|")]
-
-
 class HookRegistry:
     """Every hook registration in one vendored plugin tree."""
 
@@ -207,6 +194,14 @@ class HookRegistry:
                 raise RegistryError(f"hook registry event {event!r} is malformed")
             for group_index, raw_group in enumerate(raw_groups):
                 group = _parse_group(raw_group, group_index)
+                # Fail closed here: a matcher the harness cannot interpret must
+                # refuse the tree at load, not become a gate that never fires.
+                try:
+                    parse_matcher(group.matcher)
+                except MatcherSyntaxError as exc:
+                    raise RegistryError(
+                        f"hooks.json: group {group_index} matcher {group.matcher!r}: {exc.reason}"
+                    ) from exc
                 for command_index, command in enumerate(group.commands):
                     marker = command.command.find(ROOT_TOKEN)
                     if marker < 0:

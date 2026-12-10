@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..errors import PactHarnessError
+from ..runtime.matchers import MatcherSyntaxError, parse_matcher
 from ..runtime.registry import HookRegistry
 
 #: Where the SSOT lives, relative to a harness checkout.
@@ -381,6 +382,15 @@ def _row_from_dict(raw: Any, index: int) -> GateRow:
     matcher = raw.get("matcher")
     if matcher is not None and not isinstance(matcher, str):
         raise GateMatrixError(f"{where}: matcher must be a string or null")
+    if kind == "hook" and matcher is not None:
+        # Only hook rows carry a tool matcher: catalog evaluation calls
+        # matcher_matches on those and nothing else. Policy rows use the field
+        # descriptively ("dispatch channels"), so validating them would reject
+        # the committed matrix for prose that never reaches the predicate.
+        try:
+            parse_matcher(matcher)
+        except MatcherSyntaxError as exc:
+            raise GateMatrixError(f"{where}: matcher {matcher!r}: {exc.reason}") from exc
     control = _require_string(raw, "control", where)
     if control not in CONTROLS:
         raise GateMatrixError(f"{where}: control must be one of {sorted(CONTROLS)}")

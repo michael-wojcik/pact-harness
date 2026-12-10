@@ -27,7 +27,11 @@ from typing import Any, Iterable, Mapping
 
 from ..errors import PactHarnessError
 from ..runtime.registry import matcher_matches
-from ..runtime.vocabulary import MUTATING_TOOLS
+from ..runtime.vocabulary import (
+    DECLARED_UPSTREAM_ONLY,
+    MUTATING_TOOLS,
+    declared_mutating_names,
+)
 from .gates import GateMatrix
 
 #: Where the catalog lives inside a harness checkout.
@@ -306,6 +310,21 @@ def evaluate_catalog(
     for canonical in sorted(MUTATING_TOOLS):
         if canonical not in covered:
             failures.append(f"mutating_tool_unmapped: {canonical}")
+
+    # A declared upstream-only name is covered by its own declaration, never by
+    # a synthetic adapter row: it has no native, and the catalog is adapter-scoped.
+    # The MUTATING_TOOLS guard keeps its mutating subset; the catalog-boundary and
+    # structure checks cover every declared name, so a non-mutating declaration
+    # (REPL, Poll) cannot drift into the catalog or lose its owner unguarded.
+    for name in sorted(declared_mutating_names()):
+        if name in MUTATING_TOOLS:
+            failures.append(f"declared_name_in_mutating_tools: {name}")
+    for name in sorted(DECLARED_UPSTREAM_ONLY):
+        if name in covered:
+            failures.append(f"declared_name_in_catalog: {name}")
+        entry = DECLARED_UPSTREAM_ONLY[name]
+        if not entry.reason.strip() or not entry.owner.strip():
+            failures.append(f"declared_name_without_owner: {name}")
 
     rowed = {row.native for row in rows}
     by_native = {row.native: row for row in rows}

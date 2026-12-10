@@ -90,9 +90,17 @@ P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 #: collected count as a frozen literal; P8_COLLECTED is the current-tree pin and
 #: moves in every commit that adds or removes a collected test, so no commit
 #: leaves a stale pin. The skip registry and its derived counts land with G-64.
+#:
+#: The v0.10.0 DELIVERED record is historical and must not move with later work:
+#: its numbers are frozen, while P8_COLLECTED is the current-tree pin. Conflating
+#: the two would rewrite a released evidence record on every post-release test
+#: edit.
 P8_PRE_SLICE_BASELINE = 866
-P8_COLLECTED = 914  # measured after the cold round-2 fix added the decision-guard and printed-line tests
-P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
+P8_DELIVERED_COLLECTED = 914
+P8_DELIVERED_PASSED = 913
+P8_DELIVERED_SKIPPED = 1
+P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
+P8_COLLECTED = 992  # measured after PR A plus the remediation emittability witness
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -127,9 +135,10 @@ P8_RELEASE_LINE = "v0.10.0"
 #: The P8 delivered tuple, phrased identically on the P8 ledger, the CHANGELOG
 #: and the roadmap P8 row. Written exactly once, at the release record (step 9).
 P8_DELIVERED_TUPLE = (
-    f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_TEST_DELTA} collected tests; "
-    f"{P8_COLLECTED} collected / {P8_PASSED} passed + {P8_SKIPPED} skipped by default; "
-    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P8_COLLECTED} passed; "
+    f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_DELIVERED_TEST_DELTA} collected tests; "
+    f"{P8_DELIVERED_COLLECTED} collected / {P8_DELIVERED_PASSED} passed + "
+    f"{P8_DELIVERED_SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P8_DELIVERED_COLLECTED} passed; "
     f"release line `{P8_RELEASE_LINE}`"
 )
 
@@ -189,6 +198,8 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
     "python/tests/test_journal.py::plugin_root[skip_call#0]",
     "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_matchers.py::plugin_root[skip_call#0]",
+    "python/tests/test_matchers.py::plugin_root[skip_call#1]",
     "python/tests/test_mcp.py::plugin_root[skip_call#0]",
     "python/tests/test_mcp.py::plugin_root[skip_call#1]",
     "python/tests/test_memory.py::plugin_root[skip_call#0]",
@@ -1155,9 +1166,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 93, (
-        "the frozen inventory must hold the tree census: 92 skip calls + 1 "
-        "module-level pytestmark = 93 (architecture section 3.1 erratum)"
+    assert len(inventory) == 95, (
+        "the frozen inventory must hold the tree census: 94 skip calls + 1 "
+        "module-level pytestmark = 95 (architecture section 3.1 erratum)"
     )
     assert tree == inventory, (
         "skip inventory drift: "
@@ -1269,7 +1280,7 @@ def test_the_p8_delivered_baseline_is_the_measured_evidence_line() -> None:
         assert P8_DELIVERED_TUPLE in page, (
             f"the P8 delivered tuple is missing from {label}: {P8_DELIVERED_TUPLE!r}"
         )
-    assert f"{P8_COLLECTED} collected" in ledger
+    assert f"{P8_DELIVERED_COLLECTED} collected" in ledger
     assert P8_RELEASE_LINE in ledger
     # The P8 rows must not claim the P7 delivered counts as their own.
     p8_row = next(

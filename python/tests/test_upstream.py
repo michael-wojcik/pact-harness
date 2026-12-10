@@ -8,8 +8,17 @@ from pathlib import Path
 import pytest
 
 from pact_harness import paths
-from pact_harness.upstream.inspect import Artifact, EnvRead, ModuleHash, Surface, inspect_surface
+from pact_harness.upstream.inspect import (
+    Artifact,
+    EnvRead,
+    InspectError,
+    ModuleHash,
+    Surface,
+    inspect_surface,
+)
 from pact_harness.upstream.verify import verify_surface
+
+from matcher_fixtures import ANCHORED_V494
 
 
 def plugin_root() -> Path:
@@ -330,6 +339,62 @@ def test_tool_and_matcher_additions_are_l2_and_removals_l3(surface: Surface) -> 
     assert any(difference.kind == "matcher-removed" for difference in report.differences)
 
 
+def test_an_anchored_matcher_is_accepted_and_its_unknown_tokens_error() -> None:
+    report = verify_surface(minimal_surface(matchers=("^(Agent|Frobnicate)$",)))
+    assert not report.ok
+    assert any("Frobnicate" in error for error in report.errors), report.errors
+    # The clean token is the canonical one; only the injected name is an error.
+    assert not any("'Agent'" in error for error in report.errors), report.errors
+
+
+def test_an_unparseable_matcher_is_a_verify_error() -> None:
+    report = verify_surface(minimal_surface(matchers=("^Agent",)))
+    assert any("not a valid matcher" in error for error in report.errors), report.errors
+    assert any("unanchored pattern" in error for error in report.errors), report.errors
+
+
+def test_inspect_rejects_an_unparseable_matcher(tmp_path: Path) -> None:
+    target = tmp_path / "hooks" / "hooks.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "^(A|B",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks/h.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    with pytest.raises(InspectError, match="unbalanced group"):
+        inspect_surface(tmp_path)
+
+
+def test_an_unparseable_matcher_is_l3_in_the_diff() -> None:
+    import copy
+
+    from pact_harness.upstream.diff import Level, diff_surfaces
+
+    document = minimal_surface().to_dict()
+    changed = copy.deepcopy(document)
+    changed["matchers"].append("^Agent")
+    report = diff_surfaces(document, changed)
+    assert report.level is Level.L3
+    assert any(
+        difference.kind == "matcher-unparseable" and "unanchored pattern" in difference.detail
+        for difference in report.differences
+    ), report.differences
+
+
 def test_env_additions_are_l2_and_removals_l3(surface: Surface) -> None:
     import copy
 
@@ -505,3 +570,45 @@ def test_the_cli_inspects_and_verifies(tmp_path: Path) -> None:
     document = json.loads(out.read_text())
     assert document["registry"]["registrations"] == 34
     assert cli.main(["upstream", "verify", "--json"]) == 0
+
+
+def test_an_anchored_matcher_naming_declared_tools_verifies() -> None:
+    report = verify_surface(minimal_surface(matchers=(ANCHORED_V494,)))
+    assert report.ok, report.errors
+
+
+def test_an_undeclared_token_inside_the_anchored_matcher_still_errors() -> None:
+    bad = ANCHORED_V494.replace("|Write)$", "|Write|Frobnicate)$")
+    report = verify_surface(minimal_surface(matchers=(bad,)))
+    assert any("Frobnicate" in error for error in report.errors), report.errors
+
+
+def test_verify_membership_drift_reads_the_wrong_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # W-D: the same surface is green under gate_vocabulary() and red when the
+    # consumer is forced back onto CANONICAL_TOOLS. Exactly the 12 declared
+    # names are reported, which is the drift the contract names.
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
+    from pact_harness.upstream import verify as verify_module
+
+    surface = minimal_surface(matchers=(ANCHORED_V494,))
+    assert verify_surface(surface).ok
+    monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
+    report = verify_surface(surface)
+    assert len(report.errors) == 12, report.errors
+    assert all("outside the gate vocabulary" in error for error in report.errors)
+
+
+def test_verify_tool_set_membership_uses_the_gate_vocabulary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
+    from pact_harness.upstream import verify as verify_module
+
+    surface = minimal_surface(tool_sets={"_BLOCKED_TOOLS": ("CronCreate",)})
+    assert verify_surface(surface).ok
+    monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
+    report = verify_surface(surface)
+    assert any("CronCreate" in error for error in report.errors), report.errors
+

@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Mapping
 
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens, parse_matcher
+
 
 class Level(str, Enum):
     """How much work an upstream change implies."""
@@ -106,7 +108,12 @@ def _matcher_tokens(snapshot: Mapping[str, Any]) -> set[str]:
     tokens: set[str] = set()
     for matcher in snapshot.get("matchers") or []:
         if isinstance(matcher, str):
-            tokens.update(part.strip() for part in matcher.split("|") if part.strip())
+            try:
+                tokens.update(matcher_tokens(matcher))
+            except MatcherSyntaxError:
+                # Reported separately as matcher-unparseable; a token comparison
+                # cannot say anything about a matcher the harness cannot parse.
+                continue
     return tokens
 
 
@@ -207,6 +214,17 @@ def diff_surfaces(old: Mapping[str, Any], new: Mapping[str, Any]) -> DiffReport:
         differences.append(Difference(Level.L2, "matcher-group-added", matcher))
     for matcher in sorted(old_matchers - new_matchers):
         differences.append(Difference(Level.L3, "matcher-group-removed", matcher))
+
+    # A matcher the harness cannot interpret is breaking: the bump cannot be
+    # absorbed without a grammar decision, and the failure is reported here
+    # rather than as a bridge-availability cliff at a later session start.
+    for matcher in sorted(old_matchers | new_matchers):
+        try:
+            parse_matcher(matcher)
+        except MatcherSyntaxError as exc:
+            differences.append(
+                Difference(Level.L3, "matcher-unparseable", matcher, exc.reason)
+            )
 
     old_tokens = _matcher_tokens(old)
     new_tokens = _matcher_tokens(new)

@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..errors import PactHarnessError
-from ..runtime.registry import HookRegistry
+from ..runtime.matchers import MatcherSyntaxError
+from ..runtime.registry import HookRegistry, RegistryError
 
 #: Files whose frozensets define the tool vocabulary the gates classify by.
 _TOOL_SET_FILES = ("bootstrap_gate.py",)
@@ -320,7 +321,18 @@ def inspect_surface(
     root = Path(plugin_root).resolve()
     if not (root / "hooks" / "hooks.json").is_file():
         raise InspectError(f"not a PACT plugin tree: {root}")
-    registry = HookRegistry.from_plugin_root(root)
+    try:
+        registry = HookRegistry.from_plugin_root(root)
+    except RegistryError as exc:
+        # The registry deliberately fails closed on matcher syntax; report the
+        # syntax failure as an inspection failure so the bump pipeline names the
+        # matcher, not a group index it cannot interpret.
+        cause = exc.__cause__
+        if isinstance(cause, MatcherSyntaxError):
+            raise InspectError(
+                f"{root / 'hooks' / 'hooks.json'}: matcher {cause.matcher!r}: {cause.reason}"
+            ) from exc
+        raise
     artifacts: list[Artifact] = []
     for kind, path in _artifact_files(root):
         try:
@@ -342,6 +354,8 @@ def inspect_surface(
             if registration.matcher
         }
     )
+    # Every matcher was validated by the registry load above (a MatcherSyntaxError
+    # arrives as a translated InspectError), so re-parsing here would be dead code.
     return Surface(
         plugin_root=str(root),
         registrations=tuple(registration.to_dict() for registration in registry.registrations),

@@ -1,0 +1,27 @@
+{
+  "description": "W-B1 anchored matcher fixture: one anchored group, one plain group",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Bash|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/marker_writer.py\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/marker_writer.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

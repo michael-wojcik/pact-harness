@@ -86,6 +86,51 @@ def test_matcher_is_exact_not_a_pattern() -> None:
     assert not matcher_matches("Edit", "edit")
 
 
+def _single_group_tree(tmp_path: Path, matcher: str | None) -> Path:
+    target = tmp_path / "hooks" / "hooks.json"
+    target.parent.mkdir(parents=True)
+    group: dict[str, object] = {
+        "hooks": [
+            {
+                "type": "command",
+                "command": "${CLAUDE_PLUGIN_ROOT}/hooks/marker_writer.py",
+            }
+        ]
+    }
+    if matcher is not None:
+        group["matcher"] = matcher
+    target.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    return tmp_path
+
+
+def test_anchored_matcher_selects_its_tokens(tmp_path: Path) -> None:
+    registry = HookRegistry.from_plugin_root(
+        _single_group_tree(tmp_path, "^(Agent|Bash|Write)$")
+    )
+    for name in ("Agent", "Bash", "Write"):
+        assert registry.for_event("PreToolUse", tool_name=name), name
+    for name in ("Edit", "AgentNotebook", "agent"):
+        assert not registry.for_event("PreToolUse", tool_name=name), name
+
+
+def test_pipe_list_matcher_still_selects_its_tokens(tmp_path: Path) -> None:
+    registry = HookRegistry.from_plugin_root(_single_group_tree(tmp_path, "Edit|Write"))
+    assert registry.for_event("PreToolUse", tool_name="Edit")
+    assert registry.for_event("PreToolUse", tool_name="Write")
+    assert not registry.for_event("PreToolUse", tool_name="Bash")
+
+
+def test_absent_matcher_admits_everything(tmp_path: Path) -> None:
+    registry = HookRegistry.from_plugin_root(_single_group_tree(tmp_path, None))
+    assert registry.for_event("PreToolUse", tool_name="Anything")
+
+
+def test_invalid_matcher_fails_closed_at_load(tmp_path: Path) -> None:
+    with pytest.raises(RegistryError, match="group 0 matcher") as caught:
+        HookRegistry.from_plugin_root(_single_group_tree(tmp_path, "^Agent"))
+    assert "unanchored pattern" in str(caught.value)
+
+
 def test_missing_registry_names_the_path(tmp_path: Path) -> None:
     with pytest.raises(RegistryError, match="hook registry missing"):
         HookRegistry.from_plugin_root(tmp_path)

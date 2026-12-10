@@ -10,15 +10,26 @@ from __future__ import annotations
 from .decode import decode_hook_output
 from .env import build_hook_env
 from .launch import HookResult, launch_hook
-from .registry import HookGroup, HookRegistration, HookRegistry, matcher_matches
+from .matchers import (
+    Matcher,
+    MatcherSyntaxError,
+    matcher_matches,
+    matcher_tokens,
+    parse_matcher,
+)
+from .registry import HookGroup, HookRegistration, HookRegistry
 
 __all__ = [
     "HookGroup",
     "HookRegistration",
     "HookRegistry",
     "HookResult",
+    "Matcher",
+    "MatcherSyntaxError",
     "build_hook_env",
     "decode_hook_output",
     "launch_hook",
     "matcher_matches",
+    "matcher_tokens",
+    "parse_matcher",
 ]
