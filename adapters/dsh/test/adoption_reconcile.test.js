@@ -7,7 +7,7 @@
  * unreadable journals are skipped and reported, never guessed.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,6 +94,53 @@ function run(options) {
     },
   });
   return { result, infos, warnings };
+}
+
+/** G-69: run the adopted-start reconciliation against the CURRENT session. */
+function runStart(options) {
+  const infos = [];
+  const warnings = [];
+  const result = reconcile.reconcileAdoptedStart({
+    stateRoot: options.stateRoot,
+    projectDir: options.projectDir,
+    currentSessionId: options.currentSessionId,
+    python: PYTHON,
+    pluginRoot,
+    logger: {
+      info: (message) => infos.push(String(message)),
+      warn: (message) => warnings.push(String(message)),
+    },
+  });
+  return { result, infos, warnings };
+}
+
+/**
+ * G-69 witness #4: read the journal through the production checker, so the
+ * fixture asserts the RULE's verdict, not the bridge's own belief.
+ */
+function checkJournalRules(dir) {
+  const script = [
+    'import json, sys',
+    'from pathlib import Path',
+    'from pact_harness.journal_lifecycle import check_lifecycle, read_journal',
+    'events, malformed = read_journal(Path(sys.argv[1]))',
+    'print(json.dumps([finding.rule for finding in check_lifecycle(events)]))',
+  ].join('\n');
+  const result = spawnSync(
+    PYTHON,
+    ['-c', script, path.join(dir, 'session-journal.jsonl')],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONPATH: path.join(repoRoot, 'python', 'src') },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(String(result.stdout).trim());
+}
+
+/** One journal line for the fixtures. */
+function line(event) {
+  return JSON.stringify({ v: 1, ...event });
 }
 
 function cleanup(t, ...dirs) {
@@ -263,4 +310,155 @@ test('sessions older than the window are not backfilled (G-51)', async (t) => {
   assert.equal(result.outsideWindow, 1);
   assert.ok(!fs.existsSync(markerPath(dir)));
   assert.ok(infos.some((line) => /outside-window 1/.test(line)), 'the window bound is reported');
+});
+
+test('an adopted journal ending in a close gains one synthesized start (G-69)', async (t) => {
+  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  const { stateRoot, projectDir } = tempRoots('pact-g69a');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69a',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'lifecycle_decision', ts: '2026-12-10T10:00:01Z' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:02Z' }) + '\n',
+  });
+
+  const { result, infos } = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69a' });
+
+  const starts = readJournal(dir).filter((row) => row.type === 'session_start');
+  assert.equal(starts.length, 2, 'the original start plus exactly one synthesized start');
+  const synthesized = starts[1];
+  assert.equal(synthesized.source, 'adopted');
+  assert.equal(synthesized.synthesized, true);
+  assert.equal(synthesized.reason, 'adopted-after-close');
+  assert.equal(synthesized.session_id, 'sess-g69a');
+  assert.equal(synthesized.project_dir, projectDir);
+  assert.equal(result.synthesized, 1);
+  assert.ok(infos.some((message) => /synthesized 1/.test(message)));
+});
+
+test('an adopted journal that is already open gains no start (G-69)', async (t) => {
+  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  const { stateRoot, projectDir } = tempRoots('pact-g69b');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69b',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:01Z' }) + '\n' +
+      line({ type: 'session_start', ts: '2026-12-10T10:00:02Z', source: 'resume' }) + '\n',
+  });
+  const before = readJournal(dir).length;
+
+  const { result } = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69b' });
+
+  assert.equal(readJournal(dir).length, before, 'no event is written while the interval is open');
+  assert.equal(result.synthesized, 0);
+  assert.equal(result.alreadyStarted, 1);
+});
+
+test('two adoptions still write exactly one synthesized start (G-69)', async (t) => {
+  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  const { stateRoot, projectDir } = tempRoots('pact-g69c');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69c',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:01Z' }) + '\n',
+  });
+
+  const first = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69c' });
+  const second = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69c' });
+
+  const synthesized = readJournal(dir).filter(
+    (row) => row.type === 'session_start' && row.synthesized === true,
+  );
+  assert.equal(synthesized.length, 1, 'the synthesized start is the idempotence witness');
+  assert.equal(first.result.synthesized, 1);
+  assert.equal(second.result.synthesized, 0);
+  assert.equal(second.result.alreadyStarted, 1);
+});
+
+test('the live-shape close/work/no-start fixture turns green after adoption synthesis (G-69)', async (t) => {
+  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  // Synthetic reproduction of the preparer's recorded 6e06297b shape, modelled
+  // at the adoption boundary: the journal ends in a close, the bridge
+  // synthesizes the start, and the resumed work follows it. No live journal is
+  // copied. The red twin proves the rule is not vacuous; the green twin proves
+  // the synthesized start anchors the resumed interval.
+  const { stateRoot, projectDir } = tempRoots('pact-g69d');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const closedArc =
+    line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+    line({ type: 'lifecycle_decision', ts: '2026-12-10T10:00:01Z' }) + '\n' +
+    line({ type: 'session_end', ts: '2026-12-10T10:00:02Z' }) + '\n' +
+    line({ type: 'cleanup_summary', ts: '2026-12-10T10:00:03Z' }) + '\n';
+  const resumedWork =
+    line({ type: 'dispatch_decision', ts: '2026-12-10T11:00:00Z', decision: 'allow' }) + '\n' +
+    line({ type: 'agent_handoff', ts: '2026-12-10T11:00:01Z' }) + '\n';
+  const redDir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69d-red',
+    pid,
+    journal: closedArc + resumedWork,
+  });
+  const greenDir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69d-green',
+    pid,
+    journal: closedArc,
+  });
+
+  assert.deepEqual(
+    checkJournalRules(redDir),
+    ['work_outside_session', 'work_outside_session'],
+    'negative control: without synthesis the close+work+no-start rule still reds',
+  );
+
+  runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69d-green' });
+  fs.appendFileSync(path.join(greenDir, 'session-journal.jsonl'), resumedWork);
+
+  assert.deepEqual(checkJournalRules(greenDir), [], 'the synthesized start anchors the resumed work');
+  const synthesized = readJournal(greenDir).filter(
+    (row) => row.type === 'session_start' && row.synthesized === true,
+  );
+  assert.equal(synthesized.length, 1);
+  assert.equal(synthesized[0].source, 'adopted');
+  assert.equal(synthesized[0].reason, 'adopted-after-close');
+});
+
+test('a missing current journal is reported and never created (G-69)', async (t) => {
+  if (!cliAvailable()) return t.skip('vendored journal CLI missing');
+  const { stateRoot, projectDir } = tempRoots('pact-g69e');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69e',
+    pid,
+  });
+
+  const { result } = runStart({ stateRoot, projectDir, currentSessionId: 'sess-g69e' });
+
+  assert.equal(result.synthesized, 0);
+  assert.equal(result.missing, 1);
+  assert.equal(fs.existsSync(path.join(dir, 'session-journal.jsonl')), false);
 });

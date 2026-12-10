@@ -1,6 +1,13 @@
 /**
- * G-51: synthesize a missing session_end at adoption.
+ * G-51 / G-69: synthesize the missing lifecycle anchor at adoption.
  *
+ * Two directions, one point: G-51 repairs a disposed session that lost its
+ * at-most-once session_end; G-69 repairs an adopted lead session whose journal
+ * still ends in a close because the vendor writes session_start only for a lead
+ * frame (#877) and the adoption's start write can be missing. The end direction
+ * scans the project's recent sibling sessions; the start direction targets the
+ * CURRENT adopted session's journal only.
+
  * Headless DSH delivers SessionEnd at most once (two lifecycle-lane runs saw
  * 0/4 and 1/4 session-journal deliveries), so a disposed session can be left
  * without its session_end event. Adoption (the bridge's lead activation) is the
@@ -117,7 +124,17 @@ export function journalState(sessionDir) {
       return { readable: false, reason: 'journal-unreadable' };
     }
   }
-  return { readable: true, ended: rows.some((row) => row && row.type === 'session_end') };
+  let lastLifecycle = null;
+  for (const row of rows) {
+    if (row && (row.type === 'session_start' || row.type === 'session_end')) {
+      lastLifecycle = row.type;
+    }
+  }
+  return {
+    readable: true,
+    ended: rows.some((row) => row && row.type === 'session_end'),
+    lastLifecycle,
+  };
 }
 
 /** The synthesized event payload (stable fields; the schema ignores extras). */
@@ -130,8 +147,15 @@ export const SYNTHESIZED_SESSION_END = Object.freeze({
 /** The idempotence marker file inside the disposed session's directory. */
 export const RECONCILE_MARKER = '.session_end_reconciled';
 
-/** Write one synthesized session_end through the vendored journal CLI. */
-export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
+/** The synthesized start payload (stable fields; the schema ignores extras). */
+export const SYNTHESIZED_SESSION_START = Object.freeze({
+  source: 'adopted',
+  synthesized: true,
+  reason: 'adopted-after-close',
+});
+
+/** Write one synthesized lifecycle event through the vendored journal CLI. */
+function writeSynthesizedEvent({ python, pluginRoot, sessionDir, type, data }) {
   const interpreter = String(python ?? '');
   const root = String(pluginRoot ?? '');
   if (!interpreter || !root) return false;
@@ -143,7 +167,7 @@ export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
       script,
       'write',
       '--type',
-      'session_end',
+      type,
       '--session-dir',
       sessionDir,
       '--data',
@@ -152,6 +176,16 @@ export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
     { encoding: 'utf8', timeout: 30000 },
   );
   return result.status === 0;
+}
+
+/** Write one synthesized session_end through the vendored journal CLI. */
+export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
+  return writeSynthesizedEvent({ python, pluginRoot, sessionDir, type: 'session_end', data });
+}
+
+/** Write one synthesized session_start through the vendored journal CLI. */
+export function writeSynthesizedStart({ python, pluginRoot, sessionDir, data }) {
+  return writeSynthesizedEvent({ python, pluginRoot, sessionDir, type: 'session_start', data });
 }
 
 /**
@@ -304,6 +338,107 @@ export function reconcileSessions({
   }
 
   return report(summary, logger, windowDays);
+}
+
+/**
+ * G-69: synthesize a missing session_start at adoption.
+ *
+ * The vendor writes session_start only for a lead frame (#877), and headless
+ * DSH delivers SessionEnd at most once (G-51), so an adopted lead session can
+ * resume with its journal's last lifecycle event still a close. Adoption is the
+ * reliable point to complete the anchor stream: when the CURRENT adopted
+ * session's journal ends in a session_end, write ONE synthesized session_start
+ * through the vendored journal CLI, marked source=adopted / synthesized=true.
+ * The write is its own idempotence witness -- the next adoption sees the start
+ * and does nothing -- so no marker file is needed here; a failed write is
+ * retried on the next adoption instead of being poisoned. Scoped to the adopted
+ * session only: G-51's sibling scan intentionally skips this same
+ * currentSessionId, and a child/teammate journal (which the vendor gives no
+ * lead-gated start) is never the target.
+ */
+export function reconcileAdoptedStart({
+  stateRoot,
+  projectDir,
+  currentSessionId,
+  python,
+  pluginRoot,
+  logger,
+  write = writeSynthesizedStart,
+} = {}) {
+  const summary = {
+    synthesized: 0,
+    alreadyStarted: 0,
+    unanchored: 0,
+    missing: 0,
+    unreadable: 0,
+    failed: 0,
+  };
+  const root = sessionsRootFor({ stateRoot, projectDir });
+  const id = String(currentSessionId ?? '');
+  if (!root || !id || !projectDir) {
+    summary.missing += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const sessionDir = path.join(root, id);
+  if (!existsSync(sessionDir)) {
+    summary.missing += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const journal = journalState(sessionDir);
+  if (!journal.readable) {
+    if (journal.reason === 'journal-missing') {
+      summary.missing += 1;
+    } else {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: adoption session_start reconciliation skipped ' +
+          id +
+          ' (' +
+          journal.reason +
+          ')',
+      );
+    }
+    return reportAdoptedStart(summary, logger);
+  }
+  if (!journal.lastLifecycle) {
+    summary.unanchored += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  if (journal.lastLifecycle === 'session_start') {
+    summary.alreadyStarted += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const data = {
+    session_id: id,
+    project_dir: String(projectDir),
+    ...SYNTHESIZED_SESSION_START,
+  };
+  if (!write({ python, pluginRoot, sessionDir, data })) {
+    summary.failed += 1;
+    logger?.warn?.('pact-dsh: adoption session_start reconciliation could not write ' + id);
+    return reportAdoptedStart(summary, logger);
+  }
+  summary.synthesized += 1;
+  return reportAdoptedStart(summary, logger);
+}
+
+/** One stable count line per adoption; the current-session scope is named. */
+function reportAdoptedStart(summary, logger) {
+  logger?.info?.(
+    'pact-dsh: adoption session_start reconciliation: synthesized ' +
+      summary.synthesized +
+      ', already-open ' +
+      summary.alreadyStarted +
+      ', unanchored ' +
+      summary.unanchored +
+      ', missing ' +
+      summary.missing +
+      ', unreadable ' +
+      summary.unreadable +
+      ', failed ' +
+      summary.failed,
+  );
+  return summary;
 }
 
 /** One stable count line per adoption; the eligibility window is named. */

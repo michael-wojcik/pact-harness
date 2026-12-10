@@ -924,6 +924,36 @@ function reconcileAdoptionSessions({ deps, settings, agent }) {
   }
 }
 
+/**
+ * G-69: synthesize a missing session_start at adoption.
+ *
+ * The vendor writes session_start only for a lead frame (#877), so an adopted
+ * lead session can resume with its journal's last lifecycle event still a
+ * close. Adoption is the reliable repair point (mirroring G-51): the current
+ * session's journal is checked after the session.start hook has had its chance,
+ * and a close-ending journal gains one synthesized start (source=adopted,
+ * synthesized=true) through the vendored journal CLI. Fire-and-forget: a
+ * reconciliation failure must never fail the session it runs on.
+ */
+function reconcileAdoptionStart({ deps, settings, agent }) {
+  try {
+    return reconciliation.reconcileAdoptedStart({
+      stateRoot: settings.stateRoot,
+      projectDir: agent?.session?.header?.cwd,
+      currentSessionId: events.sessionIdOf(agent),
+      python: settings.python,
+      pluginRoot: settings.pluginRoot,
+      logger: deps?.logger,
+    });
+  } catch (error) {
+    deps?.logger?.warn?.(
+      'pact-dsh: adoption session_start reconciliation failed: ' +
+        (error?.message ?? error),
+    );
+    return null;
+  }
+}
+
 /** The bridge's dependency surface, injectable so it can be tested. */
 export function dependenciesFor(ctx, worker) {
   const logger = ctx?.logger ?? {};
@@ -1997,6 +2027,14 @@ export function wire(ctx, settings, deps) {
     // when the mirror was seeded.
     for (const pending of activationDispatches) {
       void dispatchTaskCompleted({ deps, settings, ...pending });
+    }
+    // G-69: complete the anchor stream for an adopted LEAD session whose
+    // journal still ends in a close (session_start is a lead-only vendor write,
+    // #877). Lead-only, and AFTER the session.start evaluation above: a
+    // successful hook write is already on disk, and no startup start can arrive
+    // behind a synthesized one. Fire-and-forget: it never blocks the session.
+    if (events.roleOf(ctx, payload?.agent) === 'lead') {
+      void reconcileAdoptionStart({ deps, settings, agent: payload?.agent });
     }
     // G-51: recover a recent headless disposal that lost its at-most-once
     // SessionEnd write. Fire-and-forget: it never blocks the session and is

@@ -87,6 +87,23 @@ journals out of rule findings and reports them by name as
 `unanchored (child/teammate journal?) -- excluded from rule findings`; it does
 not treat a missing start as a defect.
 
+G-69 SCOPE -- THE RULES ASSUME A COMPLETE ANCHOR STREAM: `check_lifecycle`
+is defined over a stream in which every working interval opens with a
+`session_start` and closes with at most one `session_end`. The LIVE store's
+stream is incomplete: `session_start` is a lead-only vendor write (#877) while
+`session_end` is NOT lead-only (no frame guard; a phantom close is
+vendor-permitted), and headless DSH delivers SessionEnd at most once (G-51), so
+an adoption can resume a lead session whose journal ends in a close with no new
+start. The live-store findings are therefore adjudicated EXPECTED host/vendor
+patterns, not defects (G-69); 45 findings in the recorded store have no later
+anchor and are unverifiable rather than proven expected. The bridge now
+synthesizes the missing start at adoption (`source=adopted`,
+`synthesized=true`; `adapters/dsh/lib/reconcile.js`), so the stream is complete
+from that adoption forward; historical journals are not retroactively repaired.
+The production consumer (`pact doctor`) stays INFORMATIONAL; `--strict-journal`
+must not be run against the live store -- it is meaningful only over a complete
+anchor stream (the synthetic fixtures and the lanes).
+
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics and run
 on CI, including a committed fixture reproducing the 8d763b06 shape that MUST be

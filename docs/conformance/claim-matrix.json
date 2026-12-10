@@ -15,9 +15,10 @@
       "evidenceClass": "A",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
-        "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
+        "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)",
+        "adapters/dsh/test/adoption_reconcile.test.js (G-69: a close-ending adopted journal gains one synthesized source=adopted session_start)"
       ],
-      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (agent/created emitter in index.js:1988; subagent-session branch in index.js:1932-1951).",
+      "honestLimit": "Fires at agent creation, not a distinct session boundary; source is host-supplied ('startup'/'resume'); subagent sessions create their own agents (agent/created emitter in index.js:1988; subagent-session branch in index.js:1932-1951). The vendor writes this event only for a lead frame (#877), so an adopted lead session can resume with its journal ending in a close; the bridge synthesizes that start at adoption (source=adopted, synthesized=true) to complete the anchor stream from adoption forward, not retroactively. The journal lifecycle monitor is informational: --strict-journal must not be run against the live store, whose anchor stream is incomplete (G-69).",
       "status": "claimed"
     },
     "event.session.end": {
@@ -28,7 +29,7 @@
         "adapters/dsh/test/adoption_reconcile.test.js (G-51 at-most-once delivery and next-adoption reconciliation)",
         "tools/lifecycle-lane.sh (cleanup summary phase)"
       ],
-      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:517, adapters/dsh/test/adoption_reconcile.test.js:1-8).",
+      "honestLimit": "AT-MOST-ONCE headless delivery is a declared product residual (G-51): a lost end is reconciled on next adoption, never exactly-once (docs/platforms/dsh.md:517, adapters/dsh/test/adoption_reconcile.test.js:1-8). SessionEnd is NOT lead-only: the vendored write has no frame guard (contrast the lead-only session_start, #877), so a phantom close is vendor-permitted, and the live anchor stream is incomplete -- --strict-journal must not be run against the live store (G-69).",
       "status": "claimed"
     },
     "event.prompt.submit": {

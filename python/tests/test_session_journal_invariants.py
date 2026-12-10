@@ -403,6 +403,31 @@ def test_non_string_type_line_is_recorded_as_malformed(tmp_path: Path) -> None:
     assert check_lifecycle(events) == []
 
 
+def test_negative_control_close_work_no_start_still_reds() -> None:
+    """G-69 negative control: the rule still bites when no adoption start lands.
+
+    A synthesized adoption start only anchors the RESUMED interval (the start is
+    appended before that interval's events). Work that follows a close with no
+    start in file order must keep flagging, or the durable fix would have made
+    the rule vacuous.
+    """
+    events = [
+        _event("session_start", "2026-12-10T10:00:00Z", source="startup"),
+        _event("lifecycle_decision", "2026-12-10T10:00:01Z"),
+        _event("session_end", "2026-12-10T10:00:02Z"),
+        _event("cleanup_summary", "2026-12-10T10:00:03Z"),
+        _event("dispatch_decision", "2026-12-10T11:00:00Z", decision="allow"),
+        _event("agent_handoff", "2026-12-10T11:00:01Z"),
+    ]
+
+    findings = check_lifecycle(events)
+
+    assert [(finding.rule, finding.index) for finding in findings] == [
+        ("work_outside_session", 4),
+        ("work_outside_session", 5),
+    ]
+
+
 def _live_store_enabled() -> bool:
     return (os.environ.get(LIVE_STORE_ENV) or "").strip().lower() in _LIVE_STORE_TRUTHY
 
