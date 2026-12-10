@@ -621,15 +621,21 @@ _GITHUB_NETWORK_MARKERS = (
     "timeout",
 )
 
-#: A GitHub API *response* that rejects the credential still proves the network
-#: path worked: the API answered. Reachability is decisive for these.
-_GITHUB_API_AUTH_MARKERS = (
+#: A GitHub auth phrase: gh or GitHub wrote it, so the API answered and the
+#: network path worked. Reachability is decisive for these.
+_GITHUB_AUTH_PHRASE_MARKERS = (
     "bad credentials",
-    "http 401",
-    "http 403",
     "requires authentication",
     "authentication failed",
 )
+
+#: A bare HTTP 401/403 can come from a proxy, so the status alone is NOT evidence
+#: that GitHub answered. It counts only with corroboration: a GitHub URL in the
+#: same message (or one of the auth phrases above).
+_GITHUB_HTTP_AUTH_STATUS_MARKERS = ("http 401", "http 403")
+
+#: The corroborating GitHub host evidence for an HTTP auth status.
+_GITHUB_URL_MARKERS = ("api.github.com", "github.com")
 
 #: gh makes no API request at all when it has no credentials. The auth axis is
 #: decided (the credentials are absent) and reachability was never tested, so
@@ -698,11 +704,14 @@ def _github_reachability(resolved: str, timeout_seconds: float) -> tuple[str, st
 
     gh auth status needs the network itself, so its failure text cannot name the
     network axis: a proxy-blocked run surfaces as an auth failure (S1). Returns
-    (verdict, text): "reachable" (the API answered -- an HTTP auth error counts,
-    because the connection worked), "unreachable" (timeout or network class),
-    "no-credentials" (gh refused client-side with no credentials at all: the auth
-    axis is decided, reachability untested), or "ambiguous" (a failure that is
-    neither; the caller reports unreachable and carries the captured text).
+    (verdict, text): "reachable" (the API answered -- a GitHub auth phrase or an
+    HTTP auth status corroborated by a GitHub URL counts, because the connection
+    worked), "unreachable" (timeout or network class), "unavailable" (gh could
+    not be executed), "no-credentials" (gh refused client-side with no
+    credentials at all: the auth axis is decided, reachability untested), or
+    "ambiguous" (a failure that is none of those -- including a bare proxy-origin
+    401/403, which proves nothing about GitHub; the caller reports unreachable
+    and carries the captured text).
     """
     code, text, timed_out = _github_probe(
         resolved, _GITHUB_REACHABILITY_ARGS, timeout_seconds
@@ -710,18 +719,25 @@ def _github_reachability(resolved: str, timeout_seconds: float) -> tuple[str, st
     if timed_out:
         return "unreachable", f"gh api timed out after {timeout_seconds:g}s"
     if code is None:
-        return "unreachable", f"gh api could not run: {text or 'no output'}"
+        # gh broke between the auth probe and this one: the same "cannot execute"
+        # state the auth probe reports, so the row cannot contradict itself (N1).
+        return "unavailable", f"gh api could not be executed: {text or 'no output'}"
     if code == 0:
         return "reachable", text
     if _github_matches(text, _GITHUB_NETWORK_MARKERS):
         return "unreachable", f"gh api network failure: {text}"
-    if _github_matches(text, _GITHUB_API_AUTH_MARKERS):
+    if _github_matches(text, _GITHUB_AUTH_PHRASE_MARKERS):
+        return "reachable", f"gh api answered with an auth error: {text}"
+    if _github_matches(
+        text, _GITHUB_HTTP_AUTH_STATUS_MARKERS
+    ) and _github_matches(text, _GITHUB_URL_MARKERS):
+        # A 401/403 corroborated by a GitHub URL: the API answered.
         return "reachable", f"gh api answered with an auth error: {text}"
     if _github_matches(text, _GITHUB_NO_CREDENTIAL_MARKERS):
         return "no-credentials", text
     return (
         "ambiguous",
-        f"gh api failure is neither network nor auth: {text or 'no output'}",
+        f"gh api failure is neither network nor proven auth: {text or 'no output'}",
     )
 
 
@@ -732,7 +748,7 @@ def _github_readiness(
 
     States: ready (authenticated and a cheap reachability call answered),
     unauthenticated (the credentials are absent or rejected), unreachable (the
-    network path failed), unavailable (gh absent).
+    network path failed), unavailable (gh is absent or cannot be executed).
 
     A failed auth probe is never trusted to name the network axis: gh auth status
     needs the network itself, so a proxy-blocked run surfaces as an auth failure.
@@ -740,7 +756,9 @@ def _github_readiness(
     choosing: a reachable API with failed auth is unauthenticated; an unreachable
     one is unreachable whatever the auth text said; a failure that is neither is
     reported unreachable with the captured text, so the ambiguity is visible in
-    the reason rather than guessed away.
+    the reason rather than guessed away. A bare HTTP 401/403 is not proof the API
+    answered -- it can be the proxy's own status -- so it counts as reachable only
+    with a GitHub auth phrase or a GitHub URL in the same message.
     """
     command = (gh_command or "").strip() or "gh"
     resolved = shutil.which(command)
@@ -785,6 +803,15 @@ def _github_readiness(
                     f"{reach}; auth output: {auth_text}"
                 ),
             }
+        if verdict == "unavailable":
+            return {
+                "state": "unavailable",
+                "command": command,
+                "reason": (
+                    f"gh could not be executed for the reachability probe: {reach}; "
+                    f"auth output: {auth_text}"
+                ),
+            }
         if verdict == "no-credentials":
             return {
                 "state": "unauthenticated",
@@ -804,6 +831,12 @@ def _github_readiness(
         }
 
     verdict, reach = _github_reachability(resolved, timeout_seconds)
+    if verdict == "unavailable":
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh could not be executed for the readiness probe: {reach}",
+        }
     if verdict != "reachable":
         return {
             "state": "unreachable",

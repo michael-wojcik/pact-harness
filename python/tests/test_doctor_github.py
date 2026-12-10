@@ -48,7 +48,11 @@ exit 0
 TOKEN_REJECTED_REACHABLE = """#!/bin/sh
 case "$1" in
   auth) echo 'The token in keyring is invalid. To re-authenticate, run: gh auth refresh -h github.com' >&2; exit 1 ;;
-  api) echo 5000; exit 0 ;;
+  api)
+    if [ "$2" = "--method" ] && [ "$3" = "GET" ] && [ "$4" = "/rate_limit" ] && [ "$5" = "--jq" ] && [ "$6" = ".rate.limit" ]; then
+      echo 5000; exit 0
+    fi
+    echo "unexpected api argv: $*" >&2; exit 1 ;;
 esac
 exit 0
 """
@@ -66,6 +70,58 @@ exit 0
 #: A proxy-shaped failure that is neither a network class nor an auth response.
 PROXY_502 = """#!/bin/sh
 echo 'HTTP 502: Bad Gateway (https://api.github.com/)' >&2
+exit 1
+"""
+
+#: A bare proxy-origin 401: the status alone must not prove GitHub answered.
+BARE_PROXY_401 = """#!/bin/sh
+case "$1" in
+  auth) echo 'The token in keyring is invalid.' >&2; exit 1 ;;
+  api) echo 'HTTP 401: Unauthorized (http://proxy.internal:8080)' >&2; exit 1 ;;
+esac
+exit 0
+"""
+
+#: A GitHub 401 with the auth phrase: the API answered, so auth is the problem.
+GITHUB_401_BAD_CREDENTIALS = """#!/bin/sh
+case "$1" in
+  auth) echo 'The token in keyring is invalid.' >&2; exit 1 ;;
+  api) echo 'HTTP 401: Bad credentials (https://api.github.com/rate_limit)' >&2; exit 1 ;;
+esac
+exit 0
+"""
+
+#: Auth passes, then the reachability call hangs.
+POST_AUTH_SLOW = """#!/bin/sh
+case "$1" in
+  auth) exit 0 ;;
+  api) sleep 30; exit 0 ;;
+esac
+exit 0
+"""
+
+#: Auth passes, then the reachability call fails ambiguously (proxy 502).
+POST_AUTH_AMBIGUOUS = """#!/bin/sh
+case "$1" in
+  auth) exit 0 ;;
+  api) echo 'HTTP 502: Bad Gateway (https://api.github.com/rate_limit)' >&2; exit 1 ;;
+esac
+exit 0
+"""
+
+#: Records every probe argv and validates it: an endpoint or flag drift fails.
+ARGV_LOGGER = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_GH_ARGV_LOG"
+case "$1" in
+  auth)
+    [ "$2" = "status" ] && exit 0
+    echo "unexpected auth argv: $*" >&2; exit 1 ;;
+  api)
+    if [ "$2" = "--method" ] && [ "$3" = "GET" ] && [ "$4" = "/rate_limit" ] && [ "$5" = "--jq" ] && [ "$6" = ".rate.limit" ]; then
+      echo 5000; exit 0
+    fi
+    echo "unexpected api argv: $*" >&2; exit 1 ;;
+esac
 exit 1
 """
 
@@ -322,6 +378,108 @@ def test_a_failure_that_is_neither_network_nor_auth_is_unreachable_and_ambiguous
     assert len(github_warnings(payload)) == 1
 
 
+def test_a_bare_proxy_origin_401_is_not_evidence_github_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The status alone can be the proxy's own 401: without a GitHub auth phrase
+    # or a GitHub URL it must stay ambiguous -> unreachable, never unauthenticated.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-bare-proxy-401", BARE_PROXY_401)
+    monkeypatch.setenv("PACT_GH", str(script))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unreachable"
+    assert readiness["state"] != "unauthenticated"
+    assert "ambiguous" in readiness["reason"]
+    assert "401" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
+def test_a_github_401_with_an_auth_phrase_is_unauthenticated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The corroborated form (GitHub's own "Bad credentials") still proves the API
+    # answered, so the row keeps the actionable unauthenticated state.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-github-401", GITHUB_401_BAD_CREDENTIALS)
+    monkeypatch.setenv("PACT_GH", str(script))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unauthenticated"
+    assert "GitHub is reachable" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
+def test_a_post_auth_timeout_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S2: the post-auth timeout branch had no witness; auth passed, then the
+    # reachability call hung.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-post-auth-slow", POST_AUTH_SLOW)
+    monkeypatch.setenv("PACT_GH", str(script))
+    monkeypatch.setattr(cli, "GITHUB_READINESS_TIMEOUT_SECONDS", 0.2)
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unreachable"
+    assert "after a successful auth check" in readiness["reason"]
+    assert "timed out after 0.2s" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
+def test_a_post_auth_ambiguous_failure_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S2: the post-auth ambiguous branch had no witness either.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-post-auth-ambiguous", POST_AUTH_AMBIGUOUS)
+    monkeypatch.setenv("PACT_GH", str(script))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "unreachable"
+    assert "after a successful auth check" in readiness["reason"]
+    assert "neither network nor proven auth" in readiness["reason"]
+    assert len(github_warnings(payload)) == 1
+
+
+def test_the_probe_calls_the_pinned_auth_and_reachability_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S2: the fake records and validates argv, so an endpoint or flag drift is a
+    # red test rather than a silently passing readiness row.
+    isolate(tmp_path, monkeypatch)
+    log = tmp_path / "argv.log"
+    script = write_gh(tmp_path, "gh-argv", ARGV_LOGGER)
+    monkeypatch.setenv("PACT_GH", str(script))
+    monkeypatch.setenv("FAKE_GH_ARGV_LOG", str(log))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    assert payload["github_readiness"]["state"] == "ready"
+    calls = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
+    assert calls == [
+        ["auth", "status"],
+        ["api", "--method", "GET", "/rate_limit", "--jq", ".rate.limit"],
+    ], calls
+
+
+def test_a_reachability_probe_exec_failure_is_unavailable(tmp_path: Path) -> None:
+    # N1: the same cannot-execute failure must not say "unreachable" on one probe
+    # and "unavailable" on the other.
+    script = write_gh(tmp_path, "gh-bad-exec", "not a program\n")
+    verdict, text = cli._github_reachability(str(script), 5.0)
+    assert verdict == "unavailable"
+    assert "could not be executed" in text
+
+
 def test_missing_credentials_is_unauthenticated_and_records_unverified_reachability(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -423,7 +581,14 @@ def test_the_readiness_probe_runs_only_in_the_doctor(
     assert len(calls) == 1, calls
 
 
-def test_no_bridge_decision_consults_the_readiness_row() -> None:
+def test_the_bridge_never_names_the_readiness_key_or_env_override() -> None:
+    """A two-literal grep, stated for what it is.
+
+    It proves the bridge sources never name the readiness payload key or the
+    PACT_GH override, and that no other Python module references the probe. It
+    does not prove that no bridge decision *consults* the row -- it proves there
+    is no textual path to it at all, which is the check a grep can make.
+    """
     root = Path(__file__).resolve().parents[2]
     bridge = "\n".join(
         path.read_text(encoding="utf-8")

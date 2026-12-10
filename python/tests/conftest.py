@@ -20,12 +20,25 @@ def pin():
 
 
 _FAKE_GH_READY = """#!/bin/sh
-# The doctor's GitHub readiness probe only needs these two shapes.
+# Validate the exact probe argv as well as the shape: an endpoint or flag drift
+# must fail the row the test asserts, not pass silently.
 case "$1" in
-  auth) exit 0 ;;
-  api) echo 5000; exit 0 ;;
+  auth)
+    [ "$2" = "status" ] && exit 0
+    echo "unexpected auth argv: $*" >&2
+    exit 1
+    ;;
+  api)
+    if [ "$2" = "--method" ] && [ "$3" = "GET" ] && [ "$4" = "/rate_limit" ] && [ "$5" = "--jq" ] && [ "$6" = ".rate.limit" ]; then
+      echo 5000
+      exit 0
+    fi
+    echo "unexpected api argv: $*" >&2
+    exit 1
+    ;;
 esac
-exit 0
+echo "unexpected probe: $*" >&2
+exit 1
 """
 
 

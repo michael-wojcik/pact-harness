@@ -134,15 +134,18 @@ client) and prints one of four states with a one-line reason:
 - `unauthenticated` — the credentials are absent or rejected. A failed auth
   probe is never trusted on its own: the row re-probes reachability
   independently (`gh api --method GET /rate_limit`), and only a *reachable* API
-  with failed auth is `unauthenticated`. When `gh` has no credentials at all it
-  refuses client-side, the row says `unauthenticated` and records that
-  reachability was not tested.
+  with failed auth is `unauthenticated`. *Reachable* means the API answered: a
+  GitHub auth phrase, or an HTTP 401/403 corroborated by a GitHub URL in the same
+  message — a bare 401/403 can be the proxy's own status and is not evidence that
+  GitHub answered. When `gh` has no credentials at all it refuses client-side,
+  the row says `unauthenticated` and records that reachability was not tested.
 - `unreachable` — the network path failed: a timeout, a network-shaped `gh`
   error, or any failure after a successful auth check. A failure that is neither
-  a network class nor a GitHub auth response (for example a proxy 502) is
-  `unreachable` with the captured text, so the ambiguity is visible in the
-  reason rather than guessed away.
-- `unavailable` — no executable `gh` on `PATH`.
+  a network class nor GitHub auth evidence (for example a proxy 502, or a bare
+  proxy-origin 401/403) is `unreachable` with the captured text, so the
+  ambiguity is visible in the reason rather than guessed away.
+- `unavailable` — no executable `gh` on `PATH`, or `gh` is present but cannot be
+  executed (for example a file that fails to exec).
 
 Every non-ready state is exactly one warning: the row is warning-class, never an
 error, and never affects the tier gate. It is also doctor-only — no other command
