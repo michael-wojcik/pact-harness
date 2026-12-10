@@ -1,4 +1,14 @@
-"""W-DOCS-3 (G-55): bind the P7 evidence ledger to the artifacts it claims.
+"""Evidence-ledger binding: the P7 released record plus the P8 current-tree tier.
+
+Two tiers, deliberately separate. Tier 1 binds the v0.9.0 released record
+(docs/review/p7-evidence-ledger.md, CHANGELOG.md and the v0.9.0 roadmap rows)
+to the P7 delivered tuple; it is immutable and never re-measures the current
+tree. Tier 2 measures the current tree (the P8 collected pin) so a test this
+slice adds is re-pinned in the same commit instead of rewriting a released
+document. The split is frozen in docs/architecture/p8-residual-closeout.md
+section 3.2.
+
+W-DOCS-3 (G-55): bind the P7 evidence ledger to the artifacts it claims.
 
 The P6 review's "Unproven" section was a prose list of class-C debts and nothing
 read it: a row could lose its artifact, its date or its status and every test
@@ -32,11 +42,13 @@ module never reads it, only the literal identity recorded in the ledger.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -44,6 +56,7 @@ import pytest
 from pact_harness import paths
 
 LEDGER = "docs/review/p7-evidence-ledger.md"
+P8_LEDGER = "docs/review/p8-evidence-ledger.md"
 CAPTURE_RECORD = "docs/review/p7-catalog-capture.md"
 P6_TEST_REPORT = "docs/review/p6-test-report.md"
 P6_INTEGRATION_REVIEW = "docs/review/p6-integration-review.md"
@@ -59,24 +72,173 @@ CAPTURE_SHA256 = (
 )
 CAPTURE_ACTIVATED_AT = "2026-12-08T18:20:06.708Z"
 
-#: The delivered evidence line: the pre-slice pin, the slice's own test delta, the
-#: measured final count and the release line. A commit sha is deliberately absent:
-#: the tree measured is the commit PLUS this change set, so a pre-commit sha would
-#: be stale by construction. A later drift is a deliberate edit here and in the
-#: pages, never a silent pass.
-PRE_SLICE_BASELINE = 821
-SLICE_TEST_DELTA = 45  # 866 - 821, pinned after collecting the final tree
-COLLECTED = 866  # collected by default at the measured tree (one env-gated skip)
-PASSED = 865  # default run; the skip is the opt-in live-journal leg
-SKIPPED = 1
-RELEASE_LINE = "v0.9.0"
+#: Tier 1 -- the P7 released record, immutable. The v0.9.0 delivered tuple: the
+#: pre-slice pin, the slice's own test delta, the measured final count and the
+#: release line. A commit sha is deliberately absent: the tree measured is the
+#: commit PLUS that change set, so a pre-commit sha would be stale by
+#: construction. A later drift is a deliberate edit here and in the pages,
+#: never a silent pass. These literals are never re-measured against the
+#: current tree; the current-tree pin is tier 2 below.
+P7_DELIVERED_PRE_SLICE_BASELINE = 821
+P7_DELIVERED_SLICE_DELTA = 45  # 866 - 821, pinned after collecting the final tree
+P7_DELIVERED_COLLECTED = 866  # collected by default at the measured tree (one env-gated skip)
+P7_DELIVERED_PASSED = 865  # default run; the skip is the opt-in live-journal leg
+P7_DELIVERED_SKIPPED = 1
+P7_DELIVERED_RELEASE_LINE = "v0.9.0"
 
-#: The delivered tuple, phrased identically on the ledger and CHANGELOG pages.
-DELIVERED_TUPLE = (
-    f"pre-slice {PRE_SLICE_BASELINE}; slice +{SLICE_TEST_DELTA} collected tests; "
-    f"{COLLECTED} collected / {PASSED} passed + {SKIPPED} skipped by default; "
-    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {COLLECTED} passed; "
-    f"release line `{RELEASE_LINE}`"
+#: Tier 2 -- the current tree. P8_PRE_SLICE_BASELINE is the P7 delivered
+#: collected count as a frozen literal; P8_COLLECTED is the current-tree pin and
+#: moves in every commit that adds or removes a collected test, so no commit
+#: leaves a stale pin. The skip registry and its derived counts land with G-64.
+P8_PRE_SLICE_BASELINE = 866
+P8_COLLECTED = 914  # measured after the cold round-2 fix added the decision-guard and printed-line tests
+P8_TEST_DELTA = P8_COLLECTED - P8_PRE_SLICE_BASELINE
+
+#: G-64: one counted default-firing skip (the opt-in live-store leg). The
+#: registry is resolved against the tree by the tests below; the counted set is
+#: exactly the skips that fire on the pinned default environment.
+@dataclass(frozen=True, slots=True)
+class SkipEntry:
+    """One counted default-firing skip: its nodeid, gate and measured reason."""
+
+    nodeid: str
+    env_var: str
+    reason: str
+
+
+P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
+    SkipEntry(
+        nodeid=(
+            "python/tests/test_session_journal_invariants.py::"
+            "test_live_store_opt_in_names_the_known_anomaly"
+        ),
+        env_var="PACT_JOURNAL_LIVE_STORE",
+        reason="opt-in leg: set PACT_JOURNAL_LIVE_STORE=1 to scan the local journal store",
+    ),
+)
+
+P8_SKIPPED = len(P8_SKIP_REGISTRY)
+P8_PASSED = P8_COLLECTED - P8_SKIPPED
+
+#: The P8 release line: the next minor after the v0.9.0 release; the prepare
+#: commit bumps the manifests and the tag follows merge (the release protocol).
+P8_RELEASE_LINE = "v0.10.0"
+
+#: The P8 delivered tuple, phrased identically on the P8 ledger, the CHANGELOG
+#: and the roadmap P8 row. Written exactly once, at the release record (step 9).
+P8_DELIVERED_TUPLE = (
+    f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_TEST_DELTA} collected tests; "
+    f"{P8_COLLECTED} collected / {P8_PASSED} passed + {P8_SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P8_COLLECTED} passed; "
+    f"release line `{P8_RELEASE_LINE}`"
+)
+
+#: G-64: the frozen completeness inventory, generated from the final tree by the
+#: one shared AST scan below. Identity format (line-number-free):
+#: <repo-relative path>::<qualname>[<kind>#<n>]. Regenerating or re-identifying a
+#: site is a deliberate reviewed edit, never a silent count change.
+P8_SKIP_INVENTORY: tuple[str, ...] = (
+    "python/tests/conftest.py::pin[skip_call#0]",
+    "python/tests/contract/test_abi_alias.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_alias.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_contract.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_contract.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_frame_equivalence.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_frame_equivalence.py::plugin_root[skip_call#1]",
+    "python/tests/contract/test_abi_negative_control.py::plugin_root[skip_call#0]",
+    "python/tests/contract/test_abi_negative_control.py::plugin_root[skip_call#1]",
+    "python/tests/test_abi.py::plugin_root[skip_call#0]",
+    "python/tests/test_abi.py::plugin_root[skip_call#1]",
+    "python/tests/test_abi.py::test_force_push_is_refused_by_the_real_gate[skip_call#0]",
+    "python/tests/test_applicability.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_applicability.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_claim_matrix.py::harness_root[skip_call#0]",
+    "python/tests/test_claim_matrix.py::test_a_symlinked_sidecar_cannot_escape_the_checkout[skip_call#0]",
+    "python/tests/test_claude_code_bridged.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_claude_code_bridged.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_cli.py::test_doctor_reports_the_live_hook_registry[skip_call#0]",
+    "python/tests/test_cli.py::test_a_shipped_adapter_can_meet_its_tier_requirement[skip_call#0]",
+    "python/tests/test_cli.py::test_event_command_prints_an_envelope[skip_call#0]",
+    "python/tests/test_cli.py::test_event_command_works_as_a_process[skip_call#0]",
+    "python/tests/test_cli.py::_playbook_plugin_root[skip_call#0]",
+    "python/tests/test_cli.py::_playbook_plugin_root[skip_call#1]",
+    "python/tests/test_cli_extra.py::pin_plugin_root[skip_call#0]",
+    "python/tests/test_cli_extra.py::pin_plugin_root[skip_call#1]",
+    "python/tests/test_conformance.py::plugin_root[skip_call#0]",
+    "python/tests/test_conformance.py::plugin_root[skip_call#1]",
+    "python/tests/test_dev.py::plugin_root[skip_call#0]",
+    "python/tests/test_dev.py::plugin_root[skip_call#1]",
+    "python/tests/test_docs_claims.py::harness_root[skip_call#0]",
+    "python/tests/test_docs_evidence_ledger.py::harness_root[skip_call#0]",
+    "python/tests/test_dsh_team_mirror.py::plugin_root[skip_call#0]",
+    "python/tests/test_dsh_team_mirror.py::plugin_root[skip_call#1]",
+    "python/tests/test_engine.py::test_engine_evaluates_a_real_event[skip_call#0]",
+    "python/tests/test_engine.py::test_engine_evaluates_a_real_event[skip_call#1]",
+    "python/tests/test_engine.py::test_dsh_adapter_evaluates_a_normalised_event[skip_call#0]",
+    "python/tests/test_engine.py::test_dsh_adapter_evaluates_a_normalised_event[skip_call#1]",
+    "python/tests/test_event_coverage.py::harness_root[skip_call#0]",
+    "python/tests/test_event_coverage.py::plugin_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::harness_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::plugin_root[skip_call#0]",
+    "python/tests/test_gate_matrix.py::test_emitter_kinds_are_declared_by_the_bridge[skip_call#0]",
+    "python/tests/test_harvest.py::plugin_root[skip_call#0]",
+    "python/tests/test_harvest.py::plugin_root[skip_call#1]",
+    "python/tests/test_install_dsh.py::_matrix_enforce_rows[skip_call#0]",
+    "python/tests/test_install_dsh.py::test_w_prose_2_the_install_path_emits_no_playbook_warning[skip_call#0]",
+    "python/tests/test_install_generic.py::plugin_root[skip_call#0]",
+    "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
+    "python/tests/test_journal.py::plugin_root[skip_call#0]",
+    "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_mcp.py::plugin_root[skip_call#0]",
+    "python/tests/test_mcp.py::plugin_root[skip_call#1]",
+    "python/tests/test_memory.py::plugin_root[skip_call#0]",
+    "python/tests/test_memory.py::plugin_root[skip_call#1]",
+    "python/tests/test_mode_cli.py::adapter_dir[skip_call#0]",
+    "python/tests/test_playbook.py::plugin_root[skip_call#0]",
+    "python/tests/test_playbook.py::plugin_root[skip_call#1]",
+    "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#0]",
+    "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#1]",
+    "python/tests/test_prose_declarations.py::plugin_root[skip_call#0]",
+    "python/tests/test_prose_declarations.py::plugin_root[skip_call#1]",
+    "python/tests/test_registry.py::plugin_root[skip_call#0]",
+    "python/tests/test_registry.py::plugin_root[skip_call#1]",
+    "python/tests/test_secretary_host_retrieval.py::plugin_root[skip_call#0]",
+    "python/tests/test_secretary_host_retrieval.py::plugin_root[skip_call#1]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#0]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#1]",
+    "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#2]",
+    "python/tests/test_sync_upstream.py::harness_root[skip_call#0]",
+    "python/tests/test_sync_upstream.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_gate_vocabulary.py::harness_root[skip_call#0]",
+    "python/tests/test_task_gate_vocabulary.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_mirror_emit.py::plugin_root[skip_call#0]",
+    "python/tests/test_task_mirror_emit.py::plugin_root[skip_call#1]",
+    "python/tests/test_task_mirror_emit.py::writer_path[skip_call#0]",
+    "python/tests/test_tier_declarations.py::harness_root[skip_call#0]",
+    "python/tests/test_tool_catalog.py::harness_root[skip_call#0]",
+    "python/tests/test_tool_catalog.py::test_the_real_catalog_covers_every_mutating_channel[skip_call#0]",
+    "python/tests/test_upstream.py::plugin_root[skip_call#0]",
+    "python/tests/test_upstream.py::plugin_root[skip_call#1]",
+    "python/tests/test_upstream_corpus.py::harness_root[skip_call#0]",
+    "python/tests/test_upstream_corpus.py::test_the_committed_upstream_corpus_loads[skip_call#0]",
+    "python/tests/test_upstream_corpus.py::test_the_committed_upstream_corpus_loads[skip_call#1]",
+    "python/tests/test_upstream_e2e.py::plugin_root[skip_call#0]",
+    "python/tests/test_upstream_e2e.py::plugin_root[skip_call#1]",
+    "python/tests/test_vendor.py::repo_root[skip_call#0]",
+    "python/tests/test_vendor.py::test_vendor_is_at_the_pin[skip_call#0]",
+    "python/tests/test_vendor.py::test_mismatched_pin_is_reported[skip_call#0]",
+    "python/tests/test_version.py::harness_root[skip_call#0]",
+    "python/tests/test_warm.py::pytestmark[pytestmark#0]",
+    "python/tests/test_warm.py::plugin_root[skip_call#0]",
+    "python/tests/test_warm.py::plugin_root[skip_call#1]",
+)
+
+#: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.
+P7_DELIVERED_TUPLE = (
+    f"pre-slice {P7_DELIVERED_PRE_SLICE_BASELINE}; slice +{P7_DELIVERED_SLICE_DELTA} collected tests; "
+    f"{P7_DELIVERED_COLLECTED} collected / {P7_DELIVERED_PASSED} passed + {P7_DELIVERED_SKIPPED} skipped by default; "
+    f"opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → {P7_DELIVERED_COLLECTED} passed; "
+    f"release line `{P7_DELIVERED_RELEASE_LINE}`"
 )
 
 EXPECTED_IDS = tuple(f"U{index}" for index in range(1, 8))
@@ -276,38 +438,44 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
     """The delivered tuple: 821 / +K collected / collected / passed / 1 skipped /
     v0.9.0, identical on the ledger and CHANGELOG pages, and no stale claim."""
     problems: list[str] = []
-    expected_delta = COLLECTED - PRE_SLICE_BASELINE
-    if SLICE_TEST_DELTA != expected_delta:
+    expected_delta = P7_DELIVERED_COLLECTED - P7_DELIVERED_PRE_SLICE_BASELINE
+    if P7_DELIVERED_SLICE_DELTA != expected_delta:
         problems.append(
-            f"delivered_constant:delta {SLICE_TEST_DELTA} != collected - baseline {expected_delta}"
+            f"delivered_constant:delta {P7_DELIVERED_SLICE_DELTA} != collected - baseline {expected_delta}"
         )
-    if COLLECTED - PASSED != SKIPPED:
+    if P7_DELIVERED_COLLECTED - P7_DELIVERED_PASSED != P7_DELIVERED_SKIPPED:
         problems.append(
-            f"delivered_constant:skip {COLLECTED - PASSED} != {SKIPPED}"
+            f"delivered_constant:skip {P7_DELIVERED_COLLECTED - P7_DELIVERED_PASSED} != {P7_DELIVERED_SKIPPED}"
         )
     for label, page in (("ledger", ledger), ("changelog", changelog)):
-        if DELIVERED_TUPLE not in page:
+        if P7_DELIVERED_TUPLE not in page:
             problems.append(f"delivered_{label}:tuple")
-        if f"pre-slice {PRE_SLICE_BASELINE}" not in page:
+        if f"pre-slice {P7_DELIVERED_PRE_SLICE_BASELINE}" not in page:
             problems.append(f"delivered_{label}:pre_slice")
-        if f"slice +{SLICE_TEST_DELTA} collected tests" not in page:
+        if f"slice +{P7_DELIVERED_SLICE_DELTA} collected tests" not in page:
             problems.append(f"delivered_{label}:delta")
-        if f"{COLLECTED} collected" not in page:
+        if f"{P7_DELIVERED_COLLECTED} collected" not in page:
             problems.append(f"delivered_{label}:collected")
-        if f"{PASSED} passed" not in page:
+        if f"{P7_DELIVERED_PASSED} passed" not in page:
             problems.append(f"delivered_{label}:passed")
-        if f"+ {SKIPPED} skipped by default" not in page:
+        if f"+ {P7_DELIVERED_SKIPPED} skipped by default" not in page:
             problems.append(f"delivered_{label}:skip")
-        if f"release line `{RELEASE_LINE}`" not in page:
+        if f"release line `{P7_DELIVERED_RELEASE_LINE}`" not in page:
             problems.append(f"delivered_{label}:release")
         for stale in ("837", "841", "843"):
             if stale in page:
                 problems.append(f"stale_token:{label}:{stale}")
     if "841 at `1adeb30`" in roadmap:
         problems.append("stale_token:roadmap:841 at 1adeb30")
+    # Narrowed to the P7 released record (P8 step 1): only v0.9.0 roadmap rows
+    # and the "P7 release state" line are P7's to bind. P8 appends its own rows,
+    # and the P7 binding must not veto legitimately new P8 rows.
     for line in roadmap.splitlines():
         lowered = line.lower()
-        if not line.startswith("|") or not any(
+        is_p7_row = (line.startswith("|") and "v0.9.0" in line) or (
+            "P7 release state" in line
+        )
+        if not is_p7_row or not any(
             token in lowered
             for token in ("delivered", "prepare", "preparation")
         ):
@@ -319,7 +487,7 @@ def _delivered_problems(ledger: str, changelog: str, roadmap: str) -> list[str]:
         if (
             "delivered tuple" in lowered
             and not historical
-            and f"+{SLICE_TEST_DELTA} collected" not in line
+            and f"+{P7_DELIVERED_SLICE_DELTA} collected" not in line
         ):
             problems.append("roadmap_delivered_row:delta")
     return problems
@@ -640,17 +808,17 @@ def test_the_checker_bites() -> None:
     changelog = _page(root, "CHANGELOG.md")
     roadmap = _page(root, "docs/roadmap.md")
     assert _delivered_problems(text, changelog, roadmap) == []
-    broken = text.replace(f"{PASSED} passed", "999999 passed")
+    broken = text.replace(f"{P7_DELIVERED_PASSED} passed", "999999 passed")
     _assert_problem(
         _delivered_problems(broken, changelog, roadmap), "delivered_ledger:passed"
     )
     # A stale old count in the ledger must red.
-    stale = text.replace(f"{COLLECTED} collected", "843 collected")
+    stale = text.replace(f"{P7_DELIVERED_COLLECTED} collected", "843 collected")
     _assert_problem(
         _delivered_problems(stale, changelog, roadmap), "stale_token:ledger:843"
     )
     # The skip statement must be present, not just the right numbers.
-    no_skip = text.replace(f" + {SKIPPED} skipped by default", "")
+    no_skip = text.replace(f" + {P7_DELIVERED_SKIPPED} skipped by default", "")
     _assert_problem(
         _delivered_problems(no_skip, changelog, roadmap), "delivered_ledger:skip"
     )
@@ -676,7 +844,7 @@ def test_the_checker_bites() -> None:
     assert _delivered_problems(text, changelog, roadmap) == []
     # The delivered row must carry the CURRENT collected delta, not an old one.
     stale_delta_row = roadmap.replace(
-        f"+{SLICE_TEST_DELTA} collected", "+22 collected", 1
+        f"+{P7_DELIVERED_SLICE_DELTA} collected", "+22 collected", 1
     )
     _assert_problem(
         _delivered_problems(text, changelog, stale_delta_row),
@@ -699,13 +867,15 @@ def test_the_checker_bites() -> None:
     )
 
 
-def test_the_pinned_collected_count_is_self_measured() -> None:
-    """Cold N3: the pinned collected count is re-measured, not hand-maintained.
+def test_the_p8_collected_count_is_self_measured() -> None:
+    """The P8 current-tree pin is re-measured, not hand-maintained.
 
-    This test is itself collected, so the pinned COLLECTED must be the count
-    measured AFTER this function exists. The subprocess runs with the worktree
-    as cwd and the worktree package first on PYTHONPATH, so a stale installed
-    checkout cannot supply the count.
+    This test is itself collected, so P8_COLLECTED must be the count measured
+    AFTER this function exists. It measures the current tree only: the P7
+    delivered record is frozen in tier 1 and is never re-measured (the two-tier
+    rule in docs/architecture/p8-residual-closeout.md section 3.2). The
+    subprocess runs with the worktree as cwd and the worktree package first on
+    PYTHONPATH, so a stale installed checkout cannot supply the count.
     """
     root = harness_root()
     env = dict(os.environ)
@@ -744,7 +914,366 @@ def test_the_pinned_collected_count_is_self_measured() -> None:
         "could not parse the collected count from: " + output[-500:]
     )
     measured = int(match.group(1))
-    assert measured == COLLECTED, (
-        f"the pinned collected count is stale: pinned {COLLECTED}, measured {measured}; "
-        "re-measure and update the constants, the ledger and the CHANGELOG together"
+    assert measured == P8_COLLECTED, (
+        f"the P8 current-tree pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
+        "re-measure and update P8_COLLECTED and the P8 ledger together"
     )
+
+
+def test_the_p8_ledger_pre_slice_baseline_is_bound() -> None:
+    """The P8 ledger's pre-slice record is bound to the P7 released tuple.
+
+    The delivered-tuple section (section 3) is written only at release close;
+    this binds the pre-slice baseline the slice starts from, so the ledger
+    cannot drift from the P7 record before the release is measured.
+    """
+    root = harness_root()
+    text = _page(root, P8_LEDGER)
+    expected = (
+        f"{P8_PRE_SLICE_BASELINE} collected / {P7_DELIVERED_PASSED} passed + "
+        f"{P7_DELIVERED_SKIPPED} skipped"
+    )
+    assert expected in text, (
+        f"{P8_LEDGER} must record the pre-slice baseline {expected!r}"
+    )
+    assert f"P7 release line {P7_DELIVERED_RELEASE_LINE}" in text, (
+        f"{P8_LEDGER} must name the P7 release line {P7_DELIVERED_RELEASE_LINE}"
+    )
+
+
+_SKIP_TESTS_ROOT = "python/tests"
+
+_SKIP_CALL_KINDS = {
+    "skip": "skip_call",
+    "skipif": "skipif_call",
+    "importorskip": "importorskip_call",
+}
+_SKIP_MARKER_KINDS = {"skip": "skip_decorator", "skipif": "skipif_decorator"}
+_XFAIL_NAME = "xfail"
+
+
+class _SkipScanner(ast.NodeVisitor):
+    """Collect skip/xfail call, decorator and pytestmark sites in source order."""
+
+    def __init__(self, relative: str) -> None:
+        self.relative = relative
+        self.stack: list[str] = []
+        self.sites: list[tuple[str, str, str, int, int]] = []
+        self.xfail_sites: list[tuple[str, str, int, int]] = []
+
+    def _qualname(self) -> str:
+        return ".".join(self.stack) if self.stack else "pytestmark"
+
+    def _marker_kind(self, node: ast.expr) -> tuple[str | None, bool]:
+        if isinstance(node, ast.Call):
+            return self._marker_kind(node.func)
+        if isinstance(node, ast.Attribute):
+            if (
+                isinstance(node.value, ast.Attribute)
+                and node.value.attr == "mark"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == "pytest"
+            ):
+                if node.attr in _SKIP_MARKER_KINDS:
+                    return _SKIP_MARKER_KINDS[node.attr], False
+                if node.attr == _XFAIL_NAME:
+                    return None, True
+            return None, False
+        if isinstance(node, ast.Name):
+            if node.id in _SKIP_MARKER_KINDS:
+                return _SKIP_MARKER_KINDS[node.id], False
+            if node.id == _XFAIL_NAME:
+                return None, True
+        return None, False
+
+    def _record(self, node: ast.AST, kind: str | None, is_xfail: bool = False) -> None:
+        lineno = getattr(node, "lineno", 0)
+        col = getattr(node, "col_offset", 0)
+        if is_xfail:
+            self.xfail_sites.append((self.relative, self._qualname(), lineno, col))
+        else:
+            self.sites.append((self.relative, self._qualname(), str(kind), lineno, col))
+
+    def _visit_scope(self, node: ast.AST, name: str) -> None:
+        for decorator in getattr(node, "decorator_list", []):
+            kind, is_xfail = self._marker_kind(decorator)
+            if is_xfail:
+                self._record(decorator, None, True)
+            elif kind is not None:
+                self._record(decorator, kind)
+        self.stack.append(name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "pytest"
+        ):
+            if func.attr in _SKIP_CALL_KINDS:
+                self._record(node, _SKIP_CALL_KINDS[func.attr])
+            elif func.attr == _XFAIL_NAME:
+                self._record(node, None, True)
+        self.generic_visit(node)
+
+    def _visit_pytestmark(self, value: ast.expr) -> None:
+        items = value.elts if isinstance(value, (ast.List, ast.Tuple, ast.Set)) else [value]
+        for item in items:
+            kind, is_xfail = self._marker_kind(item)
+            if is_xfail:
+                self._record(item, None, True)
+            elif kind is not None:
+                self._record(item, "pytestmark")
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if any(
+            isinstance(target, ast.Name) and target.id == "pytestmark"
+            for target in node.targets
+        ):
+            self._visit_pytestmark(node.value)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if isinstance(node.target, ast.Name) and node.target.id == "pytestmark":
+            self._visit_pytestmark(node.value)
+        self.generic_visit(node)
+
+
+def _scan_skip_sites(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """AST-scan python/tests; return (skip identities, xfail identities).
+
+    The one shared scan: the frozen inventory is generated with this function and
+    the assertions compare against it. xfail sites are returned separately
+    because they are forbidden outright (0 today), not silently registered.
+    """
+    tests_root = Path(root) / _SKIP_TESTS_ROOT
+    collected: list[tuple[str, str, str, int, int]] = []
+    xfail_collected: list[tuple[str, str, int, int]] = []
+    for path in sorted(tests_root.rglob("*.py")):
+        relative = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            raise RuntimeError(
+                f"cannot scan skip sites in {relative}: {exc!r}"
+            ) from exc
+        scanner = _SkipScanner(relative)
+        scanner.visit(tree)
+        collected.extend(scanner.sites)
+        xfail_collected.extend(scanner.xfail_sites)
+    collected.sort(key=lambda item: (item[0], item[3], item[4]))
+    identities: list[str] = []
+    counters: dict[tuple[str, str, str], int] = {}
+    for path, qualname, kind, _lineno, _col in collected:
+        key = (path, qualname, kind)
+        index = counters.get(key, 0)
+        counters[key] = index + 1
+        identities.append(f"{path}::{qualname}[{kind}#{index}]")
+    xfail_sorted = sorted(xfail_collected, key=lambda item: (item[0], item[2], item[3]))
+    xfail_identities = [
+        f"{path}::{qualname}[xfail#{index}]"
+        for index, (path, qualname, _lineno, _col) in enumerate(xfail_sorted)
+    ]
+    return tuple(identities), tuple(xfail_identities)
+
+
+#: The truthiness set the live-store leg uses (test_session_journal_invariants.py):
+#: an opt-in variable runs the leg; any other value (including "0") keeps the
+#: default skip. The registry follows the same rule so its derived skip set can
+#: never disagree with the run it models.
+_REGISTRY_ENV_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _registry_env_enabled(entry: SkipEntry) -> bool:
+    """Whether this entry's opt-in variable is set to the live leg's truthy set."""
+    return (os.environ.get(entry.env_var) or "").strip().lower() in _REGISTRY_ENV_TRUTHY
+
+
+def _expected_skip_entries() -> tuple[SkipEntry, ...]:
+    """The counted skip set this environment should produce.
+
+    The registry describes the DEFAULT environment (one entry whose depending
+    test skips while its opt-in variable is unset or non-truthy). When the
+    variable is truthy the leg runs instead, so the expected counted set is
+    empty. Deriving this from the actual environment is what lets the opt-in
+    whole-suite run stay green without weakening the default guard.
+    """
+    return tuple(entry for entry in P8_SKIP_REGISTRY if not _registry_env_enabled(entry))
+
+
+def _skip_registry_problems(
+    root: Path,
+    registry: tuple[SkipEntry, ...],
+    *,
+    require_env_unset: bool = True,
+) -> list[str]:
+    """Resolve every counted registry entry against the tree, or name the problem.
+
+    The env check is truthiness-aware (the live leg's set) and can be disabled
+    for the completeness direction: every entry must resolve whether or not its
+    opt-in variable is set, and only an enabled variable still counted as a skip
+    is an inconsistency.
+    """
+    problems: list[str] = []
+    for entry in registry:
+        path_text, _, nodeid = entry.nodeid.partition("::")
+        target = Path(root) / path_text
+        if not path_text or not nodeid:
+            problems.append(f"nodeid:{entry.nodeid}")
+            continue
+        if not target.is_file():
+            problems.append(f"missing_file:{entry.nodeid}")
+            continue
+        source = target.read_text(encoding="utf-8")
+        if f"def {nodeid}(" not in source:
+            problems.append(f"missing_test:{entry.nodeid}")
+        if not entry.env_var:
+            problems.append(f"missing_env:{entry.nodeid}")
+        elif require_env_unset and _registry_env_enabled(entry):
+            problems.append(f"env_set:{entry.env_var}")
+        if not entry.reason.strip():
+            problems.append(f"missing_reason:{entry.nodeid}")
+    return problems
+
+
+def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
+    """G-64: the frozen inventory is the census of this tree, site by site."""
+    root = harness_root()
+    scanned, xfail_sites = _scan_skip_sites(root)
+    assert xfail_sites == (), xfail_sites
+    inventory = set(P8_SKIP_INVENTORY)
+    tree = set(scanned)
+    assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
+    assert len(inventory) == 93, (
+        "the frozen inventory must hold the tree census: 92 skip calls + 1 "
+        "module-level pytestmark = 93 (architecture section 3.1 erratum)"
+    )
+    assert tree == inventory, (
+        "skip inventory drift: "
+        f"inventory_only={sorted(inventory - tree)} "
+        f"tree_only={sorted(tree - inventory)}"
+    )
+    # Negative control: a synthetic skip in a temp tree is detected by the same
+    # shared scan (temp trees sit outside python/tests and never enter the
+    # inventory).
+    synthetic_root = tmp_path / "repo"
+    synthetic = synthetic_root / "python" / "tests" / "test_synthetic.py"
+    synthetic.parent.mkdir(parents=True)
+    synthetic.write_text(
+        "import pytest\n\n"
+        "def test_synthetic() -> None:\n"
+        "    pytest.skip('synthetic')\n",
+        encoding="utf-8",
+    )
+    synthetic_scanned, _ = _scan_skip_sites(synthetic_root)
+    assert (
+        "python/tests/test_synthetic.py::test_synthetic[skip_call#0]"
+        in synthetic_scanned
+    ), synthetic_scanned
+
+
+def test_the_default_skip_registry_is_counted_and_resolvable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G-64: the counted registry is the environment's skip set and resolves.
+
+    Both directions are asserted. The DEFAULT environment must still produce
+    exactly the pinned 1 entry (and the 898 / 1 split); an OPT-IN environment
+    produces 0 counted entries while the pin still describes the default run.
+    Only an inconsistency between the environment, the registry and the pin
+    fails -- "whatever the environment says" is not a pass.
+    """
+    root = harness_root()
+    active = _expected_skip_entries()
+    opted_in = tuple(
+        entry for entry in P8_SKIP_REGISTRY if _registry_env_enabled(entry)
+    )
+    assert len(active) + len(opted_in) == len(P8_SKIP_REGISTRY)
+    # A truthy-enabled entry must never be counted as a skip.
+    assert not any(_registry_env_enabled(entry) for entry in active)
+    if not opted_in:
+        # Default environment: the pinned model is the measured one.
+        assert len(active) == P8_SKIPPED == len(P8_SKIP_REGISTRY) == 1
+    else:
+        # Opt-in environment: the depending test runs, so no counted skip fires.
+        assert len(active) == 0
+    # The pin always describes the DEFAULT run, in either environment.
+    assert P8_SKIPPED == len(P8_SKIP_REGISTRY) == 1
+    assert P8_PASSED == P8_COLLECTED - P8_SKIPPED
+    assert _skip_registry_problems(root, active) == []
+    # Every entry resolves even when its variable is deliberately set: the
+    # registry's completeness must not depend on the current environment.
+    assert _skip_registry_problems(root, P8_SKIP_REGISTRY, require_env_unset=False) == []
+
+    entry = P8_SKIP_REGISTRY[0]
+    # Truthiness rule (the live leg's set), not "variable present": "0" keeps
+    # the default skip ...
+    monkeypatch.setenv(entry.env_var, "0")
+    assert _registry_env_enabled(entry) is False
+    assert _expected_skip_entries() == P8_SKIP_REGISTRY
+    # ... while a truthy value removes it, and counting it anyway is the
+    # inconsistency the guard reports.
+    monkeypatch.setenv(entry.env_var, "1")
+    assert _registry_env_enabled(entry) is True
+    assert _expected_skip_entries() == ()
+    assert _skip_registry_problems(root, (entry,)) == [
+        f"env_set:{entry.env_var}"
+    ]
+    # Negative control: an entry whose env declaration is absent reds.
+    broken = SkipEntry(nodeid=P8_SKIP_REGISTRY[0].nodeid, env_var="", reason="x")
+    assert _skip_registry_problems(root, (broken,)) == [
+        f"missing_env:{broken.nodeid}"
+    ]
+
+
+def test_xfail_is_forbidden_under_python_tests(tmp_path: Path) -> None:
+    """G-64: xfail would break the derived count, so it is forbidden outright."""
+    _identities, xfail_sites = _scan_skip_sites(harness_root())
+    assert xfail_sites == (), xfail_sites
+    synthetic_root = tmp_path / "repo"
+    synthetic = synthetic_root / "python" / "tests" / "test_synthetic.py"
+    synthetic.parent.mkdir(parents=True)
+    synthetic.write_text(
+        "import pytest\n\n"
+        "@pytest.mark.xfail\n"
+        "def test_one() -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _identities, synthetic_xfail = _scan_skip_sites(synthetic_root)
+    assert synthetic_xfail, "the scan must detect a synthetic xfail site"
+
+
+def test_the_p8_delivered_baseline_is_the_measured_evidence_line() -> None:
+    """P8: the delivered tuple is bound once, across the record pages."""
+    root = harness_root()
+    ledger = _page(root, P8_LEDGER)
+    changelog = _page(root, "CHANGELOG.md")
+    roadmap = _page(root, "docs/roadmap.md")
+    for label, page in (
+        ("p8_ledger", ledger),
+        ("changelog", changelog),
+        ("roadmap", roadmap),
+    ):
+        assert P8_DELIVERED_TUPLE in page, (
+            f"the P8 delivered tuple is missing from {label}: {P8_DELIVERED_TUPLE!r}"
+        )
+    assert f"{P8_COLLECTED} collected" in ledger
+    assert P8_RELEASE_LINE in ledger
+    # The P8 rows must not claim the P7 delivered counts as their own.
+    p8_row = next(
+        line for line in roadmap.splitlines() if P8_DELIVERED_TUPLE in line
+    )
+    assert f"{P7_DELIVERED_COLLECTED} collected" not in p8_row, p8_row
+

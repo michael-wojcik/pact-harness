@@ -207,9 +207,10 @@ itself is vendor-owned and is not changed here.
   surviving diagnostic text, not raw escape bytes); the retained tail is labelled
   `[untrusted hook stderr]` and a cut is marked. The sanitizer is not a terminal
   emulator: an unterminated OSC/DCS payload may survive, though no control
-  character does (stricter OSC/DCS parsing is registered as G-63). The guarantee
-  is ESC/C0/C1 only: Unicode category-Cf bidi/format controls are not stripped (a
-  G-63 extension). Paths, URLs and tokens still surface verbatim, and a traceback
+  character does (stricter OSC/DCS parsing and the targeted bidi/zero-width set are
+  closed by P8's scanner; see docs/review/p8-evidence-ledger.md). The guarantee is
+  ESC/C0/C1 only: all Unicode category-Cf characters other than P8's targeted set
+  remain. Paths, URLs and tokens still surface verbatim, and a traceback
   can quote model- or task-derived text; hooks must not print secrets (G-62 closed
   with this witness). The sanitization scope is stderr-derived text only: a
   payload-supplied `permissionDecisionReason` is the hook's own message and is
@@ -241,11 +242,17 @@ itself is vendor-owned and is not changed here.
   `lifecycle_decision`/`task_metadata_snapshot` events and `compaction_attributed`
   still flag in the local store until vendor evidence widens the model (registered
   as G-65).
-- **Payload-supplied channel text is outside the sanitizer.** `permissionDecisionReason`,
-  `systemMessage`, `additionalContext`, `custom_instructions` and top-level `reason`
-  from a hook payload reach model-visible directives unsanitized and unbounded by
-  design; the sanitizer's scope is stderr-derived text only (the same
-  untrusted-text class as G-63; registered as G-66).
+- **Payload-supplied channel text is sanitized and bounded per policy (G-66 closed by P8).**
+  `permissionDecisionReason`, `systemMessage`, `additionalContext`,
+  `custom_instructions`, top-level `reason` and `launch_error` are strip-then-head-bound
+  by `sanitize_directive_text` (deny/ask 4,000; block 4,000 policy-only; context 8,000;
+  systemMessage/custom_instructions/launch_error 2,000) with no untrusted label;
+  `DecodedHook.problem` stays the bare outcome sentence and the launch text rides the
+  message. Content distrust remains (prompt injection, homoglyphs); the bounds are
+  policy, and the block bound is unmeasured (policy-only). The G-62 stderr path is
+  unchanged for the 11 pinned G-62 witnesses; the scanner's unterminated OSC/Cf changes
+  are by design.
+- **The P7 peer-review `artifact_paths` emit was skipped.** The peer-review command dispatch block did run (12 `review_dispatch` events, all PR #37, the cold reviewer listed every round), so its `artifact_paths` emit instruction was in force; the P7 journal carries exactly one `artifact_paths` event in 829 (plan-mode, `docs/plans/p7-post-p6-heads-plan.md`) and zero `peer-review` events. Doc paths in `agent_handoff`, `dispatch_decision` and `task_metadata_snapshot` are incidental mentions, not path-only recovery pointers. Registered as G-67 (registered only, not claimed in P8).
 - **The conformance report carries the hook outcome, not the stderr tail.**
   `conformance/suite.py` `CheckResult` intentionally surfaces only the hook outcome
   (`frame`, `event`, `hook`, `exit_code`, directive *kinds*, `ok`, `detail`), not

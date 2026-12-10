@@ -38,18 +38,30 @@ tail is the only evidence left.
 
 The tail rides the directive message ONLY. `DecodedHook.problem` stays the bare
 outcome sentence, because engine.evaluate() substring-matches `problem` to
-classify a gate skip -- diagnostic text in that field could fake a skip.
+classify a gate skip -- diagnostic text in that field could fake a skip. The
+launch branch is the one transport-supplied path: `problem` is the fixed
+sentence "hook launch failed" and the transport text rides the message.
 
-The same sanitize/bound/label treatment applies to every refusal reason derived
-from stderr -- an exit-2 refusal with no payload reason, or a deny payload with
-no `permissionDecisionReason` -- because a refusal reason is model-visible too.
-A payload-supplied reason is not stderr-derived and keeps its text unchanged.
+Two channel policies, one sanitizer mechanism. STREAM-derived text (stderr) is
+strip -> tail-bound -> labelled `[untrusted hook stderr]`; the G-62 path is
+unchanged for the 11 pinned G-62 witnesses by G-66. PAYLOAD-derived text -- `permissionDecisionReason`,
+top-level `reason`, `additionalContext`, `systemMessage`,
+`custom_instructions` and `launch_error` -- is strip -> head-bound, with no
+untrusted label: it is the gate's own instruction (channel authorship is trusted;
+content provenance is not). Bounds are POLICY, per channel; a cut is marked with
+`[text truncated; showing first N characters]` so over-bound text is never
+silently shortened. A payload string that sanitizes to empty is ABSENT and each
+site keeps its existing fallback. Content distrust (prompt injection, homoglyphs)
+remains: the sanitizer removes controls, not meaning.
+
+An unknown permissionDecision or top-level decision value is reported with a
+FIXED sentence ("unknown permissionDecision" / "unknown decision"): the payload
+value is never interpolated into `problem` or into the model-visible message.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,22 +80,64 @@ STDERR_TRUNCATION_MARKER = f"[stderr truncated; showing last {STDERR_TAIL_CHARS}
 #: Labels the retained stderr tail as untrusted, model-visible text.
 STDERR_UNTRUSTED_MARKER = "[untrusted hook stderr]"
 
-#: ANSI/terminal escape sequences stripped before the bound. CSI and OSC
-#: sequences are removed, as are ESC + Fe two-character forms (final byte
-#: 0x40-0x5F). This is NOT a full DCS/OSC parser: a TERMINATED OSC/DCS payload
-#: can leave benign residue once its introducer/terminator are stripped
-#: (registered under G-63). The guarantee stays: no ESC byte and no C0/C1
-#: control character reaches the diagnostic.
-_ANSI_ESCAPE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])?"
+#: G-66 payload channel policy bounds. These are POLICY bounds backed by the
+#: PREPARE measurements (legitimate deny 2,135 chars; context 2,211 chars), not
+#: measured maxima: a TEST-phase capture above a policy bound raises that bound
+#: with the measurement recorded instead of silently truncating legitimate text.
+DENY_REASON_MAX_CHARS = 4000  # deny + ask share; measured legitimate max 2,135
+BLOCK_REASON_MAX_CHARS = 4000  # POLICY-ONLY: no refusing-stop corpus frame yet
+CONTEXT_MAX_CHARS = 8000  # measured 2,211; a multi-source join that grows
+SYSTEM_MESSAGE_MAX_CHARS = 2000  # measured 734
+COMPACT_INSTRUCTIONS_MAX_CHARS = 2000  # measured 150
+LAUNCH_ERROR_MAX_CHARS = 2000  # transport-generated text
+
+#: Head-preserving cut marker for payload-derived text; the bound is supplied by
+#: the site so the printed figure cannot disagree with the cut.
+DIRECTIVE_TRUNCATION_MARKER = "[text truncated; showing first {bound} characters]"
+
+#: The marker appended when an escape sequence is unterminated at end-of-text.
+#: Dropping the remainder is the terminal-state-machine reading (the rest of the
+#: stream is inside the control string); the marker is part of the sanitized
+#: text so a reader knows text was dropped, and the channel bound applies after.
+UNTERMINATED_CONTROL_MARKER = "[unterminated control sequence dropped]"
+
+#: G-63 targeted bidi/zero-width set (NOT all category Cf). ZWNJ U+200C and ZWJ
+#: U+200D are deliberately preserved: they are required for correct Arabic/Indic
+#: shaping and emoji sequences. All other category-Cf characters survive; that
+#: is the recorded residual, not a "safe text" guarantee.
+_TARGETED_FORMAT_CONTROLS = frozenset(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff"
 )
 
-#: Control characters that must not reach model-visible text. Newline and tab
-#: survive (they carry a traceback's structure); CR and every other C0/C1
-#: control are stripped.
-_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
 _KNOWN_DECISIONS = frozenset({"deny", "ask", "defer"})
+
+
+@dataclass(frozen=True, slots=True)
+class PayloadSite:
+    """One payload-derived directive channel and its policy bound."""
+
+    channel: str
+    source: str
+    directive_kind: str
+    bound: int
+
+
+#: G-66: the reviewed inventory of payload channels that reach model-visible
+#: directives. The boundary-assertion test AST-scans this module and requires
+#: every extraction site to be manifested here; a new channel must enter this
+#: tuple (and the policy table) in the same change.
+PAYLOAD_EXTRACTION_SITES: tuple[PayloadSite, ...] = (
+    PayloadSite(
+        "permissionDecisionReason", "hookSpecificOutput", "deny|ask|notify", DENY_REASON_MAX_CHARS
+    ),
+    PayloadSite("reason", "top-level", "block", BLOCK_REASON_MAX_CHARS),
+    PayloadSite("additionalContext", "hookSpecificOutput|top-level", "inject", CONTEXT_MAX_CHARS),
+    PayloadSite("systemMessage", "top-level", "notify", SYSTEM_MESSAGE_MAX_CHARS),
+    PayloadSite(
+        "custom_instructions", "top-level", "compact_instructions", COMPACT_INSTRUCTIONS_MAX_CHARS
+    ),
+    PayloadSite("launch_error", "transport", "hook_error", LAUNCH_ERROR_MAX_CHARS),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,29 +172,100 @@ def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _sanitize_stderr(text: str) -> str:
-    """Strip terminal escapes and control characters from untrusted stderr.
+def _consume_csi(text: str, start: int) -> int | None:
+    """Consume a CSI body after ESC[; return the index after it, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length and 0x20 <= ord(text[index]) <= 0x3F:
+        index += 1
+    if index < length and 0x40 <= ord(text[index]) <= 0x7E:
+        return index + 1
+    return None
 
-    The retained tail is shown to a model, so ANSI sequences (which can move the
-    cursor, rewrite lines or set the title) and control characters are removed.
-    Newline and tab survive because they carry a traceback's structure.
 
-    This is not a complete terminal emulator: a malformed or unterminated escape
-    can leave benign printable residue (e.g. the payload of an unterminated OSC).
-    That is an accepted limit -- the guarantee is that no ESC byte and no C0/C1
-    control character reaches the diagnostic.
+def _consume_to_terminator(text: str, start: int, *, bel_terminates: bool) -> int | None:
+    """Consume an OSC/DCS payload; return the index after BEL/ST, or None if unterminated."""
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if bel_terminates and char == "\x07":
+            return index + 1
+        if char == "\x1b" and index + 1 < length and text[index + 1] == "\\":
+            return index + 2
+        index += 1
+    return None
 
-    Unicode category-Cf characters (format/bidi controls such as U+202E RIGHT-TO-
-    LEFT OVERRIDE or U+200B ZERO WIDTH SPACE) are NOT stripped here; that is a
-    recorded limitation, not part of the guarantee. They can visually reorder or
-    hide rendered characters but cannot introduce an ESC byte or a C0/C1 control.
-    Stripping Cf classes is registered under G-63 (the docs ledger extends that
-    row); it is not implemented in this cycle.
+
+def _strip_format_controls(text: str) -> str:
+    """Strip terminal escapes, C0/C1 controls and the targeted format set.
+
+    Single-pass state machine over TEXT/ESC/CSI/OSC/DCS. Terminated CSI, OSC
+    (BEL or ST) and DCS/SOS/PM/APC (ST) sequences are dropped whole; an
+    UNTERMINATED sequence drops the remainder and appends
+    UNTERMINATED_CONTROL_MARKER once, because the rest of the stream is inside
+    the control string. Newline and tab survive because they carry structure.
+
+    Guarantee: no ESC byte, no C0 control except newline/tab, no C1 control and
+    none of the targeted bidi/zero-width set reaches model-visible text. Not a
+    guarantee of "safe text": homoglyphs, combining marks and all other
+    category-Cf characters survive (the recorded G-63 residual). ZWNJ U+200C and
+    ZWJ U+200D are deliberately preserved for shaping and emoji sequences.
+
+    Both channel policies call this one primitive: the stream path (labelled,
+    tail-bound) and the payload path (unlabelled, head-bound).
     """
-    return _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        code = ord(char)
+        if char == "\x1b":
+            if index + 1 >= length:
+                out.append(UNTERMINATED_CONTROL_MARKER)
+                break
+            introducer = text[index + 1]
+            if introducer == "[":
+                next_index = _consume_csi(text, index + 2)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer == "]":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=True)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            if introducer in "PX^_":
+                next_index = _consume_to_terminator(text, index + 2, bel_terminates=False)
+                if next_index is None:
+                    out.append(UNTERMINATED_CONTROL_MARKER)
+                    break
+                index = next_index
+                continue
+            # ESC + any other byte (other Fe included) is dropped as two bytes.
+            index += 2
+            continue
+        if char in ("\n", "\t"):
+            out.append(char)
+            index += 1
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            index += 1
+            continue
+        if char in _TARGETED_FORMAT_CONTROLS:
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
-def _stderr_tail(stderr_text: str) -> str:
+def sanitize_stream_text(text: str) -> str:
     """The labelled, sanitized tail of already-decoded stderr, or empty.
 
     A crashed hook's stderr is where the reason lives -- a traceback, an import
@@ -154,17 +279,44 @@ def _stderr_tail(stderr_text: str) -> str:
     crowding out the useful line. The budget is one module constant and the
     truncation marker is derived from it, so the printed figure cannot disagree
     with the cut. Text that sanitizes to empty yields no tail at all: callers
-    emit the bare message instead of an empty labelled block. The caller passes
-    the text it already decoded, so stderr is never decoded twice.
+    emit the bare message instead of an empty labelled block. The G-62 witnesses
+    pin this output byte-for-byte.
     """
-    text = _sanitize_stderr(stderr_text)
-    if not text:
+    stripped = _strip_format_controls(text)
+    if not stripped:
         return ""
-    if len(text) <= STDERR_TAIL_CHARS:
-        body = text
+    if len(stripped) <= STDERR_TAIL_CHARS:
+        body = stripped
     else:
-        body = f"{STDERR_TRUNCATION_MARKER}\n{text[-STDERR_TAIL_CHARS:]}"
+        body = f"{STDERR_TRUNCATION_MARKER}\n{stripped[-STDERR_TAIL_CHARS:]}"
     return f"{STDERR_UNTRUSTED_MARKER}\n{body}"
+
+
+def sanitize_directive_text(text: str, *, bound: int) -> str:
+    """Strip then head-bound payload-supplied directive text; no untrusted label.
+
+    Payload text is the gate's own instruction (channel authorship is trusted;
+    content provenance is not), so it keeps its instructional voice rather than
+    being labelled untrusted. Sanitize first, then measure, then cut: the budget
+    measures surviving text, and an over-bound value keeps its head plus a
+    marker naming the bound -- never a silent shortening. Empty-after-strip is
+    the caller's "absent" signal.
+    """
+    stripped = _strip_format_controls(text)
+    if not stripped:
+        return ""
+    if len(stripped) <= bound:
+        return stripped
+    return f"{stripped[:bound]}\n{DIRECTIVE_TRUNCATION_MARKER.format(bound=bound)}"
+
+
+def _directive_text(value: Any, *, bound: int) -> str | None:
+    """One payload-supplied directive text, or None when absent/empty-after-strip."""
+    text = _string(value)
+    if text is None:
+        return None
+    sanitized = sanitize_directive_text(text, bound=bound)
+    return sanitized or None
 
 
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
@@ -195,15 +347,18 @@ def decode_hook_output(
     stderr_text = _text(stderr)
 
     if launch_error:
+        problem = "hook launch failed"
+        launch_text = _directive_text(launch_error, bound=LAUNCH_ERROR_MAX_CHARS)
+        message = f"{problem}: {launch_text}" if launch_text else problem
         return DecodedHook(
             directives=(
-                Directive.hook_error(hook, stage="launch", message=launch_error, fatal=True),
+                Directive.hook_error(hook, stage="launch", message=message, fatal=True),
             ),
-            problem=launch_error,
+            problem=problem,
         )
     if timed_out:
         problem = "hook timed out"
-        tail = _stderr_tail(stderr_text)
+        tail = sanitize_stream_text(stderr_text)
         # A timed-out child has no exit code; its last stderr is the only clue.
         diagnostic = f"{problem}: {tail}" if tail else problem
         return DecodedHook(
@@ -212,7 +367,7 @@ def decode_hook_output(
         )
     if exit_code not in (0, EXIT_REFUSED):
         problem = f"hook exited {exit_code!r}"
-        tail = _stderr_tail(stderr_text)
+        tail = sanitize_stream_text(stderr_text)
         # The exit code alone is not a diagnosis; the child's own stderr is.
         diagnostic = f"{problem}: {tail}" if tail else problem
         return DecodedHook(
@@ -227,7 +382,7 @@ def decode_hook_output(
             return DecodedHook(
                 directives=(
                     Directive.deny(
-                        _stderr_tail(stderr_text) or "hook refused without a reason",
+                        sanitize_stream_text(stderr_text) or "hook refused without a reason",
                         rule=hook,
                     ),
                 ),
@@ -244,7 +399,7 @@ def decode_hook_output(
             return DecodedHook(
                 directives=(
                     Directive.deny(
-                        _stderr_tail(stderr_text) or "hook refused without a reason",
+                        sanitize_stream_text(stderr_text) or "hook refused without a reason",
                         rule=hook,
                     ),
                 ),
@@ -255,16 +410,28 @@ def decode_hook_output(
     specific = hook_specific if isinstance(hook_specific, dict) else {}
 
     decision = specific.get("permissionDecision")
-    payload_reason = _string(specific.get("permissionDecisionReason"))
-    # A refusal reason is model-visible: any reason derived from stderr gets the
-    # same sanitize/bound/label treatment as a hook_error. A payload-supplied
-    # reason is not stderr-derived, so it keeps its text unchanged.
-    reason = payload_reason or _stderr_tail(stderr_text) or None
+    payload_reason = _directive_text(
+        specific.get("permissionDecisionReason"), bound=DENY_REASON_MAX_CHARS
+    )
+    # A refusal reason is model-visible: a stderr-derived reason gets the stream
+    # policy (sanitize -> tail bound -> label); a payload-supplied reason gets
+    # the payload policy (sanitize -> head bound, no label).
+    reason = payload_reason or sanitize_stream_text(stderr_text) or None
     directives: list[Directive] = []
     problem: str | None = None
 
-    if decision is not None and decision not in _KNOWN_DECISIONS:
-        message = f"unknown permissionDecision {decision!r}"
+    # Cold-S1 (PR #39 review): a JSON-valid non-string value (a list/dict) is
+    # unhashable, so membership would raise TypeError out of the decoder. A
+    # non-string is simply an unknown decision and takes the fixed sentence.
+    if decision is not None and not (
+        isinstance(decision, str) and decision in _KNOWN_DECISIONS
+    ):
+        # B1 (PR #39 review): the payload value is NEVER interpolated here.
+        # `problem` must stay a fixed outcome sentence (engine.evaluate()
+        # substring-matches it to classify a gate skip) and the message is
+        # model-visible, so a payload value in either would be both a
+        # classifier seam and an unbounded, unmanifested channel.
+        message = "unknown permissionDecision"
         directives.append(Directive.hook_error(hook, stage="decode", message=message, fatal=True))
         problem = message
     elif decision == "deny":
@@ -279,28 +446,42 @@ def decode_hook_output(
             directives.append(Directive.notify(reason, gate=hook))
 
     top_decision = payload.get("decision")
-    if top_decision == "block":
+    # Cold-S1: the same type guard on the top-level path, so the fixed-sentence
+    # contract does not depend on `list == "block"` being a safe False.
+    if isinstance(top_decision, str) and top_decision == "block":
         directives.append(
             Directive.block(
-                _string(payload.get("reason")) or "PACT refused the turn end", gate=hook
+                _directive_text(payload.get("reason"), bound=BLOCK_REASON_MAX_CHARS)
+                or "PACT refused the turn end",
+                gate=hook,
             )
         )
     elif top_decision is not None and not problem:
-        message = f"unknown decision {top_decision!r}"
+        # B1 (PR #39 review): fixed sentence, no payload value (see above).
+        message = "unknown decision"
         directives.append(Directive.hook_error(hook, stage="decode", message=message, fatal=True))
         problem = message
 
-    context = _string(specific.get("additionalContext")) or _string(payload.get("additionalContext"))
+    # F2 (PR #39 review): sanitize each source BEFORE choosing one, so a
+    # nested value that is absent after sanitization still falls back to the
+    # legacy top-level source instead of silently suppressing the advisory.
+    context = _directive_text(
+        specific.get("additionalContext"), bound=CONTEXT_MAX_CHARS
+    ) or _directive_text(payload.get("additionalContext"), bound=CONTEXT_MAX_CHARS)
     if context:
         directives.append(
             Directive.inject(context, target=inject_target, source=hook, gate=hook)
         )
 
-    system_message = _string(payload.get("systemMessage"))
+    system_message = _directive_text(
+        payload.get("systemMessage"), bound=SYSTEM_MESSAGE_MAX_CHARS
+    )
     if system_message:
         directives.append(Directive.notify(system_message, gate=hook))
 
-    instructions = _string(payload.get("custom_instructions"))
+    instructions = _directive_text(
+        payload.get("custom_instructions"), bound=COMPACT_INSTRUCTIONS_MAX_CHARS
+    )
     if instructions:
         directives.append(Directive.compact_instructions(instructions))
 

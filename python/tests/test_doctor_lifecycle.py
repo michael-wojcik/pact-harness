@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -246,6 +248,12 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["wake_ledger"] is None
     assert payload["agent_memory"] is None
     assert payload["agent_memory_root"] is None
+    # G-61: the journal block is PACT-generic state, so it is populated for
+    # every adapter (the frozen "every adapter" clause). This fixture's
+    # PACT_HOME has no pact-sessions, so the block reports an empty scan
+    # instead of null -- and an adapter-gated regression would return None here.
+    assert isinstance(payload["journal"], dict)
+    assert payload["journal"]["journals"] == 0
     code = cli.main(["doctor", "--adapter", "claude-code"])
     assert code == 0
     output = capsys.readouterr().out
@@ -397,3 +405,323 @@ def test_task_mirror_line_printed(
     assert code == 0
     assert "task mirror  :" in output
     assert str(state / "tasks") in output
+
+
+def seed_journal(state: Path, slug: str, session: str, lines: list[str]) -> Path:
+    path = state / "pact-sessions" / slug / session / "session-journal.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def run_doctor(capsys: pytest.CaptureFixture[str], *extra: str, adapter: str = "dsh"):
+    code = cli.main(["doctor", "--json", "--adapter", adapter, *extra])
+    return code, json.loads(capsys.readouterr().out)
+
+
+DEFECT_JOURNAL = [
+    '{"type": "session_start", "ts": "2026-12-07T00:00:00Z", "source": "startup"}',
+    '{"type": "session_start", "ts": "2026-12-07T00:00:01Z", "source": "startup"}',
+    '{"type": "session_end", "ts": "2026-12-07T00:00:02Z"}',
+    '{"type": "session_end", "ts": "2026-12-07T00:00:03Z"}',
+]
+
+CLEAN_JOURNAL = [
+    '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}',
+    '{"type": "session_end", "ts": "2026-12-07T00:00:01Z"}',
+]
+
+
+def journal_rules(journal: dict) -> set[str]:
+    return {
+        str(item["rule"])
+        for items in journal["findings"].values()
+        for item in items
+    }
+
+
+def test_doctor_journal_reports_the_anchored_defect_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-defect", DEFECT_JOURNAL)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is True
+    assert journal["journals"] == 1
+    assert journal["anchored"] == 1
+    assert journal["findings_total"] == 2
+    assert journal_rules(journal) == {
+        "session_start_while_open",
+        "duplicate_session_end",
+    }
+    assert any(
+        warning.startswith("journal lifecycle: 2 finding(s) across 1 anchored journal(s)")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+    # The defect stays a warning by default; the strict flag makes it an error.
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: 2 finding(s) across 1 anchored journal(s)")
+        for error in strict["errors"]
+    ), strict["errors"]
+    assert strict["journal"]["findings_total"] == journal["findings_total"]
+
+
+def test_doctor_journal_clean_fixture_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-clean", CLEAN_JOURNAL)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["journals"] == 1
+    assert journal["anchored"] == 1
+    assert journal["findings_total"] == 0
+    assert not any(
+        warning.startswith("journal lifecycle:") for warning in payload["warnings"]
+    ), payload["warnings"]
+    assert not any("journal lifecycle:" in error for error in payload["errors"])
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 0, strict["errors"]
+    assert strict["journal"]["findings_total"] == 0
+
+
+NON_STRING_SOURCE_JOURNAL = [
+    '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}',
+    '{"type": "session_start", "ts": "2026-12-07T00:00:01Z", "source": ["weird"]}',
+]
+
+
+def test_doctor_journal_non_string_source_is_a_finding_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """COLD-B1: a JSON-valid non-string source is data, never a doctor traceback."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-nonstr", NON_STRING_SOURCE_JOURNAL)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is True
+    assert journal["findings_total"] == 1
+    assert journal_rules(journal) == {"session_start_while_open"}
+    details = [
+        str(item["detail"])
+        for items in journal["findings"].values()
+        for item in items
+    ]
+    assert any("['weird']" in detail for detail in details), details
+    assert any(
+        warning.startswith("journal lifecycle: 1 finding(s) across 1 anchored journal(s)")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: 1 finding(s) across 1 anchored journal(s)")
+        for error in strict["errors"]
+    ), strict["errors"]
+
+
+def test_doctor_journal_scan_failure_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """COLD-S2: a wholesale scan failure is a warning by default and an error in strict."""
+    _home, _state = prepare(tmp_path, monkeypatch)
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(cli, "scan_journals", boom)
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is False
+    assert journal["scan_error"].startswith("OSError: ")
+    assert "disk gone" in journal["scan_error"]
+    assert any(
+        warning.startswith("journal lifecycle: scan failed: OSError: disk gone")
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: scan failed: OSError: disk gone")
+        for error in strict["errors"]
+    ), strict["errors"]
+
+
+def test_doctor_journal_unlistable_root_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G-61: an unlistable store root is a warning by default and an error in strict."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    root = state / "pact-sessions"
+    (root / "proj" / "sid").mkdir(parents=True)
+    (root / "proj" / "sid" / "session-journal.jsonl").write_text(
+        '{"type": "session_start", "ts": "t0"}\n{"type": "session_end", "ts": "t1"}\n',
+        encoding="utf-8",
+    )
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return  # root ignores the permission bit; the model test covers the raise
+
+    root.chmod(0o000)
+    try:
+        code, payload = run_doctor(capsys)
+    finally:
+        root.chmod(0o700)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["scanned"] is False
+    assert "cannot list the journal store" in journal["scan_error"]
+    assert str(root) in journal["scan_error"]
+    assert any(
+        warning.startswith("journal lifecycle: scan failed:")
+        and "cannot list the journal store" in warning
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    root.chmod(0o000)
+    try:
+        strict_code, strict = run_doctor(capsys, "--strict-journal")
+    finally:
+        root.chmod(0o700)
+    assert strict_code == 1
+    assert any(
+        error.startswith("journal lifecycle: scan failed:")
+        and "cannot list the journal store" in error
+        for error in strict["errors"]
+    ), strict["errors"]
+
+    # A genuinely missing store is empty, not a failure.
+    shutil.rmtree(root)
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    journal = payload["journal"]
+    assert journal["scanned"] is True
+    assert journal["journals"] == 0
+    assert not any(
+        warning.startswith("journal lifecycle:") for warning in payload["warnings"]
+    ), payload["warnings"]
+
+
+def test_doctor_journal_printed_line_carries_the_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G-61: the printed text-mode journal line is asserted, not just the JSON block."""
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(state, "proj", "sid-defect", DEFECT_JOURNAL)
+
+    code = cli.main(["doctor", "--adapter", "dsh"])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "journal      :" in output
+    assert (
+        "1 journal(s), 1 anchored, 2 finding(s), 0 malformed line(s), 0 unreadable"
+        in output
+    )
+
+
+def test_doctor_journal_names_unanchored_child_journals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(
+        state,
+        "proj",
+        "sid-child",
+        ['{"type": "review_dispatch", "ts": "2026-12-07T00:00:00Z"}'],
+    )
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0
+    assert journal["journals"] == 1
+    assert journal["anchored"] == 0
+    assert journal["unanchored"] == ["sid-child"]
+    assert journal["findings_total"] == 0
+    # Unanchored journals are named in the block, never turned into a warning.
+    assert not any(
+        warning.startswith("journal lifecycle:") for warning in payload["warnings"]
+    )
+
+
+def test_doctor_journal_counts_malformed_lines_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    journal_path = seed_journal(state, "proj", "sid-malformed", CLEAN_JOURNAL)
+    with journal_path.open("a", encoding="utf-8") as handle:
+        handle.write("not a json line\n")
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0, payload["errors"]
+    assert journal["malformed_lines"] == 1
+    assert any("malformed line(s) skipped" in warning for warning in payload["warnings"])
+
+    # Malformed lines are data quality, never a lifecycle error: strict stays 0.
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 0, strict["errors"]
+    assert strict["journal"]["malformed_lines"] == 1
+    assert any("malformed line(s) skipped" in warning for warning in strict["warnings"])
+
+
+def test_doctor_journal_work_finding_carries_the_g65_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    seed_journal(
+        state,
+        "proj",
+        "sid-work",
+        [
+            '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}',
+            '{"type": "session_end", "ts": "2026-12-07T00:00:01Z"}',
+            '{"type": "commit", "ts": "2026-12-07T00:00:02Z"}',
+        ],
+    )
+
+    code, payload = run_doctor(capsys)
+    journal = payload["journal"]
+    assert code == 0
+    assert "work_outside_session" in journal_rules(journal)
+    entry = next(
+        warning
+        for warning in payload["warnings"]
+        if warning.startswith("journal lifecycle:")
+    )
+    assert "work_outside_session findings can include the G-65 allowance gap" in entry
+
+
+def test_doctor_journal_has_no_ignore_list_for_the_known_anomaly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home, state = prepare(tmp_path, monkeypatch)
+    # Reuse the recorded known-anomaly session id: it must not be special-cased.
+    seed_journal(
+        state,
+        "proj",
+        "8d763b06-2970-477c-bff9-40d61e856854",
+        [
+            '{"type": "session_start", "ts": "2026-12-07T00:00:00Z"}',
+            '{"type": "session_end", "ts": "2026-12-07T00:00:01Z", "source": "wrap-up"}',
+            '{"type": "commit", "ts": "2026-12-07T00:00:02Z"}',
+            '{"type": "session_end", "ts": "2026-12-07T00:00:03Z"}',
+        ],
+    )
+
+    strict_code, strict = run_doctor(capsys, "--strict-journal")
+    assert strict_code == 1
+    assert "work_outside_session" in journal_rules(strict["journal"])
+

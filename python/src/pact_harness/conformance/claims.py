@@ -19,14 +19,16 @@ a "could not read the evidence" condition.
 class-B lane script named in `witnesses` does not upgrade the row (design §1.5.1).
 
 G-54 adds the witness-identity sidecar: `docs/conformance/witness-bindings.json`
-names, per capability, the exact witness-entry strings the matrix must keep. It
-is written once by review and only read at runtime -- never auto-derived -- so
-deleting a bound witness entry is a named failure instead of a silent omission.
-The committed snapshot is complete while the evaluator stays one-directional: the
-sidecar must list every witness entry the matrix carries, so any addition or
-removal is a two-file change, and that completeness is enforced by
-`python/tests/test_claim_matrix.py` -- the evaluator here still accepts an added
-witness at evaluation time.
+names, per capability, the exact witness-entry strings the matrix must keep; G-60
+extends it to v2, which also binds the claim LEVEL (`rung`, `evidenceClass` and
+`status`) so a silent rung/class inflation or demotion is a named failure. It is
+written once by review and only read at runtime -- never auto-derived. The v1
+array-of-strings shape is retired: a non-2 schemaVersion is a loud failure, never
+a silent fallback to an unbound claim. The committed snapshot is complete while
+the runtime witness evaluator stays one-directional: the sidecar must list every
+witness entry the matrix carries, so any addition or removal is a two-file
+change; the level stamps are scalar equality in both surfaces. Completeness is
+enforced by `python/tests/test_claim_matrix.py`.
 
 Used by `pact doctor` (`cli.py`) and `python/tests/test_claim_matrix.py`; both
 share this one evaluator so the doctor and the test cannot disagree.
@@ -45,9 +47,13 @@ from ..errors import PactHarnessError
 #: Where the claim matrix lives inside a harness checkout.
 CLAIM_MATRIX_RELATIVE = Path("docs") / "conformance" / "claim-matrix.json"
 
-#: G-54: the committed witness-identity sidecar (capability -> witness entries).
+#: G-54/G-60: the committed claim-identity sidecar (capability -> level + witnesses).
 #: Read-only at runtime; the file is written by review, never auto-derived.
 WITNESS_BINDINGS_RELATIVE = Path("docs") / "conformance" / "witness-bindings.json"
+
+#: G-60: the committed sidecar schema version. The v1 array-of-strings shape is
+#: retired; a non-2 version is a named failure with no silent fallback.
+WITNESS_BINDINGS_SCHEMA_VERSION = 2
 
 #: R2: CP6 is reserved for the first NEW claim; no backfilled row may carry it.
 #: Flip with that claim once the doctor render is exercised in CI (design §1.6).
@@ -110,6 +116,16 @@ class ClaimRow:
             "honestLimit": self.honest_limit,
             "status": self.status,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class WitnessBinding:
+    """One committed claim identity: the level stamps and the witness entries."""
+
+    rung: str
+    evidence_class: str
+    status: str
+    witnesses: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,93 +539,167 @@ def _witnesses(
 
 def _read_witness_bindings(
     repo_root: Path, failures: list[str]
-) -> Mapping[str, tuple[str, ...]] | None:
-    """Read the committed identity sidecar through the containment gate.
+) -> Mapping[str, WitnessBinding] | None:
+    """Read the committed v2 claim-identity sidecar through the containment gate.
 
     The sidecar is an evidence path like any witness path: it is resolved by
-    `_contained_path` before the read, so a committed symlink that points outside
+    _contained_path before the read, so a committed symlink that points outside
     the checkout is a named failure and its target is never read (the S1 gate
-    bypass). Returns None when there is no sidecar to check against (escaped,
-    missing, unreadable, or not an object); the caller then skips the per-row
-    binding check instead of reporting one "no binding" failure per row, which
-    would bury the real cause. A malformed per-capability value is reported and
-    that binding is skipped.
+    bypass). A structural failure (escaped, missing, unreadable, not an object,
+    or a non-2 schemaVersion) returns None after exactly ONE failure, so the
+    caller does not report one "no binding" failure per row. A malformed
+    capability entry is reported by name, that binding is skipped, and the other
+    entries are still checked.
     """
     relative = WITNESS_BINDINGS_RELATIVE
     target = _contained_path(repo_root, str(relative))
     if target is None:
         failures.append(
-            "claim_matrix_schema_invalid: witness bindings path escapes the "
+            "claim_matrix_bound_schema_invalid: witness bindings path escapes the "
             f"repository: {relative}"
         )
         return None
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        failures.append(
-            f"claim_matrix_schema_invalid: witness bindings missing: {relative}"
-        )
+        failures.append(f"claim_matrix_bound_missing: {relative}")
         return None
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
-        failures.append(
-            f"claim_matrix_schema_invalid: witness bindings unreadable: {relative}: {exc}"
-        )
+        failures.append(f"claim_matrix_bound_unreadable: {relative}: {exc}")
         return None
     if not isinstance(raw, dict):
         failures.append(
-            "claim_matrix_schema_invalid: witness bindings must be a JSON object"
+            "claim_matrix_bound_schema_invalid: witness bindings must be a JSON object"
         )
         return None
-    bindings: dict[str, tuple[str, ...]] = {}
-    for key, value in raw.items():
-        if not isinstance(value, list) or not all(
-            isinstance(entry, str) for entry in value
-        ):
+    version = raw.get("schemaVersion")
+    # F3 (PR #39 review): a strict int, not a bool (bool is an int subclass)
+    # and not a float -- 2.0 must not pass the v2 gate by numeric equality.
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != WITNESS_BINDINGS_SCHEMA_VERSION
+    ):
+        failures.append(
+            "claim_matrix_bound_schema_invalid: schemaVersion must be 2 "
+            f"(got {version!r}); the v1 array shape is retired"
+        )
+        return None
+    for field in sorted(set(raw) - {"schemaVersion", "capabilities"}):
+        failures.append(
+            f"claim_matrix_bound_schema_invalid: unknown top-level field {field}"
+        )
+    capabilities = raw.get("capabilities")
+    if not isinstance(capabilities, dict):
+        failures.append(
+            "claim_matrix_bound_schema_invalid: capabilities must be a JSON object"
+        )
+        return None
+    bindings: dict[str, WitnessBinding] = {}
+    for key in sorted(capabilities):
+        value = capabilities[key]
+        if not isinstance(value, dict):
             failures.append(
-                f"claim_matrix_schema_invalid: witness bindings[{key}] must be an "
-                "array of strings"
+                f"claim_matrix_bound_schema_invalid: {key} must be an object"
             )
             continue
-        bindings[key] = tuple(value)
+        for field in sorted(set(value) - {"rung", "evidenceClass", "status", "witnesses"}):
+            failures.append(
+                f"claim_matrix_bound_schema_invalid: {key}.{field} is not a v2 binding field"
+            )
+        rung = value.get("rung")
+        evidence_class = value.get("evidenceClass")
+        status = value.get("status")
+        witnesses = value.get("witnesses")
+        malformed = False
+        if rung not in RUNGS:
+            failures.append(
+                f"claim_matrix_bound_schema_invalid: {key}.rung={rung!r} "
+                f"(allowed: {list(RUNGS)})"
+            )
+            malformed = True
+        if evidence_class not in EVIDENCE_CLASSES:
+            failures.append(
+                f"claim_matrix_bound_schema_invalid: {key}.evidenceClass={evidence_class!r} "
+                f"(allowed: {sorted(EVIDENCE_CLASSES)})"
+            )
+            malformed = True
+        if status not in STATUSES:
+            failures.append(
+                f"claim_matrix_bound_schema_invalid: {key}.status={status!r} "
+                f"(allowed: {sorted(STATUSES)})"
+            )
+            malformed = True
+        if not isinstance(witnesses, list) or not all(
+            isinstance(entry, str) for entry in witnesses
+        ):
+            failures.append(
+                f"claim_matrix_bound_schema_invalid: {key}.witnesses must be an "
+                "array of strings"
+            )
+            malformed = True
+        if malformed:
+            continue
+        bindings[key] = WitnessBinding(
+            rung=str(rung),
+            evidence_class=str(evidence_class),
+            status=str(status),
+            witnesses=tuple(witnesses),
+        )
     return bindings
 
 
 def _check_witness_bindings(
     rows: list[ClaimRow],
-    bindings: Mapping[str, tuple[str, ...]] | None,
+    bindings: Mapping[str, WitnessBinding] | None,
     known: Collection[str],
     failures: list[str],
 ) -> None:
-    """G-54: every bound witness entry must still be in its capability's row.
+    """G-54/G-60: bind every witnessed row's entries AND its level stamps.
 
     The sidecar names the entries a row must keep: deleting one is red, adding
     one is not -- a fabricated entry still has to name a path that exists and
-    pass the witness schema, which is the review-audited honest limit. An
+    pass the witness schema, which is the review-audited honest limit. The level
+    stamps (rung, evidenceClass, status) are scalar equality in both directions:
+    an inflation and a demotion are the same silent-claim-change class. An
     unknown capability key, or a witnessed row left unbound, is a schema
     failure: the sidecar drifted from the matrix instead of binding it.
     Completeness is the committed-pair test's job: that snapshot requires the
-    sidecar edit for any addition or removal, so a new witness cannot stay unbound.
+    sidecar edit for any addition or removal, so a new witness cannot stay
+    unbound and a stamp change is a deliberate two-file edit.
     """
     if bindings is None:
         return
     for key in sorted(set(bindings) - set(known)):
-        failures.append(
-            "claim_matrix_schema_invalid: witness bindings has unknown "
-            f"capability {key}"
-        )
+        failures.append(f"claim_matrix_bound_unknown_capability: {key}")
     by_capability = {row.capability: row for row in rows}
-    for key, entries in bindings.items():
+    for key in sorted(bindings):
+        binding = bindings[key]
         row = by_capability.get(key)
         if row is None:
             continue
         present = frozenset(row.witnesses)
-        for entry in entries:
+        for entry in binding.witnesses:
             if entry not in present:
                 failures.append(f"claim_matrix_bound_witness_missing: {key} {entry}")
+        if binding.rung != row.rung:
+            failures.append(
+                f"claim_matrix_bound_rung_mismatch: {key} bound {binding.rung} row {row.rung}"
+            )
+        if binding.evidence_class != row.evidence_class:
+            failures.append(
+                f"claim_matrix_bound_class_mismatch: {key} bound "
+                f"{binding.evidence_class} row {row.evidence_class}"
+            )
+        if binding.status != row.status:
+            failures.append(
+                f"claim_matrix_bound_status_mismatch: {key} bound "
+                f"{binding.status} row {row.status}"
+            )
     for row in rows:
         if row.witnesses and not bindings.get(row.capability):
             failures.append(
-                f"claim_matrix_schema_invalid: {row.capability}.witnesses has no "
+                f"claim_matrix_bound_schema_invalid: {row.capability}.witnesses has no "
                 f"binding in {WITNESS_BINDINGS_RELATIVE}"
             )
 
@@ -735,9 +825,11 @@ __all__ = [
     "SCOPES",
     "STATUSES",
     "WITNESS_BINDINGS_RELATIVE",
+    "WITNESS_BINDINGS_SCHEMA_VERSION",
     "ClaimMatrixError",
     "ClaimReport",
     "ClaimRow",
+    "WitnessBinding",
     "claim_matrix_path",
     "evaluate_claim_matrix",
     "read_claim_matrix",

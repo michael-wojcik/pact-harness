@@ -30,7 +30,11 @@ from pact_harness.runtime.decode import (
     STDERR_TAIL_CHARS,
     STDERR_TRUNCATION_MARKER,
     STDERR_UNTRUSTED_MARKER,
+    UNTERMINATED_CONTROL_MARKER,
+    _strip_format_controls,
     decode_hook_output,
+    sanitize_directive_text,
+    sanitize_stream_text,
 )
 from pact_harness.runtime.registry import HookRegistration
 
@@ -387,3 +391,96 @@ def test_timeout_carries_the_stderr_tail_under_the_same_bound() -> None:
     )
     assert bare.problem == "hook timed out"
     assert bare.directives[0].message == "hook timed out"
+
+
+def test_stream_text_output_is_pinned_byte_for_byte() -> None:
+    """G-66's function split keeps the G-62 stream path byte-identical."""
+    assert sanitize_stream_text(
+        "\x1b[31mred\x1b[0m\r\n\twrapped\tline\nplain"
+    ) == STDERR_UNTRUSTED_MARKER + "\n" + "red\n\twrapped\tline\nplain"
+
+    oversized = "\x1b[31m" + "A" * 5000 + "\x1b[0m"
+    out = sanitize_stream_text(oversized)
+    head = STDERR_UNTRUSTED_MARKER + "\n" + STDERR_TRUNCATION_MARKER + "\n"
+    assert out.startswith(head)
+    assert out[len(head):] == "A" * STDERR_TAIL_CHARS
+
+
+def test_the_shared_primitive_is_used_by_both_channel_policies() -> None:
+    assert _strip_format_controls("a\x1b[31mb\x1b[0m\r\x07c") == "abc"
+    assert _strip_format_controls("x\ny\tz") == "x\ny\tz"
+    assert sanitize_directive_text("\x1b[1mgo\x1b[0m", bound=10) == "go"
+    assert sanitize_directive_text("x\x1b[31my", bound=1) == (
+        "x\n" + "[text truncated; showing first 1 characters]"
+    )
+
+
+def test_the_scanner_drops_terminated_control_sequences() -> None:
+    """G-63: terminated CSI/OSC/DCS are dropped whole, with no residue."""
+    text = (
+        "\x1b]0;title\x07"
+        "\x1bP1;2;3qpayload\x1b\\"
+        "\x1b[31mred\x1b[0m"
+        "\x1bBplain"
+    )
+    assert _strip_format_controls(text) == "redplain"
+
+
+def test_the_scanner_drops_unterminated_sequences_with_one_marker() -> None:
+    """G-63: an unterminated sequence drops the remainder and marks the cut once."""
+    for text in (
+        "before\x1b]0;title",
+        "before\x1bPpayload",
+        "before\x1b[31",
+        "before\x1b",
+    ):
+        stripped = _strip_format_controls(text)
+        assert stripped.count(UNTERMINATED_CONTROL_MARKER) == 1, text
+        assert stripped.startswith("before" + UNTERMINATED_CONTROL_MARKER), stripped
+
+
+def test_the_scanner_strips_the_targeted_bidi_and_zero_width_set() -> None:
+    """G-63: the targeted set is stripped; it is a set, not all category Cf."""
+    targeted = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff"
+    dirty = "docs/\u202erepo\u2066x\u2069\u200bword\u2060\ufeffpath"
+    stripped = _strip_format_controls(dirty)
+    assert stripped == "docs/repoxwordpath"
+    assert not (set(stripped) & set(targeted))
+
+
+def test_the_scanner_preserves_zwnj_and_zwj() -> None:
+    """G-63: ZWNJ/ZWJ are preserved for shaping and emoji sequences."""
+    text = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \U0001f469\u200d\U0001f4bb"
+    assert _strip_format_controls(text) == text
+
+
+def test_the_scanner_keeps_structure_and_the_guarantee() -> None:
+    traceback_text = (
+        "Traceback (most recent call last):\n"
+        '  File "x.py", line 1\n'
+        "\tboom\n"
+    )
+    assert _strip_format_controls(traceback_text) == traceback_text
+
+    fixtures = (
+        "\x1b]0;title\x07a\x1bPp\x1b\\b\x1b[31mc\x1b[0m",
+        "x\u202ey\u200bz",
+        "plain text",
+    )
+    targeted = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff"
+    for fixture in fixtures:
+        out = _strip_format_controls(fixture)
+        assert "\x1b" not in out
+        assert not any(
+            0x00 <= ord(char) < 0x20 and char not in "\n\t" for char in out
+        )
+        assert not any(0x7F <= ord(char) <= 0x9F for char in out)
+        assert not (set(out) & set(targeted))
+
+
+def test_escape_only_padding_does_not_crowd_out_the_stream_bound() -> None:
+    """G-63: strip happens before the bound, so escapes never consume it."""
+    padding = "\x1b[31m" * 1000 + "tail"
+    assert sanitize_stream_text(padding) == STDERR_UNTRUSTED_MARKER + "\n" + "tail"
+
+

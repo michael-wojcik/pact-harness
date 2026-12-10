@@ -25,7 +25,7 @@
 # wake ledger / doctor lines / agent-memory provisioning. Nothing the lane
 # asserts is a self-fulfilling scripted value.
 #
-# PHASES / CHECKS (35 total):
+# PHASES / CHECKS (36 total):
 #   install      profile-install, provider-start
 #   pause        dsh-run:pause, pause-journal-writes, session-paused-worktree-path
 #   resume       dsh-run:resume, resume-session-start-source,
@@ -41,7 +41,7 @@
 #   transitions  dsh-run:transitions, host-transition-release-pending,
 #                host-transition-reassign-in-progress,
 #                host-transition-reassign-none-pending, bridge-frame-no-status
-#   doctor       doctor-lifecycle-line
+#   doctor       doctor-lifecycle-line, doctor-journal-lifecycle
 #   isolation    isolation-live-state
 #
 # NOT RUN POLICY: an unavailable DSH primitive or an interface the parallel
@@ -63,9 +63,9 @@
 # phase runs ONLY in the throwaway repo; never in this checkout (goal-prompt
 # policy).
 #
-# COMPLETENESS (mirrored from the durability/state-contract lanes): the 35
+# COMPLETENESS (mirrored from the durability/state-contract lanes): the 36
 # checks fall into three run legs -- install/preflight (2) + the dsh run-leg
-# checks (3) + the final semantic block (30) = 35. Each leg declares its count;
+# checks (3) + the final semantic block (31) = 36. Each leg declares its count;
 # a stage that aborts before emitting becomes a leg-completeness FAIL, never a
 # short green run. Each named check must appear exactly once, and the
 # honest-NOT-RUN count must match the interfaces actually present.
@@ -937,21 +937,70 @@ def stage_doctor(facts, checks):
         notrun(checks, 'doctor-lifecycle-line',
                'pact doctor does not surface the lifecycle line on this branch (Python half '
                'interface gap; doctor.json has no lifecycle key). Rerun after integration')
-        return
-    printed = read_text(facts.get('doctor_text_path') or '')
-    lifecycle_line = ''
-    for candidate in printed.splitlines():
-        if re.match(r'^\s*lifecycle\s*:', candidate):
-            lifecycle_line = candidate.strip()
-            break
-    if lifecycle_line:
-        ok(checks, 'doctor-lifecycle-line',
-           'the PRINTED doctor output carries the lifecycle line: %r' % lifecycle_line)
     else:
-        bad(checks, 'doctor-lifecycle-line',
-            'pact doctor printed no lifecycle line (expected a line matching '
-            '"lifecycle    :"; printed output at %r, %d bytes)'
-            % (facts.get('doctor_text_path'), len(printed)))
+        printed = read_text(facts.get('doctor_text_path') or '')
+        lifecycle_line = ''
+        for candidate in printed.splitlines():
+            if re.match(r'^\s*lifecycle\s*:', candidate):
+                lifecycle_line = candidate.strip()
+                break
+        if lifecycle_line:
+            ok(checks, 'doctor-lifecycle-line',
+               'the PRINTED doctor output carries the lifecycle line: %r' % lifecycle_line)
+        else:
+            bad(checks, 'doctor-lifecycle-line',
+                'pact doctor printed no lifecycle line (expected a line matching '
+                '"lifecycle    :"; printed output at %r, %d bytes)'
+                % (facts.get('doctor_text_path'), len(printed)))
+
+    payload = read_json(facts.get('doctor_path') or '')
+    journal = payload.get('journal') if isinstance(payload, dict) else None
+    if facts.get('doctor_journal') != 1 or not isinstance(journal, dict):
+        notrun(checks, 'doctor-journal-lifecycle',
+               'pact doctor does not expose a journal block on this branch (Python half '
+               'interface gap; doctor.json has no journal key). Rerun after integration')
+        return
+    problems = []
+    if journal.get('scanned') is not True:
+        problems.append('scanned is %r' % (journal.get('scanned'),))
+    journals = journal.get('journals')
+    if not isinstance(journals, int) or journals < 1:
+        problems.append('journals %r is below 1 (the lane store carries session journals)'
+                        % (journals,))
+    doctor_errors = payload.get('errors') if isinstance(payload, dict) else None
+    default_rc = str(facts.get('doctor_post_rc'))
+    if default_rc != '0':
+        detail = ''
+        if isinstance(doctor_errors, list) and doctor_errors:
+            detail = ' (doctor errors: %r)' % (doctor_errors[:3],)
+        problems.append('the default doctor exited %r on the lane store%s' % (default_rc, detail))
+    findings_total = journal.get('findings_total')
+    unreadable = journal.get('unreadable')
+    strict = read_json(facts.get('doctor_strict_path') or '')
+    strict_errors = strict.get('errors') if isinstance(strict, dict) else None
+    expected_strict = 1 if (findings_total or unreadable) else 0
+    strict_rc = str(facts.get('doctor_strict_rc'))
+    if strict_rc != str(expected_strict):
+        detail = ''
+        if isinstance(strict_errors, list) and strict_errors:
+            detail = ' (doctor errors: %r)' % (strict_errors[:3],)
+        problems.append(
+            '--strict-journal exited %r, expected %d for findings_total=%r unreadable=%r%s'
+            % (strict_rc, expected_strict, findings_total, unreadable, detail))
+    strict_journal = strict.get('journal') if isinstance(strict, dict) else None
+    if isinstance(strict_journal, dict):
+        if strict_journal.get('findings_total') != findings_total:
+            problems.append(
+                'the strict block findings_total %r differs from the default %r'
+                % (strict_journal.get('findings_total'), findings_total))
+    else:
+        problems.append('the strict run carried no journal block')
+    if problems:
+        bad(checks, 'doctor-journal-lifecycle', '; '.join(problems))
+    else:
+        ok(checks, 'doctor-journal-lifecycle',
+           'the journal block reports %r journal(s), %r finding(s); strict exit %r matches the finding set'
+           % (journals, findings_total, strict_rc))
 
 
 def stage_isolation(facts, checks):
@@ -1516,8 +1565,18 @@ if [ -z "$CLEANUP_DELIVERED" ]; then CLEANUP_DELIVERED=0; fi
 echo "lifecycle-lane: cleanup_summary delivery: $CLEANUP_DELIVERED/$CLEANUP_JOURNALS session journal(s)"
 
 # --- Post-run doctor (the wake/unconfirmed surface must be read after the runs) --
-HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --json > "$ART/doctor-post.json" 2>/dev/null || true
-HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh > "$ART/doctor.txt" 2>/dev/null || true
+set +e
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --json > "$ART/doctor-post.json" 2>/dev/null
+DOCTOR_POST_RC=$?
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh > "$ART/doctor.txt" 2>/dev/null
+DOCTOR_TEXT_RC=$?
+# Same store, strict flag: the exit must follow the finding set, not cleanliness.
+HOME="$SANDBOX_HOME" PYTHONPATH="$ROOT/python/src" "$PYTHON" -m pact_harness.cli doctor --adapter dsh --strict-journal --json > "$ART/doctor-strict.json" 2>/dev/null
+DOCTOR_STRICT_RC=$?
+set -e
+DOCTOR_JOURNAL=0
+case "$(cat "$ART/doctor-post.json" 2>/dev/null)" in *'"journal"'*) DOCTOR_JOURNAL=1;; esac
+echo "lifecycle-lane: doctor journal surface: journal=$DOCTOR_JOURNAL default_rc=$DOCTOR_POST_RC strict_rc=$DOCTOR_STRICT_RC"
 
 # --- Post snapshot + facts for the final semantic checker ---------------------
 if ! live_state_snapshot "$ART/live-state-post.json" "$ROOT/.claude"; then
@@ -1571,6 +1630,11 @@ facts = {
     'doctor_lifecycle': $DOCTOR_LIFECYCLE,
     'doctor_wake': $DOCTOR_WAKE,
     'doctor_memory': $DOCTOR_MEMORY,
+    'doctor_post_rc': '$DOCTOR_POST_RC',
+    'doctor_text_rc': '$DOCTOR_TEXT_RC',
+    'doctor_strict_rc': '$DOCTOR_STRICT_RC',
+    'doctor_strict_path': '$ART/doctor-strict.json',
+    'doctor_journal': $DOCTOR_JOURNAL,
     'stop_run_rc': '$STOP_RUN_RC',
     'memory_run_rc': '$MEMORY_RUN_RC',
     'transitions_present': $TRANSITIONS_PRESENT,
@@ -1593,14 +1657,14 @@ else
 fi
 FINAL_AFTER="$(check_count)"
 FINAL_DELTA=$((FINAL_AFTER - FINAL_BEFORE))
-if [ "$FINAL_DELTA" -ne 30 ]; then
-  completeness_problem "leg-completeness: final semantic block emitted $FINAL_DELTA of 30 checks (aborted mid-phase)"
+if [ "$FINAL_DELTA" -ne 31 ]; then
+  completeness_problem "leg-completeness: final semantic block emitted $FINAL_DELTA of 31 checks (aborted mid-phase)"
 fi
 
 # --- Leg-completeness guard ---------------------------------------------------
 MAIN_TOTAL="$(check_count)"
-if [ "$MAIN_TOTAL" -ne 35 ]; then
-  completeness_problem "leg-completeness: expected 35 checks, observed $MAIN_TOTAL (aborted/short leg)"
+if [ "$MAIN_TOTAL" -ne 36 ]; then
+  completeness_problem "leg-completeness: expected 36 checks, observed $MAIN_TOTAL (aborted/short leg)"
 fi
 EXPECTED_NOTRUN=0
 if [ "$STOP_AGENT_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1 + 3)); fi
@@ -1611,12 +1675,13 @@ fi
 if [ "$AGENT_MEMORY_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 3)); fi
 if [ "$TRANSITIONS_PRESENT" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 5)); fi
 if [ "$DOCTOR_LIFECYCLE" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1)); fi
+if [ "$DOCTOR_JOURNAL" != "1" ]; then EXPECTED_NOTRUN=$((EXPECTED_NOTRUN + 1)); fi
 OBSERVED_NOTRUN="$(grep -c '^NOT RUN ' "$ART/checks.txt" || true)"
 OBSERVED_NOTRUN="${OBSERVED_NOTRUN:-0}"
 if [ "$OBSERVED_NOTRUN" -ne "$EXPECTED_NOTRUN" ]; then
   completeness_problem "leg-completeness: expected $EXPECTED_NOTRUN honest NOT RUN check(s) for the interfaces present, observed $OBSERVED_NOTRUN"
 fi
-for check_name in profile-install provider-start worktree-create dsh-run:pause pause-journal-writes session-paused-worktree-path dsh-run:resume resume-session-start-source resume-paused-state-surfaced pause-stop-loop dsh-run:refresh refresh-journal-writes refresh-compact-instruction refresh-no-model-compact worktree-reuse worktree-prune worktree-cleanup cleanup-summary project-slug-unchanged dsh-run:stop stop-roster-removal stop-send-refusal wake-ledger-dispatch-consumed doctor-unconfirmed-wake dsh-run:memory agent-memory-address-visible agent-memory-write agent-memory-audit-class doctor-lifecycle-line isolation-live-state; do
+for check_name in profile-install provider-start worktree-create dsh-run:pause pause-journal-writes session-paused-worktree-path dsh-run:resume resume-session-start-source resume-paused-state-surfaced pause-stop-loop dsh-run:refresh refresh-journal-writes refresh-compact-instruction refresh-no-model-compact worktree-reuse worktree-prune worktree-cleanup cleanup-summary project-slug-unchanged dsh-run:stop stop-roster-removal stop-send-refusal wake-ledger-dispatch-consumed doctor-unconfirmed-wake dsh-run:memory agent-memory-address-visible agent-memory-write agent-memory-audit-class doctor-lifecycle-line doctor-journal-lifecycle isolation-live-state; do
   seen="$(grep -cE "^(ok|FAIL|NOT RUN) +$check_name( |:|$)" "$ART/checks.txt" 2>/dev/null || true)"
   seen="${seen:-0}"
   if [ "$seen" -ne 1 ]; then
