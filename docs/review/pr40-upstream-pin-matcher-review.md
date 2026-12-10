@@ -110,3 +110,51 @@ Nothing here blocks a merge on f7270fb: the pinned tree is green in both suites 
 - Not examined: docs/plans/, docs/architecture/, docs/review/ — changed paths barred by path; therefore every changed path in docs/ has its hunk unread for that stated reason. Also not read: CLAUDE.md, task/handoff files, pact-memory, the P8 ledger pages themselves, unchanged python/src code outside the changed regions.
 - Commands not run: no lint gate (none configured); no manual pact doctor/pact upstream CLI walkthrough; no clone needed because the first reported test command ran with HEAD f7270fb and empty status before and after.
 - Test receipts: python before/after HEAD=f7270fb, status empty, 990 passed / 1 skipped, exit 0; node before/after HEAD=f7270fb, status empty, 247 pass / 0 fail, exit 0.
+
+## Re-check dispositions (lead, 2026-12-10)
+
+| # | Disposition |
+|---|---|
+| N7 | **deferred to PR B, and mandatory before PR B opens**: contract §6.2/§6.4/§6.1/§7.1 resync with the remediated witness + matcher_fixtures.py seam |
+| N8 | **deferred to PR B**: stale MATCHER-GAP comment in test_event_coverage.py |
+| N9 | **deferred to PR B**: redundant double-stub in the rewritten witness |
+
+The cold re-check marks all nine round-1 findings resolved and states nothing blocks this merge.
+
+## Cold re-check (verbatim) — origin/main...aed9005
+
+**Head note:** the worktree HEAD moved to 2b486af mid-review. Its single extra commit adds only docs/review/pr40-upstream-pin-matcher-review.md (1 file, 112 insertions; no code or test changes). Per the cold rules I therefore built a clone of the worktree's local repository at /tmp/prA-cold-scratch/aed9005-clone (remote removed, checked out aed9005, vendor/pact-plugin at 664a0e3), and all test evidence below is from that clone. The moved-tree run was killed and is not reported.
+
+### Findings status
+
+| # | Status | Where it now stands (file:line at aed9005) |
+|---|---|---|
+| S1 | Resolved | coverage.py:16-24, :270-279 (_adapter_unemittable), :291-292, :336-357 (note rides the row detail; verdict still EMITTED), :447-450. verify.py:10-18, :149, :160 now say "gate vocabulary". Probe: NotebookEdit matcher over the real inventory -> EMITTED with "; dsh adapter cannot emit: NotebookEdit", no matcher_gap; v4.9.4 anchored matcher -> EMITTED with a note naming exactly 13 tokens. |
+| S2 | Resolved | matcher_fixtures.py:21-30 idempotent anchored(); test_matchers.py:27,:32 (PINNED_MATCHER_COUNT = 8), :132-152. Probe: anchored(ANCHORED_V494) is a no-op; naive double-wrap still raises unbalanced group; loop passes on the current pin and on a simulated post-bump set. |
+| S3 | Resolved | catalog.py:319-327: MUTATING_TOOLS guard on the mutating subset; covered/owner checks iterate every declared name. Probe: injecting REPL, Poll, Task, MultiEdit, CronCreate into unsupportedCanonical each yields declared_name_in_catalog:<name>. |
+| N1 | Resolved | Dead branches removed: coverage.py:336-339 and inspect.py:354-360 (comments instead); imports gone. |
+| N2 | Resolved | test_event_coverage.py:577-604 drives the real evaluate_coverage green->red after removing Task; no local delta arithmetic. |
+| N3 | Resolved | test_event_coverage.py:274-297 no longer builds the Bash-narrowed inventory. |
+| N4 | Resolved | test_docs_evidence_ledger.py:103: P8_TEST_DELTA deleted; P8_COLLECTED = 992; clone suite self-measured 992. |
+| N5 | Resolved | One shared matcher_fixtures.ANCHORED_V494 imported at three sites; no local copies. |
+| N6 | Resolved | verify.py:10-18, :149, :160 -> "gate vocabulary"; no old string remains in the changed consumers. |
+
+### New issues
+
+N7 [nitpick] — the frozen contract was not resynced with the remediation: docs/architecture/upstream-pin-matcher-vocabulary.md:400 (§6.2), :441 (§6.4), :482 (§7.1, with the §6.1 table at :379-392). §6.2 still prescribes "an anchored-wrapped version of each pinned matcher" — exactly the construction the new anchored() helper prevents; at the v4.9.4 pin the literal instruction yields ^(^(...)$)$ and raises unbalanced group (probe P2). §6.4 still says deleting a declaration makes "the exact-delta and structure tests RED", but the remediated witness drives the coverage consumer. §6.1/§7.1 omit the new matcher_fixtures.py seam. Concrete failure: a PR B implementer following §6.2 literally re-introduces the double-wrap failure, and a reviewer using §6.4 as the acceptance checklist finds no such red tests. N7 must be fixed before PR B (not necessarily before this merge).
+
+N8 [nitpick] — stale MATCHER-GAP definition in the gap test comment: python/tests/test_event_coverage.py:275-277. It still says "a MATCHER-GAP row is a registration whose gate would never fire on this platform", contradicting the remediated semantics (the v4.9.4 anchored row is EMITTED despite 13/21 tokens being unemittable). Failure: a maintainer learns the retired reachability definition and may reintroduce adapter-emittable filtering.
+
+N9 [nitpick] — the rewritten N2 witness double-stubs the narrowing: python/tests/test_event_coverage.py:594-598 patches both vocabulary.DECLARED_UPSTREAM_ONLY and coverage.gate_vocabulary. The declaration patch alone already flips the row; the lambda stub shadows the real gate_vocabulary(), so the production resolution path stays untested.
+
+### Merge-block sentence
+
+Nothing in aed9005 blocks a merge: all nine findings are resolved, the clone suite and bridge lane are green, and the only new items are documentation/comment nitpicks. The one thing that would block is treating the frozen contract as the PR B acceptance checklist unchanged — N7 must be fixed before PR B, not necessarily before this merge.
+
+### Open questions
+
+No open questions. (Round-1 OQ1 is settled by contract §1.5 and the code it cites: the registry failure is converted by the bridge's ask() into a synthetic pact-harness deny whenever any gate is enforcing — the shipped profile enforces merge_guard_pre and git_commit_check — and only logs/continues in an all-shadow configuration; the host's treatment of a genuinely thrown pre-execute listener is recorded as host-external and unverified.)
+
+### Test receipt (clone at aed9005)
+
+Python: 991 passed, 1 skipped, exit 0, 81.65 s; HEAD aed9005 before/after, status empty; no reproduced path. Node: 247 pass / 0 fail, exit 0, HEAD aed9005 before/after, status empty.
