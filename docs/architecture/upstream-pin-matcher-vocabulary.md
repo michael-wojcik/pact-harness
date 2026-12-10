@@ -83,8 +83,8 @@ hooks.json: group {group_index} matcher {matcher!r}: {reason}
 Rules:
 
 - This is a load failure, not a warning and not a silent non-match. A tree the harness cannot interpret must not run, because a gate that silently never fires is the failure class this arc exists to close.
-- The parse happens once per group at load. `HookRegistry.for_event` and `runtime/abi.py:114` keep calling `matcher_matches` (cached) and never re-validate.
-- Consequence to accept deliberately: an upstream tree with an unparseable matcher refuses the bridge at boot. That is why `upstream/inspect.py` and `upstream/verify.py` must also run the parse (§4.4) — the bump pipeline sees the failure at `sync-upstream.sh` time, not at session start.
+- The parse happens once per group at load. `HookRegistry.for_event` calls `matcher_matches` (cached) at dispatch, and `runtime/abi.py:114` calls `for_event`; neither re-validates.
+- Consequence to accept deliberately: an upstream tree with an unparseable matcher refuses the bridge at boot. That is why `upstream/inspect.py` and `upstream/verify.py` must also report the parse failure (§4.4) — the bump pipeline sees the failure at `sync-upstream.sh` time, not at session start.
 
 ### 1.3 The five readers, exact edits
 
@@ -95,7 +95,7 @@ Line numbers are as of `29e91ee`. Every row is a required edit in PR A.
 | `runtime/registry.py:119-132` | `matcher_matches` definition, exact-name split; docstring claims "never a pattern" | imports `matcher_matches` from `matchers`, re-exports it; docstring corrected to: a matcher is a pipe-separated list of exact tool names, or an anchored alternation of them, and matching is whole-string | — (load already failed in §1.2) |
 | `upstream/verify.py:134-139` | inline `split("|")`, membership in `CANONICAL_TOOLS` | `matcher_tokens(...)` per matcher; membership in `gate_vocabulary()` (§4) | append error `matcher {raw!r} is not a valid matcher: {reason}` |
 | `upstream/diff.py:105-109` | `_matcher_tokens` split(`"|"`) | `matcher_tokens(...)`; keeps the raw matcher-group identity comparison above it | append `Difference(Level.L3, "matcher-unparseable", raw)` and continue |
-| `conformance/coverage.py:261-265` | `_tokens` split(`"|"`); membership against `inventory.canonical_tools` (:319-333) | `matcher_tokens(...)`; membership against `gate_vocabulary()` | append a `MATCHER_GAP` row whose detail is `invalid matcher: {reason}` |
+| `conformance/coverage.py:261-265` | `_tokens` split(`"|"`); membership against `inventory.canonical_tools` (:319-333) | `matcher_tokens(...)`; membership against `gate_vocabulary()`; an `EMITTED` row's detail notes any matcher token the DSH adapter cannot emit (informational, never a failure) | — (the registry load fails closed first, so coverage never observes a `MatcherSyntaxError`; §1.5) |
 | `conformance/catalog.py:294` | `matcher_matches(gate_row.matcher, row.canonical)` | unchanged call, now the shared predicate | — (matrix rows are validated at load, §1.4) |
 
 ### 1.4 The sixth call site: gate-matrix load validation (FROZEN)
@@ -115,6 +115,14 @@ Reason: `catalog.py:294` calls `matcher_matches` on a matrix row. If the row's m
 ### 1.5 Honest limit
 
 The parser knows the grammar in §2 and nothing else. A future upstream form (globs, brace expansion, negated alternation) is rejected loudly and forces a deliberate code change. That is the intended cost of not letting the matcher language widen by accident.
+
+**What the fail-closed claim means once the failure crosses the bridge.** The parse raises inside the engine's registry load (`python/src/pact_harness/engine.py:182`), the warm worker reports the exception as an evaluation error (`python/src/pact_harness/runtime/warm.py:589-594`), and the bridge's worker client turns that into a thrown evaluation failure (`adapters/dsh/lib/worker.js:132-134`). The pre-execute handler awaits the envelope without a local try/catch (`adapters/dsh/index.js:1797`), but `ask()` catches the failure and converts it into a policy answer (`adapters/dsh/index.js:947-961`): a synthetic deny (`rule: pact-harness`) when **any** gate is effectively enforcing, otherwise a warning directive that pre-execute does not turn into a decision, so the call proceeds. The pseudo-rule is special-cased so that deny is enforced even under a global shadow (`adapters/dsh/lib/decisions.js:103-108,151-155`).
+
+The honest reading is therefore mode-conditional. It is **fail closed on any installation with at least one enforced gate — including the shipped profile, which enforces `merge_guard_pre` and `git_commit_check` (`adapters/dsh/index.js:35`, `adapters/dsh/cordis.patch.yml:18-22`)** — and **fail loud and open on an all-shadow configuration**, where the unparseable tree runs with no gate firing and only a logged warning. The open case is not shadow observation: run every gate and enforce the listed ones is impossible when the registry will not load, so logging and continuing is the absence of gates. Measured by `adapters/dsh/test/wire.test.js:165-191` (allow when nothing enforces; deny in enforce mode; deny when one gate is enforced under a global shadow).
+
+**Preferred outcome: deny in every mode for a load failure.** A malformed matcher is a deterministic defect in the tree, not the transient worker unavailability the mode-conditional P5 path was written for. Shadow mode's value is the recorded would-deny; a gate that cannot evaluate cannot produce one.
+
+**What a future change should do instead.** Classify the failure in the worker (a registry/matcher load error distinct from infrastructure unavailability) and have the bridge return an unconditional enforced deny for the load class regardless of mode - or refuse activation, so the plugin reports "did not activate" rather than running inert. Keep the mode-conditional P5 fallback for transient failures. **Host-external and unverified here:** whether the DSH host denies or continues when a pre-execute listener genuinely throws. The bridge never lets this failure reach the host as a throw, and no repo test makes a listener throw (the bridge tests drive a fake host); that policy is outside this repo's evidence.
 
 ---
 
@@ -274,8 +282,8 @@ The exact-delta test lives in `python/tests/test_event_coverage.py` beside the e
 
 The declared structure is an allowlist, so it must be bound to the surface rather than left free-floating. Two bindings, sequenced by the pin:
 
-- **PR A (format binding):** every entry has non-empty `reason`/`owner`/`source`; `mutating` is a bool; the 12 names equal the frozen list; every declared name is in `gate_vocabulary()`; declared ∩ JS values = ∅; declared ∩ `MUTATING_TOOLS` = ∅; declared ∩ catalog canonicals = ∅.
-- **PR B (surface binding, activates with the absorb):** recompute the candidate set from the pinned surface — `inspect_surface(vendor)` matcher tokens ∪ all tool-set values — and assert every candidate is in `gate_vocabulary()`; assert each declared `source` resolves to a real registration or tool set in that surface; assert no candidate is a declared name the surface does not carry (declared entries become requirements, not permissions). At PR A the pinned surface is v4.9.1 and contains none of the 12, so this binding is vacuous until PR B; it is written in PR A and required green in PR B.
+- **PR A (format binding):** every entry has a non-empty `reason` and `owner` and the exact frozen `source` string from §3.2 (`matcher:PreToolUse:acceptance_stall_launcher`); `mutating` is a bool; the 12 names equal the frozen list; every declared name is in `gate_vocabulary()`; declared ∩ JS values = ∅; declared ∩ `MUTATING_TOOLS` = ∅; declared ∩ catalog canonicals = ∅.
+- **PR B (surface binding, activates with the absorb):** recompute the candidate set from the pinned surface — `inspect_surface(vendor)` matcher tokens ∪ all tool-set values — and assert every candidate is in `gate_vocabulary()`; assert each declared `source` resolves to a real registration or tool set in that surface; assert no candidate is a declared name the surface does not carry (declared entries become requirements, not permissions). At PR A the pinned surface is v4.9.1 and contains none of the 12, so this binding is vacuous until PR B. **It is written in PR B — not in PR A — and is a named PR B acceptance item (§6.6).** No PR A code asserts it and no declaration-source resolution exists before the absorb.
 
 ### 3.5 Forbidden edits (FROZEN)
 
@@ -314,12 +322,12 @@ Only `verify` and `coverage` consult membership; the other four consult grammar.
 |---|---|---|
 | `gate_vocabulary()` | `gate_vocabulary()` | both lanes green — the contract |
 | `CANONICAL_TOOLS` | `gate_vocabulary()` | verify red with 12 errors (lane stays red) |
-| `gate_vocabulary()` | JS inventory | coverage red with 12 `MATCHER_GAP` rows |
+| `gate_vocabulary()` | JS inventory | coverage red: one `MATCHER_GAP` row per registration, whose detail names every undeclared token (measured: the 12 declared names plus `NotebookEdit` for the anchored matcher) |
 | `CANONICAL_TOOLS` | JS inventory | both red — today's pre-fix behaviour |
 
 ### 4.4 Bump-time parse (FROZEN)
 
-`upstream/inspect.py` validates every extracted matcher with `parse_matcher` and raises `InspectError(f"{hooks.json path}: matcher {raw!r}: {reason}")` on failure; `verify_surface` reports the same condition as an error line (§1.3) because it may run on a manifest produced by an older `inspect`. This puts the failure inside `sync-upstream.sh`'s inspect/verify steps — before the pin rewrite — rather than at a later session's registry load.
+`upstream/inspect.py` builds the surface through `HookRegistry.from_plugin_root`, whose load validates every matcher; a `MatcherSyntaxError` is translated into `InspectError(f"{hooks.json path}: matcher {raw!r}: {reason}")`, and there is no second re-parse in `inspect` (C-9). `verify_surface` reports the same condition as an error line (§1.3) because it may run on a manifest produced by an older `inspect`. This puts the failure inside `sync-upstream.sh`'s inspect/verify steps — before the pin rewrite — rather than at a later session's registry load.
 
 ### 4.5 Direction of the subset (unchanged)
 
@@ -344,20 +352,21 @@ No `unsupportedCanonical` entries and no `tools` rows are added for the 12. Plan
 
 ### 5.3 The extended completeness rule (FROZEN)
 
-`conformance/catalog.py`'s completeness loop (`:303-308`) stays, and a declared-name loop is added next to it:
+`conformance/catalog.py`'s completeness loop (`:303-308`) stays, and two declared-name checks are added next to it:
 
 ```python
-for name in sorted(declared_mutating_names()):
+for name in sorted(declared_mutating_names()):   # the MUTATING_TOOLS guard
     if name in MUTATING_TOOLS:
         failures.append(f"declared_name_in_mutating_tools: {name}")
-    if name in covered:                      # catalog rows + unsupportedCanonical
+for name in sorted(DECLARED_UPSTREAM_ONLY):      # every declared name
+    if name in covered:                          # catalog rows + unsupportedCanonical
         failures.append(f"declared_name_in_catalog: {name}")
     entry = DECLARED_UPSTREAM_ONLY[name]
     if not entry.reason.strip() or not entry.owner.strip():
         failures.append(f"declared_name_without_owner: {name}")
 ```
 
-Effect: a mutating declared name is *covered by its own declaration* — the completeness question is answered by `reason` + `owner`, not by a synthetic adapter row — and the two boundaries above are mechanically enforced. The existing `mutating_tool_unmapped` rule is unchanged for `MUTATING_TOOLS`.
+Effect: a mutating declared name is *covered by its own declaration* — the completeness question is answered by `reason` + `owner`, not by a synthetic adapter row — and the two boundaries above are mechanically enforced for **every** declared name, not only the mutating subset (a non-mutating declaration such as `REPL` or `Poll` cannot drift into the catalog or lose its owner unguarded). The existing `mutating_tool_unmapped` rule is unchanged for `MUTATING_TOOLS`.
 
 ### 5.4 Diagnostics surface
 
@@ -380,6 +389,7 @@ These three tokens join the doctor/catalog failure vocabulary; no other output s
 | `test_event_coverage.py` | extend | membership = `gate_vocabulary()`; exact-delta == 14; declared ∩ JS = ∅; declared ∩ catalog = ∅ |
 | `test_tool_catalog.py` | extend | `declared_name_in_mutating_tools` / `declared_name_in_catalog` / `declared_name_without_owner` negatives |
 | `test_gate_matrix.py` | extend | matrix row with an unparseable matcher raises `GateMatrixError` |
+| `test_docs_evidence_ledger.py` | extend | split `P8_COLLECTED` (current-tree pin) from the frozen `P8_DELIVERED_*` tuple; add the two `test_matchers.py` skip sites (95 total) — see §8.3 C-8 |
 
 No production test constant moves in PR A: the pin is unchanged, so the 34/13/28 registration facts, the 48/0 conformance tuple and the 247 node tests stay as measured. The collected Python count is re-measured, never asserted.
 
@@ -425,7 +435,7 @@ PR B's acceptance requires this witness to RUN, not skip; a PR B evidence run th
 
 ### 6.4 W-C — vocabulary and catalog negatives (PR A)
 
-- Structure: 12 names exactly; every entry has non-empty reason/owner/source; `mutating` is a bool; the 10-name mutating subset is asserted as the frozen constant (justified in a comment by the v4.9.4 tree and `_COUNTED_TOOL_NAMES`).
+- Structure: 12 names exactly; every entry has a non-empty `reason` and `owner` and the exact frozen `source` string `matcher:PreToolUse:acceptance_stall_launcher` (§3.2) — a prefix check is not enough; `mutating` is a bool; the 10-name mutating subset is asserted as the frozen constant (justified in a comment by the v4.9.4 tree and `_COUNTED_TOOL_NAMES`).
 - Delta: `gate_vocabulary() − JS_CANONICAL_VALUES == set(DECLARED) | {"NotebookEdit","ToolSearch"}`; the two baseline names carry their provenance assertions (catalog entry exists for NotebookEdit; the pinned surface's `_READ_ONLY_TOOLS` contains ToolSearch).
 - Boundaries: declared ∩ `MUTATING_TOOLS` = ∅; declared ∩ JS values = ∅; declared ∩ catalog canonicals (rows + unsupportedCanonical) = ∅.
 - Undeclared unknown: a synthetic surface whose matcher carries `Frobnicate` fails verify. Mutation control: deleting one entry from `DECLARED_UPSTREAM_ONLY` in a monkeypatched copy makes the exact-delta and structure tests RED.
@@ -435,7 +445,7 @@ PR B's acceptance requires this witness to RUN, not skip; a PR B evidence run th
 Two monkeypatched-consumer tests, one per consumer, each proving the drift matrix row is red:
 
 - `verify_surface` over a synthetic surface carrying the 12 names: green under `gate_vocabulary()`, red under `CANONICAL_TOOLS` (patch the module-level lookup).
-- `evaluate_coverage` over the same synthetic registrations: green under `gate_vocabulary()`, red (12 `MATCHER_GAP`) under the JS inventory.
+- `evaluate_coverage` over the same synthetic registrations: green under `gate_vocabulary()`, red under the JS inventory — one `MATCHER_GAP` row per registration, whose detail names every undeclared token (measured: 1 row listing the 12 declared names plus `NotebookEdit` for the anchored matcher).
 
 These are the tests that make §4.3 mechanical rather than prose.
 
@@ -446,8 +456,10 @@ These are the tests that make §4.3 mechanical rather than prose.
 | W-A grammar | green | green | exact grammar, exact reasons, no widening |
 | W-B1 fixture bridge | green | green | frame → registration → execution with an anchored matcher |
 | W-B2 real gate | declared skip | must run green | the real vendored launcher receives Agent and Write |
-| W-C vocabulary | green | green + surface binding | 12 declarations, delta 14, boundaries |
+| W-C vocabulary | green | green; §3.4 surface binding green (every candidate in `gate_vocabulary()`; every declared `source` resolves) | 12 declarations, delta 14, boundaries |
 | W-D drift | green | green | either consumer on the wrong set is red |
+
+**PR B acceptance, named explicitly.** PR B is accepted only when the §3.4 surface binding is implemented and green: the candidate set from `inspect_surface(vendor)` (matcher tokens ∪ all tool-set values) is a subset of `gate_vocabulary()`; every declared `source` resolves to a real registration or tool set in that surface; and no candidate is a declared name the surface does not carry. It does not ship in PR A.
 
 ---
 
@@ -463,11 +475,11 @@ These are the tests that make §4.3 mechanical rather than prose.
 | `python/src/pact_harness/runtime/__init__.py` | export the four new public names |
 | `python/src/pact_harness/upstream/verify.py` | `matcher_tokens`; membership `gate_vocabulary()`; invalid-matcher error |
 | `python/src/pact_harness/upstream/diff.py` | `matcher_tokens`; `matcher-unparseable` L3 |
-| `python/src/pact_harness/upstream/inspect.py` | parse each extracted matcher; `InspectError` on failure. Tool-set extraction is **not** extended here (PR B step 11) |
-| `python/src/pact_harness/conformance/coverage.py` | `matcher_tokens`; membership `gate_vocabulary()`; invalid-matcher `MATCHER_GAP` |
+| `python/src/pact_harness/upstream/inspect.py` | translate a registry `MatcherSyntaxError` into `InspectError` (C-9); no second re-parse at inspect time. Tool-set extraction is **not** extended here (PR B step 11) |
+| `python/src/pact_harness/conformance/coverage.py` | `matcher_tokens`; membership `gate_vocabulary()`; adapter-unemittable note in the row detail |
 | `python/src/pact_harness/conformance/catalog.py` | declared-name boundary checks (§5.3) |
 | `python/src/pact_harness/conformance/gates.py` | parse matrix matchers at load (§1.4) |
-| `python/tests/` (6 files + 2 fixtures) | §6.1 |
+| `python/tests/` (8 files + 2 fixtures) | §6.1 |
 
 ### 7.2 Not touched by PR A (no-touch list)
 
