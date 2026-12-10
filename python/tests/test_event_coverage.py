@@ -454,3 +454,170 @@ def test_the_canonical_vocabulary_covers_every_bridge_tool_name() -> None:
     inventory = read_bridge_inventory(events_js, tools_js)
     missing = sorted(set(inventory.canonical_tools) - CANONICAL_TOOLS)
     assert missing == [], missing
+
+
+ANCHORED_V494 = (
+    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
+    "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"
+    "Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
+)
+
+DECLARED_EXPECTED = frozenset(
+    {
+        "Task",
+        "MultiEdit",
+        "REPL",
+        "Poll",
+        "KillShell",
+        "CronCreate",
+        "CronDelete",
+        "EnterWorktree",
+        "ExitWorktree",
+        "Workflow",
+        "RemoteTrigger",
+        "PushNotification",
+    }
+)
+
+DECLARED_MUTATING_EXPECTED = frozenset(
+    {
+        "Task",
+        "MultiEdit",
+        "KillShell",
+        "CronCreate",
+        "CronDelete",
+        "EnterWorktree",
+        "ExitWorktree",
+        "Workflow",
+        "RemoteTrigger",
+        "PushNotification",
+    }
+)
+
+
+def anchored_tree(tmp_path: Path) -> Path:
+    target = tmp_path / "hooks" / "hooks.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": ANCHORED_V494,
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "${CLAUDE_PLUGIN_ROOT}/hooks/acceptance_stall_launcher.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_the_declared_vocabulary_is_exactly_the_frozen_structure() -> None:
+    # W-C: the declared names are a structure with a reason and an owner, not a
+    # bare widening of CANONICAL_TOOLS.
+    from pact_harness.runtime.vocabulary import (
+        DECLARED_UPSTREAM_ONLY,
+        MUTATING_TOOLS,
+        declared_mutating_names,
+        declared_names,
+        gate_vocabulary,
+    )
+
+    assert declared_names() == tuple(sorted(DECLARED_EXPECTED))
+    assert set(DECLARED_UPSTREAM_ONLY) == DECLARED_EXPECTED
+    assert declared_mutating_names() == DECLARED_MUTATING_EXPECTED
+    for name, entry in DECLARED_UPSTREAM_ONLY.items():
+        assert entry.reason.strip(), name
+        assert entry.owner.strip(), name
+        assert entry.source.startswith("matcher:"), name
+        assert isinstance(entry.mutating, bool), name
+        assert name in gate_vocabulary()
+    assert not (DECLARED_EXPECTED & MUTATING_TOOLS)
+
+
+def test_the_declared_gap_is_exactly_fourteen_names() -> None:
+    # C4: Python - JS == the 12 declared names + the pre-existing
+    # {NotebookEdit, ToolSearch} baseline. The JS export is adapter output.
+    from pact_harness.runtime.vocabulary import gate_vocabulary
+
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    inventory = read_bridge_inventory(events_js, tools_js)
+    js_values = set(inventory.canonical_tools)
+    assert len(js_values) == 20
+    assert gate_vocabulary() - js_values == DECLARED_EXPECTED | {
+        "NotebookEdit",
+        "ToolSearch",
+    }
+    assert not (DECLARED_EXPECTED & js_values)
+
+
+def test_the_declared_gap_baseline_names_carry_their_provenance() -> None:
+    from pact_harness.conformance.catalog import catalog_path, read_catalog
+    from pact_harness.upstream.inspect import inspect_surface
+
+    payload = read_catalog(catalog_path(harness_root()))
+    unsupported = {
+        item["canonical"] for item in payload.get("unsupportedCanonical", [])
+    }
+    assert "NotebookEdit" in unsupported
+    surface = inspect_surface(plugin_root())
+    assert "ToolSearch" in surface.tool_sets["_READ_ONLY_TOOLS"]
+
+    catalog_names = {
+        row["canonical"]
+        for row in payload["tools"]
+        if isinstance(row, dict) and row.get("canonical")
+    } | unsupported
+    assert not (DECLARED_EXPECTED & catalog_names)
+
+
+def test_removing_a_declaration_breaks_the_delta(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import MappingProxyType
+
+    from pact_harness.runtime import vocabulary
+
+    trimmed = dict(vocabulary.DECLARED_UPSTREAM_ONLY)
+    trimmed.pop("Task")
+    monkeypatch.setattr(vocabulary, "DECLARED_UPSTREAM_ONLY", MappingProxyType(trimmed))
+    monkeypatch.setattr(
+        vocabulary,
+        "gate_vocabulary",
+        lambda: vocabulary.CANONICAL_TOOLS | frozenset(trimmed),
+    )
+    events_js, tools_js = coverage.bridge_inventory_paths(harness_root())
+    js_values = set(read_bridge_inventory(events_js, tools_js).canonical_tools)
+    delta = vocabulary.gate_vocabulary() - js_values
+    assert delta != DECLARED_EXPECTED | {"NotebookEdit", "ToolSearch"}
+
+
+def test_coverage_membership_drift_is_red(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # W-D: over the same anchored registrations, the gate vocabulary is green
+    # and the JS inventory is red. Either consumer on the wrong set is visible.
+    tree = anchored_tree(tmp_path)
+    inventory = fixture_inventory()
+    # The synthetic tree registers only PreToolUse, so the capability/emitter
+    # checks are not this witness; the MATCHER-GAP verdict is.
+    green = evaluate_coverage(tree, "dsh", inventory)
+    assert not [row for row in green.rows if row.verdict == MATCHER_GAP], green.rows
+
+    monkeypatch.setattr(
+        coverage, "gate_vocabulary", lambda: frozenset(inventory.canonical_tools)
+    )
+    red = evaluate_coverage(tree, "dsh", inventory)
+    gaps = [row for row in red.rows if row.verdict == MATCHER_GAP]
+    assert len(gaps) == 1, red.rows
+    assert "CronCreate" in gaps[0].detail
+    assert "NotebookEdit" in gaps[0].detail
+    assert any("matcher_gap:" in failure for failure in red.failures)
+

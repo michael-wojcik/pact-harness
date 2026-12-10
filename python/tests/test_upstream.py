@@ -568,3 +568,52 @@ def test_the_cli_inspects_and_verifies(tmp_path: Path) -> None:
     document = json.loads(out.read_text())
     assert document["registry"]["registrations"] == 34
     assert cli.main(["upstream", "verify", "--json"]) == 0
+
+
+ANCHORED_V494 = (
+    "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|"
+    "MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|"
+    "Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$"
+)
+
+
+def test_an_anchored_matcher_naming_declared_tools_verifies() -> None:
+    report = verify_surface(minimal_surface(matchers=(ANCHORED_V494,)))
+    assert report.ok, report.errors
+
+
+def test_an_undeclared_token_inside_the_anchored_matcher_still_errors() -> None:
+    bad = ANCHORED_V494.replace("|Write)$", "|Write|Frobnicate)$")
+    report = verify_surface(minimal_surface(matchers=(bad,)))
+    assert any("Frobnicate" in error for error in report.errors), report.errors
+
+
+def test_verify_membership_drift_reads_the_wrong_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # W-D: the same surface is green under gate_vocabulary() and red when the
+    # consumer is forced back onto CANONICAL_TOOLS. Exactly the 12 declared
+    # names are reported, which is the drift the contract names.
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
+    from pact_harness.upstream import verify as verify_module
+
+    surface = minimal_surface(matchers=(ANCHORED_V494,))
+    assert verify_surface(surface).ok
+    monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
+    report = verify_surface(surface)
+    assert len(report.errors) == 12, report.errors
+    assert all("outside the canonical tool vocabulary" in error for error in report.errors)
+
+
+def test_verify_tool_set_membership_uses_the_gate_vocabulary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
+    from pact_harness.upstream import verify as verify_module
+
+    surface = minimal_surface(tool_sets={"_BLOCKED_TOOLS": ("CronCreate",)})
+    assert verify_surface(surface).ok
+    monkeypatch.setattr(verify_module, "gate_vocabulary", lambda: CANONICAL_TOOLS)
+    report = verify_surface(surface)
+    assert any("CronCreate" in error for error in report.errors), report.errors
+

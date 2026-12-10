@@ -588,3 +588,56 @@ def test_an_unknown_capture_scope_warns_instead_of_reading_as_agent() -> None:
     ]
     assert len(unknown) == 1, report.warnings
     assert "deployment" in unknown[0]
+
+
+def test_a_declared_mutating_name_in_mutating_tools_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.conformance import catalog as catalog_module
+    from pact_harness.runtime.vocabulary import MUTATING_TOOLS
+
+    assert evaluate(complete_catalog()).failures == ()
+    monkeypatch.setattr(
+        catalog_module, "MUTATING_TOOLS", MUTATING_TOOLS | frozenset({"CronCreate"})
+    )
+    report = evaluate(complete_catalog())
+    assert "declared_name_in_mutating_tools: CronCreate" in report.failures
+
+
+def test_a_declared_name_in_the_catalog_is_a_failure() -> None:
+    payload = complete_catalog()
+    payload["unsupportedCanonical"] = list(payload.get("unsupportedCanonical", [])) + [  # type: ignore[arg-type]
+        {
+            "canonical": "Workflow",
+            "appliesTo": ["dsh"],
+            "reason": "synthetic boundary violation: a declared name must not be catalogued",
+        }
+    ]
+    report = evaluate(payload)
+    assert "declared_name_in_catalog: Workflow" in report.failures
+
+
+def test_a_declared_entry_without_owner_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.conformance import catalog as catalog_module
+    from pact_harness.runtime.vocabulary import DeclaredName
+
+    monkeypatch.setattr(
+        catalog_module,
+        "DECLARED_UPSTREAM_ONLY",
+        {
+            "CronCreate": DeclaredName(
+                reason=" ",
+                owner="",
+                mutating=True,
+                source="matcher:PreToolUse:acceptance_stall_launcher",
+            )
+        },
+    )
+    monkeypatch.setattr(
+        catalog_module, "declared_mutating_names", lambda: frozenset({"CronCreate"})
+    )
+    report = evaluate(complete_catalog())
+    assert "declared_name_without_owner: CronCreate" in report.failures
+

@@ -76,10 +76,124 @@ class DeclaredName:
 
 
 #: The harness-level declared vocabulary. Every entry is a name the absorbed
-#: gates reason about, with the reason, the accountable role and its provenance.
-#: Filled by the vocabulary commit; the empty structure exists first so the
-#: parser effect can be measured against one membership function.
-DECLARED_UPSTREAM_ONLY: Mapping[str, DeclaredName] = MappingProxyType({})
+#: gates reason about, with the reason, the accountable role, whether the gates
+#: count it as a mutation/message, and its provenance. A declared name is not a
+#: canonical name: CANONICAL_TOOLS stays the adapter-facing set, and no adapter
+#: is claimed to emit any of these.
+DECLARED_UPSTREAM_ONLY: Mapping[str, DeclaredName] = MappingProxyType(
+    {
+        "Task": DeclaredName(
+            reason=(
+                "Claude Code's spelling of the subagent-dispatch tool; upstream counts it "
+                "with Agent in _COUNTED_TOOL_NAMES, and the pinned gates classify dispatch "
+                "under Agent."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "MultiEdit": DeclaredName(
+            reason=(
+                "Claude Code's multi-file edit tool, counted with Edit/Write in "
+                "_COUNTED_TOOL_NAMES; its argument shape (edits[]) differs from Edit, so no "
+                "alias is created in this change."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "REPL": DeclaredName(
+            reason=(
+                "Wrapper tool (_WRAPPER_TOOLS): calls made inside it fire their own frames "
+                "and are judged there; upstream never counts it."
+            ),
+            owner="architect",
+            mutating=False,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "Poll": DeclaredName(
+            reason=(
+                "Wrapper tool (_WRAPPER_TOOLS): polls are never counted or denied; DSH has no "
+                "wrapper of this shape."
+            ),
+            owner="architect",
+            mutating=False,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "KillShell": DeclaredName(
+            reason=(
+                "Kills background work, counted by _COUNTED_TOOL_NAMES; DSH's job_kill "
+                "analogue has no canonical mapping in this change."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "CronCreate": DeclaredName(
+            reason=(
+                "Creates a scheduled task, counted by _COUNTED_TOOL_NAMES; DSH's "
+                "schedule_create has no canonical mapping in this change."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "CronDelete": DeclaredName(
+            reason=(
+                "Deletes a scheduled task, counted by _COUNTED_TOOL_NAMES; DSH's schedule_edit "
+                "(action=delete) has no canonical mapping in this change."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "EnterWorktree": DeclaredName(
+            reason=(
+                "Starts worktree work, counted by _COUNTED_TOOL_NAMES; DSH's create_worktree "
+                "has no canonical mapping in this change."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "ExitWorktree": DeclaredName(
+            reason=(
+                "Ends worktree work, counted by _COUNTED_TOOL_NAMES; DSH has no "
+                "exit-worktree native."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "Workflow": DeclaredName(
+            reason=(
+                "Starts a workflow, counted by _COUNTED_TOOL_NAMES; DSH has no workflow "
+                "native, so the host cannot emit it."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "RemoteTrigger": DeclaredName(
+            reason=(
+                "Triggers remote work, counted by _COUNTED_TOOL_NAMES; DSH has no "
+                "remote-trigger native."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+        "PushNotification": DeclaredName(
+            reason=(
+                "Sends a user notification, counted by _COUNTED_TOOL_NAMES; DSH has no push "
+                "native. PACT's own orchestrator prose names it (out of scope here)."
+            ),
+            owner="architect",
+            mutating=True,
+            source="matcher:PreToolUse:acceptance_stall_launcher",
+        ),
+    }
+)
 
 
 def gate_vocabulary() -> frozenset[str]:
