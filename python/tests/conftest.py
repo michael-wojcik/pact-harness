@@ -39,7 +39,13 @@ def pytest_configure(config: pytest.Config) -> None:
 def _skip_reason(report: pytest.TestReport) -> str:
     longrepr = getattr(report, "longrepr", None)
     if isinstance(longrepr, tuple) and len(longrepr) >= 3:
-        return str(longrepr[2])
+        text = " ".join(str(longrepr[2]).split())[:200]
+        # pytest prefixes a skip's stored reason with "Skipped: "; the declared
+        # platform allowance is the marker's own reason text.
+        prefix = "skipped: "
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+        return text
     return ""
 
 
@@ -71,6 +77,14 @@ def _repo_relative(nodeid: str, harness_root: Path, rootpath: Path) -> str:
     return relative + separator + rest
 
 
+def _audit_line(session: pytest.Session, line: str) -> None:
+    terminal = session.config.pluginmanager.getplugin("terminalreporter")
+    if terminal is not None:
+        terminal.write_line(line)
+    else:
+        print(line)
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     state = _SKIP_AUDIT_STATE
     if state is None:
@@ -80,10 +94,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         return
     try:
         from skip_audit import audit_run_skips
-        from test_docs_evidence_ledger import _expected_skip_entries
-    except Exception:  # the audit must never mask a real run's own failure
+        from test_docs_evidence_ledger import (
+            _expected_skip_entries,
+            skipif_allowance_map,
+        )
+    except Exception as exc:
+        # A silent disable would be a false green: the audit is load-bearing
+        # enforcement now, so an unreadable model fails the run loudly.
+        _audit_line(session, "skip audit: unavailable: " + repr(exc))
+        session.exitstatus = 1
         return
     expected = {entry.nodeid: entry.env_var for entry in _expected_skip_entries()}
+    allowed = skipif_allowance_map()
     rootpath = session.config.rootpath
     problems = audit_run_skips(
         reported={_repo_relative(item, root, rootpath) for item in state["reported"]},
@@ -93,14 +115,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         },
         xfailed={_repo_relative(item, root, rootpath) for item in state["xfailed"]},
         expected=expected,
+        allowed_skips=allowed,
     )
     if not problems:
         return
-    terminal = session.config.pluginmanager.getplugin("terminalreporter")
     for problem in problems:
-        line = "skip audit: " + problem
-        if terminal is not None:
-            terminal.write_line(line)
-        else:
-            print(line)
+        _audit_line(session, "skip audit: " + problem)
     session.exitstatus = 1

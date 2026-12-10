@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1009  # re-measured after the G-68 skip-census witnesses (eight new committed tests)
+P8_COLLECTED = 1015  # re-measured after the G-68 review witnesses (six new committed tests)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -127,6 +127,48 @@ P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
 
 P8_SKIPPED = len(P8_SKIP_REGISTRY)
 P8_PASSED = P8_COLLECTED - P8_SKIPPED
+
+#: G-68 review S2: a module-level skipif that is platform-conditional is not a
+#: conversion. An allowance is classified by test file AND the marker's exact
+#: reason, so a different skip reason on the same file is still a hard failure.
+#: The binding test ties each entry to a real census site and its source reason.
+@dataclass(frozen=True, slots=True)
+class SkipifAllowance:
+    """One declared platform skipif: its census site, file and exact reason."""
+
+    site: str
+    path: str
+    reason: str
+
+
+SKIPIF_ALLOWANCES: tuple[SkipifAllowance, ...] = (
+    SkipifAllowance(
+        site="python/tests/test_warm.py::pytestmark[pytestmark#0]",
+        path="python/tests/test_warm.py",
+        reason="the warm transport requires os.fork",
+    ),
+)
+
+
+def skipif_allowance_map() -> dict[str, str]:
+    """The declared skipif allowances as {repo-relative test file: reason}."""
+    return {entry.path: entry.reason for entry in SKIPIF_ALLOWANCES}
+
+
+#: G-68 review N1: the shapes the AST census deliberately does not resolve.
+#: Naming them keeps the honest limit visible instead of letting the census
+#: read as exhaustive; a witness proves the miss is real.
+DECLARED_UNRESOLVED_SKIP_SHAPES: dict[str, str] = {
+    "assignment alias": (
+        "a mark assigned to a local name (mark = pytest.mark; @mark.skip) is "
+        "not resolved: the census has no data-flow analysis"
+    ),
+    "variable marks": (
+        "a marks value that is a variable (marks=MY_MARK) is not resolved: "
+        "only literal marker expressions are read"
+    ),
+}
+
 
 #: The P8 release line: the next minor after the v0.9.0 release; the prepare
 #: commit bumps the manifests and the tag follows merge (the release protocol).
@@ -1497,7 +1539,9 @@ def test_the_run_audit_flags_a_converted_site() -> None:
         xfailed=(),
         expected={"t.py::test_live": "PACT_JOURNAL_LIVE_STORE"},
     )
-    assert problems == ("unexpected_skip: t.py::test_two",)
+    assert problems == (
+        "unexpected_skip: t.py::test_two (reason: not running inside the harness checkout)",
+    )
 
 
 def test_the_run_audit_is_subset_safe_and_notices_a_missing_expected_skip() -> None:
@@ -1554,3 +1598,89 @@ def test_the_run_audit_forbids_xfail_reports() -> None:
         expected={},
     )
     assert problems == ("xfail_forbidden: t.py::test_one",)
+
+
+def test_a_declared_skipif_allowance_is_classified_not_red() -> None:
+    """G-68 S2: a declared platform skipif is allowed by file AND reason."""
+    from skip_audit import audit_run_skips
+
+    allowed = skipif_allowance_map()
+    assert audit_run_skips(
+        reported={"python/tests/test_warm.py::test_one"},
+        skipped={
+            "python/tests/test_warm.py::test_one": "the warm transport requires os.fork"
+        },
+        xfailed=(),
+        expected={},
+        allowed_skips=allowed,
+    ) == ()
+    # A conversion in the same file carries a different reason and is still red.
+    assert audit_run_skips(
+        reported={"python/tests/test_warm.py::test_one"},
+        skipped={"python/tests/test_warm.py::test_one": "converted site"},
+        xfailed=(),
+        expected={},
+        allowed_skips=allowed,
+    ) == (
+        "unexpected_skip: python/tests/test_warm.py::test_one (reason: converted site)",
+    )
+
+
+def test_every_skipif_allowance_names_a_real_census_site_and_reason() -> None:
+    """G-68 S2: an allowance cannot point at a marker the census does not hold."""
+    root = harness_root()
+    inventory = set(P8_SKIP_INVENTORY)
+    assert SKIPIF_ALLOWANCES, "the declared platform skipif must stay declared"
+    for entry in SKIPIF_ALLOWANCES:
+        assert entry.site in inventory, entry.site
+        assert entry.path in entry.site
+        source = (root / entry.path).read_text(encoding="utf-8")
+        assert entry.reason in source, entry.reason
+
+
+def test_the_unresolved_skip_shapes_are_declared_and_still_missed(tmp_path: Path) -> None:
+    """G-68 N1: assignment aliases are named unresolved, not silently covered."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """import pytest
+
+mark = pytest.mark
+
+@mark.skip
+def test_one() -> None:
+    pass
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (), identities
+    assert xfail_sites == (), xfail_sites
+    assert "assignment alias" in DECLARED_UNRESOLVED_SKIP_SHAPES
+    assert DECLARED_UNRESOLVED_SKIP_SHAPES["assignment alias"].strip()
+
+
+def test_a_param_mark_collection_is_detected(tmp_path: Path) -> None:
+    """G-68 N2: list, tuple and set marks values are all witnessed."""
+    root = _synthetic_skip_tree(
+        tmp_path,
+        """import pytest
+
+@pytest.mark.parametrize(
+    'flag',
+    [
+        pytest.param(True, marks=[pytest.mark.skip, pytest.mark.skipif(True, reason='x')]),
+        pytest.param(False, marks=(pytest.mark.skip,)),
+        pytest.param(None, marks={pytest.mark.skip}),
+    ],
+)
+def test_one(flag) -> None:
+    assert flag is not False
+""",
+    )
+    identities, xfail_sites = _scan_skip_sites(root)
+    assert identities == (
+        "python/tests/test_synthetic.py::test_one[param_mark#0]",
+        "python/tests/test_synthetic.py::test_one[param_mark#1]",
+        "python/tests/test_synthetic.py::test_one[param_mark#2]",
+        "python/tests/test_synthetic.py::test_one[param_mark#3]",
+    )
+    assert xfail_sites == ()

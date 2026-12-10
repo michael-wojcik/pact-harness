@@ -7,11 +7,28 @@ skips tests it should run. This module compares the run's own report outcomes
 against the counted registry at session finish: any skipped nodeid outside the
 registry, any xfail report, or a counted registry entry that ran instead of
 skipping is a problem named by nodeid.
+
+A declared skipif allowance is classified by test file AND the marker's exact
+reason, so a legitimate module-level platform skip is not a hard failure while
+a conversion in the same file (a different reason) still is. The reported skip
+reason is surfaced in the problem line (G-68 review N3).
 """
 
 from __future__ import annotations
 
 from typing import Iterable, Mapping
+
+#: The longest reported skip reason echoed in a problem line.
+_REASON_MAX = 200
+
+
+def _reason_suffix(reason: str) -> str:
+    text = " ".join(reason.split())
+    if not text:
+        return ""
+    if len(text) > _REASON_MAX:
+        text = text[:_REASON_MAX] + "..."
+    return " (reason: " + text + ")"
 
 
 def audit_run_skips(
@@ -20,23 +37,30 @@ def audit_run_skips(
     skipped: Mapping[str, str],
     xfailed: Iterable[str],
     expected: Mapping[str, str],
+    allowed_skips: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Return one problem string per disagreement between the run and the registry.
 
     The reported set is every nodeid the run produced a report for; skipped maps
-    a skipped nodeid to its reason; expected maps a counted registry nodeid to
-    its opt-in variable. An expected entry is checked only when its test was
-    actually reported in this run, so a focused subset run and a run interrupted
-    with -x are not false positives.
+    a skipped nodeid to its reported reason; expected maps a counted registry
+    nodeid to its opt-in variable; allowed_skips maps a repo-relative test file
+    to the exact reason a declared platform skipif may carry. An expected entry
+    is checked only when its test was actually reported in this run, so a
+    focused subset run and a run interrupted with -x are not false positives.
     """
     reported_set = set(reported)
     skipped_set = set(skipped)
+    allowed = dict(allowed_skips or {})
     problems: list[str] = []
     for nodeid in sorted(skipped_set - set(expected)):
-        problems.append(f"unexpected_skip: {nodeid}")
+        reason = skipped.get(nodeid) or ""
+        declared = allowed.get(nodeid.partition("::")[0])
+        if declared is not None and reason.strip() == declared.strip():
+            continue
+        problems.append("unexpected_skip: " + nodeid + _reason_suffix(reason))
     for nodeid in sorted(set(xfailed)):
-        problems.append(f"xfail_forbidden: {nodeid}")
+        problems.append("xfail_forbidden: " + nodeid)
     for nodeid in sorted(expected):
         if nodeid in reported_set and nodeid not in skipped_set:
-            problems.append(f"expected_skip_missing: {nodeid}")
+            problems.append("expected_skip_missing: " + nodeid)
     return tuple(problems)
