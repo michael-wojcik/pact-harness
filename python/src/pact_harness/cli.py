@@ -674,6 +674,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     state = resolve_state_root(adapter=adapter)
 
+    # ALERT fix: a warm worker that outlived its plugin tree still caches the
+    # old imports and registry, so report live workers whose identity differs
+    # from the current tree. Doctor sees records under its own resolved state
+    # root only, and the digest covers hooks/** only; both limits are stated in
+    # the payload so a reader is not misled by the check's coverage.
+    worker_identity_payload: dict[str, Any] | None = None
+    if adapter == "dsh" and plugin is not None:
+        from .runtime.worker_identity import (
+            stale_worker_findings,
+            worker_identity_limit,
+        )
+
+        worker_findings = stale_worker_findings(state.path, plugin)
+        warnings.extend(worker_findings)
+        worker_identity_payload = {
+            "findings": worker_findings,
+            "limit": worker_identity_limit(),
+        }
+
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
     # flag promotes findings and unreadable journals to errors (exit 1).
@@ -1036,6 +1055,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "wake_ledger": wake_ledger,
         "journal": journal_payload,
         "task_mirror": mirror_payload,
+        "worker_identity": worker_identity_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,

@@ -48,6 +48,13 @@ from typing import Any, Mapping
 from ..errors import PactHarnessError
 from .launch import HookResult
 from .transport import warm_supported
+from .worker_identity import (
+    identity_payload,
+    pin_identity,
+    remove_identity_record,
+    tree_digest,
+    write_identity_record,
+)
 
 #: Frame cap, mirroring the decoder's document bound.
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -298,7 +305,7 @@ class WarmTransport:
     ) -> dict[str, Any]:
         """Evaluate one normalised event inside the worker."""
         try:
-            return self._roundtrip(
+            response = self._roundtrip(
                 {
                     "type": "evaluate",
                     "adapter": adapter,
@@ -309,6 +316,16 @@ class WarmTransport:
             )
         except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
+        if response.get("status") == "stale-tree":
+            # The DSH bridge respawns; this Python transport has no respawn
+            # policy, so it reports the condition explicitly instead of
+            # returning a stale success.
+            return {
+                "type": "evaluate",
+                "status": "error",
+                "error": "warm worker outlived its plugin tree; start a new worker",
+            }
+        return response
 
     def run(
         self,
@@ -349,6 +366,16 @@ class WarmTransport:
                 duration_ms=0,
                 launch_error=f"warm worker unreachable: {exc}",
             )
+        if response.get("status") == "stale-tree":
+            return HookResult(
+                hook=registration_script.stem,
+                script=registration_script,
+                exit=None,
+                stdout=b"",
+                stderr=b"",
+                duration_ms=0,
+                launch_error="warm worker outlived its plugin tree; start a new worker",
+            )
         return HookResult(
             hook=registration_script.stem,
             script=registration_script,
@@ -378,6 +405,9 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
     warm_import(hooks_dir)
+    # This process imports the tree once and the engine caches the registry, so
+    # the identity captured here is what every later request is judged against.
+    started = identity_payload(plugin_root)
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -389,6 +419,7 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     server.bind(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)
+    write_identity_record(socket_path, plugin_root)
     try:
         while True:
             try:
@@ -406,7 +437,7 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                         if len(data) > MAX_FRAME_BYTES:
                             break
                     request = json.loads(data.split(b"\n", 1)[0])
-                    response = _handle(request, plugin_root)
+                    response = _handle(request, plugin_root, started)
                 except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
                     response = {
                         "exit": None,
@@ -420,18 +451,43 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                     connection.sendall((json.dumps(response) + "\n").encode("utf-8"))
                 except OSError:
                     pass
+                if response.get("status") == "stale-tree":
+                    # The tree changed under us; the imports and the cached
+                    # registry are stale, so stop serving and let the client
+                    # start a worker on the new tree.
+                    break
     finally:
         server.close()
+        remove_identity_record(socket_path)
         try:
             socket_path.unlink()
         except FileNotFoundError:
             pass
 
 
-def _handle(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
-    """Dispatch one worker request."""
+def _handle(
+    request: Mapping[str, Any],
+    plugin_root: Path,
+    started: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Dispatch one worker request, refusing one that outlived its tree."""
+    if started is not None:
+        current = tree_digest(plugin_root)
+        if current != started.get("digest"):
+            return {
+                "type": str(request.get("type") or "script"),
+                "status": "stale-tree",
+                "started_digest": started.get("digest"),
+                "current_digest": current,
+                "pin": started.get("pin") or pin_identity(plugin_root),
+            }
     if request.get("type") == "ping":
-        return {"type": "ping", "status": "ok"}
+        return {
+            "type": "ping",
+            "status": "ok",
+            "digest": (started or {}).get("digest") or tree_digest(plugin_root),
+            "pin": (started or {}).get("pin") or pin_identity(plugin_root),
+        }
     if request.get("type") == "evaluate":
         return _evaluate(request, plugin_root)
     script = Path(str(request.get("script", "")))

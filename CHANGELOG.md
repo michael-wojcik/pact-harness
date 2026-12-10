@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; npm publish step succeeded, registry propagation unconfirmed at close-out)
+## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release, PyPI and npm verified — the npm registry serves 0.10.1 as latest)
 
 Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A
 matcher/vocabulary seam. Released from the merge commit `fa04977`; this close-out commit is the released-state record.

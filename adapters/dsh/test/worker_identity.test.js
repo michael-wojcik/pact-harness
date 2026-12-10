@@ -1,0 +1,208 @@
+/**
+ * The warm worker is bound to the plugin-tree identity (the ALERT's remedy).
+ *
+ * A worker imports <plugin root>/hooks once and the engine caches the registry
+ * per tree, so a swap under a live host used to be served with stale shared
+ * modules and a stale registry. These three witnesses bind the fix:
+ *   1. stale-served control: after a swap the client must refuse (respawn) and
+ *      the old shared marker must NOT be what the evaluation observes. Pre-fix
+ *      this test fails with the old marker and zero respawns.
+ *   2. post-fix new-code: the respawned worker sees a symbol that exists only in
+ *      the new tree.
+ *   3. unchanged-tree reuse: one worker, no respawn, no per-call churn.
+ */
+
+import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { HarnessWorker } from '../lib/worker.js';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
+const SRC = path.join(REPO_ROOT, 'python', 'src');
+
+function pythonAvailable() {
+  try {
+    execSync(
+      'python3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 12) else 1)"',
+      { stdio: 'ignore' },
+    );
+    execSync('python3 -c "import pact_harness"', {
+      stdio: 'ignore',
+      env: { ...process.env, PYTHONPATH: SRC },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HOOK = [
+  'import os',
+  'from shared.version import MARKER',
+  'try:',
+  '    from shared.version import EXTRA',
+  'except ImportError:',
+  '    EXTRA = "absent"',
+  'root = os.environ.get("CLAUDE_CONFIG_DIR", ".")',
+  'os.makedirs(root, exist_ok=True)',
+  'with open(os.path.join(root, "marker.txt"), "a", encoding="utf-8") as handle:',
+  '    handle.write(MARKER + ":" + EXTRA + "\\n")',
+  'print("{}")',
+].join('\n');
+
+function writeTree(root, { marker, extra = null }) {
+  const hooks = path.join(root, 'hooks');
+  fs.mkdirSync(path.join(hooks, 'shared'), { recursive: true });
+  fs.writeFileSync(
+    path.join(hooks, 'hooks.json'),
+    JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/marker_gate.py"',
+                  timeout: 30,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  fs.writeFileSync(path.join(hooks, 'shared', '__init__.py'), '');
+  const lines = ['MARKER = ' + JSON.stringify(marker)];
+  if (extra !== null) lines.push('EXTRA = ' + JSON.stringify(extra));
+  fs.writeFileSync(path.join(hooks, 'shared', 'version.py'), lines.join('\n') + '\n');
+  fs.writeFileSync(path.join(hooks, 'marker_gate.py'), HOOK);
+}
+
+function markerLines(stateRoot) {
+  const file = path.join(stateRoot, 'marker.txt');
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '');
+}
+
+function event(cwd) {
+  return {
+    v: 1,
+    id: 'evt_worker_identity',
+    kind: 'tool.pre',
+    at: new Date().toISOString(),
+    adapter: 'dsh',
+    session: { id: 'sess-worker-identity', cwd, project_dir: cwd },
+    actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
+    tool: { canonical: 'Edit', native: 'edit', input: { file_path: path.join(cwd, 'x.py') } },
+  };
+}
+
+function scratch() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-wid-tree-'));
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-wid-state-'));
+  return { root, stateRoot };
+}
+
+function workerFor(root, stateRoot) {
+  return new HarnessWorker({
+    python: 'python3',
+    pluginRoot: root,
+    stateRoot,
+    env: { ...process.env, PYTHONPATH: SRC },
+    timeoutMs: 60000,
+  });
+}
+
+test(
+  'stale-served control: a tree swap is refused and a new worker serves it',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A' });
+    await worker.evaluate(event(root));
+    assert.deepEqual(markerLines(stateRoot), ['A:absent']);
+    const firstSocket = worker.socketPath;
+
+    // Swap the tree under the live worker: only the shared module changes, the
+    // way the v4.9.1 -> v4.9.4 absorb changed the gate tree.
+    writeTree(root, { marker: 'B', extra: 'new-code' });
+    await worker.evaluate(event(root));
+
+    assert.deepEqual(
+      markerLines(stateRoot),
+      ['A:absent', 'B:new-code'],
+      'pre-fix the second evaluation would see the stale A:absent marker',
+    );
+    assert.equal(worker.respawns, 1);
+    assert.ok(worker.generation >= 2);
+    assert.notEqual(worker.socketPath, firstSocket);
+  },
+);
+
+test(
+  'a respawned worker sees a symbol that exists only in the new tree',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A' });
+    await worker.evaluate(event(root));
+    const firstPid = worker.child.pid;
+
+    writeTree(root, { marker: 'A', extra: 'new-code' });
+    await worker.evaluate(event(root));
+
+    assert.deepEqual(markerLines(stateRoot), ['A:absent', 'A:new-code']);
+    assert.notEqual(worker.child.pid, firstPid, 'the response must come from a new worker');
+  },
+);
+
+test(
+  'an unchanged tree reuses the warm worker with no respawn',
+  { skip: !pythonAvailable() },
+  async (t) => {
+    const { root, stateRoot } = scratch();
+    const worker = workerFor(root, stateRoot);
+    t.after(() => {
+      worker.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    });
+
+    writeTree(root, { marker: 'A' });
+    await worker.evaluate(event(root));
+    const socket = worker.socketPath;
+    const pid = worker.child.pid;
+    await worker.evaluate(event(root));
+
+    assert.deepEqual(markerLines(stateRoot), ['A:absent', 'A:absent']);
+    assert.equal(worker.generation, 1);
+    assert.equal(worker.respawns, 0);
+    assert.equal(worker.socketPath, socket);
+    assert.equal(worker.child.pid, pid);
+  },
+);

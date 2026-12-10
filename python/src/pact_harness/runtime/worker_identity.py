@@ -1,0 +1,286 @@
+"""Identity of one plugin tree, for the warm worker.
+
+Location: python/src/pact_harness/runtime/worker_identity.py
+Used by: runtime.warm (the worker records and checks its tree), cli doctor (the
+stale-worker finding), python tests.
+
+A warm worker imports <plugin_root>/hooks once and the engine caches the hook
+registry per plugin root, so a tree that changes under a live host is served
+with stale modules and a stale registry. The identity below is what lets the
+worker notice that: a stat-first content digest over hooks/** (hooks.json and
+the shared modules included).
+
+The boundary is deliberate and must be stated wherever this identity is used:
+a gate whose behaviour changes from an input OUTSIDE hooks/** (an environment
+read, adapter code, the installed Python package) is not visible to this digest.
+The doctor check reports records it can see under its own resolved state root;
+a worker started under a different state root is out of view.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+#: The state-root subdirectory the DSH bridge keeps its worker sockets in.
+#: Mirrors adapters/dsh/lib/worker.js; the two must stay one convention.
+WORKER_DIR = "pact-harness"
+
+#: PACT's pin file, relative to the harness checkout that contains the tree.
+PIN_RELATIVE = Path("harness") / "pact-pin.json"
+
+_DIGEST_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
+_FILES_CACHE: dict[Path, tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]] = {}
+
+
+def _walk(root: Path) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]:
+    """List the identity files plus a directory signature for the list cache.
+
+    The walk skips the __pycache__ directory and .pyc files: they are import
+    artifacts, not gate code, and they churn without changing behaviour. The
+    directory signature (path, mtime_ns) changes when a file is added or
+    removed, which is what lets the stamp skip rebuilding relative paths on
+    every request.
+    """
+    hooks = root / "hooks"
+    if not hooks.is_dir():
+        return (), ()
+    directories: list[tuple[str, int]] = []
+    files: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(hooks):
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
+        try:
+            directory_mtime = os.stat(dirpath).st_mtime_ns
+        except OSError:
+            directory_mtime = 0
+        directories.append((dirpath, directory_mtime))
+        for name in sorted(filenames):
+            if name.endswith(".pyc"):
+                continue
+            path = Path(dirpath) / name
+            files.append((path.relative_to(root).as_posix(), path))
+    return tuple(directories), tuple(files)
+
+
+def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
+    signature, files = _walk(root)
+    cached = _FILES_CACHE.get(root)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    _FILES_CACHE[root] = (signature, files)
+    return files
+
+
+def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
+    """The cheap identity check: every hooks file's path, size and mtime."""
+    root = plugin_root.resolve()
+    stamp: list[tuple[str, int, int]] = []
+    for relative, path in _entries(root):
+        try:
+            stat = path.stat()
+        except OSError:
+            # A tree vanishing under the check is a change, never a stable tree.
+            return ()
+        stamp.append((relative, stat.st_size, stat.st_mtime_ns))
+    return tuple(stamp)
+
+
+def digest_of(plugin_root: Path) -> str:
+    """Hash the tree's content. Callers use tree_digest, not this per call."""
+    root = plugin_root.resolve()
+    hasher = hashlib.sha256()
+    for relative, path in _entries(root):
+        stat = path.stat()
+        hasher.update(relative.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(str(stat.st_size).encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def tree_digest(plugin_root: Path) -> str:
+    """The tree's content digest, stat-first.
+
+    The stat pass (path, size, mtime_ns) runs on every call so a swapped tree is
+    noticed even when the caller keeps the process. The content hash runs only
+    when the stamp changes, which is what keeps the per-request cost to a walk
+    of stat calls in the steady state. The mtime_ns granularity is the honest
+    limit: a content change that preserves both size and mtime_ns is not seen.
+    """
+    root = plugin_root.resolve()
+    stamp = tree_stamp(root)
+    cached = _DIGEST_CACHE.get(root)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    digest = digest_of(root)
+    _DIGEST_CACHE[root] = (stamp, digest)
+    return digest
+
+
+def clear_cache() -> None:
+    """Drop the per-process digest and file-list caches."""
+    _DIGEST_CACHE.clear()
+    _FILES_CACHE.clear()
+
+
+def pin_identity(plugin_root: Path) -> dict[str, str]:
+    """The pin that describes this tree, when a harness checkout is above it."""
+    root = plugin_root.resolve()
+    for candidate in (root, *root.parents):
+        pin_path = candidate / PIN_RELATIVE
+        if not pin_path.is_file():
+            continue
+        try:
+            data = json.loads(pin_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pin = {
+            key: str(value)
+            for key in ("pactVersion", "commit", "tag")
+            if isinstance(value := data.get(key), str) and value
+        }
+        if pin:
+            return pin
+    return {}
+
+
+def pin_label(pin: Mapping[str, str]) -> str:
+    """A short human label for a pin identity."""
+    version = pin.get("pactVersion") or "unknown"
+    commit = (pin.get("commit") or "")[:8]
+    return f"PACT {version}" + (f" ({commit})" if commit else "")
+
+
+def identity_payload(plugin_root: Path) -> dict[str, Any]:
+    """The worker's identity: tree digest plus the pin describing it."""
+    return {
+        "digest": tree_digest(plugin_root),
+        "pin": pin_identity(plugin_root),
+        "plugin_root": str(plugin_root.resolve()),
+    }
+
+
+def identity_record_path(socket_path: Path) -> Path:
+    """The identity record written beside one worker socket."""
+    return Path(str(socket_path) + ".identity.json")
+
+
+def write_identity_record(socket_path: Path, plugin_root: Path) -> Path:
+    """Record this process's identity for the doctor to compare later."""
+    payload = identity_payload(plugin_root)
+    payload.update(
+        {
+            "pid": os.getpid(),
+            "socket": str(socket_path),
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
+    path = identity_record_path(socket_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def remove_identity_record(socket_path: Path) -> None:
+    """Remove the record when the worker exits; absence is not an error."""
+    try:
+        identity_record_path(socket_path).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def worker_records(state_root: Path) -> list[dict[str, Any]]:
+    """Every readable identity record under a state root, oldest first."""
+    directory = Path(state_root) / WORKER_DIR
+    if not directory.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("*.sock.identity.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
+    """Report live workers whose identity differs from this tree.
+
+    A worker is stale when its recorded digest differs from the current tree's,
+    or when the recorded pin differs from the current pin (a pin change that
+    does not alter hooks/** is still a different contract). Dead workers and
+    unreadable records are ignored: the record is a diagnostic, not a lock.
+    """
+    current = identity_payload(plugin_root)
+    current_digest = current["digest"]
+    current_pin = current["pin"]
+    findings: list[str] = []
+    for record in worker_records(state_root):
+        pid = record.get("pid")
+        started_digest = record.get("digest")
+        if not _pid_alive(pid):
+            continue
+        started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
+        if started_digest == current_digest and started_pin == current_pin:
+            continue
+        findings.append(
+            "stale_worker: pid "
+            f"{pid} started against {pin_label(started_pin)} "
+            f"digest {str(started_digest)[:12]}, current tree is {pin_label(current_pin)} "
+            f"digest {current_digest[:12]} ({record.get('socket', 'unknown socket')})"
+        )
+    return findings
+
+
+def worker_identity_limit() -> str:
+    """The honest limit of both the digest and the doctor check."""
+    return (
+        "worker identity covers <plugin root>/hooks/** (hooks.json and the shared "
+        "modules): a gate whose behaviour changes from an input outside that tree "
+        "(environment read, adapter code, the installed package) is not visible to "
+        "it. The doctor sees identity records under its own resolved state root "
+        f"(<state root>/{WORKER_DIR}/*.sock.identity.json); a worker started under a "
+        "different PACT_HOME is out of view."
+    )
+
+
+__all__ = [
+    "WORKER_DIR",
+    "clear_cache",
+    "digest_of",
+    "identity_payload",
+    "identity_record_path",
+    "pin_identity",
+    "pin_label",
+    "remove_identity_record",
+    "stale_worker_findings",
+    "tree_digest",
+    "tree_stamp",
+    "worker_identity_limit",
+    "worker_records",
+    "write_identity_record",
+]
