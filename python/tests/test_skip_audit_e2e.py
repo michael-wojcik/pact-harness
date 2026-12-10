@@ -15,6 +15,7 @@ test tree is never mutated.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -25,7 +26,13 @@ AUDIT_FILES = ("conftest.py", "skip_audit.py", "test_docs_evidence_ledger.py")
 HARNESS = Path(__file__).resolve().parents[2]
 
 
-def _audit_tree(tmp_path: Path, *, converted: bool, broken_registry: bool = False) -> Path:
+def _audit_tree(
+    tmp_path: Path,
+    *,
+    converted: bool,
+    broken_registry: bool = False,
+    reason: str = "converted site",
+) -> Path:
     """A tmp harness root whose tests dir carries the audit files and one test."""
     root = tmp_path / "repo"
     tests = root / "python" / "tests"
@@ -42,7 +49,7 @@ def _audit_tree(tmp_path: Path, *, converted: bool, broken_registry: bool = Fals
         )
     body = ["import pytest", "", "", "def test_one() -> None:"]
     if converted:
-        body.extend(["    if True:", '        pytest.skip("converted site")'])
+        body.extend(["    if True:", "        pytest.skip(" + json.dumps(reason) + ")"])
     else:
         body.append("    assert True")
     (tests / "test_converted.py").write_text(chr(10).join(body) + chr(10), encoding="utf-8")
@@ -82,3 +89,16 @@ def test_a_broken_registry_import_is_loud_and_nonzero(tmp_path: Path) -> None:
     broken = _run(_audit_tree(tmp_path, converted=False, broken_registry=True))
     assert broken.returncode == 1, broken.stdout + broken.stderr
     assert "skip audit: unavailable:" in broken.stdout, broken.stdout
+
+
+def test_a_long_skip_reason_is_truncated_with_an_ellipsis(tmp_path: Path) -> None:
+    """Review follow-up: the wired 300-char reason must show a visible ellipsis."""
+    long_reason = "y" * 300
+    run = _run(_audit_tree(tmp_path, converted=True, reason=long_reason))
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert (
+        "skip audit: unexpected_skip: python/tests/test_converted.py::test_one"
+        in run.stdout
+    ), run.stdout
+    assert "y" * 200 + "...)" in run.stdout, run.stdout
+    assert "y" * 201 not in run.stdout, "the reason was printed uncut"

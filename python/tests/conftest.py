@@ -37,15 +37,11 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _skip_reason(report: pytest.TestReport) -> str:
+    # Raw value: skip_audit.normalize_skip_reason is the ONE truncation point
+    # (whitespace, pytest's "Skipped: " prefix, and the visible ellipsis cap).
     longrepr = getattr(report, "longrepr", None)
     if isinstance(longrepr, tuple) and len(longrepr) >= 3:
-        text = " ".join(str(longrepr[2]).split())[:200]
-        # pytest prefixes a skip's stored reason with "Skipped: "; the declared
-        # platform allowance is the marker's own reason text.
-        prefix = "skipped: "
-        if text.lower().startswith(prefix):
-            text = text[len(prefix):]
-        return text
+        return str(longrepr[2])
     return ""
 
 

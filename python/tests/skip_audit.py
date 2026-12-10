@@ -11,24 +11,43 @@ skipping is a problem named by nodeid.
 A declared skipif allowance is classified by test file AND the marker's exact
 reason, so a legitimate module-level platform skip is not a hard failure while
 a conversion in the same file (a different reason) still is. The reported skip
-reason is surfaced in the problem line (G-68 review N3).
+reason is surfaced in the problem line (G-68 review N3). The reason is
+normalised and truncated in exactly one place -- normalize_skip_reason -- and
+the truncated form carries an ellipsis, so a long reason can never print as a
+silent cut (G-68 review follow-up).
 """
 
 from __future__ import annotations
 
 from typing import Iterable, Mapping
 
-#: The longest reported skip reason echoed in a problem line.
-_REASON_MAX = 200
+#: The longest reason rendered in an audit line, before the ellipsis.
+SKIP_REASON_MAX = 200
+
+#: pytest's stored skip reason is prefixed with this; the declared allowance and
+#: the printed line use the marker's own reason text.
+_SKIP_PREFIX = "skipped: "
+
+
+def normalize_skip_reason(reason: str) -> str:
+    """Collapse whitespace, drop pytest's "Skipped: " prefix, cap with an ellipsis.
+
+    The ONE truncation point: the conftest report hook stores the raw reason and
+    both the allowance comparison and the printed line read this function. A
+    long reason is truncated to SKIP_REASON_MAX characters plus "...", so the
+    cap is always visible in the rendered line.
+    """
+    text = " ".join(reason.split())
+    if text.lower().startswith(_SKIP_PREFIX):
+        text = text[len(_SKIP_PREFIX):]
+    if len(text) > SKIP_REASON_MAX:
+        text = text[:SKIP_REASON_MAX] + "..."
+    return text
 
 
 def _reason_suffix(reason: str) -> str:
-    text = " ".join(reason.split())
-    if not text:
-        return ""
-    if len(text) > _REASON_MAX:
-        text = text[:_REASON_MAX] + "..."
-    return " (reason: " + text + ")"
+    # The caller passes an already-normalised (capped) reason: no second truncation.
+    return " (reason: " + reason + ")" if reason else ""
 
 
 def audit_run_skips(
@@ -42,7 +61,7 @@ def audit_run_skips(
     """Return one problem string per disagreement between the run and the registry.
 
     The reported set is every nodeid the run produced a report for; skipped maps
-    a skipped nodeid to its reported reason; expected maps a counted registry
+    a skipped nodeid to its raw reported reason; expected maps a counted registry
     nodeid to its opt-in variable; allowed_skips maps a repo-relative test file
     to the exact reason a declared platform skipif may carry. An expected entry
     is checked only when its test was actually reported in this run, so a
@@ -53,9 +72,9 @@ def audit_run_skips(
     allowed = dict(allowed_skips or {})
     problems: list[str] = []
     for nodeid in sorted(skipped_set - set(expected)):
-        reason = skipped.get(nodeid) or ""
+        reason = normalize_skip_reason(skipped.get(nodeid) or "")
         declared = allowed.get(nodeid.partition("::")[0])
-        if declared is not None and reason.strip() == declared.strip():
+        if declared is not None and reason == normalize_skip_reason(declared):
             continue
         problems.append("unexpected_skip: " + nodeid + _reason_suffix(reason))
     for nodeid in sorted(set(xfailed)):
