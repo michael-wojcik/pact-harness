@@ -11,8 +11,8 @@ pytest.skip(allow_module_level=True) or pytest.importorskip) arrive through the
 same channel as run skips and are judged the same way.
 
 A declared skip allowance is classified by test file AND a reason prefix, so a
-legitimate platform skip or an opt-in leg fallback is not a hard failure while
-a conversion in the same file (a different reason) still is. The reported skip
+legitimate declared skip (a platform skipif or an opt-in leg fallback) is not a
+hard failure while a conversion in the same file (a different reason) still is. The reported skip
 reason is surfaced in the problem line (G-68 review N3). The reason is
 normalised and truncated in exactly one place -- normalize_skip_reason -- and
 the truncated form carries an ellipsis, so a long reason can never print as a
@@ -27,7 +27,7 @@ from typing import Iterable, Mapping
 SKIP_REASON_MAX = 200
 
 #: pytest's stored skip reason is prefixed with this; the declared allowance and
-#: the printed line use the marker's own reason text.
+#: the printed line use the skip's own reason text.
 _SKIP_PREFIX = "skipped: "
 
 

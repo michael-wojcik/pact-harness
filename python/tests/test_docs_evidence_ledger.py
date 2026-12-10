@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1018  # re-measured on this branch: +17 committed tests over the 1001 pre-slice pin
+P8_COLLECTED = 1018  # re-measured on this branch: +17 tests over the branch-base pin (ae01661: 1001)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -130,9 +130,9 @@ P8_PASSED = P8_COLLECTED - P8_SKIPPED
 
 #: G-68 review: a declared skip is one the audit must not treat as a conversion.
 #: An allowance is classified by test file AND a reason prefix, so a different
-#: reason on the same file is still a hard failure. Platform skipifs and the
-#: opt-in live-store leg's store/session fallbacks are declared here; the
-#: binding test ties each entry to a real census site and a source literal.
+#: reason on the same file is still a hard failure. The set covers the platform
+#: skipif on the warm transport and the opt-in live-store leg's store/session
+#: fallbacks; the binding test ties each entry to a census site and source literal.
 @dataclass(frozen=True, slots=True)
 class DeclaredSkipAllowance:
     """One declared skip: its census site, file and reason prefix."""
@@ -1633,7 +1633,7 @@ def test_the_run_audit_forbids_xfail_reports() -> None:
 
 
 def test_a_declared_skip_allowance_is_classified_not_red() -> None:
-    """G-68 S2: a declared platform skipif is allowed by file AND reason."""
+    """G-68 S2: a declared skip allowance is allowed by file AND reason prefix."""
     from skip_audit import audit_run_skips
 
     allowed = skip_allowance_map()
@@ -1658,11 +1658,11 @@ def test_a_declared_skip_allowance_is_classified_not_red() -> None:
     )
 
 
-def test_every_skipif_allowance_names_a_real_census_site_and_reason() -> None:
-    """G-68 S2: an allowance cannot point at a marker the census does not hold."""
+def test_every_declared_skip_allowance_names_a_real_census_site_and_reason() -> None:
+    """G-68 S2: a declared skip cannot point at a site the census does not hold."""
     root = harness_root()
     inventory = set(P8_SKIP_INVENTORY)
-    assert DECLARED_SKIP_ALLOWANCES, "the declared platform skipif must stay declared"
+    assert DECLARED_SKIP_ALLOWANCES, "the declared skip allowances must stay declared"
     for entry in DECLARED_SKIP_ALLOWANCES:
         assert entry.site in inventory, entry.site
         assert entry.path in entry.site
