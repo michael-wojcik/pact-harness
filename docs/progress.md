@@ -129,8 +129,7 @@ reads this and [plan.md](plan.md) before touching code.
   witness, the C2 bundle row and the plan-mode evidence lane) and, with the PACT
   v4.9.1 absorption (PR #34 → `aec75af`), released as `v0.8.0`
   (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm).
-- **P8 — residual close-out** (prepared as `v0.10.0` on branch
-  `p8-residual-closeout`; release pending merge): closes the five
+- **P8 — residual close-out** (released as `v0.10.0`, PR #39 → `e0006f2`; tag `v0.10.0`): closes the five
   evidence/diagnostics gaps P7 left open — G-60 claim-level binding, G-61 journal
   lifecycle consumer, G-63 diagnostic scanner, G-64 two-tier measurement + skip
   inventory, G-66 payload directive boundary — and registers G-67
@@ -325,8 +324,7 @@ instead of going unnoticed.
 
 ## Next
 
-**P8 — residual close-out** is prepared as `v0.10.0` on branch `p8-residual-closeout` (release
-pending merge): it closes the five evidence and diagnostics gaps P7 left open — the claim-level
+**P8 — residual close-out** shipped as `v0.10.0` (PR #39 → `e0006f2`; tag `v0.10.0`): it closes the five evidence and diagnostics gaps P7 left open — the claim-level
 binding, the journal lifecycle consumer, the diagnostic scanner, the two-tier measurement + skip
 inventory, and the payload directive boundary — registers G-67, and records the delivered baseline
 in `docs/review/p8-evidence-ledger.md` (Python 914 collected / 913 passed + 1 skipped; Node
