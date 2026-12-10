@@ -17,13 +17,14 @@
  * scans the project's recent session dirs, skips live, already-closed and
  * unreadable ones with a stable report, and writes ONE synthesized session_end
  * per OPEN interval through the vendored journal CLI, marked source=reconciled /
- * synthesized=true and a stable reason. An O_EXCL marker claimed BEFORE the
- * write makes it idempotent across adoptions; a failed write rolls the marker
- * back so a later adoption can retry instead of being poisoned. The marker
- * records the session_start count it was claimed for, so a LATER adopted
- * interval (a new start after the repaired end) reclaims it instead of being
- * suppressed (G-69/B1) -- otherwise one repair per session directory would be
- * the cap and the session could read LIVE forever.
+ * synthesized=true and a stable reason. Each repaired open interval is marked by
+ * its own O_EXCL file, .session_end_reconciled.<session_start count>, created in
+ * ONE exclusive write: a LATER interval uses a different name (so a stale
+ * marker cannot suppress it), and concurrent adopters of the SAME interval race
+ * on one name with exactly one winner -- there is no read/unlink/rewrite window
+ * (G-69/NEW-1). A failed write removes only that interval's marker. Count-less
+ * markers from earlier releases are not covering for an open interval
+ * (G-69/NEW-2 migration).
  *
  * The journal path is the documented state contract (the same rule G-50 reads):
  * {stateRoot}/pact-sessions/{resolved project slug}/{session id}/, with the
@@ -153,54 +154,42 @@ export const SYNTHESIZED_SESSION_END = Object.freeze({
   reason: 'disposed-without-session_end',
 });
 
-/** The idempotence marker file inside the disposed session's directory. */
-export const RECONCILE_MARKER = '.session_end_reconciled';
-
 /**
- * Whether an existing marker already covers the journal's CURRENT open interval.
+ * The legacy (pre-interval) marker name.
  *
- * The marker records the session_start count it was claimed for. A later
- * adoption appends another start, so a greater current count means the marker
- * belongs to an EARLIER repaired interval and must not suppress this repair
- * (G-69/B1 -- otherwise one repair per session directory would be the cap).
- * A marker without the count (older/foreign) is treated as covering: never
- * double-write on an unreadable marker.
+ * Count-less markers from earlier releases are NOT consulted for an open
+ * interval: after an upgrade they must not keep a lost end unrepairable
+ * (G-69/NEW-2 migration).
  */
-function markerCoversOpenInterval(markerPath, journal) {
-  let marker;
-  try {
-    marker = JSON.parse(readFileSync(markerPath, 'utf8'));
-  } catch {
-    return true;
-  }
-  if (!marker || typeof marker.starts !== 'number' || !Number.isSafeInteger(marker.starts)) {
-    return true;
-  }
-  return journal.startCount <= marker.starts;
+export const LEGACY_RECONCILE_MARKER = '.session_end_reconciled';
+
+/** The per-interval marker prefix; the full name ends with the start count. */
+export const RECONCILE_MARKER_PREFIX = '.session_end_reconciled.';
+
+/** The idempotence marker for ONE open interval, named by its start count. */
+export function reconcileMarkerPath(sessionDir, startCount) {
+  return path.join(sessionDir, RECONCILE_MARKER_PREFIX + String(startCount));
 }
 
 /**
- * Claim the marker for this interval.
+ * Claim the per-interval marker in ONE exclusive write.
  *
- * Returns "claimed" when this adoption owns the repair, "covered" when an
- * earlier claim for the same interval already exists, and "failed" when the
- * claim could not be made for another reason.
+ * The name carries the session_start count, so a later interval has a different
+ * marker and a stale one cannot suppress it; concurrent adoptions of the SAME
+ * interval race on one name and exactly one wins. There is no read, unlink or
+ * rewrite step, so there is no window for two adopters to both claim
+ * (G-69/NEW-1). Legacy count-less markers are deliberately not read (NEW-2).
+ *
+ * Returns "claimed" when this adoption owns the repair, "covered" when another
+ * adopter already claimed this interval, and "failed" on any other error.
  */
-function claimMarker(markerPath, payload, journal) {
+function claimIntervalMarker(sessionDir, startCount, payload) {
   try {
-    writeFileSync(markerPath, payload, { flag: 'wx' });
+    writeFileSync(reconcileMarkerPath(sessionDir, startCount), payload, { flag: 'wx' });
     return 'claimed';
   } catch (error) {
-    if (!error || error.code !== 'EEXIST') return 'failed';
-  }
-  if (markerCoversOpenInterval(markerPath, journal)) return 'covered';
-  // The marker belongs to an earlier repaired interval: reclaim it for this one.
-  try {
-    unlinkSync(markerPath);
-    writeFileSync(markerPath, payload, { flag: 'wx' });
-    return 'claimed';
-  } catch {
-    return 'covered';
+    if (error && error.code === 'EEXIST') return 'covered';
+    return 'failed';
   }
 }
 
@@ -359,13 +348,12 @@ export function reconcileSessions({
       continue;
     }
 
-    const marker = path.join(sessionDir, RECONCILE_MARKER);
     const markerPayload = JSON.stringify({
       reason: SYNTHESIZED_SESSION_END.reason,
       at: new Date().toISOString(),
       starts: journal.startCount,
     });
-    const claim = claimMarker(marker, markerPayload, journal);
+    const claim = claimIntervalMarker(sessionDir, journal.startCount, markerPayload);
     if (claim === 'covered') {
       summary.alreadyReconciled += 1;
       continue;
@@ -377,6 +365,7 @@ export function reconcileSessions({
       );
       continue;
     }
+    const marker = reconcileMarkerPath(sessionDir, journal.startCount);
 
     const data = {
       session_id: String(context.session_id ?? entry.name),

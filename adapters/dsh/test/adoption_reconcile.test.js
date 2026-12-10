@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as reconcile from '../lib/reconcile.js';
 
@@ -81,8 +81,18 @@ function readJournal(dir) {
     .map((line) => JSON.parse(line));
 }
 
-function markerPath(dir) {
-  return path.join(dir, '.session_end_reconciled');
+/** The per-interval marker the current code writes (G-69/NEW-1). */
+function markerPath(dir, startCount) {
+  return reconcile.reconcileMarkerPath(dir, startCount);
+}
+
+/** Whether the session dir carries any lifecycle marker (legacy or interval). */
+function hasAnyMarker(dir) {
+  try {
+    return fs.readdirSync(dir).some((name) => name.startsWith('.session_end_reconciled'));
+  } catch {
+    return false;
+  }
 }
 
 function run(options) {
@@ -179,7 +189,7 @@ test('a disposed session with no session_end gets one synthesized end (G-51)', a
   assert.equal(ends[0].reason, 'disposed-without-session_end');
   assert.equal(ends[0].session_id, 'sess-g51a');
   assert.equal(result.reconciled, 1);
-  assert.ok(fs.existsSync(markerPath(dir)), 'the idempotence marker is written');
+  assert.ok(fs.existsSync(markerPath(dir, 1)), 'the interval marker is written');
   assert.ok(
     infos.some((line) => /reconciled 1/.test(line)),
     'the adoption reports its reconciled count',
@@ -208,7 +218,7 @@ test('a session that already ended is not reconciled (G-51)', async (t) => {
   const ends = readJournal(dir).filter((row) => row.type === 'session_end');
   assert.equal(ends.length, 1, 'the original end is untouched');
   assert.equal(result.reconciled, 0);
-  assert.ok(!fs.existsSync(markerPath(dir)), 'no marker for an ended session');
+  assert.ok(!hasAnyMarker(dir), 'no marker for an ended session');
 });
 
 test('two adoptions still write exactly one synthesized end (G-51)', async (t) => {
@@ -224,9 +234,10 @@ test('two adoptions still write exactly one synthesized end (G-51)', async (t) =
     journal: JSON.stringify({ v: 1, type: 'session_start' }) + '\n',
   });
 
-  // The marker layer alone (a prior claim whose write never landed) also
-  // suppresses: idempotence is the existing end OR the marker, never a second
-  // synthesized event.
+  // A per-interval marker (another adopter's claim for the SAME open interval)
+  // suppresses: idempotence is the existing end OR that interval's marker,
+  // never a second synthesized event. The name carries the start count, so a
+  // later interval cannot be suppressed by this one (G-69/NEW-1/NEW-2).
   const marked = seedSession({
     stateRoot,
     projectDir,
@@ -234,7 +245,7 @@ test('two adoptions still write exactly one synthesized end (G-51)', async (t) =
     pid,
     journal: JSON.stringify({ v: 1, type: 'session_start' }) + '\n',
   });
-  fs.writeFileSync(markerPath(marked), JSON.stringify({ reason: 'fixture' }));
+  fs.writeFileSync(markerPath(marked, 1), JSON.stringify({ starts: 1, reason: 'fixture' }));
 
   const first = run({ stateRoot, projectDir });
   const second = run({ stateRoot, projectDir });
@@ -264,7 +275,7 @@ test('a live session is never reconciled (G-51)', async (t) => {
   assert.equal(readJournal(dir).filter((row) => row.type === 'session_end').length, 0);
   assert.equal(result.live, 1);
   assert.equal(result.reconciled, 0);
-  assert.ok(!fs.existsSync(markerPath(dir)));
+  assert.ok(!hasAnyMarker(dir));
 });
 
 test('unreadable and missing journals are skipped and reported (G-51)', async (t) => {
@@ -290,8 +301,8 @@ test('unreadable and missing journals are skipped and reported (G-51)', async (t
 
   assert.equal(result.reconciled, 0);
   assert.equal(result.unreadable, 2);
-  assert.ok(!fs.existsSync(markerPath(broken)), 'no write for an unparsable journal');
-  assert.ok(!fs.existsSync(markerPath(missing)), 'no write for a missing journal');
+  assert.ok(!hasAnyMarker(broken), 'no write for an unparsable journal');
+  assert.ok(!hasAnyMarker(missing), 'no write for a missing journal');
   assert.equal(fs.existsSync(path.join(missing, 'session-journal.jsonl')), false, 'no journal created');
   assert.ok(warnings.some((line) => /journal-unreadable/.test(line)));
   assert.ok(warnings.some((line) => /journal-missing/.test(line)));
@@ -316,7 +327,7 @@ test('sessions older than the window are not backfilled (G-51)', async (t) => {
 
   assert.equal(readJournal(dir).filter((row) => row.type === 'session_end').length, 0);
   assert.equal(result.outsideWindow, 1);
-  assert.ok(!fs.existsSync(markerPath(dir)));
+  assert.ok(!hasAnyMarker(dir));
   assert.ok(infos.some((line) => /outside-window 1/.test(line)), 'the window bound is reported');
 });
 
@@ -552,6 +563,97 @@ test('the recorded close/work/no-start shape keeps its pre-adoption residue afte
     readJournal(dir).filter((row) => row.type === 'session_start' && row.synthesized === true).length,
     1,
     'the adopted interval is still anchored for future work',
+  );
+});
+
+test('a count-less legacy marker does not keep an open interval unrepairable (G-69/NEW-2)', async (t) => {
+  requireCli();
+  const { stateRoot, projectDir } = tempRoots('pact-g69m');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69m',
+    pid,
+    journal: line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n',
+  });
+  // A marker written by a previous release carries no start count. It must not
+  // keep the open interval unrepairable after upgrade (the exact B1 symptom).
+  fs.writeFileSync(
+    path.join(dir, '.session_end_reconciled'),
+    JSON.stringify({ reason: 'legacy', at: new Date().toISOString() }),
+  );
+
+  const repair = run({ stateRoot, projectDir, currentSessionId: 'sess-sibling' });
+
+  assert.equal(
+    readJournal(dir).filter((row) => row.type === 'session_end').length,
+    1,
+    'the open interval is repaired despite a count-less legacy marker',
+  );
+  assert.equal(repair.result.reconciled, 1);
+  assert.ok(
+    fs.existsSync(path.join(dir, '.session_end_reconciled.1')),
+    'the repair marks the CURRENT interval by its start count',
+  );
+});
+
+test('concurrent adoptions of one open interval append exactly one end (G-69/NEW-1)', async (t) => {
+  requireCli();
+  const { stateRoot, projectDir } = tempRoots('pact-g69race');
+  cleanup(t, stateRoot, projectDir);
+  const pid = await deadPid();
+  const dir = seedSession({
+    stateRoot,
+    projectDir,
+    sessionId: 'sess-g69race',
+    pid,
+    journal:
+      line({ type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' }) + '\n' +
+      line({ type: 'session_end', ts: '2026-12-10T10:00:01Z' }) + '\n' +
+      line({ type: 'session_start', ts: '2026-12-10T10:00:02Z', source: 'resume' }) + '\n',
+  });
+  // The stale marker from the EARLIER interval is in the old shared-name scheme;
+  // it must not become a reclaim race window for the new interval.
+  fs.writeFileSync(
+    path.join(dir, '.session_end_reconciled'),
+    JSON.stringify({ starts: 1, at: new Date().toISOString() }),
+  );
+
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'adapters/dsh/lib/reconcile.js')).href;
+  const script =
+    "import { reconcileSessions } from " + JSON.stringify(moduleUrl) + ";" +
+    ' reconcileSessions({ stateRoot: process.env.T_STATE, projectDir: process.env.T_PROJECT,' +
+    " currentSessionId: 'sess-other', python: process.env.T_PYTHON," +
+    ' pluginRoot: process.env.T_PLUGIN, logger: { info() {}, warn() {} } });';
+  const env = {
+    ...process.env,
+    T_STATE: stateRoot,
+    T_PROJECT: projectDir,
+    T_PYTHON: PYTHON,
+    T_PLUGIN: pluginRoot,
+  };
+  const runChild = () =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        env,
+        stdio: 'ignore',
+      });
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        code === 0 ? resolve() : reject(new Error('reconcile child exited ' + code)),
+      );
+    });
+
+  await Promise.all([runChild(), runChild()]);
+
+  const ends = readJournal(dir).filter((row) => row.type === 'session_end');
+  assert.equal(ends.length, 2, 'the original end plus exactly one repaired end');
+  assert.equal(
+    ends.filter((row) => row.source === 'reconciled').length,
+    1,
+    'the interval marker admits exactly one writer across concurrent adoptions',
   );
 });
 
