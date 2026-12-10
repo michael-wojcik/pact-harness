@@ -177,6 +177,20 @@ def test_every_registration_is_accounted_for() -> None:
     assert summarize(report)["reachable"] == len(emitted)
 
 
+#: The exact PreToolUse row detail at the absorbed pin. The launcher's anchored
+#: matcher names fourteen tools the DSH adapter cannot emit: the twelve declared
+#: names plus the pre-existing NotebookEdit and TaskStop. Exact set equality is
+#: the point: containment stays green if a regression drops a declared name but
+#: keeps NotebookEdit (architect N2).
+PRETOOL_EMITTED_DETAIL = "emitted by kinds tool.pre, agent.spawn.pre"
+PRETOOL_UNEMITTABLE_DETAIL = (
+    "emitted by kinds tool.pre, agent.spawn.pre; dsh adapter cannot emit: "
+    "CronCreate, CronDelete, EnterWorktree, ExitWorktree, KillShell, MultiEdit, "
+    "NotebookEdit, Poll, PushNotification, REPL, RemoteTrigger, Task, TaskStop, "
+    "Workflow"
+)
+
+
 def test_the_p1_emitters_are_witnessed() -> None:
     report = fixture_report()
     emitted_manifests = {item.manifest for item in report.emitted}
@@ -192,15 +206,13 @@ def test_the_p1_emitters_are_witnessed() -> None:
     # it depends on the spawn emitter. PreToolUse carries tool.pre + agent.spawn.pre.
     pretool = [row for row in report.rows if row.event == "PreToolUse"]
     assert pretool
-    pretool_details = {row.detail for row in pretool}
-    assert "emitted by kinds tool.pre, agent.spawn.pre" in pretool_details
-    # The launcher's anchored matcher names tools the adapter cannot emit; that is
-    # a non-failing note on its row, not a matcher gap. NotebookEdit is named in
-    # that note alongside the declared names.
-    assert any(
-        "dsh adapter cannot emit:" in detail and "NotebookEdit" in detail
-        for detail in pretool_details
-    )
+    # Exact set equality, not containment: the note must carry every declared
+    # name (plus NotebookEdit and TaskStop), so a regression that drops one
+    # declared name while keeping NotebookEdit reds here.
+    assert {row.detail for row in pretool} == {
+        PRETOOL_EMITTED_DETAIL,
+        PRETOOL_UNEMITTABLE_DETAIL,
+    }
     assert task_completed[0].detail == "emitted by kind task.completed"
 
 
@@ -245,15 +257,13 @@ def test_the_unsupported_warning_reaches_the_doctor(
         if row["event"] == "PreToolUse"
     ]
     assert pretool_rows
-    details = {row["detail"] for row in pretool_rows}
-    assert "emitted by kinds tool.pre, agent.spawn.pre" in details
-    # The anchored matcher also names NotebookEdit and the declared names, which
-    # the adapter cannot emit; that note rides the row detail without turning it
-    # into a failure.
-    assert any(
-        "dsh adapter cannot emit:" in detail and "NotebookEdit" in detail
-        for detail in details
-    )
+    # Exact set equality of the doctor's rendered details, not containment: the
+    # note must carry every declared name plus NotebookEdit and TaskStop, so a
+    # regression that drops one declared name reds here (architect N2).
+    assert {row["detail"] for row in pretool_rows} == {
+        PRETOOL_EMITTED_DETAIL,
+        PRETOOL_UNEMITTABLE_DETAIL,
+    }
 
     cli.main(["doctor", "--adapter", "dsh"])
     text = capsys.readouterr().out
