@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1016  # re-measured after the G-68 review witnesses (seven new committed tests)
+P8_COLLECTED = 1018  # re-measured on this branch: +17 committed tests over the 1001 pre-slice pin
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -128,31 +128,55 @@ P8_SKIP_REGISTRY: tuple[SkipEntry, ...] = (
 P8_SKIPPED = len(P8_SKIP_REGISTRY)
 P8_PASSED = P8_COLLECTED - P8_SKIPPED
 
-#: G-68 review S2: a module-level skipif that is platform-conditional is not a
-#: conversion. An allowance is classified by test file AND the marker's exact
-#: reason, so a different skip reason on the same file is still a hard failure.
-#: The binding test ties each entry to a real census site and its source reason.
+#: G-68 review: a declared skip is one the audit must not treat as a conversion.
+#: An allowance is classified by test file AND a reason prefix, so a different
+#: reason on the same file is still a hard failure. Platform skipifs and the
+#: opt-in live-store leg's store/session fallbacks are declared here; the
+#: binding test ties each entry to a real census site and a source literal.
 @dataclass(frozen=True, slots=True)
-class SkipifAllowance:
-    """One declared platform skipif: its census site, file and exact reason."""
+class DeclaredSkipAllowance:
+    """One declared skip: its census site, file and reason prefix."""
 
     site: str
     path: str
     reason: str
 
 
-SKIPIF_ALLOWANCES: tuple[SkipifAllowance, ...] = (
-    SkipifAllowance(
+DECLARED_SKIP_ALLOWANCES: tuple[DeclaredSkipAllowance, ...] = (
+    DeclaredSkipAllowance(
         site="python/tests/test_warm.py::pytestmark[pytestmark#0]",
         path="python/tests/test_warm.py",
         reason="the warm transport requires os.fork",
     ),
+    # The opt-in live-store leg skips on a machine with no local store, and
+    # again when the known session is absent from it; both are legitimate
+    # fallbacks for an explicitly opt-in read of a machine-local store. The
+    # reason text carries the store path, so the declaration is a prefix.
+    DeclaredSkipAllowance(
+        site=(
+            "python/tests/test_session_journal_invariants.py::"
+            "test_live_store_opt_in_names_the_known_anomaly[skip_call#1]"
+        ),
+        path="python/tests/test_session_journal_invariants.py",
+        reason="no PACT session journal store under ",
+    ),
+    DeclaredSkipAllowance(
+        site=(
+            "python/tests/test_session_journal_invariants.py::"
+            "test_live_store_opt_in_names_the_known_anomaly[skip_call#2]"
+        ),
+        path="python/tests/test_session_journal_invariants.py",
+        reason="known anomalous session ",
+    ),
 )
 
 
-def skipif_allowance_map() -> dict[str, str]:
-    """The declared skipif allowances as {repo-relative test file: reason}."""
-    return {entry.path: entry.reason for entry in SKIPIF_ALLOWANCES}
+def skip_allowance_map() -> dict[str, tuple[str, ...]]:
+    """The declared allowances as {repo-relative test file: reason prefixes}."""
+    grouped: dict[str, list[str]] = {}
+    for entry in DECLARED_SKIP_ALLOWANCES:
+        grouped.setdefault(entry.path, []).append(entry.reason)
+    return {path: tuple(reasons) for path, reasons in grouped.items()}
 
 
 #: G-68 review N1: the shapes the AST census deliberately does not resolve.
@@ -166,6 +190,14 @@ DECLARED_UNRESOLVED_SKIP_SHAPES: dict[str, str] = {
     "variable marks": (
         "a marks value that is a variable (marks=MY_MARK) is not resolved: "
         "only literal marker expressions are read"
+    ),
+    "callable assignment alias": (
+        "a skip re-bound to a local name (skip = pytest.skip; skip(...)) is not "
+        "resolved: the census has no data-flow analysis"
+    ),
+    "import after use": (
+        "a pytest import that appears later in the module than the site it "
+        "resolves is not seen: the census makes one forward pass"
     ),
 }
 
@@ -1600,11 +1632,11 @@ def test_the_run_audit_forbids_xfail_reports() -> None:
     assert problems == ("xfail_forbidden: t.py::test_one",)
 
 
-def test_a_declared_skipif_allowance_is_classified_not_red() -> None:
+def test_a_declared_skip_allowance_is_classified_not_red() -> None:
     """G-68 S2: a declared platform skipif is allowed by file AND reason."""
     from skip_audit import audit_run_skips
 
-    allowed = skipif_allowance_map()
+    allowed = skip_allowance_map()
     assert audit_run_skips(
         reported={"python/tests/test_warm.py::test_one"},
         skipped={
@@ -1630,8 +1662,8 @@ def test_every_skipif_allowance_names_a_real_census_site_and_reason() -> None:
     """G-68 S2: an allowance cannot point at a marker the census does not hold."""
     root = harness_root()
     inventory = set(P8_SKIP_INVENTORY)
-    assert SKIPIF_ALLOWANCES, "the declared platform skipif must stay declared"
-    for entry in SKIPIF_ALLOWANCES:
+    assert DECLARED_SKIP_ALLOWANCES, "the declared platform skipif must stay declared"
+    for entry in DECLARED_SKIP_ALLOWANCES:
         assert entry.site in inventory, entry.site
         assert entry.path in entry.site
         source = (root / entry.path).read_text(encoding="utf-8")
@@ -1654,8 +1686,37 @@ def test_one() -> None:
     identities, xfail_sites = _scan_skip_sites(root)
     assert identities == (), identities
     assert xfail_sites == (), xfail_sites
-    assert "assignment alias" in DECLARED_UNRESOLVED_SKIP_SHAPES
-    assert DECLARED_UNRESOLVED_SKIP_SHAPES["assignment alias"].strip()
+    for shape in (
+        "assignment alias",
+        "variable marks",
+        "callable assignment alias",
+        "import after use",
+    ):
+        assert shape in DECLARED_UNRESOLVED_SKIP_SHAPES, shape
+        assert DECLARED_UNRESOLVED_SKIP_SHAPES[shape].strip(), shape
+
+    # The two newly named shapes are proven misses by the same shared scan.
+    callable_alias = _synthetic_skip_tree(
+        tmp_path / "callable",
+        """import pytest
+
+skip = pytest.skip
+
+def test_one() -> None:
+    skip("callable alias")
+""",
+    )
+    assert _scan_skip_sites(callable_alias) == ((), ())
+
+    late_import = _synthetic_skip_tree(
+        tmp_path / "late",
+        """def test_one() -> None:
+    pytest.skip("import appears later")
+
+import pytest
+""",
+    )
+    assert _scan_skip_sites(late_import) == ((), ())
 
 
 def test_a_param_mark_collection_is_detected(tmp_path: Path) -> None:
@@ -1684,3 +1745,35 @@ def test_one(flag) -> None:
         "python/tests/test_synthetic.py::test_one[param_mark#3]",
     )
     assert xfail_sites == ()
+
+
+def test_a_store_less_opt_in_leg_skip_is_declared_allowed() -> None:
+    """S1: the opt-in leg's store fallback is allowed; a conversion still reds."""
+    from skip_audit import audit_run_skips
+
+    allowed = skip_allowance_map()
+    nodeid = (
+        "python/tests/test_session_journal_invariants.py::"
+        "test_live_store_opt_in_names_the_known_anomaly"
+    )
+    assert audit_run_skips(
+        reported={nodeid},
+        skipped={nodeid: "no PACT session journal store under /tmp/empty"},
+        xfailed=(),
+        expected={},
+        allowed_skips=allowed,
+    ) == ()
+    assert audit_run_skips(
+        reported={nodeid},
+        skipped={nodeid: "known anomalous session abc absent from the local store"},
+        xfailed=(),
+        expected={},
+        allowed_skips=allowed,
+    ) == ()
+    assert audit_run_skips(
+        reported={nodeid},
+        skipped={nodeid: "converted site"},
+        xfailed=(),
+        expected={},
+        allowed_skips=allowed,
+    ) == ("unexpected_skip: " + nodeid + " (reason: converted site)",)

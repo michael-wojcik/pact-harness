@@ -31,6 +31,7 @@ def _audit_tree(
     *,
     converted: bool,
     broken_registry: bool = False,
+    module_skip: bool = False,
     reason: str = "converted site",
 ) -> Path:
     """A tmp harness root whose tests dir carries the audit files and one test."""
@@ -53,17 +54,33 @@ def _audit_tree(
     else:
         body.append("    assert True")
     (tests / "test_converted.py").write_text(chr(10).join(body) + chr(10), encoding="utf-8")
+    if module_skip:
+        skip_body = [
+            "import pytest",
+            "",
+            'pytest.skip("module level", allow_module_level=True)',
+            "",
+            "",
+            "def test_never() -> None:",
+            "    pass",
+        ]
+        (tests / "test_module_skip.py").write_text(
+            chr(10).join(skip_body) + chr(10), encoding="utf-8"
+        )
     return root
 
 
-def _run(root: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    root: Path, target: str | tuple[str, ...] = "python/tests/test_converted.py"
+) -> subprocess.CompletedProcess[str]:
+    targets = (target,) if isinstance(target, str) else tuple(target)
     env = dict(os.environ)
     source = str(HARNESS / "python" / "src")
     inherited = env.get("PYTHONPATH")
     env["PYTHONPATH"] = source + (os.pathsep + inherited if inherited else "")
     env.pop("PYTEST_ADDOPTS", None)
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "python/tests/test_converted.py", "-q"],
+        [sys.executable, "-m", "pytest", *targets, "-q"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -102,3 +119,15 @@ def test_a_long_skip_reason_is_truncated_with_an_ellipsis(tmp_path: Path) -> Non
     ), run.stdout
     assert "y" * 200 + "...)" in run.stdout, run.stdout
     assert "y" * 201 not in run.stdout, "the reason was printed uncut"
+
+
+def test_a_module_level_skip_is_seen_by_the_run_audit(tmp_path: Path) -> None:
+    """S2: a collection-level skip is a fired skip even though no test ran."""
+    run = _run(
+        _audit_tree(tmp_path, converted=False, module_skip=True),
+        target=("python/tests/test_converted.py", "python/tests/test_module_skip.py"),
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert (
+        "skip audit: unexpected_skip: python/tests/test_module_skip.py" in run.stdout
+    ), run.stdout

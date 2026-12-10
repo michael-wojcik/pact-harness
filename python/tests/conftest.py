@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from pact_harness import paths
@@ -56,6 +58,15 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         state["skipped"][report.nodeid] = _skip_reason(report)
 
 
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    # A module-level pytest.skip(allow_module_level=True) or importorskip is a
+    # fired skip that never produces a runtest report: collection is its channel.
+    state = _SKIP_AUDIT_STATE
+    if state is None or not report.skipped:
+        return
+    state["skipped"][report.nodeid] = _skip_reason(report)
+
+
 def _repo_relative(nodeid: str, harness_root: Path, rootpath: Path) -> str:
     """Map a pytest nodeid to the repo-relative form the registry uses.
 
@@ -92,7 +103,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         from skip_audit import audit_run_skips
         from test_docs_evidence_ledger import (
             _expected_skip_entries,
-            skipif_allowance_map,
+            skip_allowance_map,
         )
     except Exception as exc:
         # A silent disable would be a false green: the audit is load-bearing
@@ -101,7 +112,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         session.exitstatus = 1
         return
     expected = {entry.nodeid: entry.env_var for entry in _expected_skip_entries()}
-    allowed = skipif_allowance_map()
+    allowed = skip_allowance_map()
     rootpath = session.config.rootpath
     problems = audit_run_skips(
         reported={_repo_relative(item, root, rootpath) for item in state["reported"]},
