@@ -934,6 +934,35 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     state = resolve_state_root(adapter=adapter)
 
+    # ALERT fix: a warm worker that outlived its plugin tree still caches the
+    # old imports and registry, so report live workers whose identity differs
+    # from the current tree. Doctor sees records under its own resolved state
+    # root only, and the digest covers hooks/** only; both limits are stated in
+    # the payload so a reader is not misled by the check's coverage.
+    worker_identity_payload: dict[str, Any] | None = None
+    if adapter == "dsh" and plugin is not None:
+        from .runtime.worker_identity import (
+            TreeUnstableError,
+            stale_worker_findings,
+            worker_identity_limit,
+        )
+
+        worker_identity_payload = {
+            "findings": [],
+            "unreadable": None,
+            "limit": worker_identity_limit(),
+        }
+        try:
+            worker_findings = stale_worker_findings(state.path, plugin)
+        except (OSError, TreeUnstableError) as exc:
+            # An unreadable tree is a finding, never a crash: the identity is
+            # exactly what cannot be trusted, and the doctor must say so.
+            worker_identity_payload["unreadable"] = str(exc)
+            warnings.append(f"worker_identity_unreadable: {exc}")
+        else:
+            worker_identity_payload["findings"] = worker_findings
+            warnings.extend(worker_findings)
+
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
     # flag promotes findings and unreadable journals to errors (exit 1).
@@ -1308,6 +1337,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "journal": journal_payload,
         "github_readiness": github,
         "task_mirror": mirror_payload,
+        "worker_identity": worker_identity_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,
