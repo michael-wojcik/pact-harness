@@ -1,0 +1,458 @@
+"""The warm worker's identity: the tree digest, its record, and the doctor check.
+
+The ALERT this closes: a worker spawned before a plugin-tree swap kept serving
+the old imported shared modules and the old cached registry. These tests bind
+the identity primitives and the doctor finding; the node witnesses exercise the
+refuse-and-respawn path through the real worker.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.runtime import worker_identity
+
+
+def tree(tmp_path: Path, marker: str = "A") -> Path:
+    root = tmp_path / "tree"
+    hooks = root / "hooks" / "shared"
+    hooks.mkdir(parents=True)
+    (root / "hooks" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "__init__.py").write_text("", encoding="utf-8")
+    (hooks / "version.py").write_text(f'MARKER = "{marker}"\n', encoding="utf-8")
+    return root
+
+
+def test_the_digest_is_stable_and_changes_with_the_tree(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    first = worker_identity.tree_digest(root)
+    assert worker_identity.tree_digest(root) == first
+    (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\n', encoding="utf-8")
+    second = worker_identity.tree_digest(root)
+    assert second != first
+    # The stat-first path must notice the change through the stamp, not a cache.
+    assert worker_identity.tree_stamp(root) != ()
+
+
+def test_the_digest_covers_hooks_json(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    before = worker_identity.tree_digest(root)
+    (root / "hooks" / "hooks.json").write_text('{"hooks": {"PreToolUse": []}}', encoding="utf-8")
+    assert worker_identity.tree_digest(root) != before
+
+
+def test_the_pin_identity_resolves_from_the_checkout(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    assert worker_identity.pin_identity(root) == {}
+    (tmp_path / "harness").mkdir()
+    (tmp_path / "harness" / "pact-pin.json").write_text(
+        json.dumps({"pactVersion": "9.9.9", "commit": "a" * 40, "tag": "v9.9.9"}),
+        encoding="utf-8",
+    )
+    pin = worker_identity.pin_identity(root)
+    assert pin["pactVersion"] == "9.9.9"
+    assert worker_identity.pin_label(pin).startswith("PACT 9.9.9")
+
+
+def test_the_record_round_trips_and_is_removed(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    socket = tmp_path / "state" / "pact-harness" / "dsh-1-1.sock"
+    path = worker_identity.write_identity_record(socket, root)
+    assert path.is_file()
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["pid"] == os.getpid()
+    assert record["digest"] == worker_identity.tree_digest(root)
+    assert worker_identity.worker_records(tmp_path / "state")
+    worker_identity.remove_identity_record(socket)
+    assert not path.exists()
+    assert worker_identity.worker_records(tmp_path / "state") == []
+
+
+def test_a_live_worker_with_a_different_digest_is_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    monkeypatch.setattr(worker_identity, "_pid_owns_record", lambda record: True)
+    assert worker_identity.stale_worker_findings(state, root) == []
+    (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\n', encoding="utf-8")
+    findings = worker_identity.stale_worker_findings(state, root)
+    assert len(findings) == 1
+    assert findings[0].startswith("stale_worker: pid ")
+
+
+def test_a_dead_worker_record_is_ignored(tmp_path: Path) -> None:
+    import subprocess
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pid"] = 999_999_999
+    path.write_text(json.dumps(record), encoding="utf-8")
+    (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\n', encoding="utf-8")
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
+def test_the_doctor_reports_a_stale_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pact_harness import cli
+    from pact_harness.paths import StateRoot
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    if plugin is None or not plugin.is_dir():
+        pytest.skip("vendored submodule not checked out")
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, plugin)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+    # This record names the pytest process, not a pact worker; the pid-owner
+    # guard is exercised separately and forced here so the doctor path is what
+    # this test isolates.
+    monkeypatch.setattr(worker_identity, "_pid_owns_record", lambda record: True)
+
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["worker_identity"] is not None
+    assert payload["worker_identity"]["findings"]
+    assert payload["worker_identity"]["limit"].strip()
+    assert any(item.startswith("stale_worker:") for item in payload["warnings"])
+    assert code in (0, 1)
+
+
+def test_the_doctor_reports_an_unreadable_tree_instead_of_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pact_harness import cli
+    from pact_harness.paths import StateRoot
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    if plugin is None or not plugin.is_dir():
+        pytest.skip("vendored submodule not checked out")
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+
+    def unstable(*args, **kwargs):
+        raise worker_identity.TreeUnstableError("cannot read hooks/shared/version.py")
+
+    monkeypatch.setattr(worker_identity, "stale_worker_findings", unstable)
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["worker_identity"]["unreadable"].startswith("cannot read")
+    assert any(
+        item.startswith("worker_identity_unreadable:") for item in payload["warnings"]
+    )
+    assert code in (0, 1)
+
+
+def test_an_unreadable_file_is_treated_as_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    worker_identity.clear_cache()
+
+    def boom(self: Path) -> bytes:
+        raise OSError("gone under the check")
+
+    monkeypatch.setattr("pathlib.Path.read_bytes", boom)
+    with pytest.raises(worker_identity.TreeUnstableError):
+        worker_identity.tree_digest(root)
+
+
+def test_a_reused_pid_is_not_mistaken_for_the_worker(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    # The record now names this pytest process but a socket it does not own:
+    # the command-line guard must treat the pid as reused and stay quiet.
+    record["pid"] = os.getpid()
+    record["socket"] = "/tmp/not-our-worker.sock"
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
+def test_a_real_worker_writes_and_removes_its_identity_record(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    root = tree(tmp_path)
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pwi-"))
+    state = short_root
+    socket = state / "pact-harness" / "worker.sock"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(worker_identity.__file__).resolve().parents[2])
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "serve",
+            "--socket",
+            str(socket),
+            "--plugin-root",
+            str(root),
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        record = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                stderr = process.stderr.read().decode("utf-8", "replace")
+                raise AssertionError(f"worker exited during startup: {stderr}")
+            path = worker_identity.identity_record_path(socket)
+            if path.is_file() and socket.exists():
+                record = json.loads(path.read_text(encoding="utf-8"))
+                break
+            time.sleep(0.05)
+        assert record is not None, "the worker never wrote its identity record"
+        expected = worker_identity.identity_payload(root)
+        assert record["pid"] == process.pid
+        assert record["digest"] == expected["digest"]
+        assert record["pin"] == expected["pin"]
+        assert record["plugin_root"] == expected["plugin_root"]
+
+        # The real process command contains the recorded socket, so the doctor's
+        # ownership guard sees it, and a changed tree is a stale worker.
+        (root / "hooks" / "shared" / "version.py").write_text(
+            'MARKER = "B"\n', encoding="utf-8"
+        )
+        findings = worker_identity.stale_worker_findings(state, root)
+        assert findings and findings[0].startswith(f"stale_worker: pid {process.pid}")
+        assert "digest" in findings[0]
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+    assert not worker_identity.identity_record_path(socket).exists()
+    assert not socket.exists()
+    shutil.rmtree(short_root)
+
+
+def test_sigterm_during_a_request_still_cleans_up(tmp_path: Path) -> None:
+    import shutil
+    import socket as socket_module
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    root = tree(tmp_path)
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pws-"))
+    state = short_root
+    socket_path = state / "pact-harness" / "worker.sock"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(worker_identity.__file__).resolve().parents[2])
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "serve",
+            "--socket",
+            str(socket_path),
+            "--plugin-root",
+            str(root),
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    connection = None
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                stderr = process.stderr.read().decode("utf-8", "replace")
+                raise AssertionError(f"worker exited during startup: {stderr}")
+            if socket_path.exists() and worker_identity.identity_record_path(socket_path).is_file():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("worker never became ready")
+
+        # Hold a connection open with no frame: the server is blocked in recv
+        # inside the request handler when SIGTERM arrives. Before the re-raise,
+        # SystemExit was swallowed as a request error and the worker survived.
+        connection = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+        connection.connect(str(socket_path))
+        # Let the server accept and block in recv (inside the request handler):
+        # that is the window where the old code swallowed SystemExit.
+        time.sleep(0.3)
+        process.terminate()
+        process.wait(timeout=10)
+        assert not worker_identity.identity_record_path(socket_path).exists()
+        assert not socket_path.exists()
+    finally:
+        if connection is not None:
+            connection.close()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_a_truncated_command_does_not_hide_a_stale_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    # The process is live and its ps line is truncated before the socket path:
+    # the guard cannot prove reuse, so the stale worker must still be reported.
+    truncated = "python3 -m pact_harness serve --sock"
+    monkeypatch.setattr(worker_identity, "_proc_command", lambda pid: None)
+    monkeypatch.setattr(
+        worker_identity,
+        "_ps_command",
+        lambda args: None if "-ww" in args else truncated,
+    )
+    (root / "hooks" / "shared" / "version.py").write_text(
+        'MARKER = "B"\\n', encoding="utf-8"
+    )
+    findings = worker_identity.stale_worker_findings(state, root)
+    assert findings and findings[0].startswith(f"stale_worker: pid {os.getpid()}")
+    assert "digest" in findings[0]
+
+
+def test_a_full_command_proves_ownership_and_a_foreign_one_proves_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    (root / "hooks" / "shared" / "version.py").write_text(
+        'MARKER = "B"\\n', encoding="utf-8"
+    )
+    command = f"python3 -m pact_harness serve --socket {socket}"
+    monkeypatch.setattr(worker_identity, "_proc_command", lambda pid: command)
+    monkeypatch.setattr(worker_identity, "_ps_command", lambda args: None)
+    findings = worker_identity.stale_worker_findings(state, root)
+    assert findings
+    # A non-truncating command that lacks the socket proves the pid was reused.
+    monkeypatch.setattr(
+        worker_identity,
+        "_proc_command",
+        lambda pid: "python3 -m some.other.worker",
+    )
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
+def test_a_huge_pid_is_dead_not_an_overflow(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, root)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pid"] = 2 ** 200
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+    (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\\n', encoding="utf-8")
+    assert worker_identity.stale_worker_findings(state, root) == []
+
+
+def test_a_huge_pid_record_does_not_crash_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pact_harness import cli
+    from pact_harness.paths import StateRoot
+
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    if plugin is None or not plugin.is_dir():
+        pytest.skip("vendored submodule not checked out")
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setattr(
+        "pact_harness.install.dsh.resolve_dsh_home", lambda *args, **kwargs: tmp_path / "dsh"
+    )
+    socket = state / "pact-harness" / "dsh-1-1.sock"
+    worker_identity.write_identity_record(socket, plugin)
+    path = worker_identity.identity_record_path(socket)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pid"] = 2 ** 200
+    record["digest"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["worker_identity"]["findings"] == []
+    assert code in (0, 1)
+
+
+def test_a_record_write_failure_cleans_up_the_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+    from pact_harness.runtime import warm
+
+    root = tree(tmp_path)
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pwf-"))
+    socket_path = short_root / "pact-harness" / "worker.sock"
+
+    def unstable(*args, **kwargs):
+        raise worker_identity.TreeUnstableError("moved between identity and record")
+
+    monkeypatch.setattr(warm, "write_identity_record", unstable)
+    try:
+        with pytest.raises(warm.WarmTransportError):
+            warm.serve(socket_path, root)
+        assert not socket_path.exists()
+    finally:
+        import shutil
+        shutil.rmtree(short_root, ignore_errors=True)

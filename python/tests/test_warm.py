@@ -192,3 +192,106 @@ def test_worker_reports_an_invalid_event(worker, tmp_path: Path) -> None:
     )
     assert response["status"] == "error"
     assert "ContractError" in response["error"] or "kind" in response["error"]
+
+
+def test_a_request_after_a_tree_change_is_refused(tmp_path: Path) -> None:
+    from pact_harness.runtime.warm import _handle
+    from pact_harness.runtime.worker_identity import identity_payload
+
+    root = tmp_path / "tree"
+    hooks = root / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    started = identity_payload(root)
+    assert _handle({"type": "ping"}, root, started)["status"] == "ok"
+
+    (hooks / "module.py").write_text("VALUE = 2\n", encoding="utf-8")
+    response = _handle({"type": "ping"}, root, started)
+    assert response["status"] == "stale-tree"
+    assert response["started_digest"] != response["current_digest"]
+
+
+def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
+    import json
+    import socket
+    import tempfile
+    import threading
+
+    from pact_harness.runtime.warm import WarmTransport
+
+    # A unix socket path has a tight length cap; pytest's tmp_path is too long.
+    short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="pw-"))
+    socket_path = short_root / "worker.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(socket_path))
+    server.listen(2)
+
+    def serve() -> None:
+        for _ in range(2):
+            connection, _ = server.accept()
+            connection.recv(65536)
+            payload = {
+                "type": "evaluate",
+                "status": "stale-tree",
+                "started_digest": "a" * 64,
+                "current_digest": "b" * 64,
+            }
+            connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            connection.close()
+        server.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    transport = WarmTransport(socket_path)
+    result = transport.run(tmp_path / "hook.py", b"", env={}, python="python3")
+    assert result.launch_error is not None
+    assert "outlived its plugin tree" in result.launch_error
+    evaluation = transport.evaluate({"kind": "tool.pre"}, timeout_s=1)
+    thread.join(timeout=5)
+    assert evaluation["status"] == "error"
+    assert "outlived its plugin tree" in evaluation["error"]
+    socket_path.unlink(missing_ok=True)
+    short_root.rmdir()
+
+
+def test_a_tree_move_during_import_refuses_to_serve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pact_harness.runtime import warm
+
+    root = tmp_path / "tree"
+    hooks = root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    (hooks / "shared" / "version.py").write_text('MARKER = "A"\\n', encoding="utf-8")
+
+    def moving_import(hooks_dir: Path) -> int:
+        (hooks_dir / "shared" / "version.py").write_text(
+            'MARKER = "B"\\n', encoding="utf-8"
+        )
+        return 1
+
+    monkeypatch.setattr(warm, "warm_import", moving_import)
+    with pytest.raises(warm.WarmTransportError, match="changed while"):
+        warm.serve(tmp_path / "worker.sock", root)
+
+
+def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
+    from pact_harness.runtime.warm import _handle
+    from pact_harness.runtime.worker_identity import identity_payload
+
+    root = tmp_path / "tree"
+    hooks = root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    (hooks / "shared" / "version.py").write_text('MARKER = "A"\\n', encoding="utf-8")
+
+    started = dict(identity_payload(root))
+    started["pin"] = {"pactVersion": "0.0.0", "commit": "0" * 40}
+    response = _handle({"type": "ping"}, root, started)
+    assert response["status"] == "stale-tree"
+    assert response["current_pin"] != started["pin"]
+    assert response["current_digest"] == started["digest"]
