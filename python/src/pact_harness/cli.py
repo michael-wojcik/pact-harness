@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,7 @@ from .paths import (
     resolve_python,
     resolve_state_root,
 )
+from .runtime.decode import sanitize_directive_text
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
@@ -590,6 +592,264 @@ def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
     return entry
 
 
+# --- GitHub readiness -------------------------------------------------------
+#
+# The doctor's one forge-adjacent signal, and the answer to "is this ref missing,
+# or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated: this is a
+# warning-class diagnostic, never a bridge decision and never a substitute for a
+# forge consumer -- the adapter still never consults forge. The probe is a
+# short-timeout `gh` subprocess (no HTTP client, no dependency). At most two
+# calls: the auth probe, then one reachability/readiness probe (the branches are
+# mutually exclusive, so 2 x 5 s is the worst case). PACT_GH overrides the command
+# path so tests drive fake scripts through the real subprocess classifier.
+
+GITHUB_READINESS_TIMEOUT_SECONDS = 5.0
+
+#: gh stderr markers for a network-class failure: DNS, proxy, TLS, timeout.
+_GITHUB_NETWORK_MARKERS = (
+    "could not resolve host",
+    "no such host",
+    "dial tcp",
+    "connection refused",
+    "connection reset",
+    "network is unreachable",
+    "tls handshake",
+    "proxyconnect",
+    "i/o timeout",
+    "context deadline exceeded",
+    "timed out",
+    "timeout",
+)
+
+#: A GitHub auth phrase: gh or GitHub wrote it, so the API answered and the
+#: network path worked. Reachability is decisive for these.
+_GITHUB_AUTH_PHRASE_MARKERS = (
+    "bad credentials",
+    "requires authentication",
+    "authentication failed",
+)
+
+#: A bare HTTP 401/403 can come from a proxy, so the status alone is NOT evidence
+#: that GitHub answered. It counts only with corroboration: a GitHub URL in the
+#: same message (or one of the auth phrases above).
+_GITHUB_HTTP_AUTH_STATUS_MARKERS = ("http 401", "http 403")
+
+#: The corroborating GitHub host evidence for an HTTP auth status.
+_GITHUB_URL_MARKERS = ("api.github.com", "github.com")
+
+#: gh makes no API request at all when it has no credentials. The auth axis is
+#: decided (the credentials are absent) and reachability was never tested, so
+#: this is not ambiguity about the host.
+_GITHUB_NO_CREDENTIAL_MARKERS = (
+    "to get started with github cli",
+    "populate the gh_token",
+    "not logged into any github hosts",
+    "not logged in to any github hosts",
+)
+
+#: The cheap reachability call. GET /rate_limit answers anonymously upstream, but
+#: gh still needs credentials to issue it; one constant so a witness can pin it.
+_GITHUB_REACHABILITY_ARGS = (
+    "api",
+    "--method",
+    "GET",
+    "/rate_limit",
+    "--jq",
+    ".rate.limit",
+)
+
+
+def _github_probe_text(raw: str) -> str:
+    """One clean bounded line: this text becomes a doctor warning, not a transcript.
+
+    Reuses the G-66 strip-then-bound primitive so a misbehaving gh cannot inject
+    terminal control sequences, and collapses newlines so the row stays one line.
+    """
+    return " ".join(sanitize_directive_text(raw, bound=240).split())
+
+
+def _github_probe(
+    command: str, args: Sequence[str], timeout_seconds: float
+) -> tuple[int | None, str, bool]:
+    """Run one gh probe: (exit code or None, one bounded output line, timed_out)."""
+    try:
+        completed = subprocess.run(
+            [command, *args],
+            capture_output=True,
+            text=True,
+            # A non-UTF-8 gh must not crash a warning-class row (S2).
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", True
+    except OSError as exc:
+        # The cause is user-visible too: same strip and bound as subprocess text.
+        return None, _github_probe_text(str(exc)), False
+    return (
+        completed.returncode,
+        _github_probe_text(completed.stderr or completed.stdout or ""),
+        False,
+    )
+
+
+def _github_matches(text: str, markers: Sequence[str]) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in markers)
+
+
+def _github_reachability(resolved: str, timeout_seconds: float) -> tuple[str, str]:
+    """Probe GitHub reachability independently of the auth probe's own wording.
+
+    gh auth status needs the network itself, so its failure text cannot name the
+    network axis: a proxy-blocked run surfaces as an auth failure (S1). Returns
+    (verdict, text): "reachable" (the API answered -- a GitHub auth phrase or an
+    HTTP auth status corroborated by a GitHub URL counts, because the connection
+    worked), "unreachable" (timeout or network class), "unavailable" (gh could
+    not be executed), "no-credentials" (gh refused client-side with no
+    credentials at all: the auth axis is decided, reachability untested), or
+    "ambiguous" (a failure that is none of those -- including a bare proxy-origin
+    401/403, which proves nothing about GitHub; the caller reports unreachable
+    and carries the captured text).
+    """
+    code, text, timed_out = _github_probe(
+        resolved, _GITHUB_REACHABILITY_ARGS, timeout_seconds
+    )
+    if timed_out:
+        return "unreachable", f"gh api timed out after {timeout_seconds:g}s"
+    if code is None:
+        # gh broke between the auth probe and this one: the same "cannot execute"
+        # state the auth probe reports, so the row cannot contradict itself (N1).
+        return "unavailable", f"gh api could not be executed: {text or 'no output'}"
+    if code == 0:
+        return "reachable", text
+    if _github_matches(text, _GITHUB_NETWORK_MARKERS):
+        return "unreachable", f"gh api network failure: {text}"
+    if _github_matches(text, _GITHUB_AUTH_PHRASE_MARKERS):
+        return "reachable", f"gh api answered with an auth error: {text}"
+    if _github_matches(
+        text, _GITHUB_HTTP_AUTH_STATUS_MARKERS
+    ) and _github_matches(text, _GITHUB_URL_MARKERS):
+        # A 401/403 corroborated by a GitHub URL: the API answered.
+        return "reachable", f"gh api answered with an auth error: {text}"
+    if _github_matches(text, _GITHUB_NO_CREDENTIAL_MARKERS):
+        return "no-credentials", text
+    return (
+        "ambiguous",
+        f"gh api failure is neither network nor proven auth: {text or 'no output'}",
+    )
+
+
+def _github_readiness(
+    gh_command: str = "gh", *, timeout_seconds: float = GITHUB_READINESS_TIMEOUT_SECONDS
+) -> dict[str, str]:
+    """Classify GitHub availability for the doctor.
+
+    States: ready (authenticated and a cheap reachability call answered),
+    unauthenticated (the credentials are absent or rejected), unreachable (the
+    network path failed), unavailable (gh is absent or cannot be executed).
+
+    A failed auth probe is never trusted to name the network axis: gh auth status
+    needs the network itself, so a proxy-blocked run surfaces as an auth failure.
+    The classifier re-probes reachability independently (GET /rate_limit) before
+    choosing: a reachable API with failed auth is unauthenticated; an unreachable
+    one is unreachable whatever the auth text said; a failure that is neither is
+    reported unreachable with the captured text, so the ambiguity is visible in
+    the reason rather than guessed away. A bare HTTP 401/403 is not proof the API
+    answered -- it can be the proxy's own status -- so it counts as reachable only
+    with a GitHub auth phrase or a GitHub URL in the same message.
+    """
+    command = (gh_command or "").strip() or "gh"
+    resolved = shutil.which(command)
+    if resolved is None:
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh is not installed ({command!r} is not an executable on PATH)",
+        }
+
+    code, text, timed_out = _github_probe(resolved, ("auth", "status"), timeout_seconds)
+    if timed_out:
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": f"gh auth status timed out after {timeout_seconds:g}s",
+        }
+    if code is None:
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh could not be executed: {text or 'no output'}",
+        }
+    if code != 0:
+        auth_text = text or f"gh auth status exited {code}"
+        verdict, reach = _github_reachability(resolved, timeout_seconds)
+        if verdict == "reachable":
+            return {
+                "state": "unauthenticated",
+                "command": command,
+                "reason": (
+                    f"gh is not authenticated: {auth_text}; "
+                    f"GitHub is reachable ({reach})"
+                ),
+            }
+        if verdict == "unreachable":
+            return {
+                "state": "unreachable",
+                "command": command,
+                "reason": (
+                    "gh auth failed and GitHub could not be reached: "
+                    f"{reach}; auth output: {auth_text}"
+                ),
+            }
+        if verdict == "unavailable":
+            return {
+                "state": "unavailable",
+                "command": command,
+                "reason": (
+                    f"gh could not be executed for the reachability probe: {reach}; "
+                    f"auth output: {auth_text}"
+                ),
+            }
+        if verdict == "no-credentials":
+            return {
+                "state": "unauthenticated",
+                "command": command,
+                "reason": (
+                    f"gh has no credentials: {auth_text}; "
+                    "reachability was not tested"
+                ),
+            }
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": (
+                "gh auth failed and reachability is ambiguous: "
+                f"{reach}; treated as unreachable"
+            ),
+        }
+
+    verdict, reach = _github_reachability(resolved, timeout_seconds)
+    if verdict == "unavailable":
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh could not be executed for the readiness probe: {reach}",
+        }
+    if verdict != "reachable":
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": f"gh api failed after a successful auth check: {reach}",
+        }
+    return {
+        "state": "ready",
+        "command": command,
+        "reason": f"gh is authenticated and GitHub answered (rate limit {reach or 'ok'})",
+    }
+
+
 def _bundle_state(value: object) -> str:
     """One bundle-service state; None means the record never probed it."""
     if value is True:
@@ -1033,6 +1293,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     schema_problems = _schema_problems()
     errors.extend(schema_problems)
 
+    # GitHub readiness is a WARNING-class, doctor-only signal (G-58 stays OPEN:
+    # no bridge decision may consult it, and the adapter still never calls
+    # forge). A non-ready state adds exactly one warning; ready leaves the
+    # doctor green. PACT_GH overrides the command path for the tests' fake gh.
+    github = _github_readiness(
+        (os.environ.get("PACT_GH") or "").strip() or "gh",
+        timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
+    )
+    if github["state"] != "ready":
+        warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
+
     if args.require_tier:
         try:
             required = Tier(args.require_tier)
@@ -1064,6 +1335,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "lifecycle": lifecycle,
         "wake_ledger": wake_ledger,
         "journal": journal_payload,
+        "github_readiness": github,
         "task_mirror": mirror_payload,
         "worker_identity": worker_identity_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
@@ -1318,6 +1590,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "transport    : cold"
             + ("; warm available" if warm_supported() else "; warm unavailable on this platform")
         )
+        print(f"github       : {github['state']} ({github['reason']})")
         print(
             f"checks       : {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} note(s)"
         )

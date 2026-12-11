@@ -105,7 +105,7 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 
 | Command | What it does |
 |---|---|
-| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport. Exits non-zero when a claim cannot be backed. |
+| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport, and GitHub readiness. Exits non-zero when a claim cannot be backed; the GitHub row is warning-class and never an error. |
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
@@ -123,6 +123,42 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact playbook build --platform dsh --out DIR` | Compile personas, commands, skills and protocols for a platform. |
 | `pact mcp serve` | Advisory tools over MCP stdio. |
 | `pact serve` | The warm hook worker the bridge uses. |
+
+`pact doctor` also reports a **github readiness** row, so an agent that sees an
+unverifiable GitHub ref can tell "GitHub/auth is temporarily broken" apart from
+"the thing genuinely is not there". It runs `gh` with a short timeout (no HTTP
+client) and prints one of four states with a one-line reason:
+
+- `ready` — `gh` is installed, authenticated, and a cheap reachability call
+  answered. `ready` adds no warning: healthy GitHub leaves the doctor green.
+- `unauthenticated` — the credentials are absent or rejected. A failed auth
+  probe is never trusted on its own: the row re-probes reachability
+  independently (`gh api --method GET /rate_limit`), and only a *reachable* API
+  with failed auth is `unauthenticated`. *Reachable* means the API answered: a
+  GitHub auth phrase, or an HTTP 401/403 corroborated by a GitHub URL in the same
+  message — a bare 401/403 can be the proxy's own status and is not evidence that
+  GitHub answered. When `gh` has no credentials at all it refuses client-side,
+  the row says `unauthenticated` and records that reachability was not tested.
+- `unreachable` — the network path failed: a timeout, a network-shaped `gh`
+  error, or any failure after a successful auth check. A failure that is neither
+  a network class nor GitHub auth evidence (for example a proxy 502, or a bare
+  proxy-origin 401/403) is `unreachable` with the captured text, so the
+  ambiguity is visible in the reason rather than guessed away.
+- `unavailable` — no executable `gh` on `PATH`, or `gh` is present but cannot be
+  executed (for example a file that fails to exec).
+
+Every non-ready state is exactly one warning: the row is warning-class, never an
+error, and never affects the tier gate. It is also doctor-only — no other command
+runs it, no bridge decision consults it, and forge itself remains untracked.
+`PACT_GH` overrides the command path (tests drive fake `gh` scripts through the
+real classifier).
+
+Two honest limits are recorded here rather than hidden: `gh`'s stderr wording is
+version-dependent, so the classifier re-probes reachability instead of trusting
+the auth probe's text and reports a labelled ambiguity when neither probe is
+decisive; and the reachability probe assumes `gh api --method GET /rate_limit`
+stays cheap and accessible (the endpoint answers anonymously upstream; `gh`
+still needs credentials to issue the call).
 
 Bare `pact`, or `pact` with flags only, passes through to the upstream Claude
 Code launcher. That is deliberate: upstream documents symlinking its own `pact`
