@@ -137,7 +137,8 @@
       "status": "claimed",
       "witnesses": [
         "adapters/dsh/test/event_coverage.test.js (drives every emitted kind through fakeCtx; coverage verdict EMITTED)",
-        "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)"
+        "tools/lifecycle-lane.sh (adoption SessionStart check on the real headless runtime)",
+        "adapters/dsh/test/adoption_reconcile.test.js (G-69: a close-ending adopted journal gains one synthesized source=adopted session_start)"
       ]
     },
     "event.task.completed": {

@@ -1,16 +1,34 @@
 /**
- * G-51: synthesize a missing session_end at adoption.
+ * G-51 / G-69: synthesize the missing lifecycle anchor at adoption.
+ *
+ * Two directions, one point: G-51 repairs a disposed session whose journal ends
+ * with an OPEN interval (its at-most-once session_end was lost); G-69 repairs an
+ * adopted lead session whose journal still ends in a close. The start direction
+ * is triggered by a lost or skipped SessionStart write on the adoption, not by
+ * the lead-frame gate itself: #877 is what makes the vendor write the normal
+ * lead path, and this repair runs on that same lead frame. The end direction
+ * scans the project's recent sibling sessions; the start direction targets the
+ * CURRENT adopted session's journal only.
  *
  * Headless DSH delivers SessionEnd at most once (two lifecycle-lane runs saw
  * 0/4 and 1/4 session-journal deliveries), so a disposed session can be left
  * without its session_end event. Adoption (the bridge's lead activation) is the
- * reliable point to notice that and repair the witness. This module scans the
- * project's recent session dirs, skips live, already-ended and unreadable ones
- * with a stable report, and writes ONE synthesized session_end per disposed
- * session through the vendored journal CLI, marked source=reconciled /
- * synthesized=true and a stable reason. An O_EXCL marker claimed BEFORE the
- * write makes it idempotent across adoptions; a failed write rolls the marker
- * back so a later adoption can retry instead of being poisoned.
+ * reliable point to notice that and repair the witness. The end direction
+ * scans the project's recent session dirs, skips live, already-closed and
+ * unreadable ones with a stable report, and writes ONE synthesized session_end
+ * per OPEN interval through the vendored journal CLI, marked source=reconciled /
+ * synthesized=true and a stable reason. Each repaired open interval is marked by
+ * its own O_EXCL file, .session_end_reconciled.<session_start count>, created in
+ * ONE exclusive write: a LATER interval uses a different name (so a stale
+ * marker cannot suppress it), and concurrent adopters of the SAME interval race
+ * on one name with exactly one winner -- there is no read/unlink/rewrite window
+ * (G-69/NEW-1). A failed write removes only that interval's marker. Count-less
+ * markers from earlier releases are not covering for an open interval
+ * (G-69/NEW-2 migration). A crash between the per-interval marker claim and the
+ * end write leaves that interval marked and unrepairable until a later adoption
+ * appends a new session_start (a new interval count); until then the session
+ * keeps reading LIVE to realign and resume-census consumers -- the same
+ * fail-safe direction as the synthesized start, declared rather than hidden.
  *
  * The journal path is the documented state contract (the same rule G-50 reads):
  * {stateRoot}/pact-sessions/{resolved project slug}/{session id}/, with the
@@ -117,7 +135,20 @@ export function journalState(sessionDir) {
       return { readable: false, reason: 'journal-unreadable' };
     }
   }
-  return { readable: true, ended: rows.some((row) => row && row.type === 'session_end') };
+  let lastLifecycle = null;
+  let startCount = 0;
+  for (const row of rows) {
+    if (row && (row.type === 'session_start' || row.type === 'session_end')) {
+      lastLifecycle = row.type;
+      if (row.type === 'session_start') startCount += 1;
+    }
+  }
+  return {
+    readable: true,
+    ended: rows.some((row) => row && row.type === 'session_end'),
+    lastLifecycle,
+    startCount,
+  };
 }
 
 /** The synthesized event payload (stable fields; the schema ignores extras). */
@@ -127,11 +158,54 @@ export const SYNTHESIZED_SESSION_END = Object.freeze({
   reason: 'disposed-without-session_end',
 });
 
-/** The idempotence marker file inside the disposed session's directory. */
-export const RECONCILE_MARKER = '.session_end_reconciled';
+/**
+ * The legacy (pre-interval) marker name.
+ *
+ * Count-less markers from earlier releases are NOT consulted for an open
+ * interval: after an upgrade they must not keep a lost end unrepairable
+ * (G-69/NEW-2 migration).
+ */
+export const LEGACY_RECONCILE_MARKER = '.session_end_reconciled';
 
-/** Write one synthesized session_end through the vendored journal CLI. */
-export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
+/** The per-interval marker prefix; the full name ends with the start count. */
+export const RECONCILE_MARKER_PREFIX = '.session_end_reconciled.';
+
+/** The idempotence marker for ONE open interval, named by its start count. */
+export function reconcileMarkerPath(sessionDir, startCount) {
+  return path.join(sessionDir, RECONCILE_MARKER_PREFIX + String(startCount));
+}
+
+/**
+ * Claim the per-interval marker in ONE exclusive write.
+ *
+ * The name carries the session_start count, so a later interval has a different
+ * marker and a stale one cannot suppress it; concurrent adoptions of the SAME
+ * interval race on one name and exactly one wins. There is no read, unlink or
+ * rewrite step, so there is no window for two adopters to both claim
+ * (G-69/NEW-1). Legacy count-less markers are deliberately not read (NEW-2).
+ *
+ * Returns "claimed" when this adoption owns the repair, "covered" when another
+ * adopter already claimed this interval, and "failed" on any other error.
+ */
+function claimIntervalMarker(sessionDir, startCount, payload) {
+  try {
+    writeFileSync(reconcileMarkerPath(sessionDir, startCount), payload, { flag: 'wx' });
+    return 'claimed';
+  } catch (error) {
+    if (error && error.code === 'EEXIST') return 'covered';
+    return 'failed';
+  }
+}
+
+/** The synthesized start payload (stable fields; the schema ignores extras). */
+export const SYNTHESIZED_SESSION_START = Object.freeze({
+  source: 'adopted',
+  synthesized: true,
+  reason: 'adopted-after-close',
+});
+
+/** Write one synthesized lifecycle event through the vendored journal CLI. */
+function writeSynthesizedEvent({ python, pluginRoot, sessionDir, type, data }) {
   const interpreter = String(python ?? '');
   const root = String(pluginRoot ?? '');
   if (!interpreter || !root) return false;
@@ -143,7 +217,7 @@ export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
       script,
       'write',
       '--type',
-      'session_end',
+      type,
       '--session-dir',
       sessionDir,
       '--data',
@@ -152,6 +226,16 @@ export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
     { encoding: 'utf8', timeout: 30000 },
   );
   return result.status === 0;
+}
+
+/** Write one synthesized session_end through the vendored journal CLI. */
+export function writeSynthesizedEnd({ python, pluginRoot, sessionDir, data }) {
+  return writeSynthesizedEvent({ python, pluginRoot, sessionDir, type: 'session_end', data });
+}
+
+/** Write one synthesized session_start through the vendored journal CLI. */
+export function writeSynthesizedStart({ python, pluginRoot, sessionDir, data }) {
+  return writeSynthesizedEvent({ python, pluginRoot, sessionDir, type: 'session_start', data });
 }
 
 /**
@@ -258,29 +342,34 @@ export function reconcileSessions({
       );
       continue;
     }
-    if (journal.ended) {
+    // G-69/B1: G-51 repairs an OPEN interval, keyed on the journal's LAST
+    // lifecycle event being a session_start -- not on "no session_end anywhere".
+    // A synthesized start after a real close (G-69) leaves exactly that state;
+    // the old predicate read it as already ended, so the adopted session's lost
+    // end could never be repaired and the session would read LIVE forever.
+    if (journal.lastLifecycle !== 'session_start') {
       summary.ended += 1;
       continue;
     }
 
-    const marker = path.join(sessionDir, RECONCILE_MARKER);
-    try {
-      writeFileSync(
-        marker,
-        JSON.stringify({ reason: SYNTHESIZED_SESSION_END.reason, at: new Date().toISOString() }),
-        { flag: 'wx' },
-      );
-    } catch (error) {
-      if (error && error.code === 'EEXIST') {
-        summary.alreadyReconciled += 1;
-        continue;
-      }
+    const markerPayload = JSON.stringify({
+      reason: SYNTHESIZED_SESSION_END.reason,
+      at: new Date().toISOString(),
+      starts: journal.startCount,
+    });
+    const claim = claimIntervalMarker(sessionDir, journal.startCount, markerPayload);
+    if (claim === 'covered') {
+      summary.alreadyReconciled += 1;
+      continue;
+    }
+    if (claim === 'failed') {
       summary.failed += 1;
       logger?.warn?.(
         'pact-dsh: session_end reconciliation could not claim the marker for ' + entry.name,
       );
       continue;
     }
+    const marker = reconcileMarkerPath(sessionDir, journal.startCount);
 
     const data = {
       session_id: String(context.session_id ?? entry.name),
@@ -306,6 +395,107 @@ export function reconcileSessions({
   return report(summary, logger, windowDays);
 }
 
+/**
+ * G-69: synthesize a missing session_start at adoption.
+ *
+ * The vendor writes session_start on the normal lead path (#877); an adoption
+ * can still lose or skip that write, so an adopted lead session can resume with
+ * its journal's last lifecycle event still a close. Adoption is the
+ * reliable point to complete the anchor stream: when the CURRENT adopted
+ * session's journal ends in a session_end, write ONE synthesized session_start
+ * through the vendored journal CLI, marked source=adopted / synthesized=true.
+ * The write is its own idempotence witness -- the next adoption sees the start
+ * and does nothing -- so no marker file is needed here; a failed write is
+ * retried on the next adoption instead of being poisoned. Scoped to the adopted
+ * session only: G-51's sibling scan intentionally skips this same
+ * currentSessionId, and a child/teammate journal (which the vendor gives no
+ * lead-gated start) is never the target.
+ */
+export function reconcileAdoptedStart({
+  stateRoot,
+  projectDir,
+  currentSessionId,
+  python,
+  pluginRoot,
+  logger,
+  write = writeSynthesizedStart,
+} = {}) {
+  const summary = {
+    synthesized: 0,
+    alreadyStarted: 0,
+    unanchored: 0,
+    missing: 0,
+    unreadable: 0,
+    failed: 0,
+  };
+  const root = sessionsRootFor({ stateRoot, projectDir });
+  const id = String(currentSessionId ?? '');
+  if (!root || !id || !projectDir) {
+    summary.missing += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const sessionDir = path.join(root, id);
+  if (!existsSync(sessionDir)) {
+    summary.missing += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const journal = journalState(sessionDir);
+  if (!journal.readable) {
+    if (journal.reason === 'journal-missing') {
+      summary.missing += 1;
+    } else {
+      summary.unreadable += 1;
+      logger?.warn?.(
+        'pact-dsh: adoption session_start reconciliation skipped ' +
+          id +
+          ' (' +
+          journal.reason +
+          ')',
+      );
+    }
+    return reportAdoptedStart(summary, logger);
+  }
+  if (!journal.lastLifecycle) {
+    summary.unanchored += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  if (journal.lastLifecycle === 'session_start') {
+    summary.alreadyStarted += 1;
+    return reportAdoptedStart(summary, logger);
+  }
+  const data = {
+    session_id: id,
+    project_dir: String(projectDir),
+    ...SYNTHESIZED_SESSION_START,
+  };
+  if (!write({ python, pluginRoot, sessionDir, data })) {
+    summary.failed += 1;
+    logger?.warn?.('pact-dsh: adoption session_start reconciliation could not write ' + id);
+    return reportAdoptedStart(summary, logger);
+  }
+  summary.synthesized += 1;
+  return reportAdoptedStart(summary, logger);
+}
+
+/** One stable count line per adoption; the current-session scope is named. */
+function reportAdoptedStart(summary, logger) {
+  logger?.info?.(
+    'pact-dsh: adoption session_start reconciliation: synthesized ' +
+      summary.synthesized +
+      ', already-open ' +
+      summary.alreadyStarted +
+      ', unanchored ' +
+      summary.unanchored +
+      ', missing ' +
+      summary.missing +
+      ', unreadable ' +
+      summary.unreadable +
+      ', failed ' +
+      summary.failed,
+  );
+  return summary;
+}
+
 /** One stable count line per adoption; the eligibility window is named. */
 function report(summary, logger, windowDays) {
   logger?.info?.(
@@ -317,7 +507,7 @@ function report(summary, logger, windowDays) {
       summary.eligible +
       ', live ' +
       summary.live +
-      ', already-ended ' +
+      ', already-closed ' +
       summary.ended +
       ', outside-window ' +
       summary.outsideWindow +
