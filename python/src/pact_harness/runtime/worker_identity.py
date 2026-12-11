@@ -1,0 +1,423 @@
+"""Identity of one plugin tree, for the warm worker.
+
+Location: python/src/pact_harness/runtime/worker_identity.py
+Used by: runtime.warm (the worker records and checks its tree), cli doctor (the
+stale-worker finding), python tests.
+
+A warm worker imports <plugin_root>/hooks once and the engine caches the hook
+registry per plugin root, so a tree that changes under a live host is served
+with stale modules and a stale registry. The identity below is what lets the
+worker notice that: a stat-first content digest over hooks/** (hooks.json and
+the shared modules included).
+
+The boundary is deliberate and must be stated wherever this identity is used:
+a gate whose behaviour changes from an input OUTSIDE hooks/** (an environment
+read, adapter code, the installed Python package) is not visible to this digest.
+The doctor check reports records it can see under its own resolved state root;
+a worker started under a different state root is out of view.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from ..errors import PactHarnessError
+
+#: The state-root subdirectory the DSH bridge keeps its worker sockets in.
+#: Mirrors adapters/dsh/lib/worker.js; the two must stay one convention.
+WORKER_DIR = "pact-harness"
+
+#: PACT's pin file, relative to the harness checkout that contains the tree.
+PIN_RELATIVE = Path("harness") / "pact-pin.json"
+
+
+class TreeUnstableError(PactHarnessError):
+    """The tree could not be read as one consistent observation.
+
+    A vanishing or unreadable file means the identity cannot be trusted: it is
+    treated as changed, never as stable. The worker refuses the request and the
+    doctor reports the identity as unreadable rather than crashing.
+    """
+
+_DIGEST_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
+_FILES_CACHE: dict[Path, tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]] = {}
+
+
+def _walk(root: Path) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]:
+    """List the identity files plus a directory signature for the list cache.
+
+    The walk skips the __pycache__ directory and .pyc files: they are import
+    artifacts, not gate code, and they churn without changing behaviour. The
+    directory signature (path, mtime_ns) changes when a file is added or
+    removed, which is what lets the stamp skip rebuilding relative paths on
+    every request.
+    """
+    hooks = root / "hooks"
+    if not hooks.is_dir():
+        return (), ()
+    directories: list[tuple[str, int]] = []
+    files: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(hooks):
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
+        try:
+            directory_mtime = os.stat(dirpath).st_mtime_ns
+        except OSError:
+            directory_mtime = 0
+        directories.append((dirpath, directory_mtime))
+        for name in sorted(filenames):
+            if name.endswith(".pyc"):
+                continue
+            path = Path(dirpath) / name
+            files.append((path.relative_to(root).as_posix(), path))
+    return tuple(directories), tuple(files)
+
+
+def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
+    signature, files = _walk(root)
+    cached = _FILES_CACHE.get(root)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    _FILES_CACHE[root] = (signature, files)
+    return files
+
+
+def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
+    """The cheap identity check: every hooks file's path, size and mtime."""
+    root = plugin_root.resolve()
+    stamp: list[tuple[str, int, int]] = []
+    for relative, path in _entries(root):
+        try:
+            stat = path.stat()
+        except OSError as exc:
+            # A tree vanishing under the check is a change, never a stable tree.
+            raise TreeUnstableError(f"cannot stat {relative}: {exc}") from exc
+        stamp.append((relative, stat.st_size, stat.st_mtime_ns))
+    return tuple(stamp)
+
+
+def digest_of(plugin_root: Path) -> str:
+    """Hash the tree's content. Callers use tree_digest, not this per call."""
+    root = plugin_root.resolve()
+    hasher = hashlib.sha256()
+    for relative, path in _entries(root):
+        try:
+            stat = path.stat()
+            content = path.read_bytes()
+        except OSError as exc:
+            # Unreadable is a change, not a stable tree: fail the observation.
+            raise TreeUnstableError(f"cannot read {relative}: {exc}") from exc
+        hasher.update(relative.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(str(stat.st_size).encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(content)
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def tree_digest(plugin_root: Path) -> str:
+    """The tree's content digest, stat-first.
+
+    The stat pass (path, size, mtime_ns) runs on every call so a swapped tree is
+    noticed even when the caller keeps the process. The content hash runs only
+    when the stamp changes, which is what keeps the per-request cost to a walk
+    of stat calls in the steady state. The mtime_ns granularity is the honest
+    limit: a content change that preserves both size and mtime_ns is not seen.
+    """
+    root = plugin_root.resolve()
+    stamp = tree_stamp(root)
+    cached = _DIGEST_CACHE.get(root)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    digest = digest_of(root)
+    _DIGEST_CACHE[root] = (stamp, digest)
+    return digest
+
+
+def clear_cache() -> None:
+    """Drop the per-process digest and file-list caches."""
+    _DIGEST_CACHE.clear()
+    _FILES_CACHE.clear()
+
+
+def pin_identity(plugin_root: Path) -> dict[str, str]:
+    """The pin that describes this tree, when a harness checkout is above it."""
+    root = plugin_root.resolve()
+    for candidate in (root, *root.parents):
+        pin_path = candidate / PIN_RELATIVE
+        if not pin_path.is_file():
+            continue
+        try:
+            data = json.loads(pin_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pin = {
+            key: str(value)
+            for key in ("pactVersion", "commit", "tag")
+            if isinstance(value := data.get(key), str) and value
+        }
+        if pin:
+            return pin
+    return {}
+
+
+def pin_label(pin: Mapping[str, str]) -> str:
+    """A short human label for a pin identity."""
+    version = pin.get("pactVersion") or "unknown"
+    commit = (pin.get("commit") or "")[:8]
+    return f"PACT {version}" + (f" ({commit})" if commit else "")
+
+
+def identity_payload(plugin_root: Path) -> dict[str, Any]:
+    """The worker's identity: tree digest plus the pin describing it."""
+    return {
+        "digest": tree_digest(plugin_root),
+        "pin": pin_identity(plugin_root),
+        "plugin_root": str(plugin_root.resolve()),
+    }
+
+
+def identity_record_path(socket_path: Path) -> Path:
+    """The identity record written beside one worker socket."""
+    return Path(str(socket_path) + ".identity.json")
+
+
+def write_identity_record(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    identity: Mapping[str, Any] | None = None,
+) -> Path:
+    """Record this process's identity for the doctor to compare later.
+
+    Serve passes the identity it validated after the import (its stamp was
+    taken before it and re-checked after), so the record describes the tree the
+    worker actually imported rather than a second, later read.
+    """
+    payload = dict(identity) if identity is not None else identity_payload(plugin_root)
+    payload.update(
+        {
+            "pid": os.getpid(),
+            "socket": str(socket_path),
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
+    path = identity_record_path(socket_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def remove_identity_record(socket_path: Path) -> None:
+    """Remove the record when the worker exits; absence is not an error."""
+    try:
+        identity_record_path(socket_path).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def worker_records(state_root: Path) -> list[dict[str, Any]]:
+    """Every readable identity record under a state root, in filename order.
+
+    The order is stable, not chronological: the doctor reports all findings, so
+    it does not depend on which record is newest.
+    """
+    directory = Path(state_root) / WORKER_DIR
+    if not directory.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("*.sock.identity.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+#: The largest value the kernel's pid type can hold. A record above it is
+#: garbage from a broken writer, not a live process; os.kill would raise
+#: OverflowError and take the whole doctor output down with it.
+MAX_PID = 2**31 - 1
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid > MAX_PID:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _proc_command(pid: int) -> str | None:
+    """The full command line from /proc (Linux), or None where absent."""
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or None
+
+
+def _ps_command(args: list[str]) -> str | None:
+    try:
+        completed = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout.strip() or None
+
+
+def _process_command(pid: int) -> tuple[str | None, bool]:
+    """Best-effort command line plus whether the source cannot truncate it.
+
+    /proc/<pid>/cmdline and wide ps (-ww) report the full argv; the plain ps
+    fallback may cut the line before the socket path, so its absence of a path
+    proves nothing. The caller must not treat such a truncated line as reuse.
+    """
+    command = _proc_command(pid)
+    if command is not None:
+        return command, True
+    for args in (
+        ["ps", "-ww", "-p", str(pid), "-o", "command="],
+        ["ps", "-ww", "-p", str(pid), "-o", "args="],
+    ):
+        command = _ps_command(args)
+        if command is not None:
+            return command, True
+    for args in (
+        ["ps", "-p", str(pid), "-o", "args="],
+        ["ps", "-p", str(pid), "-o", "command="],
+    ):
+        command = _ps_command(args)
+        if command is not None:
+            return command, False
+    return None, False
+
+
+def _pid_owns_record(record: Mapping[str, Any]) -> bool:
+    """Whether a live pid still belongs to the worker that wrote this record.
+
+    A bare kill(0) cannot distinguish our worker from a reused pid. The record
+    carries its socket path and the worker command line contains it, so the
+    command is the ownership check. A NON-truncating source (procfs, wide ps)
+    that lacks the socket proves reuse; a truncated or absent command proves
+    nothing, so the record is kept rather than silently dropped: a real stale
+    worker must not become invisible because ps cut the line.
+    """
+    pid = record.get("pid")
+    if not _pid_alive(pid):
+        return False
+    socket = record.get("socket")
+    if not isinstance(socket, str) or not socket:
+        return True
+    command, reliable = _process_command(pid)
+    if command is None:
+        return True
+    if socket in command:
+        return True
+    return not reliable
+
+
+def _short_digest(value: Any) -> str:
+    return value[:12] if isinstance(value, str) and value else "unreadable"
+
+
+def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
+    """Report live workers whose identity differs from this tree.
+
+    A worker is stale when its recorded digest, pin or plugin root differs from
+    the current tree's (a pin change that does not alter hooks/** is still a
+    different contract). Dead pids, reused pids and records whose process cannot
+    be tied to the recorded socket are ignored; unreadable tree identity raises
+    TreeUnstableError for the doctor to report.
+    """
+    current = identity_payload(plugin_root)
+    current_digest = current["digest"]
+    current_pin = current["pin"]
+    current_root = current["plugin_root"]
+    findings: list[str] = []
+    for record in worker_records(state_root):
+        if not _pid_owns_record(record):
+            continue
+        pid = record.get("pid")
+        started_digest = record.get("digest")
+        started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
+        recorded_root = record.get("plugin_root")
+        reasons: list[str] = []
+        if started_digest != current_digest:
+            reasons.append(
+                f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
+            )
+        if started_pin != current_pin:
+            reasons.append(
+                f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
+            )
+        if isinstance(recorded_root, str) and recorded_root != current_root:
+            reasons.append(f"plugin root {recorded_root} -> {current_root}")
+        if not reasons:
+            continue
+        if started_digest == current_digest:
+            reasons.insert(0, "digest matches")
+        findings.append(
+            "stale_worker: pid "
+            f"{pid} ({record.get('socket', 'unknown socket')}): " + "; ".join(reasons)
+        )
+    return findings
+
+
+def worker_identity_limit() -> str:
+    """The honest limit of both the digest and the doctor check."""
+    return (
+        "worker identity covers <plugin root>/hooks/** (hooks.json and the shared "
+        "modules): a gate whose behaviour changes from an input outside that tree "
+        "(environment read, adapter code, the installed package) is not visible to "
+        "it. The identity is a point-in-time observation: the worker captures it "
+        "before importing and re-checks after, and a tree that moves after the "
+        "record is written is served until the next request notices. The doctor "
+        "sees identity records under its own resolved state root "
+        f"(<state root>/{WORKER_DIR}/*.sock.identity.json); a worker started under a "
+        "different PACT_HOME is out of view, a caller-configured socket path is "
+        "recorded but its namespace is the caller's, and pid ownership is checked "
+        "through the recorded socket in a non-truncating command source (procfs or "
+        "wide ps): a truncated or absent command is treated as owned and reported, "
+        "never as reuse, and liveness is the fallback where no command can be read."
+    )
+
+
+__all__ = [
+    "WORKER_DIR",
+    "TreeUnstableError",
+    "clear_cache",
+    "digest_of",
+    "identity_payload",
+    "identity_record_path",
+    "pin_identity",
+    "pin_label",
+    "remove_identity_record",
+    "stale_worker_findings",
+    "tree_digest",
+    "tree_stamp",
+    "worker_identity_limit",
+    "worker_records",
+    "write_identity_record",
+]
