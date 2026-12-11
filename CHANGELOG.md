@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G-69 / G-68 arc (PRs #44, #42, #45)
+
+- **G-69 — adopted session_start synthesis + scope declaration (PR #44, merged `3ebc029`).** On adoption, a lead session whose journal's last lifecycle event is a close gains one synthesized `session_start` (`source=adopted`, `synthesized=true`) through the vendored CLI; G-51 now keys end-repair on an OPEN interval with a per-interval O_EXCL marker, so the repaired interval can be closed again and count-less markers from earlier releases cannot keep it open. The journal-lifecycle rules' scope is declared — complete-anchor-stream assumption, doctor informational, `--strict-journal` not for the live store — and the recorded pre-adoption work (45 findings) stays unverifiable rather than repaired.
+- **G-68 — skip census + run audit (PR #42, merged `ce67e906`).** The AST census now resolves import aliases, `pytest.param(marks=...)` and aliased `@mark.xfail` against a frozen exact-set inventory (96 at authoring; 102 after #43/#44 add skip sites), and a session-finish audit (`logreport` + `collectreport` + `sessionfinish`) compares the run's own skips and xfails with the counted registry — subset-safe, with declared reason-prefix allowances, a loud load failure and one visible truncation point — so a converted site reds by nodeid.
+- **Doctor GitHub readiness (PR #45, merged `eebf022`).** `pact doctor` prints a read-only `github readiness` warning-class row (`ready` / `unauthenticated` / `unreachable` / `unavailable`) so an unverifiable ref is distinguishable from a broken network or auth; it probes only through a short-timeout `gh` subprocess (auth plus one independently corroborated reachability probe), never an HTTP client, and a bare 401/403 is not treated as GitHub evidence. G-58 remains OPEN and gated.
+
 ## Unreleased — warm worker tree identity (PR #43)
 
 A host that spanned an upstream pin bump kept one warm worker: it had imported
