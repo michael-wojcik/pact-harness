@@ -165,7 +165,7 @@ def _hook_binding_key(session_id: str, profile: str, member_name: str) -> str:
 def _empty_state(canonical_path: str, project_id: str) -> dict[str, Any]:
     return {
         "v": STATE_VERSION,
-        "project": {"id": project_id, "canonical_path": canonical_path},
+        "project": {"id": project_id, "canonical_path": canonical_path, "legacy_root": None},
         "revision": 0,
         "teams": {},
         "hook_bindings": {},
@@ -210,6 +210,8 @@ def _validate_actor_record(value: Any, label: str) -> None:
     if actor["role"] not in {"lead", "teammate"}:
         raise BoardError("malformed_state", f"{label}.role is invalid")
     _require_boolean(actor.get("active"), f"{label}.active")
+    if actor.get("joined_at") is not None:
+        _require_text(actor["joined_at"], f"{label}.joined_at")
 
 
 def _validate_task_record(task_id: str, value: Any) -> None:
@@ -286,6 +288,11 @@ def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[st
     project = _require_mapping(root.get("project"), "project")
     if project.get("id") != project_id or project.get("canonical_path") != canonical_path:
         raise BoardError("project_mismatch", "board state belongs to a different canonical project")
+    legacy_root = project.get("legacy_root")
+    if legacy_root is not None:
+        _require_text(legacy_root, "project.legacy_root")
+        if not Path(legacy_root).is_absolute():
+            raise BoardError("malformed_state", "project.legacy_root must be absolute")
     _require_integer(root.get("revision"), "board revision")
     teams = _require_mapping(root.get("teams"), "teams")
     bindings = _require_mapping(root.get("hook_bindings"), "hook_bindings")
@@ -362,6 +369,39 @@ def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[st
         rebound[key] = binding
     root["hook_bindings"] = rebound
     return dict(root)
+
+
+def _repair_joined_at(state: dict[str, Any]) -> bool:
+    repaired = False
+    for team in state["teams"].values():
+        for member in team["members"].values():
+            if not member.get("active", True) or member.get("joined_at"):
+                continue
+            latest_add = max(
+                (
+                    event["sequence"]
+                    for event in team["events"]
+                    if event.get("type") == "member_added"
+                    and isinstance(event.get("detail"), Mapping)
+                    and event["detail"].get("member_id") == member["id"]
+                ),
+                default=0,
+            )
+            live_evidence = []
+            for event in team["events"]:
+                detail = event.get("detail")
+                if (
+                    event["sequence"] > latest_add
+                    and event["actor"]["id"] == member["id"]
+                    and event.get("type") in {"task_updated", "task_completed", "completion_disputed"}
+                    and isinstance(detail, Mapping)
+                    and detail.get("status") in {"in_progress", "completed"}
+                ):
+                    live_evidence.append(event["at"])
+            if live_evidence:
+                member["joined_at"] = min(live_evidence)
+                repaired = True
+    return repaired
 
 
 def _dir_flags() -> int:
@@ -476,6 +516,8 @@ class Board:
         *,
         create: bool = False,
         write: bool = False,
+        legacy: bool = False,
+        legacy_root: str | None = None,
     ) -> Any:
         canonical_path, project_id = _canonical_project(project_dir)
         with _project_directory(self.state_root, project_id, create=create) as directory_fd:
@@ -502,14 +544,30 @@ class Board:
                         board_journal.flush_pending(directory_fd, state)
                         state["pending_journal"] = []
                         _write_state(directory_fd, state)
+                    repaired_joined_at = _repair_joined_at(state)
                     result = operation(state)
-                    if write:
-                        state["revision"] += 1
-                        _write_state(directory_fd, state)
-                    if state["pending_journal"]:
-                        board_journal.flush_pending(directory_fd, state)
-                        state["pending_journal"] = []
-                        _write_state(directory_fd, state)
+
+                    def commit() -> None:
+                        if write or repaired_joined_at:
+                            state["revision"] += 1
+                            _write_state(directory_fd, state)
+                            if legacy:
+                                projection.retain()
+                        if state["pending_journal"]:
+                            board_journal.flush_pending(directory_fd, state)
+                            state["pending_journal"] = []
+                            _write_state(directory_fd, state)
+                        if not write and legacy:
+                            projection.retain()
+
+                    if legacy:
+                        from .board_legacy import LegacyTransaction
+
+                        with LegacyTransaction(self.state_root, state, legacy_root) as projection:
+                            projection.project()
+                            commit()
+                    else:
+                        commit()
                     return result
                 finally:
                     fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -635,7 +693,12 @@ class Board:
         return result
 
     def create_team(
-        self, project_dir: str, session_id: str, team: str, lead_name: str = "team-lead"
+        self,
+        project_dir: str,
+        session_id: str,
+        team: str,
+        lead_name: str = "team-lead",
+        legacy_root: str | None = None,
     ) -> dict[str, Any]:
         session = _session_id(session_id)
         _slug(team)
@@ -656,6 +719,7 @@ class Board:
                 "agent_type": "pact-orchestrator",
                 "token_hash": _token_hash(lead_id, token),
                 "active": True,
+                "joined_at": _now(),
             }
             record = {
                 "id": team_id,
@@ -694,14 +758,21 @@ class Board:
                 "token": token,
             }
 
-        return self._transaction(project_dir, create, create=True, write=True)
+        return self._transaction(
+            project_dir,
+            create,
+            create=True,
+            write=True,
+            legacy=True,
+            legacy_root=legacy_root,
+        )
 
     def get_team(self, context: Mapping[str, Any], include_evidence: bool = False) -> dict[str, Any]:
         def read(state: dict[str, Any]) -> dict[str, Any]:
             team, _actor = self._authenticated_team(state, context)
             return {"team": self._team_view(team, include_evidence=include_evidence)}
 
-        return self._transaction(context["project_dir"], read)
+        return self._transaction(context["project_dir"], read, legacy=True)
 
     def add_member(
         self, context: Mapping[str, Any], name: str, agent_type: str
@@ -732,6 +803,7 @@ class Board:
                 "agent_type": normalized_type,
                 "token_hash": _token_hash(member_id, token),
                 "active": True,
+                "joined_at": None,
             }
             binding_key = _hook_binding_key(team["session_id"], normalized_type, normalized)
             existing_binding = state["hook_bindings"].get(binding_key)
@@ -749,7 +821,7 @@ class Board:
             self._record(team, "member_added", actor, detail={"member_id": member_id})
             return {"team_id": team["id"], "actor": self._public_actor(member), "token": token}
 
-        return self._transaction(context["project_dir"], add, write=True)
+        return self._transaction(context["project_dir"], add, write=True, legacy=True)
 
     def remove_member(self, context: Mapping[str, Any], name: str) -> dict[str, Any]:
         normalized = _slug(name)
@@ -776,7 +848,7 @@ class Board:
             self._record(team, "member_removed", actor, detail={"member_id": member["id"]})
             return {"removed": self._public_actor(member)}
 
-        return self._transaction(context["project_dir"], remove, write=True)
+        return self._transaction(context["project_dir"], remove, write=True, legacy=True)
 
     def _owner(self, team: Mapping[str, Any], name: str | None) -> Mapping[str, Any] | None:
         if name is None:
@@ -1017,7 +1089,7 @@ class Board:
             self._record_submission(state, team, task, actor, "handoff")
             return {"task": self._task_view(team, task)}
 
-        return self._transaction(context["project_dir"], create, write=True)
+        return self._transaction(context["project_dir"], create, write=True, legacy=True)
 
     def _metadata_variety_total(self, metadata: Mapping[str, Any]) -> int | None:
         variety = metadata.get("variety")
@@ -1387,6 +1459,16 @@ class Board:
                     task["status"] = status
                     task["accepted_by"] = None
                     task["accepted_at"] = None
+            if task["status"] in {"in_progress", "completed"} and task.get("owner"):
+                owner_record = self._owner(team, task["owner"])
+                if (
+                    owner_record is not None
+                    and owner_record["role"] == "teammate"
+                    and actor["role"] == "teammate"
+                    and actor["id"] == owner_record["id"]
+                    and not owner_record.get("joined_at")
+                ):
+                    owner_record["joined_at"] = _now()
             self._validate_metadata(task, team, actor, previous=previous, status=task["status"])
             for kind in ("teachback", "handoff"):
                 key = f"{kind}_rejection"
@@ -1437,7 +1519,7 @@ class Board:
             }
             return result
 
-        return self._transaction(context["project_dir"], update, write=True)
+        return self._transaction(context["project_dir"], update, write=True, legacy=True)
 
     def get_task(self, context: Mapping[str, Any], task_id: str) -> dict[str, Any]:
         def read(state: dict[str, Any]) -> dict[str, Any]:
@@ -1454,7 +1536,7 @@ class Board:
                 ],
             }
 
-        return self._transaction(context["project_dir"], read)
+        return self._transaction(context["project_dir"], read, legacy=True)
 
     def list_tasks(
         self,
@@ -1477,7 +1559,7 @@ class Board:
             tasks.sort(key=lambda task: (task["created_at"], task["id"]))
             return {"tasks": tasks, "count": len(tasks)}
 
-        return self._transaction(context["project_dir"], read)
+        return self._transaction(context["project_dir"], read, legacy=True)
 
     def _recipient(self, team: Mapping[str, Any], name: str) -> Mapping[str, Any]:
         if name in {"team-lead", "main"}:
