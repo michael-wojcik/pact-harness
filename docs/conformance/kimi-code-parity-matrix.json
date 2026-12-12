@@ -330,9 +330,9 @@
     {"surface":"pact_event/pact_gate/pact_status","policy":"native","claim":"stdio evaluation/status; advisory when called by the model"},
     {"surface":"pact_journal_append/pact_journal_read","policy":"os-buffer-durability","claim":"harness journal access with declared durability"},
     {"surface":"pact_memory_save/pact_memory_search/pact_memory_status","policy":"state-contract","claim":"memory access with explicit mutation/dependency limits"},
-    {"surface":"pact_team_create/pact_team_get","policy":"board-required","claim":"canonical team creation/read with one-time lead token"},
+    {"surface":"pact_team_create/pact_team_get","policy":"board-required","claim":"canonical team creation/read with one-time lead token and host-supported team-lead inbox identity; arbitrary custom lead_name is refused"},
     {"surface":"pact_member_add/pact_member_remove","policy":"board-required","claim":"lead-only membership and per-member one-time token lifecycle"},
-    {"surface":"pact_task_create/pact_task_update/pact_task_list/pact_task_get","policy":"board-required","claim":"A/B wiring, metadata, ownership, foreign-dependency denial, exactly one owner-matched revision-current accepted Task A before Task B (declared carve-outs), canonical five-field teachback (+reconstruction at variety 11+), six-field HANDOFF, rejection/revision/META-BLOCK invariants, canonical Task-B-first variety resolution, completion/dispute, intentional waits and raw audit evidence"},
+    {"surface":"pact_task_create/pact_task_update/pact_task_list/pact_task_get","policy":"board-required","claim":"A/B wiring, metadata, ownership, foreign-dependency denial, exactly one owner-matched revision-current accepted Task A before Task B (declared carve-outs and rename-stable identity), canonical five-field teachback (+reconstruction at variety 11+), six-field HANDOFF, rejection/revision/META-BLOCK invariants, high-variety precedence, lead-only completion/dispute, accepted/deleted immutability, intentional waits and raw audit evidence"},
     {"surface":"pact_message_send/pact_message_list/pact_message_ack","policy":"board-required","claim":"member_name-specific recipient messages and wake/drain without spoofed TeammateIdle; unique-match omission only, duplicate errors, payload {}, monotonic sequence; native Agent resume is required to wake a persisted specialist"},
     {"surface":"native tasks and Tower","policy":"idle-replacement","claim":"separate products; never relabel as PACT board state"},
     {"surface":"n8n-mcp and browser/Playwright","policy":"external-prerequisite","claim":"unbundled and guidance-only until installed and probed"},
@@ -372,7 +372,10 @@
       "canonical variety resolution total->score->metadata.variety_score->dimensions reads Task B first",
       "member_name-specific drain/ack; omission safe only for one match and duplicates error; payload defaults {} and sequence is monotonic",
       "numeric auto IDs skip explicit/deleted IDs; malformed state returns structured errors without ending stdio",
-      "canonical per-project JSONL emits task_created and every HANDOFF revision with vendored schema/harvest validation and grouping"
+      "canonical per-project JSONL emits task_created and every HANDOFF revision with vendored schema/harvest validation and grouping",
+      "teammates cannot clear/inject completion_disputed or unblock unaccepted work; accepted/deleted tasks are immutable to teammates",
+      "rename-start-rename-back cannot bypass Task A; low-variety siblings cannot shadow high variety",
+      "lead creation is restricted to host-supported team-lead so the M4 inbox works; no journal schema change"
     ],
     "M12-INTEGRATION": [
       "required named captures cannot be deleted or truncated to zero records; identities and nonzero/count evidence fail closed with CLI negative tests",

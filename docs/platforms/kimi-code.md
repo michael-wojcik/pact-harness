@@ -265,8 +265,10 @@ denial, and canonical task_created/all-HANDOFF-revision JSONL harvest. M4 R3
 adds minimal optional-directive constructor coverage in both modes, durable
 PostToolUse/PostToolUseFailure refusal reasons until a later denial succeeds,
 and every-file behavioral assertions for MCP task_id, explicit teams and
-Agent-resume wakes. Interim M10 evidence is 44 focused tests green; final
-corrected SHAs and clean reviews remain required.
+Agent-resume wakes. M10 R2 further requires lead-only completion_disputed,
+rename-stable Task A identity, high-variety precedence, host-supported team-lead
+inbox identity, and accepted/deleted immutability. Interim M10 evidence is 44
+focused tests green; final corrected SHAs and clean reviews remain required.
 
 **Board and lifecycle receipts:** M10 KIMIBOARD passed 31 focused board/MCP tests
 and M9 independently reran its 17 board-only tests. M4's real isolated dogfood
