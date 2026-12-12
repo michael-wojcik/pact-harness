@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import ast
+import json
+import re
+import sys
+import unittest
+
+from support import PLUGIN_ROOT
+
+
+def behavioral_paths() -> list:
+    return [
+        *(PLUGIN_ROOT / "agents").glob("*.md"),
+        *(PLUGIN_ROOT / "commands").glob("*.md"),
+        *(PLUGIN_ROOT / "protocols").glob("*.md"),
+        *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
+        *(path for path in (PLUGIN_ROOT / "skills").glob("*.md") if path.name != "README.md"),
+    ]
+
+
+class ManagedAssetsTest(unittest.TestCase):
+    def test_manifest_covers_native_and_bridged_events(self) -> None:
+        manifest = json.loads((PLUGIN_ROOT / "kimi.plugin.json").read_text())
+        self.assertEqual(manifest["name"], "pact-harness")
+        events = {hook["event"] for hook in manifest["hooks"]}
+        self.assertEqual(
+            events,
+            {
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "Stop",
+                "SessionEnd",
+                "SubagentStart",
+                "SubagentStop",
+                "PreCompact",
+                "PostCompact",
+                "TurnStarted",
+            },
+        )
+        self.assertNotIn("TaskCompleted", events)
+        self.assertNotIn("TeammateIdle", events)
+        for hook in manifest["hooks"]:
+            self.assertEqual(hook["command"], "python3 -P -S ./hooks/pact_kimi_hook.py")
+            self.assertLessEqual(hook["timeout"], 20)
+        self.assertEqual(manifest["mcpServers"]["pact"]["command"], "python3")
+        self.assertEqual(manifest["mcpServers"]["pact"]["args"][:2], ["-P", "-S"])
+        self.assertEqual(manifest["skills"], "./skills/")
+        self.assertEqual(manifest["commands"], "./commands/")
+
+    def test_orchestrator_assets_are_complete_and_contained(self) -> None:
+        self.assertEqual(len(list((PLUGIN_ROOT / "agents").glob("*.md"))), 13)
+        self.assertEqual(len(list((PLUGIN_ROOT / "commands").glob("*.md"))), 14)
+        self.assertEqual(len(list((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))), 21)
+        self.assertEqual(len([path for path in (PLUGIN_ROOT / "skills").glob("*.md") if path.name != "README.md"]), 14)
+        self.assertEqual(len(list((PLUGIN_ROOT / "protocols").glob("*.md"))), 22)
+        self.assertEqual(len(behavioral_paths()), 84)
+        for path in PLUGIN_ROOT.rglob("*"):
+            self.assertFalse(path.is_symlink(), path)
+        manifest_text = (PLUGIN_ROOT / "kimi.plugin.json").read_text()
+        self.assertNotIn("/Users/", manifest_text)
+        self.assertNotIn(".tower/worktrees", manifest_text)
+
+    def test_host_python_is_stdlib_only(self) -> None:
+        paths = list((PLUGIN_ROOT / "pact_kimi").rglob("*.py")) + [PLUGIN_ROOT / "hooks" / "pact_kimi_hook.py"]
+        for path in paths:
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    names = [node.module]
+                for name in names:
+                    self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"pact_kimi", "pact_harness"}, f"{path}: {name}")
+
+    def test_every_behavioral_file_uses_native_execution_contract(self) -> None:
+        forbidden = (
+            "TaskCreate",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "SendMessage",
+            "taskId",
+            "TeamCreate",
+            "TeamDelete",
+            "two-call",
+            "provisioned automatically",
+            "platform-provisioned",
+            "platform pre-creates",
+            "platform provisions",
+            "Agent resume does not work",
+            "general-purpose",
+        )
+        for path in behavioral_paths():
+            text = path.read_text()
+            self.assertIn("## Kimi Code execution contract", text, path)
+            self.assertIn("serial", text, path)
+            self.assertIn("resume=<agent-id>", text, path)
+            self.assertIn("pact_member_add", text, path)
+            for phrase in forbidden:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+
+    def test_no_parallel_or_overlapping_specialist_variants_survive(self) -> None:
+        phrases = (
+            "DEFAULT TO CONCURRENT",
+            "dispatch multiple specialists together",
+            "invoke multiple specialists together",
+            "multiple specialists together in a single response",
+            "multiple `Agent` calls in one response",
+            "multiple `Agent` calls in a single response",
+            "at once with clear",
+            "cheap to invoke together",
+            "Sequential dispatch is only",
+            "Sequential requires explicit",
+            "unless proven dependent",
+            "unless tasks share files",
+            "alongside coders",
+            "multiple agents are running",
+            "still running in serial",
+            "Do NOT wait for it here",
+            "did NOT block on it",
+        )
+        patterns = (
+            r"(?i)(?:spawn|dispatch|invoke|delegate)[^\n]{0,140}(?:in parallel|concurrently|simultaneously|together|in a single response|in one response)",
+            r"(?i)(?:in parallel|concurrently|simultaneously)[^\n]{0,100}(?:spawn|dispatch|invoke|delegate)",
+            r"(?i)(?:spawn|dispatch|invoke|delegate)[^\n]{0,100}(?:multiple (?:specialists|coders|preparers|reviewers|test engineers)|all (?:specialists|coders))[^\n]{0,60}(?:at once|together)",
+        )
+        for path in behavioral_paths():
+            text = path.read_text()
+            for phrase in phrases:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+            for pattern in patterns:
+                self.assertNotRegex(text, pattern, path)
+            self.assertNotIn("Agent(resume=", text, path)
+            self.assertNotIn("Agent(subagent_type=...)", text, path)
+
+    def test_metadata_contract_is_exact_and_raw_task_stores_are_absent(self) -> None:
+        canonical = "pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata"
+        forbidden = (
+            ".metadata..",
+            "returns task.metadata",
+            "metadata-blind",
+            "does NOT surface metadata",
+            "does not surface metadata",
+            "doesn't surface metadata",
+            "does not expose metadata",
+            "do not call pact_task_get",
+            "read_task_json",
+            ".claude/tasks/",
+            "{config_dir}/tasks/",
+            "tasks/{team_name}/",
+            "tasks/{from}/",
+            "inboxes/{your-name}.json",
+            "Team config:",
+            "raw `cat ... | jq .metadata.handoff`",
+        )
+        for path in behavioral_paths():
+            text = path.read_text()
+            for phrase in forbidden:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+            if "pact_task_get(" in text:
+                self.assertIn(canonical, text, path)
+            self.assertNotRegex(text, r"(?i)(?:read|cat|grep)[^\n]{0,120}(?:tasks/|task-store|task store)[^\n]{0,80}\.json", path)
+        for required in (
+            "agents/pact-orchestrator.md",
+            "skills/pact-agent-teams/SKILL.md",
+            "skills/pact-handoff-harvest/SKILL.md",
+            "protocols/pact-completion-authority.md",
+            "protocols/pact-state-recovery.md",
+            "protocols/pact-protocols.md",
+        ):
+            self.assertIn(canonical, (PLUGIN_ROOT / required).read_text(), required)
+
+    def test_managed_plugin_and_board_team_lifecycle(self) -> None:
+        forbidden = (
+            "CLAUDE_CONFIG_DIR",
+            "claude --resume",
+            "claude --agent",
+            "{config_dir}",
+            "teams/{team_name}/config.json",
+            "re-provision",
+            "reprovision",
+            "pact-plugin/",
+            "plugins/…",
+            "plugin.json[\"version\"]",
+        )
+        for path in behavioral_paths():
+            text = path.read_text()
+            for phrase in forbidden:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+        expected = {
+            "commands/bootstrap.md": ("pact_team_get", "pact_team_create", "pact_member_add", "plugins/managed/pact-harness", "kimi.plugin.json"),
+            "skills/pact-team-registration/SKILL.md": ("pact_team_get", "pact_member_add"),
+            "protocols/pact-state-recovery.md": ("pact_team_get", "pact_team_create", "pact_member_add"),
+            "commands/wrap-up.md": ("pact_team_get", "pact_member_remove"),
+            "commands/pause.md": ("pact_team_get", "pact_member_add", "pact_member_remove"),
+            "commands/refresh.md": ("pact_team_get", "pact_member_add", "pact_member_remove"),
+        }
+        for filename, phrases in expected.items():
+            text = (PLUGIN_ROOT / filename).read_text()
+            for phrase in phrases:
+                self.assertIn(phrase, text, f"{filename}: {phrase}")
+
+    def test_real_schemas_helpers_and_wake_choreography(self) -> None:
+        self.assertTrue((PLUGIN_ROOT / "scripts" / "review_scratch.py").is_file())
+        self.assertTrue((PLUGIN_ROOT / "hooks" / "shared" / "session_journal.py").is_file())
+        orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()
+        peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
+        self.assertIn("Durable board messages do not natively wake an idled Agent", peer_review)
+        self.assertIn("Agent(description=\"Cold re-check\"", peer_review)
+        self.assertIn("PACT_BOARD_MEMBER=<bound-member-name>", orchestrator)
+        self.assertIn('subagents: "*"', orchestrator)
+        for tool in ("pact_team_create", "pact_member_add", "pact_task_create", "pact_task_update", "pact_message_send", "pact_message_list", "pact_message_ack"):
+            self.assertIn(tool, orchestrator)
+        self.assertIn("Agent(description=..., prompt=..., resume=", orchestrator)
+        self.assertIn("serially", peer_review)
+        self.assertIn("pact_member_remove", peer_review)
+        self.assertTrue((PLUGIN_ROOT / "fixtures" / "agent-resume.jsonl").is_file())
+        for path in [PLUGIN_ROOT / "agents" / "pact-orchestrator.md", *(PLUGIN_ROOT / "commands").glob("*.md")]:
+            text = path.read_text()
+            self.assertNotIn("taskId", text, path)
+            for line in text.splitlines():
+                self.assertFalse(line.lstrip().startswith("team_name="), f"{path}: {line}")
+                if path.parent.name == "commands":
+                    self.assertFalse(line.lstrip().startswith("name="), f"{path}: {line}")
+
+    def test_serialization_contract_is_documented(self) -> None:
+        system = (PLUGIN_ROOT / "SYSTEM.md").read_text()
+        readme = (PLUGIN_ROOT / "README.md").read_text()
+        self.assertIn("exactly one specialist", system)
+        self.assertIn("not parallel identity parity", readme)
+        self.assertIn("pact-harness:<command>", system)
+        self.assertIn("AgentSwarm", system)
+
+
+if __name__ == "__main__":
+    unittest.main()

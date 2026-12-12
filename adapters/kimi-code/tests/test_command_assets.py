@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import re
+import unittest
+
+from support import PLUGIN_ROOT
+
+
+COMMANDS = {
+    "bootstrap",
+    "comPACT",
+    "imPACT",
+    "next",
+    "orchestrate",
+    "pause",
+    "peer-review",
+    "pin-memory",
+    "plan-mode",
+    "prune-memory",
+    "rePACT",
+    "refresh",
+    "telegram-setup",
+    "wrap-up",
+}
+
+
+def frontmatter_and_body(text: str) -> tuple[dict[str, str], str]:
+    if not text.startswith("---\n"):
+        raise AssertionError("missing frontmatter")
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        raise AssertionError("unclosed frontmatter")
+    fields = {}
+    for line in text[4:end].splitlines():
+        if line and not line[0].isspace() and ":" in line:
+            key, value = line.split(":", 1)
+            fields[key] = value.strip()
+    return fields, text[end + 5 :]
+
+
+class CommandAsSkillAssetsTest(unittest.TestCase):
+    def test_every_command_has_a_flat_skill_with_the_same_prompt(self) -> None:
+        command_paths = {path.stem: path for path in (PLUGIN_ROOT / "commands").glob("*.md")}
+        skill_paths = {path.stem: path for path in (PLUGIN_ROOT / "skills").glob("*.md") if path.name != "README.md"}
+        self.assertEqual(set(command_paths), COMMANDS)
+        self.assertEqual(set(skill_paths), COMMANDS)
+        for name in sorted(COMMANDS):
+            command_fields, command_body = frontmatter_and_body(command_paths[name].read_text())
+            skill_fields, skill_body = frontmatter_and_body(skill_paths[name].read_text())
+            self.assertEqual(skill_fields.get("name"), name, name)
+            self.assertEqual(skill_fields.get("description"), command_fields.get("description"), name)
+            self.assertEqual(skill_body, command_body, name)
+            self.assertIn("## Kimi Code execution contract", skill_body, name)
+
+    def test_command_skills_are_self_contained(self) -> None:
+        for name in sorted(COMMANDS):
+            text = (PLUGIN_ROOT / "skills" / f"{name}.md").read_text()
+            self.assertNotIn(f"Read(file_path=\"../commands/{name}.md\")", text, name)
+            self.assertNotIn(f"read `{{plugin_root}}/commands/{name}.md`", text, name)
+            self.assertNotIn(f"Read `{{plugin_root}}/commands/{name}.md`", text, name)
+            self.assertNotRegex(text, rf"(?i)(?:fallback|instead)[^\n]{{0,80}}commands/{re.escape(name)}\.md", name)
+
+    def test_every_command_skill_reference_resolves(self) -> None:
+        ordinary_skills = {path.parent.name for path in (PLUGIN_ROOT / "skills").glob("*/SKILL.md")}
+        valid = COMMANDS | ordinary_skills
+        paths = [
+            *(PLUGIN_ROOT / "agents").glob("*.md"),
+            *(PLUGIN_ROOT / "commands").glob("*.md"),
+            *(PLUGIN_ROOT / "protocols").glob("*.md"),
+            *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
+            *(PLUGIN_ROOT / "skills").glob("*.md"),
+        ]
+        seen = set()
+        for path in paths:
+            text = path.read_text()
+            self.assertNotRegex(text, r"Skill\([^\n]*PACT:", path)
+            for match in re.finditer(r"pact-harness:([A-Za-z0-9_-]+)", text):
+                target = match.group(1)
+                self.assertIn(target, valid, f"{path}: {target}")
+                seen.add(target)
+        for required in ("bootstrap", "orchestrate", "comPACT", "peer-review", "pact-team-registration"):
+            self.assertIn(required, seen, required)
+
+    def test_agent_invocations_use_namespaced_skill_form(self) -> None:
+        orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()
+        self.assertIn('Skill("pact-harness:bootstrap")', orchestrator)
+        for path in [
+            PLUGIN_ROOT / "agents" / "pact-orchestrator.md",
+            *(PLUGIN_ROOT / "commands").glob("*.md"),
+        ]:
+            text = path.read_text()
+            for match in re.finditer(r"Skill\(\\?\"pact-harness:([A-Za-z0-9_-]+)\\?\"\)", text):
+                self.assertIn(match.group(1), COMMANDS | {p.parent.name for p in (PLUGIN_ROOT / "skills").glob("*/SKILL.md")}, path)
+            for line in text.splitlines():
+                stripped = line.lstrip()
+                self.assertFalse(stripped.startswith("name=") or stripped.startswith("team_name="), f"{path}: {line}")
+
+
+if __name__ == "__main__":
+    unittest.main()
