@@ -59,7 +59,7 @@
       "witnesses": ["adapters/kimi-code/tests/test_events.py", "adapters/kimi-code/fixtures/background-task.jsonl"]
     },
     "board-required": {
-      "disposition": "replace",
+      "disposition": "blocked-dependency",
       "mitigation": "Use M10 MCP teams/tasks/messages and M4 context wake/drain integration. Do not substitute native tasks, Tower or mocked doctor tool names. Run serial specialists and preserve review freshness.",
       "witnesses": ["python/tests/test_kimi_code_board.py", "python/tests/test_mcp.py", "adapters/kimi-code/tests/test_board.py"]
     },
@@ -303,16 +303,16 @@
     "refreshRecovery":"downgrade claims stale beyond 48 hours"
   },
   "workflows": [
-    {"workflow":"bootstrap and secretary ritual","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"create canonical team/secretary through MCP and write marker only after witnessed completion"},
-    {"workflow":"orchestrate PREPARE-ARCHITECT-CODE-TEST","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"serial specialists; preserve phases, artifacts, scoped/full tests and independent audit"},
-    {"workflow":"comPACT","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"serial independent specialists with teachback/HANDOFF and one full-suite boundary"},
-    {"workflow":"rePACT","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"one-level scope-contract decomposition without nested Agent delegation"},
-    {"workflow":"imPACT","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"diagnose board/journal evidence, create retry tasks and escalate at three cycles"},
-    {"workflow":"plan-mode","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"serial planning consultants, synthesized plan and native user approval; no host plan-tool integration claim"},
-    {"workflow":"peer-review","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"at least three fresh serial warm reviewers plus fresh anonymous diff-only taskless read-only cold reviewer; all finding dispositions and same-round re-check"},
-    {"workflow":"pause and resume","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"drain/consolidate/pin before stop; preserve tasks/worktree and consume pause claim once"},
-    {"workflow":"refresh and compact","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"drain/read-only consolidation then real ACP/Desktop compact and bootstrap; no print-lifecycle claim"},
-    {"workflow":"wrap-up and worktree cleanup","policy":"board-required","status":"implemented-scripted-host-receipts","mitigation":"drain/harvest before any cleanup; preserve OPEN/CLOSED/UNKNOWN and require explicit merge/delete approval"},
+    {"workflow":"bootstrap and secretary ritual","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"create canonical team/secretary through MCP and write marker only after witnessed completion"},
+    {"workflow":"orchestrate PREPARE-ARCHITECT-CODE-TEST","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"serial specialists; preserve phases, artifacts, scoped/full tests and independent audit"},
+    {"workflow":"comPACT","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"serial independent specialists with teachback/HANDOFF and one full-suite boundary"},
+    {"workflow":"rePACT","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"one-level scope-contract decomposition without nested Agent delegation"},
+    {"workflow":"imPACT","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"diagnose board/journal evidence, create retry tasks and escalate at three cycles"},
+    {"workflow":"plan-mode","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"serial planning consultants, synthesized plan and native user approval; no host plan-tool integration claim"},
+    {"workflow":"peer-review","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"at least three fresh serial warm reviewers plus fresh anonymous diff-only taskless read-only cold reviewer; all finding dispositions and same-round re-check"},
+    {"workflow":"pause and resume","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"drain/consolidate/pin before stop; preserve tasks/worktree and consume pause claim once"},
+    {"workflow":"refresh and compact","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"drain/read-only consolidation then real ACP/Desktop compact and bootstrap; no print-lifecycle claim"},
+    {"workflow":"wrap-up and worktree cleanup","policy":"board-required","status":"pending-corrected-m4-m10-reviews","mitigation":"drain/harvest before any cleanup; preserve OPEN/CLOSED/UNKNOWN and require explicit merge/delete approval"},
     {"workflow":"backlog next","policy":"state-contract","status":"routed","mitigation":"home-pinned user-intent records, literal witnessed transcription and no deletion"},
     {"workflow":"pin and prune memory","policy":"advisory-upstream","status":"routed-with-upstream-limits","mitigation":"cap 12 pins/1500 chars per body, override rationale ≤120, stale threshold 2; cap failure remains visible; only ARCHIVED read-back permits deletion; ARCHIVED_DELETE_UNSAFE/NOT_ARCHIVED/UNEVALUABLE never auto-delete and unevaluable requires acknowledgement"}
   ],
@@ -356,5 +356,8 @@
     "preserves":["user config","other plugins and hooks","user MCP entries","user-modified assets","durable PACT journal/memory/board state"],
     "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
   },
-  "openActionableGaps": []
+  "openActionableGaps": [
+    {"id":"M4-R2","summary":"Host and board integration must pass corrected-tip clean review and integrated dogfood","owner":"kimi-host"},
+    {"id":"M10-R1","summary":"Board implementation must pass corrected-tip clean review and integrated dogfood","owner":"kimi-board"}
+  ]
 }

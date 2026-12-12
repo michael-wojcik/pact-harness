@@ -243,6 +243,12 @@ and calls `acknowledge_session` only after successful context emission. A drain 
 render failure leaves messages unacknowledged for retry and denies a blockable
 prompt in enforce mode. This does not invent TeammateIdle.
 
+**Review status:** M4 round-2 and M10 round-1 subsequently returned non-clean
+findings. The affected host/board/workflow rows are reopened pending corrected-tip
+clean reviews and integrated dogfood; the receipts below do not close those rows
+by themselves. M12's production doctor evidence is independent and does not
+supersede M4/M10 findings.
+
 **Board and lifecycle receipts:** M10 KIMIBOARD passed 31 focused board/MCP tests
 and M9 independently reran its 17 board-only tests. M4's real isolated dogfood
 listed 19 tools, created a team/member/task/message, delivered the complete
