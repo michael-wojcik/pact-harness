@@ -232,7 +232,7 @@ no error events, and the bridge wrote its activation record.
 ```sh
 git submodule update --init
 PYTHONPATH=python/src python3 -m pytest python/tests -q
-(cd adapters/dsh && node --test test/)
+(cd adapters/dsh && node --test test/*.test.js)
 tools/check-vendor-pin.sh
 ```
 
