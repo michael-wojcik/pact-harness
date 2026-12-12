@@ -54,6 +54,106 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(store.resolve(parent_post).actor["role"], "lead")
             self.assertEqual(store.resolve(child_tool).actor["role"], "lead")
 
+    def test_four_serial_specialists_survive_reordered_lifecycle_frames(self) -> None:
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with self.store() as store:
+            self.assertEqual(store.resolve(start).actor["role"], "lead")
+
+        for index, member in enumerate(("secretary", "architect", "backend-coder", "test-engineer")):
+            with self.subTest(member=member):
+                agent_name = f"pact-{member}"
+                agent_id = f"agent-{index}"
+                spawn = copy.deepcopy(self.parallel[3])
+                spawn["tool_call_id"] = f"call_spawn_{index}"
+                spawn["tool_input"] = {
+                    "subagent_type": agent_name,
+                    "description": f"Spawn {member}",
+                    "prompt": f"PACT_BOARD_MEMBER={member}\nReview {member}",
+                }
+                started = copy.deepcopy(self.parallel[5])
+                started["agent_name"] = agent_name
+                started["prompt"] = spawn["tool_input"]["prompt"]
+                stopped = copy.deepcopy(self.parallel[17])
+                stopped["agent_name"] = agent_name
+                turn_stop = copy.deepcopy(self.parallel[18])
+                turn_stop["transcript_path"] = turn_stop["transcript_path"].replace("agent-1", agent_id)
+                result = copy.deepcopy(self.parallel[21])
+                result["tool_call_id"] = spawn["tool_call_id"]
+                result["tool_input"] = copy.deepcopy(spawn["tool_input"])
+                result["tool_output"] = result["tool_output"].replace("agent-1", agent_id).replace(
+                    "actual_subagent_type: explore", f"actual_subagent_type: {agent_name}"
+                )
+                registration = copy.deepcopy(self.basic[3])
+                registration.update(
+                    session_id=spawn["session_id"],
+                    cwd=spawn["cwd"],
+                    tool_call_id=f"call_registration_{index}",
+                    tool_name="Skill",
+                    tool_input={"skill": "pact-harness:pact-team-registration"},
+                )
+                registration_post = copy.deepcopy(registration)
+                registration_post["hook_event_name"] = "PostToolUse"
+                registration_post["tool_output"] = "registered"
+                lead_tool = copy.deepcopy(self.basic[3])
+                lead_tool.update(
+                    session_id=spawn["session_id"],
+                    cwd=spawn["cwd"],
+                    tool_call_id=f"call_lead_{index}",
+                )
+                frames = [
+                    (spawn, "lead"),
+                    (registration, "teammate"),
+                    (registration_post, "teammate"),
+                    (started, "teammate"),
+                    (turn_stop, "teammate"),
+                    (stopped, "teammate"),
+                    (result, "lead"),
+                    (lead_tool, "lead"),
+                ]
+                if index == 1:
+                    frames = [frames[0], frames[1], frames[2], frames[6], frames[3], frames[4], frames[5], frames[7]]
+                elif index == 2:
+                    frames = [frames[0], frames[1], frames[2], frames[4], frames[5], frames[3], frames[6], frames[7]]
+                elif index == 3:
+                    frames = [frames[0], frames[1], frames[3], frames[2], frames[6], frames[5], frames[4], frames[3], frames[7]]
+                for native, expected_role in frames:
+                    with self.store() as store:
+                        decision = store.resolve(native)
+                    self.assertIsNone(decision.issue, native)
+                    self.assertEqual(decision.actor["role"], expected_role, native)
+                    if expected_role == "teammate":
+                        self.assertEqual(decision.actor["name"], agent_name)
+                        self.assertEqual(decision.board_member, member)
+                        self.assertEqual(decision.parent_call_id, spawn["tool_call_id"])
+
+        end = copy.deepcopy(start)
+        end["hook_event_name"] = "SessionEnd"
+        with self.store() as store:
+            self.assertIsNone(store.resolve(end).issue)
+            self.assertIsNone(store.resolve(start).issue)
+
+    def test_child_stop_agent_id_must_match_agent_result(self) -> None:
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        result = copy.deepcopy(self.parallel[21])
+        result["tool_output"] = result["tool_output"].replace("agent_id: agent-1", "agent_id: agent-0")
+        with self.store() as store:
+            store.resolve(start)
+            store.resolve(self.parallel[3])
+            store.resolve(self.parallel[5])
+            stopped = store.resolve(self.parallel[18])
+            self.assertIsNone(stopped.issue)
+            mismatch = store.resolve(result)
+            self.assertIn("changed the persisted agent id", mismatch.issue)
+            self.assertEqual(mismatch.actor["role"], "unknown")
+            child_tool = copy.deepcopy(self.basic[3])
+            child_tool["session_id"] = start["session_id"]
+            child_tool["cwd"] = start["cwd"]
+            tool = store.resolve(child_tool)
+            self.assertEqual(tool.actor["role"], "unknown")
+            self.assertIsNotNone(tool.issue)
+
     def test_persisted_agent_resume_binding(self) -> None:
         start = copy.deepcopy(self.parallel[0])
         start["profile"] = "pact-orchestrator"
