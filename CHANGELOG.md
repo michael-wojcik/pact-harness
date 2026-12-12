@@ -1,8 +1,8 @@
 # Changelog
 
-## v0.11.0 — prepared (not tagged; PR pending)
+## v0.11.0 — released (PR #55 → `73445c6`; tag `v0.11.0`; GitHub release published 2026-12-12 with wheel and sdist, PyPI verified, npm verified — the registry serves 0.11.0 as latest)
 
-Prepared on `release/v0.11.0`; the tag and the release-close commit are a separate user decision.
+Released from the merge commit `73445c6`; this close-out commit is the released-state record.
 Minor release: two new doctor rows, the warm-worker identity contract, the journal adoption write
 and the run-measured skip audit.
 
