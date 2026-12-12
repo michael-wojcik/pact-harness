@@ -75,15 +75,15 @@ Include `scope_id` in task metadata: `{ "scope_id": "backend-api" }`. This enabl
 
 ## When to Use rePACT
 
-Use `/PACT:rePACT` when:
+Use `/pact-harness:rePACT` when:
 - A sub-task needs full P→A→C→T treatment (prepare, architect, code, test)
 - The sub-task should stay on the current branch (no new branch/PR)
-- You're already within a `/PACT:orchestrate` workflow
+- You're already within a `/pact-harness:orchestrate` workflow
 
 **Don't use rePACT when:**
-- Sub-task is simple → use `/PACT:comPACT` instead
-- Sub-task is a top-level feature → use `/PACT:orchestrate` instead
-- You're not in an active orchestration → use `/PACT:orchestrate` instead
+- Sub-task is simple → use `/pact-harness:comPACT` instead
+- Sub-task is a top-level feature → use `/pact-harness:orchestrate` instead
+- You're not in an active orchestration → use `/pact-harness:orchestrate` instead
 
 ---
 
@@ -94,7 +94,7 @@ Use `/PACT:rePACT` when:
 When the sub-task fits within one specialist's domain:
 
 ```
-/PACT:rePACT backend "implement OAuth2 token refresh mechanism"
+/pact-harness:rePACT backend "implement OAuth2 token refresh mechanism"
 ```
 
 This runs:
@@ -108,7 +108,7 @@ This runs:
 When the sub-task spans multiple specialist domains:
 
 ```
-/PACT:rePACT "implement payment processing sub-system"
+/pact-harness:rePACT "implement payment processing sub-system"
 ```
 
 This runs a mini-orchestration:
@@ -145,15 +145,15 @@ This runs a mini-orchestration:
 **Maximum nesting: 1 level**
 
 ```
-/PACT:orchestrate (level 0)
-  └── /PACT:rePACT (level 1, max)
-        └── /PACT:rePACT ← NOT ALLOWED
+/pact-harness:orchestrate (level 0)
+  └── /pact-harness:rePACT (level 1, max)
+        └── /pact-harness:rePACT ← NOT ALLOWED
 ```
 
 > **Why the limit holds**: scope detection is bypassed within sub-scopes, so a sub-scope cannot trigger further decomposition — level 2 is unreachable rather than merely forbidden.
 
 If you hit the nesting limit:
-- Simplify the sub-task and use `/PACT:comPACT`
+- Simplify the sub-task and use `/pact-harness:comPACT`
 - Or escalate to user for guidance
 
 ---
@@ -191,7 +191,7 @@ Branch behavior depends on whether rePACT is invoked with a scope contract:
 - All commits remain part of the current feature work
 
 **With scope contract** (from ATOMIZE phase):
-- **Receives worktree path** from the parent orchestrator (created by parent via `/PACT:worktree-setup`)
+- **Receives worktree path** from the parent orchestrator (created by parent via `/pact-harness:worktree-setup`)
 - **Operates in isolated worktree** on a suffix branch (e.g., `feature-X--{scope_id}`)
 - **Pass worktree path to all agent prompts**: Include "You are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree. As a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead." in specialist dispatches, consistent with orchestrate.md
 - All commits stay on the suffix branch within the worktree
@@ -368,14 +368,14 @@ See [pact-scope-contract.md](../protocols/pact-scope-contract.md) for the contra
 ## Relationship to Specialist Autonomy
 
 Specialists can invoke nested cycles autonomously (see [Autonomy Charter](../protocols/pact-s1-autonomy.md#autonomy-charter)).
-`/PACT:rePACT` is for **orchestrator-initiated** nested cycles.
+`/pact-harness:rePACT` is for **orchestrator-initiated** nested cycles.
 
 | Initiator | Mechanism |
 |-----------|-----------|
 | Specialist discovers complexity | Uses Autonomy Charter (declares, executes, reports) |
-| Orchestrator identifies complex sub-task | Uses `/PACT:rePACT` command |
+| Orchestrator identifies complex sub-task | Uses `/pact-harness:rePACT` command |
 
-The two share the P→A→C→T *shape*, not this document's task mechanics. A specialist's nested cycle is a mini-cycle inside its own work, reported through its HANDOFF — the Autonomy Charter defines no `pact_task_create`, no `pact_task_update`, and no dispatch wiring, so do NOT create or wire Task A / Task B pairs from a specialist. Creating a nested team and wiring dispatches is the orchestrator's path, via `/PACT:rePACT`.
+The two share the P→A→C→T *shape*, not this document's task mechanics. A specialist's nested cycle is a mini-cycle inside its own work, reported through its HANDOFF — the Autonomy Charter defines no `pact_task_create`, no `pact_task_update`, and no dispatch wiring, so do NOT create or wire Task A / Task B pairs from a specialist. Creating a nested team and wiring dispatches is the orchestrator's path, via `/pact-harness:rePACT`.
 
 If a specialist's sub-task genuinely needs its own dispatched teammates, that is a cross-domain escalation to the orchestrator, not a nested cycle to run in place.
 
@@ -386,7 +386,7 @@ If a specialist's sub-task genuinely needs its own dispatched teammates, that is
 ### Example 1: Single-Domain Backend Sub-Task
 
 ```
-/PACT:rePACT backend "implement rate limiting middleware"
+/pact-harness:rePACT backend "implement rate limiting middleware"
 ```
 
 Orchestrator runs mini-cycle:
@@ -398,7 +398,7 @@ Orchestrator runs mini-cycle:
 ### Example 2: Multi-Domain Sub-System
 
 ```
-/PACT:rePACT "implement audit logging sub-system"
+/pact-harness:rePACT "implement audit logging sub-system"
 ```
 
 Orchestrator assesses scope:
@@ -409,7 +409,7 @@ Orchestrator assesses scope:
 ### Example 3: Skipping Phases
 
 ```
-/PACT:rePACT frontend "implement form validation component"
+/pact-harness:rePACT frontend "implement form validation component"
 ```
 
 If parent already has:
@@ -433,7 +433,7 @@ Options:
 **If sub-task is actually top-level:**
 ```
 ⚠️ SCOPE MISMATCH: This appears to be a top-level feature, not a sub-task.
-Consider using /PACT:orchestrate instead.
+Consider using /pact-harness:orchestrate instead.
 ```
 
 ---

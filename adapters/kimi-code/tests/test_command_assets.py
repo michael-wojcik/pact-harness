@@ -83,6 +83,33 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
         for required in ("bootstrap", "orchestrate", "comPACT", "peer-review", "pact-team-registration"):
             self.assertIn(required, seen, required)
 
+    def test_no_legacy_command_namespace_survives(self) -> None:
+        paths = [
+            *(PLUGIN_ROOT / "agents").glob("*.md"),
+            *(PLUGIN_ROOT / "commands").glob("*.md"),
+            *(PLUGIN_ROOT / "protocols").glob("*.md"),
+            *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
+            *(path for path in (PLUGIN_ROOT / "skills").glob("*.md") if path.name != "README.md"),
+        ]
+        for path in paths:
+            self.assertNotIn("/PACT:", path.read_text(), path)
+
+    def test_agent_workflow_and_worktree_invocations_use_skill_form(self) -> None:
+        required = {
+            "agents/pact-orchestrator.md": ("orchestrate", "comPACT", "worktree-setup", "pin-memory", "wrap-up"),
+            "commands/orchestrate.md": ("comPACT", "worktree-setup", "worktree-cleanup", "peer-review"),
+            "commands/comPACT.md": ("worktree-setup", "peer-review", "pause", "imPACT"),
+            "protocols/pact-workflows.md": ("worktree-setup", "peer-review", "pause", "imPACT"),
+            "protocols/pact-scope-phases.md": ("worktree-setup", "worktree-cleanup"),
+            "protocols/pact-protocols.md": ("worktree-setup", "worktree-cleanup", "peer-review", "pause", "imPACT"),
+        }
+        for filename, names in required.items():
+            text = (PLUGIN_ROOT / filename).read_text()
+            for name in names:
+                self.assertIn(f'Skill("pact-harness:{name}")', text, f"{filename}: {name}")
+        for path in [PLUGIN_ROOT / "agents" / "pact-orchestrator.md", *(PLUGIN_ROOT / "commands").glob("*.md")]:
+            self.assertNotRegex(path.read_text(), r"(?i)(?:invoke|hand off to|execute)\s+`/pact-harness:", path)
+
     def test_telegram_setup_never_exposes_secrets_in_tool_commands(self) -> None:
         command = (PLUGIN_ROOT / "commands" / "telegram-setup.md").read_text()
         wrapper = (PLUGIN_ROOT / "skills" / "telegram-setup.md").read_text()
@@ -107,7 +134,13 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
         self.assertIn("the user creates every secret-bearing file locally", command_body)
         self.assertIn("mode `600`", command_body)
         self.assertIn("/plugins reload", command_body)
-        self.assertIn("/plugins mcp enable pact-harness pact-telegram", command_body)
+        self.assertIn("separately installed and configured external `pact-telegram` MCP server", command_body)
+        self.assertIn("declares only the `pact` MCP server", command_body)
+        self.assertIn("UNSUPPORTED: Telegram MCP tools are not available in this Kimi Code installation", command_body)
+        self.assertIn("If the server or any required tool is absent", command_body)
+        self.assertIn("${KIMI_CODE_HOME:-$HOME/.kimi}/pact-telegram", command_body)
+        for tool in ("telegram_notify", "telegram_ask", "telegram_check_replies", "telegram_status"):
+            self.assertIn(tool, command_body)
 
     def test_agent_invocations_use_namespaced_skill_form(self) -> None:
         orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()

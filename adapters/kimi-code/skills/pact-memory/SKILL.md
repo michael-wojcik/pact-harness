@@ -254,8 +254,8 @@ subclass. The CLI surfaces it as exit 1 with `PROJECT_IDENTITY_UNRESOLVED`
 on stderr, and nothing is written. Every other command refused because no
 identity resolves (such as `get`, `update` or `delete` given an id prefix)
 reports the same `PROJECT_IDENTITY_UNRESOLVED`, exit 1. Only an actual
-disagreement between `CLAUDE_PROJECT_DIR` and the session record uses
-`SCOPE_DISAGREEMENT`, also exit 1.
+disagreement between the managed host's declared project directory and the
+session record uses `SCOPE_DISAGREEMENT`, also exit 1.
 
 To proceed, supply `project_id` explicitly in the payload. A supplied
 `project_id` or `session_id`, on `save` or `update`, must be a non-empty
@@ -387,7 +387,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 
 - Each candidate row is `{id, memory_count, relation, rekey}`, `relation` one of `current`, `legacy_candidate`, `case_variant`, `earlier_id` or `other`; `rekey` is `null` on a row no move is safe for.
 - `id_shape` says what kind of id `project_id` is: `canonical` (a `host/owner/repo` id), `basename` (a folder-name id), or `null` when no id resolved. `status` and the `project_scope` of a `save` report it too, where it is `caller` when the payload supplied the `project_id`.
-- `source` says how the id was decided: `origin remote` (this repository's origin), `override file` (the pin at `<git-common-dir>/pact-project-id`), `git root` (the repository's folder name, with no portable origin), `remote helper` (the folder-name id of a remote-helper or ftp origin), `unusable origin` (the folder-name id of an origin git cannot use), `loopback origin` (the folder-name id of an origin whose host is this machine), `CLAUDE_PROJECT_DIR`, `session record` or `worktree identity record` (the declared or recorded project directory), `cwd` (the current folder, when no repository or declaration decided it), `user setting` (the user-scope `project_id` setting), or `unresolved` (no id).
+- `source` says how the id was decided: `origin remote` (this repository's origin), `override file` (the pin at `<git-common-dir>/pact-project-id`), `git root` (the repository's folder name, with no portable origin), `remote helper` (the folder-name id of a remote-helper or ftp origin), `unusable origin` (the folder-name id of an origin git cannot use), `loopback origin` (the folder-name id of an origin whose host is this machine), `managed project declaration`, `session record` or `worktree identity record` (the declared or recorded project directory), `cwd` (the current folder, when no repository or declaration decided it), `user setting` (the user-scope `project_id` setting), or `unresolved` (no id).
 - `repo_root` is the identity root; `process_repo_root` is the root of the process's repository, the main checkout from a linked worktree.
 - `sessions_recorded_here` lists the sessions recorded at this checkout that wrote the `legacy_scope` candidate when it is `included_unverified` (the rows `sync` projects from it), and is `[]` otherwise.
 - `identity_detail` names the remedy when `source` is `remote helper` (a folder-name id from a remote-helper or ftp origin), `unusable origin` (a folder-name id from an origin git cannot use) or `loopback origin` (a folder-name id from an origin whose host is this machine), or when `source` is `origin remote` and the origin is an ssh or scp url whose host looks like an ssh host alias (no dot, or a name in which `github.com` is followed by a character other than a dot, such as `github.com-work`) or a url (`ssh://`, `https://`, `http://` or `git://`) whose id keeps a port that is not its scheme's default; else `null`.
@@ -671,7 +671,7 @@ python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" status
 
 ## Storage
 
-Memories are stored in `~/.claude/pact-memory/memory.db` (matches a default-root pin in code — do not migrate) using SQLite with:
+Memories are stored in the managed PACT SQLite location reported by `status` as `db_path`. Resolve that location through the CLI and managed session state rather than deriving it from another host's configuration root. The store uses SQLite with:
 - WAL mode for crash safety
 - Vector extensions for semantic search
 - Graph tables for file relationships
@@ -784,7 +784,7 @@ right purpose.
 | Layer | Storage | Content | Who Writes | Auto-Loaded |
 |-------|---------|---------|------------|-------------|
 | **Auto-memory** (MEMORY.md) | Platform-delivered absolute agent-memory path | Free-form session learnings, user preferences, general patterns | Platform (automatic) | Yes — head of the index only, under the same limits as agent memory; see the index-upkeep rule in `pact-agent-teams` |
-| **pact-memory** (SQLite) | `~/.claude/pact-memory/memory.db` (matches a default-root pin in code — do not migrate) | Structured institutional knowledge: context, goals, decisions, lessons, entities | Agents via this skill | Partially — newest entries only, via Working Memory sync to CLAUDE.md |
+| **pact-memory** (SQLite) | Managed PACT storage; use the `db_path` reported by `status` | Structured institutional knowledge: context, goals, decisions, lessons, entities | Agents via this skill | Partially — newest entries only, via Working Memory sync to CLAUDE.md |
 | **Agent persistent memory** | Platform-delivered absolute path — the leaf is given, never derived from the type name | Per-agent domain expertise accumulated across sessions | Individual agents (automatic) | Yes — head of the index only; see the index-upkeep rule in `pact-agent-teams` for the enforced limits (per memory directory) |
 
 > Use the absolute memory path supplied by the managed Kimi host. Resolve pact-memory storage through its CLI and session state through the managed session context; do not derive either from a Claude config root.

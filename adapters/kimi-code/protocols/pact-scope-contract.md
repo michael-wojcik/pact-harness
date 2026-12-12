@@ -126,7 +126,7 @@ The managed `pact-harness` plugin executes sub-scopes through native Kimi Agents
 | **Input: feature_context** | Explicit fresh-Agent prompt context and upstream board metadata |
 | **Input: worktree_path** | `pact_task_get(...).task.metadata.worktree_path`; the specialist works only inside it |
 | **Input: nesting_depth** | `pact_task_get(...).task.metadata.nesting_depth`; enforce the 1-level limit before dispatch |
-| **Output: handoff** | `pact_task_update(...).task.metadata.handoff` plus a board notify and the parent Agent result |
+| **Output: handoff** | `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.handoff` plus a drained board notify and the parent Agent result |
 | **Output: commits** | Specialist commits in the assigned feature worktree |
 | **Output: status** | `pact_task_update` / `pact_task_get` with full project/session/team/actor context |
 | **Delivery mechanism** | One fresh Agent result at a time; the lead drains and acknowledges board messages before continuing |

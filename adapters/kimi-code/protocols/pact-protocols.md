@@ -744,18 +744,18 @@ Nested PACT: "Research and implement OAuth2 token refresh mechanism"
   - Mini-Test: Smoke test the refresh flow
 ```
 
-### Orchestrator-Initiated Recursion (/PACT:rePACT)
+### Orchestrator-Initiated Recursion (/pact-harness:rePACT)
 
 While specialists can invoke nested cycles autonomously, the orchestrator can also initiate them:
 
 | Initiator | Mechanism | When |
 |-----------|-----------|------|
 | Specialist | Autonomy Charter | Discovers complexity during work |
-| Orchestrator | `/PACT:rePACT` command | Identifies complex sub-task upfront |
+| Orchestrator | `/pact-harness:rePACT` command | Identifies complex sub-task upfront |
 
 **Usage:**
-- Single-domain: `/PACT:rePACT backend "implement rate limiting"`
-- Multi-domain: `/PACT:rePACT "implement audit logging sub-system"`
+- Single-domain: `/pact-harness:rePACT backend "implement rate limiting"`
+- Multi-domain: `/pact-harness:rePACT "implement audit logging sub-system"`
 
 See [rePACT.md](../commands/rePACT.md) for full command documentation.
 
@@ -824,9 +824,9 @@ Score each dimension 1-4 and sum:
 
 | Score | Variety Level | Recommended Workflow |
 |-------|---------------|---------------------|
-| **4-6** | Low | `/PACT:comPACT` |
-| **7-10** | Medium | `/PACT:orchestrate` |
-| **11-14** | High | `/PACT:plan-mode` → `/PACT:orchestrate` |
+| **4-6** | Low | `/pact-harness:comPACT` |
+| **7-10** | Medium | `/pact-harness:orchestrate` |
+| **11-14** | High | `/pact-harness:plan-mode` → `/pact-harness:orchestrate` |
 | **15-16** | Extreme | Research spike → Reassess |
 
 **Calibration Examples**:
@@ -863,7 +863,7 @@ Before finalizing the variety score, search pact-memory for recurring patterns i
 **Amplify** (increase response capacity):
 - Invoke additional specialists
 - Enable serial execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
-- Invoke nested PACT (`/PACT:rePACT`) for complex sub-components
+- Invoke nested PACT (`/pact-harness:rePACT`) for complex sub-components
 - Run PREPARE phase to build understanding
 - Apply risk-tiered testing (CRITICAL/HIGH) for high-risk areas
 
@@ -898,7 +898,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 > **Cybernetic basis**: Bateson's deutero-learning — the system learns to learn by comparing
 > predicted difficulty against actual outcomes, creating a feedback loop for scoring accuracy.
 
-At workflow completion (`/PACT:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
+At workflow completion (`/pact-harness:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
 
 **Schema**:
 
@@ -991,7 +991,7 @@ The wrap-up retrospective's Q5 reports the CALIBRATION DELTA — the feature-lev
 
 **Two relation types are in one key set, and a reader cannot treat all ten alike.** The snapshot-resolved cells — arm 1 — PARTITION the members whose final value came from the latest snapshot — every member NOT counted in `fallback_used` — and are keyed first on the `dispatch_site` value, then on whether the totals agree, then on the dimension vectors, so such a member reaches one cell only: `late_stamped` (no `variety` key), `dispatch_malformed` (a `variety` key that does not resolve), `superseded` (resolves, totals differ), `dimensions_incomparable` (totals agree, a vector incomplete), `superseded_dimensions_only` (totals agree, vectors differ), and the one cell that carries no key — members for which the two totals agree and the two dimension vectors agree. A member on the fallback path is outside all six. The fallback-path terms are a NESTING. `fallback_used` contains `total_unresolved`, and `total_unresolved` contains `malformed`. The difference between the middle term and the inner one is the honest un-stamped dispatch on the fallback path.
 
-**The preconditions a final value rests on.** The final value of a member is correct only when four conditions hold at the write that produced its latest snapshot. First, `variety` is a targeted key of the per-write mirror. Second, `variety` is not in the snapshot exclusion set. Third, the write comes from the canonical journal frame, and a tmux teammate frame skips the per-write mirror. Fourth, the write is not a post-completion write. These four are properties of the emitter and not of the caller. So a caller can satisfy the two preconditions the helper states and read a stale value even so.
+**The preconditions a final value rests on.** The final value of a member is correct only when four conditions hold at the write that produced its latest snapshot. First, `variety` is a targeted key of the per-write mirror. Second, `variety` is not in the snapshot exclusion set. Third, the write comes from the canonical journal frame, and a frame without canonical journal identity skips the per-write mirror. Fourth, the write is not a post-completion write. These four are properties of the emitter and not of the caller. So a caller can satisfy the two preconditions the helper states and read a stale value even so.
 
 **What these counters cannot report.** The join cannot report a rationale-only correction, because the `dispatch_site` projection carries the four dimensions and their total and drops the `*_rationale` strings, so a corrected rationale has nothing on that side to compare against. Rationale corrections are the more frequent class in the field. So the sum of `superseded` and `superseded_dimensions_only` counts the corrections that moved a total or a dimension, and is not the number of corrections that occurred. A compare of two snapshots for one task stays available and is a different question from this one.
 
@@ -1065,18 +1065,18 @@ The aggregation feeds back into Learning II calibration data alongside the featu
 | **wrap-up** | After a merge, or to end the session | Retrospective, memory consolidation, cleanup, session decision |
 | **pause** | PR open, not ready to merge | Consolidate memory, persist state, shut down teammates |
 
-**Chain**: `/PACT:orchestrate` or `/PACT:comPACT` → `/PACT:peer-review` → merge → `/PACT:wrap-up`. `/PACT:pause` and `/PACT:refresh` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `/PACT:imPACT` returns to the workflow it was triaging, and `/PACT:comPACT` or `/PACT:orchestrate` dispatched to fix review findings returns to that `/PACT:peer-review`.
+**Chain**: `/pact-harness:orchestrate` or `/pact-harness:comPACT` → `/pact-harness:peer-review` → merge → `/pact-harness:wrap-up`. `/pact-harness:pause` and `/pact-harness:refresh` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `/pact-harness:imPACT` returns to the workflow it was triaging, and `/pact-harness:comPACT` or `/pact-harness:orchestrate` dispatched to fix review findings returns to that `/pact-harness:peer-review`.
 
 ### Lead-vs-Teammate Completion Responsibilities (per workflow)
 
 | Workflow | Teammate completion authority | Lead completion authority |
 |---|---|---|
-| `/PACT:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
-| `/PACT:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
-| `/PACT:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
-| `/PACT:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
-| `/PACT:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
-| `/PACT:imPACT` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
+| `/pact-harness:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
+| `/pact-harness:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
+| `/pact-harness:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
+| `/pact-harness:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
+| `/pact-harness:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
+| `/pact-harness:imPACT` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
 
 Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), session briefing + memory-save (secretary), force-termination (imPACT). See [pact-completion-authority.md](pact-completion-authority.md) for the full acceptance + rejection recipes and carve-out rationale; [Completion Authority](pact-completion-authority.md#completion-authority) holds the slim team-lead-side summary.
 
@@ -1103,16 +1103,16 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 
 **Key rules**:
 - **No implementation** — planning consultation only
-- **No git branch** — that happens when `/PACT:orchestrate` runs
+- **No git branch** — that happens when `/pact-harness:orchestrate` runs
 - Specialists operate in "planning-only mode" (analysis, not action)
 - Conflicts surfaced and resolved (or flagged for user decision)
 
 **Output**: `docs/plans/{feature-slug}-plan.md`
 
-**After approval**: User runs `/PACT:orchestrate {task}`, which references the plan.
+**After approval**: User runs `/pact-harness:orchestrate {task}`, which references the plan.
 
 **When to recommend alternatives**:
-- Trivial task → `/PACT:comPACT`
+- Trivial task → `/pact-harness:comPACT`
 - Unclear requirements → Ask clarifying questions first
 - Need research before planning → Run preparation phase alone first
 
@@ -1134,7 +1134,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 |---------|------|--------|
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
-| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
+| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/pact-harness:rePACT` for nested cycle |
 | Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | Stop active native background `task_id` when present + lead `pact_task_update(..., status="completed", metadata={"terminated": true})` + `pact_member_remove` after terminal result + one fresh Agent with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | Escalate to user | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
@@ -1192,7 +1192,7 @@ Invoke multiple serial specialists when:
 
 ### Pre-Invocation (Required)
 
-1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
+1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `Skill("pact-harness:worktree-setup")` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 
@@ -1211,10 +1211,10 @@ Invoke multiple serial specialists when:
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
 - For serial dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
 
-**Escalate to `/PACT:orchestrate` when**:
+**Escalate to `/pact-harness:orchestrate` when**:
 - Task requires PREPARE or ARCHITECT phases (significant research or design decisions)
 - Shared-file dependencies need full phase-level coordination beyond comPACT's serial boundaries
-- Specialist reports a blocker (run `/PACT:imPACT` first)
+- Specialist reports a blocker (invoke `Skill("pact-harness:imPACT")` first)
 
 ### Auditor Dispatch
 
@@ -1240,17 +1240,17 @@ See the [serial Audit Protocol](pact-audit.md) for full details.
 4. **Create atomic commit(s)** — stage and commit before proceeding
 5. **Calibration** — The secretary gathers calibration metrics during HANDOFF processing. When asked, provide a brief difficulty assessment: was actual difficulty higher, lower, or about the same as predicted? Which dimensions surprised you?
 
-If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/pact-harness:peer-review` at its verify-only re-review.
 
 **Next steps** — After commit, use `AskUserQuestion` to ask: "Work committed. What next?"
-- Yes, create PR (Recommended) → invoke `/PACT:peer-review`
-- Continue working → stay in this workflow; more work may follow via `/PACT:comPACT` or `/PACT:orchestrate`
-- Pause work for now → invoke `/PACT:pause` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later.
+- Yes, create PR (Recommended) → invoke `Skill("pact-harness:peer-review")`
+- Continue working → stay in this workflow; more work may follow via `Skill("pact-harness:comPACT")` or `Skill("pact-harness:orchestrate")`
+- Pause work for now → invoke `Skill("pact-harness:pause")` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later.
 
 **If blocker reported**:
 1. Receive blocker from specialist
-2. Run `/PACT:imPACT` to triage
-3. May escalate to `/PACT:orchestrate` if task exceeds single-specialist scope
+2. Invoke `Skill("pact-harness:imPACT")` to triage
+3. May escalate to `/pact-harness:orchestrate` if task exceeds single-specialist scope
 
 ---
 
@@ -1267,7 +1267,7 @@ Keep it brief. No templates required.
 
 ## Task Hierarchy
 
-This document explains how PACT uses Claude Code's Task system to track work at multiple levels.
+This document explains how PACT uses the managed `pact` MCP board to track work at multiple levels.
 
 ### Hierarchy Levels
 
@@ -1367,7 +1367,7 @@ Include `scope_id` in task metadata to enable structured filtering:
 }
 ```
 
-The parent orchestrator iterates all tasks and filters by `scope_id` metadata to track per-scope progress. Claude Code's Task API does not support native scope filtering, so this convention-based approach is required.
+The parent orchestrator iterates `pact_task_list` results and filters each task through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.scope_id`. Scope filtering is a PACT board convention, not a host task API.
 
 #### Scoped Hierarchy
 
@@ -1506,31 +1506,22 @@ Skip for simple features or when "just build it."
 
 ## Agent Stall Detection
 
-**Stalled indicators** (Agent Teams model):
-- TeammateIdle event received but no completion message or blocker was sent via `pact_message_send`
-- Task status in `pact_task_list` shows `in_progress` but no `pact_message_send` activity from the teammate
-- Teammate process terminated without sending a completion message or blocker via `pact_message_send`
+**Stalled indicators** (native serial Agent model):
+- A fresh or resumed Agent parent result contains neither the required HANDOFF nor a blocker, and `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` has no new submission.
+- `pact_task_list` shows `in_progress`, while the task's board `update_sequence` is unchanged across two meaningful parent-result boundaries.
+- A same-id resume probe returns without draining its directive or advancing the board, or the native Agent call fails and the recovery procedure has exhausted its retry.
 
-Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `pact_message_send` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
-stalled immediately — UNLESS the idle crosses a directive you just sent in
-either order (a tick whose timestamp predates your send is a straggler from
-prior-turn state; a tick that postdates it may simply not have been acted on
-yet), or the task carries a live `intentional_wait`: those idles are
-delivery-ordering artifacts, not stalls. Discriminate by direction in
-[pact-completion-authority.md](pact-completion-authority.md#crossed-wake-idles-discriminate-by-timestamp-direction)
-— a predating tick takes no action, a postdating tick gets the
-one-redundant-confirm rule — and escalate to stall diagnosis only on
-task-file-mtime plus sustained-silence evidence.
+Detection is parent-driven. After every fresh Agent result, drain and acknowledge board messages, then read the exact task metadata and board `update_sequence`. For an unresolved wait, write the resolving metadata or status, send its durable message, and call `Agent(description=..., prompt=..., resume=<persisted-agent-id>)`; consume that parent result before diagnosing a stall. A board message alone is never a wake or evidence that the teammate acted. Do not use idle events, process modes, task files, or file timestamps as lifecycle signals.
 
 **Relationship to agent state model**: Stall detection is the binary endpoint (active vs. stalled). For finer-grained mid-execution assessment (converging/exploring/stuck), see the agent state model in [pact-variety.md](pact-variety.md#agent-state-model). An agent assessed as "stuck" via progress signals may stall if not intervened upon.
 
 ### Recovery Protocol
 
-1. Check the teammate's `pact_task_list` status and any partial task metadata or `pact_message_send` output for context on what happened
-2. Mark the stalled agent task as `completed` with `metadata={"stalled": true, "reason": "{what happened}"}`
-3. Assess: Is the work partially done? Can it be continued from where it stopped?
-4. Create a new agent task and spawn a new teammate to retry or continue the work, passing any partial output as context
-5. If stall persists after 1 retry, emit an **ALERT** algedonic signal (META-BLOCK category)
+1. Read the teammate's status and exact metadata through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`; drain and acknowledge any partial `pact_message_send` output.
+2. Compare board `update_sequence` with the previous parent-result boundary. If it changed, evaluate the new result instead of declaring a stall.
+3. For an unchanged board, send one diagnostic message and explicitly resume the persisted agent id. Consume the parent result and repeat the exact board read once.
+4. If the work remains stalled, the lead marks the task `completed` with `metadata={"stalled": true, "reason": "{what happened}"}`.
+5. Assess partial work and create a new task for a fresh Agent retry, passing the verified partial output as context. After one failed retry, emit an **ALERT** algedonic signal (META-BLOCK category).
 
 ### Prevention
 
@@ -1538,7 +1529,7 @@ Include in agent prompts: "If you encounter an error that prevents completion, s
 
 ### Non-Happy-Path Task Termination
 
-When an agent cannot complete normally (stall, failure, or unresolvable blocker), mark its task as `completed` with descriptive metadata:
+When an agent cannot complete normally (stall, failure, or unresolvable blocker), the lead marks its task `completed` with descriptive metadata:
 
 Metadata: `{"stalled": true, "reason": "..."}` | `{"failed": true, "reason": "..."}` | `{"blocked": true, "blocker_task": "..."}`
 
@@ -1696,9 +1687,9 @@ Recommendation: [A or B with brief rationale]
 
 | Response | Action |
 |----------|--------|
-| Confirmed (A) | Generate scope contracts (see [pact-scope-contract.md](pact-scope-contract.md)), then proceed to ATOMIZE phase, which dispatches `/PACT:rePACT` for each sub-scope |
+| Confirmed (A) | Generate scope contracts (see [pact-scope-contract.md](pact-scope-contract.md)), then proceed to ATOMIZE phase, which dispatches `/pact-harness:rePACT` for each sub-scope |
 | Rejected (B) | Continue single scope (today's behavior) |
-| Adjusted (C) | Generate scope contracts with user's modified boundaries, then proceed to ATOMIZE phase, which dispatches `/PACT:rePACT` for each sub-scope |
+| Adjusted (C) | Generate scope contracts with user's modified boundaries, then proceed to ATOMIZE phase, which dispatches `/pact-harness:rePACT` for each sub-scope |
 
 #### Autonomous Tier
 
@@ -1842,7 +1833,7 @@ The managed `pact-harness` plugin executes sub-scopes through native Kimi Agents
 | **Input: feature_context** | Explicit fresh-Agent prompt context and upstream board metadata |
 | **Input: worktree_path** | `pact_task_get(...).task.metadata.worktree_path`; the specialist works only inside it |
 | **Input: nesting_depth** | `pact_task_get(...).task.metadata.nesting_depth`; enforce the 1-level limit before dispatch |
-| **Output: handoff** | `pact_task_update(...).task.metadata.handoff` plus a board notify and the parent Agent result |
+| **Output: handoff** | `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.handoff` plus a drained board notify and the parent Agent result |
 | **Output: commits** | Specialist commits in the assigned feature worktree |
 | **Output: status** | `pact_task_update` / `pact_task_get` with full project/session/team/actor context |
 | **Delivery mechanism** | One fresh Agent result at a time; the lead drains and acknowledges board messages before continuing |
@@ -1875,19 +1866,19 @@ The managed `pact-harness` plugin executes sub-scopes through native Kimi Agents
 This phase dispatches sub-scopes for independent execution. Each sub-scope runs a full PACT cycle (Prepare → Architect → Code → Test) via rePACT.
 
 **Worktree isolation**: Before dispatching sub-scopes, create an isolated worktree for each:
-1. Invoke `/PACT:worktree-setup` with suffix branch: `feature-X--{scope_id}`
+1. Invoke `Skill("pact-harness:worktree-setup")` with suffix branch: `feature-X--{scope_id}`
 2. Pass the worktree path to the rePACT invocation so the sub-scope operates in its own filesystem
 
 **Persist scope state**: `pact_task_update(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
 
 **Dispatch**: Invoke `Skill("pact-harness:rePACT")` for each sub-scope serially. Sub-scopes read their scope contract from task metadata (not the prompt). Complete one sub-scope's fresh-Agent/result cycle before dispatching the next, regardless of whether files overlap. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
-**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/PACT:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
+**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/pact-harness:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
 
 **Before next phase**:
 - [ ] All sub-scope rePACT cycles complete
 - [ ] Contract fulfillment sections received from all sub-scopes
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **S4 Checkpoint**: All scopes delivered? Any scope stalled?
 
 ---
@@ -1904,7 +1895,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 1. For each completed sub-scope, merge its suffix branch to the feature branch
 2. Merge: `git merge --no-ff {sub-scope-branch}` — the `--no-ff` preserves scope boundaries in git history
 3. On merge conflict → emit algedonic ALERT (cross-scope interference indicates a `shared_files` constraint violation or incomplete contract)
-4. Invoke `/PACT:worktree-cleanup` for each sub-scope worktree
+4. Invoke `Skill("pact-harness:worktree-cleanup")` for each sub-scope worktree
 5. Proceed to contract verification and integration tests (below) on the merged feature branch
 
 **Delegate in serial**:
@@ -1922,7 +1913,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - All sub-scope handoffs (contract fulfillment sections)
 - "This is cross-scope integration verification. Focus on compatibility between scopes, not internal scope correctness."
 
-**On consolidation failure**: Route through `/PACT:imPACT` for triage. Possible outcomes:
+**On consolidation failure**: Route through `/pact-harness:imPACT` for triage. Possible outcomes:
 - Interface mismatch → re-invoke affected scope's coder to fix
 - Contract deviation → architect reviews whether deviation is acceptable
 - Test failure → test engineer provides details, coder fixes
@@ -1931,7 +1922,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - [ ] Cross-scope contract compatibility verified
 - [ ] Integration tests passing
 - [ ] Specialist handoff(s) received
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **Create atomic commit(s)** of CONSOLIDATE phase work
 - [ ] **S4 Checkpoint**: Scopes compatible? Integration clean? Plan viable?
 
@@ -2201,79 +2192,19 @@ pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.hando
 
 After the teammate's Agent result arrives, drain `pact_message_list`, inject the notify payload into context, and acknowledge only the delivered message ids. Validate the payload against `pact_task_get(...).task.metadata.handoff` before accepting or rejecting. The board read and the message payload must agree; a missing or diverging board value is an integrity finding to resolve before the status transition. Accepted HANDOFF content is immutable to teammates unless the lead explicitly rejects it and requests a revision.
 
-### Crossed-Wake Idles: Discriminate by Timestamp Direction
+### Parent-Result and Board-Sequenced Wait Resolution
 
-Your durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` races the teammate's turn-end idle notification: inbox
-files are written asynchronously on delivery, so a teammate's idle notification can
-reach you AFTER your directive send while the teammate has not yet seen the wake. This
-happens at every wait-resolution seam — teachback acceptance, HANDOFF acceptance,
-commit confirmation, rejection — and identically under in-process and tmux
-teammateMode: the race is delivery-ordering, not mode-specific. The
-teachback-acceptance seam named here is this delivery-ordering race — your wake
-crossing the teammate's idle notification — not the disk-read stranding race the
-pact_task_update-first pair ordering removed. The idle
-notification alone cannot distinguish "idle because my wake has not landed yet"
-from "idle because the teammate stalled".
+A durable board message is data, not a native wake. Every wait resolution therefore uses the same lifecycle: consume the prior parent Agent result, drain and acknowledge its board messages, read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`, apply the status or metadata update, send the durable directive, and explicitly call `Agent(description=..., prompt=..., resume=<persisted-agent-id>)`. Require the same returned agent id and consume the new parent result before further dispatch.
 
-Discriminate by direction — the race crosses your directive in BOTH orders.
-An idle notification from a teammate you have just directed (any wake,
-confirm, or other send that resolves the teammate's wait) either predates
-your directive send or postdates it, and the two cases get different
-handling:
+At each parent-result boundary:
 
-- **A notification that predates your directive send is a straggler.** The
-  idle event fires at the end of the teammate's turn, so a tick generated
-  before your directive was sent is a late delivery of prior-turn state.
-  Take no action and proceed — it is not a stall signal at all.
-- **On ambiguous timestamps, one board read settles it.** Read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` and apply its predicate: a claim present means the teammate is proceeding on the directive; a claim absent falls through to the postdating procedure (one redundant confirm, then stop).
-- **Two idle ticks before any stall diagnosis.** A single tick is never
-  evidence, and a tick that predates your directive send never counts —
-  count only ticks that postdate the send or remain ambiguous. Escalate
-  only on unchanged board `update_sequence` plus sustained-silence
-  evidence (see [pact-agent-stall.md](pact-agent-stall.md)).
-- **Never accelerate nudging in response to idle ticks.** Patience is the
-  counter: faster sends produce the crossed-message rhythm, they do not
-  resolve it.
+1. Drain `pact_message_list` and acknowledge only delivered message ids.
+2. Read the task through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` and compare board `update_sequence` with the prior boundary.
+3. If the submission or wait resolved, accept or reject through update → message → same-id resume → parent result. The lead completes every teammate-owned task except the documented signal and secretary carve-outs.
+4. If the board is unchanged, send at most one diagnostic directive and explicitly resume the same id once. Do not infer progress or stall from the message send itself.
+5. Escalate only when the resumed parent result still has no required HANDOFF or blocker and board `update_sequence` remains unchanged. Follow [pact-agent-stall.md](pact-agent-stall.md).
 
-When the notification postdates your directive send, the teammate may not
-have acted on it yet — apply the redundant-confirm procedure. Decide any
-pending teachback first: the confirm below is counted while one is pending.
-
-1. **On an idle notification that postdates your directive send**, read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` for the teammate's task. If it shows the wait resolved AND acted on (e.g., the follow-on task claimed), do nothing: the resume landed.
-2. **If the durable read shows the wait resolved but not yet acted on (or
-   unresolved)**, send exactly ONE redundant confirm naming the actionable durable
-   state (e.g., "your teachback on Task A was accepted and A is completed on disk;
-   Task B is claimable now"). Name the state,
-   not "checking in" — the confirm must let the teammate act from it alone, because
-   it may render before your original wake.
-3. **Further idle ticks are NOT stalls.** After the one redundant confirm, send no
-   further confirms and do not read subsequent idle notifications as stall
-   evidence. Escalate to stall diagnosis (see [pact-agent-stall.md](pact-agent-stall.md))
-   only on unchanged board `update_sequence` plus sustained-silence evidence:
-   no inbound `pact_message_send` from the teammate across multiple idle cycles well
-   past your directive send.
-
-**Non-goal — no synchronous SEND-SIDE wake detection.** Do not attempt to close this race with a
-synchronous hook on the lead's send path, and reject future proposals to reintroduce one: `pact_message_send`
-does fire `PreToolUse`, but that hook runs before delivery, so it cannot observe
-the wake; `PostToolUse` remains unmeasured, not refuted; inbox files are written
-asynchronously on delivery; ordinary `TeammateIdle` notifications fire at turn-end regardless of what has just
-landed in the recipient's inbox. Synchronous SEND-SIDE wake/send detection is therefore
-dead-by-construction and historically produced near-100% false positives.
-
-**Receive-side exception.** The non-goal covers the lead's send path only: a `TeammateIdle` hook may
-briefly delay an in-process teammate's idle so a message arriving meanwhile can be delivered before the idle is announced.
-Crossings still occur, so apply the redundant-confirm procedure above unchanged.
-
-The receive-side hold supplements, and does not replace, the existing mitigation layer: redundant-by-design wake handling on both sides (this rule
-plus the teammate-side disk-first re-read in
-[pact-agent-teams §On Wake](../skills/pact-agent-teams/SKILL.md#on-wake-disk-first-re-read-seam-agnostic))
-plus the duration-keyed `missed_wake_scan` hook that re-surfaces stale
-`awaiting_lead_completion` waits at your next user prompt or session start. Deferred-audit content comparison remains a non-goal: the delivered message drains from disk on recipient consumption and survives only in the recipient's conversation context, so no hook running at a later turn boundary can read the message bytes — the deferred disk-vs-message audit is instruction-layer by necessity; reject future proposals to mechanize it. The
-update → message → same-id resume → parent-result ordering above is unchanged by this rule — pact_task_update-first ordering
-stays load-bearing.
-
----
+A resumed teammate drains and acknowledges the directive before acting, confirms the exact board metadata, clears `intentional_wait`, and returns its result to the parent. No idle notification, timestamp on a task file, process mode, or send-side hook participates in this decision.
 
 ## Teachback Review
 
@@ -2434,7 +2365,7 @@ pact_message_send(
 )
 ```
 
-**Why dual-channel**: metadata gives the durable revision spec; the durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` carries that payload verbatim, so the teammate wakes and reads the corrections in the message itself — the disk copy is confirmation, not the primary. Single-channel via metadata only fails because the idle teammate can't self-wake to read it. Single-channel via `pact_message_send` only loses durability — the corrections need to survive teammate compaction or agent restart.
+**Why dual-channel plus resume**: metadata gives the durable revision spec and the message carries its payload verbatim. The explicit `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` is what resumes the teammate to drain, acknowledge, and read that message; the board copy confirms it. Metadata or a board message without the same-id resume leaves the teammate idle, so every rejection requires update → message → same-id resume → parent result.
 
 **Recovery flow on rejection**:
 
@@ -2457,7 +2388,7 @@ pact_message_send(
 | Architect | `docs/architecture/` |
 
 **Plan vs. Architecture artifacts**:
-- **Plans** (`docs/plans/`): Pre-approval roadmaps created by `/PACT:plan-mode`. Created *before* implementation begins.
+- **Plans** (`docs/plans/`): Pre-approval roadmaps created by `/pact-harness:plan-mode`. Created *before* implementation begins.
 - **Architecture** (`docs/architecture/`): Formal specifications created by `pact-architect` *during* the Architect phase.
 
 **No persistent logging for CODE/TEST phases.** Context passes via structured handoffs between agents. Git commits capture the audit trail.

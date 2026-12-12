@@ -21,9 +21,9 @@ Score each dimension 1-4 and sum:
 
 | Score | Variety Level | Recommended Workflow |
 |-------|---------------|---------------------|
-| **4-6** | Low | `/PACT:comPACT` |
-| **7-10** | Medium | `/PACT:orchestrate` |
-| **11-14** | High | `/PACT:plan-mode` → `/PACT:orchestrate` |
+| **4-6** | Low | `/pact-harness:comPACT` |
+| **7-10** | Medium | `/pact-harness:orchestrate` |
+| **11-14** | High | `/pact-harness:plan-mode` → `/pact-harness:orchestrate` |
 | **15-16** | Extreme | Research spike → Reassess |
 
 **Calibration Examples**:
@@ -60,7 +60,7 @@ Before finalizing the variety score, search pact-memory for recurring patterns i
 **Amplify** (increase response capacity):
 - Invoke additional specialists
 - Enable serial execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
-- Invoke nested PACT (`/PACT:rePACT`) for complex sub-components
+- Invoke nested PACT (`/pact-harness:rePACT`) for complex sub-components
 - Run PREPARE phase to build understanding
 - Apply risk-tiered testing (CRITICAL/HIGH) for high-risk areas
 
@@ -95,7 +95,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 > **Cybernetic basis**: Bateson's deutero-learning — the system learns to learn by comparing
 > predicted difficulty against actual outcomes, creating a feedback loop for scoring accuracy.
 
-At workflow completion (`/PACT:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
+At workflow completion (`/pact-harness:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
 
 **Schema**:
 
@@ -188,7 +188,7 @@ The wrap-up retrospective's Q5 reports the CALIBRATION DELTA — the feature-lev
 
 **Two relation types are in one key set, and a reader cannot treat all ten alike.** The snapshot-resolved cells — arm 1 — PARTITION the members whose final value came from the latest snapshot — every member NOT counted in `fallback_used` — and are keyed first on the `dispatch_site` value, then on whether the totals agree, then on the dimension vectors, so such a member reaches one cell only: `late_stamped` (no `variety` key), `dispatch_malformed` (a `variety` key that does not resolve), `superseded` (resolves, totals differ), `dimensions_incomparable` (totals agree, a vector incomplete), `superseded_dimensions_only` (totals agree, vectors differ), and the one cell that carries no key — members for which the two totals agree and the two dimension vectors agree. A member on the fallback path is outside all six. The fallback-path terms are a NESTING. `fallback_used` contains `total_unresolved`, and `total_unresolved` contains `malformed`. The difference between the middle term and the inner one is the honest un-stamped dispatch on the fallback path.
 
-**The preconditions a final value rests on.** The final value of a member is correct only when four conditions hold at the write that produced its latest snapshot. First, `variety` is a targeted key of the per-write mirror. Second, `variety` is not in the snapshot exclusion set. Third, the write comes from the canonical journal frame, and a tmux teammate frame skips the per-write mirror. Fourth, the write is not a post-completion write. These four are properties of the emitter and not of the caller. So a caller can satisfy the two preconditions the helper states and read a stale value even so.
+**The preconditions a final value rests on.** The final value of a member is correct only when four conditions hold at the write that produced its latest snapshot. First, `variety` is a targeted key of the per-write mirror. Second, `variety` is not in the snapshot exclusion set. Third, the write comes from the canonical journal frame, and a frame without canonical journal identity skips the per-write mirror. Fourth, the write is not a post-completion write. These four are properties of the emitter and not of the caller. So a caller can satisfy the two preconditions the helper states and read a stale value even so.
 
 **What these counters cannot report.** The join cannot report a rationale-only correction, because the `dispatch_site` projection carries the four dimensions and their total and drops the `*_rationale` strings, so a corrected rationale has nothing on that side to compare against. Rationale corrections are the more frequent class in the field. So the sum of `superseded` and `superseded_dimensions_only` counts the corrections that moved a total or a dimension, and is not the number of corrections that occurred. A compare of two snapshots for one task stays available and is a different question from this one.
 

@@ -15,19 +15,19 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 This phase dispatches sub-scopes for independent execution. Each sub-scope runs a full PACT cycle (Prepare → Architect → Code → Test) via rePACT.
 
 **Worktree isolation**: Before dispatching sub-scopes, create an isolated worktree for each:
-1. Invoke `/PACT:worktree-setup` with suffix branch: `feature-X--{scope_id}`
+1. Invoke `Skill("pact-harness:worktree-setup")` with suffix branch: `feature-X--{scope_id}`
 2. Pass the worktree path to the rePACT invocation so the sub-scope operates in its own filesystem
 
 **Persist scope state**: `pact_task_update(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
 
 **Dispatch**: Invoke `Skill("pact-harness:rePACT")` for each sub-scope serially. Sub-scopes read their scope contract from task metadata (not the prompt). Complete one sub-scope's fresh-Agent/result cycle before dispatching the next, regardless of whether files overlap. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
-**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/PACT:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
+**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/pact-harness:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
 
 **Before next phase**:
 - [ ] All sub-scope rePACT cycles complete
 - [ ] Contract fulfillment sections received from all sub-scopes
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **S4 Checkpoint**: All scopes delivered? Any scope stalled?
 
 ---
@@ -44,7 +44,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 1. For each completed sub-scope, merge its suffix branch to the feature branch
 2. Merge: `git merge --no-ff {sub-scope-branch}` — the `--no-ff` preserves scope boundaries in git history
 3. On merge conflict → emit algedonic ALERT (cross-scope interference indicates a `shared_files` constraint violation or incomplete contract)
-4. Invoke `/PACT:worktree-cleanup` for each sub-scope worktree
+4. Invoke `Skill("pact-harness:worktree-cleanup")` for each sub-scope worktree
 5. Proceed to contract verification and integration tests (below) on the merged feature branch
 
 **Delegate in serial**:
@@ -62,7 +62,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - All sub-scope handoffs (contract fulfillment sections)
 - "This is cross-scope integration verification. Focus on compatibility between scopes, not internal scope correctness."
 
-**On consolidation failure**: Route through `/PACT:imPACT` for triage. Possible outcomes:
+**On consolidation failure**: Route through `/pact-harness:imPACT` for triage. Possible outcomes:
 - Interface mismatch → re-invoke affected scope's coder to fix
 - Contract deviation → architect reviews whether deviation is acceptable
 - Test failure → test engineer provides details, coder fixes
@@ -71,7 +71,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - [ ] Cross-scope contract compatibility verified
 - [ ] Integration tests passing
 - [ ] Specialist handoff(s) received
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **Create atomic commit(s)** of CONSOLIDATE phase work
 - [ ] **S4 Checkpoint**: Scopes compatible? Integration clean? Plan viable?
 

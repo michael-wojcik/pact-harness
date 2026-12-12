@@ -79,9 +79,9 @@ A_id = pact_task_create(
                 "Then send the notify pact_message_send carrying the canonical payload verbatim (pact-teachback Step 2). "
                 "SET intentional_wait{reason=awaiting_lead_completion, expected_resolver=lead, since=<canonical_since() output>, covers_since=<the same value as since>}. End the turn (idle). "
                 "DO NOT mark this task completed — team-lead-only completion. Lead will mark completed "
-                "after teachback acceptance, then send a wake-signal pact_message_send confirming Task B is claimable. "
-                "If TEACHBACK is rejected, team-lead writes metadata.teachback_rejection and sends a "
-                "wake-signal pact_message_send carrying the rejection payload verbatim; revise on this same task.\n\n"
+                "after teachback acceptance, then send a durable pact_message_send and explicitly resume your persisted agent id. "
+                "If TEACHBACK is rejected, team-lead writes metadata.teachback_rejection, sends the rejection payload, "
+                "and explicitly resumes your persisted agent id; revise on this same task after that resume.\n\n"
                 "When Task B unblocks, claim it (pact_task_update status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
                 "Mission for Task B: the primary-work task assigned to you in your pact_task_list (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
 )
@@ -252,7 +252,7 @@ AskUserQuestion(
 )
 ```
 
-If comPACT selected, hand off to `/PACT:comPACT`.
+If comPACT is selected, hand off through `Skill("pact-harness:comPACT")`.
 
 ---
 
@@ -270,7 +270,7 @@ Independence determines scope boundaries and ordering flexibility; it never perm
 
 ---
 
-1. **Set up worktree**: If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. This creates both the feature branch and its worktree. All subsequent phases work in the worktree.
+1. **Set up worktree**: If already in a worktree for this feature, reuse it. Otherwise, invoke `Skill("pact-harness:worktree-setup")` with the feature branch name. This creates both the feature branch and its worktree. All subsequent phases work in the worktree.
 2. **Session team**: The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **Check for plan** in `docs/plans/` matching this task
 
@@ -278,7 +278,7 @@ Independence determines scope boundaries and ordering flexibility; it never perm
 
 | Status | Action |
 |--------|--------|
-| PENDING APPROVAL | `/PACT:orchestrate` = implicit approval → update to IN_PROGRESS |
+| PENDING APPROVAL | `/pact-harness:orchestrate` = implicit approval → update to IN_PROGRESS |
 | APPROVED | Update to IN_PROGRESS |
 | BLOCKED | Ask user to resolve or proceed without plan |
 | IN_PROGRESS | Confirm: continue or restart? |
@@ -468,7 +468,7 @@ When a phase is skipped but a coder encounters a decision that would have been h
 |----------------|----------|--------|
 | **Minor** | Naming conventions, local file structure, error message wording | Coder decides, documents in commit message |
 | **Moderate** | Interface shape within your module, error handling pattern, internal component boundaries | Coder decides and implements, but flags decision with rationale in HANDOFF; orchestrator validates before next phase |
-| **Major** | New module needed, cross-module contract, architectural pattern affecting multiple components | Blocker → `/PACT:imPACT` → may need to run skipped phase |
+| **Major** | New module needed, cross-module contract, architectural pattern affecting multiple components | Blocker → `/pact-harness:imPACT` → may need to run skipped phase |
 
 **Boundary heuristic**: If a decision affects files outside the current specialist's scope, treat it as Major.
 
@@ -551,7 +551,7 @@ JSON
   ```
 - [ ] **Complete the PREPARE phase task** — ONLY after the artifact check and the `artifact_paths` emit above: `pact_task_update(prepareTaskId, status="completed")`. This ordering is load-bearing: the emit MUST land before the phase-task completion so the durability pointer is on disk by the time completion is observed. (A skipped PREPARE phase completes earlier with `metadata.skipped=true` and runs neither the check nor the emit.)
 - [ ] Specialist HANDOFF received
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **S4 Checkpoint** (see [pact-s4-checkpoints.md](../protocols/pact-s4-checkpoints.md)): Environment stable? Model aligned? Plan viable? Optionally query secretary for S4 pattern check (variety 7+). See [pact-orchestrator §Memory Management](../agents/pact-orchestrator.md#memory-management).
 
 **Serial dispatch within PREPARE**: If research spans multiple independent areas (e.g., "research auth options AND caching strategies"), use clear scope boundaries and complete one fresh-preparer/result cycle before dispatching the next. Include earlier research results in later prompts when they affect the scope.
@@ -675,7 +675,7 @@ JSON
   ```
 - [ ] **Complete the ARCHITECT phase task** — ONLY after the artifact check and the `artifact_paths` emit above: `pact_task_update(architectTaskId, status="completed")`. This ordering is load-bearing: the emit MUST land before the phase-task completion so the durability pointer is on disk by the time completion is observed. (A skipped ARCHITECT phase completes earlier with `metadata.skipped=true` and runs neither the check nor the emit.)
 - [ ] Specialist HANDOFF received
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **S4 Checkpoint**: Environment stable? Model aligned? Plan viable?
 
 **serial dispatch within ARCHITECT**: If designing multiple independent components (e.g., "design user service AND notification service"), invoke multiple architects serially. Ensure interface contracts between components are defined as a coordination checkpoint.
@@ -848,8 +848,8 @@ Pass through whatever the coder's stage-ready message claimed about the staged w
 - [ ] Implementation complete
 - [ ] Scoped test run green at every commit boundary (the tests the change affects, plus plan-named subsets; fix any tests your changes break); the full suite is not a per-commit gate — it is owed once at the PR boundary, and the TEST-phase checklist below owns it; if TEST is skipped, the lead runs it once before opening the PR, or defers to the project's required full-suite gate once the PR exists
 - [ ] Specialist HANDOFF(s) received
-- [ ] If blocker reported → `/PACT:imPACT`
-- [ ] **Create atomic commit(s)** of CODE phase work (preserves work before strategic re-assessment). Lead owns commits; specialists stage + `pact_message_send` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so TeammateIdle hooks do not nag while the team-lead works through the commit sequence; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
+- [ ] If blocker reported → `/pact-harness:imPACT`
+- [ ] **Create atomic commit(s)** of CODE phase work (preserves work before strategic re-assessment). Lead owns commits; specialists stage + `pact_message_send` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so the lead can inspect the pending commit through the board; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
 - [ ] **Journal event**: After each commit, write a `commit` event:
   ```bash
   set -e
@@ -893,15 +893,15 @@ If a sub-task emerges that is too complex for a single specialist invocation:
 | Sub-Task Complexity | Indicators | Use |
 |---------------------|------------|-----|
 | **Simple** | Code-only, clear requirements | Direct specialist invocation |
-| **Focused** | Independent sub-tasks, no research needed | `/PACT:comPACT` |
-| **Complex** | Needs own P→A→C→T cycle | `/PACT:rePACT` |
+| **Focused** | Independent sub-tasks, no research needed | `/pact-harness:comPACT` |
+| **Complex** | Needs own P→A→C→T cycle | `/pact-harness:rePACT` |
 
-**When to use `/PACT:rePACT`:**
+**When to use `/pact-harness:rePACT`:**
 - Sub-task needs its own research/preparation phase
 - Sub-task requires architectural decisions before coding
 - Sub-task spans multiple concerns within a domain
 
-**Phase re-entry** (via `/PACT:imPACT`): When imPACT decides to redo a prior phase, create a new retry phase task — do not reopen the completed one. See [imPACT.md Phase Re-Entry Task Protocol](imPACT.md#phase-re-entry-task-protocol) for details.
+**Phase re-entry** (via `/pact-harness:imPACT`): When imPACT decides to redo a prior phase, create a new retry phase task — do not reopen the completed one. See [imPACT.md Phase Re-Entry Task Protocol](imPACT.md#phase-re-entry-task-protocol) for details.
 
 ---
 
@@ -909,7 +909,7 @@ If a sub-task emerges that is too complex for a single specialist invocation:
 
 Execute the [ATOMIZE Phase protocol](../protocols/pact-scope-phases.md#atomize-phase).
 
-**Worktree isolation**: Before dispatching each sub-scope's rePACT, invoke `/PACT:worktree-setup` with the suffix branch name (e.g., `feature-X--backend`). Pass the resulting worktree path to the rePACT invocation.
+**Worktree isolation**: Before dispatching each sub-scope's rePACT, invoke `Skill("pact-harness:worktree-setup")` with the suffix branch name (e.g., `feature-X--backend`). Pass the resulting worktree path to the rePACT invocation.
 
 **Persist scope state**: `pact_task_update(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
 
@@ -919,7 +919,7 @@ Execute the [ATOMIZE Phase protocol](../protocols/pact-scope-phases.md#atomize-p
 
 Execute the [CONSOLIDATE Phase protocol](../protocols/pact-scope-phases.md#consolidate-phase).
 
-**Worktree cleanup**: After merging each sub-scope branch back to the feature branch, invoke `/PACT:worktree-cleanup` for that sub-scope's worktree.
+**Worktree cleanup**: After merging each sub-scope branch back to the feature branch, invoke `Skill("pact-harness:worktree-cleanup")` for that sub-scope's worktree.
 
 ---
 
@@ -980,7 +980,7 @@ Agent(
 **Before completing**:
 - [ ] Full test suite run once — the single pre-PR full run; run it as a whole rather than a subset of paths, or defer to the project's required full-suite gate once the PR exists
 - [ ] Specialist HANDOFF received
-- [ ] If blocker reported → `/PACT:imPACT`
+- [ ] If blocker reported → `/pact-harness:imPACT`
 - [ ] **Agreement verification (L2)**: Before creating PR, verify implementation fulfills original purpose. `pact_message_send` to test engineer to verify: "Does the tested implementation match the original requirements?" Background: [pact-ct-teachback.md](../protocols/pact-ct-teachback.md).
 - [ ] **Create atomic commit(s)** of TEST phase work (preserves work before strategic re-assessment)
 - [ ] **Journal event**: After each commit, write a `commit` event (same pattern as CODE phase commits, with `phase='TEST'`)
@@ -1054,5 +1054,5 @@ After you resolve a blocker, resume the teammate by its persisted agent id. Spaw
    python3 "{plugin_root}/hooks/shared/backlog.py" set <item-id> --status done
    ```
    Report what you wrote. If the write is refused, report the refusal and carry on.
-5. **Return to a calling review**: if `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this orchestrate is fixing review findings. Return to that `/PACT:peer-review` at its verify-only re-review, and stop here.
-6. **Invoke `/PACT:peer-review`** to create the PR and run the multi-agent review. Peer-review holds the merge checkpoint and names the next command: `/PACT:wrap-up` after a merge, `/PACT:pause` on a pause.
+5. **Return to a calling review**: if `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this orchestrate is fixing review findings. Return to that `/pact-harness:peer-review` at its verify-only re-review, and stop here.
+6. **Invoke `Skill("pact-harness:peer-review")`** to create the PR and run the multi-agent review. Peer-review holds the merge checkpoint and names the next command: `/pact-harness:wrap-up` after a merge, `/pact-harness:pause` on a pause.

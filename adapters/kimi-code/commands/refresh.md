@@ -1,5 +1,5 @@
 ---
-description: Mid-workstream context checkpoint — harvest, persist, shut down teammates, stand by for /compact + /PACT:bootstrap
+description: Mid-workstream context checkpoint — harvest, persist, shut down teammates, stand by for /compact + /pact-harness:bootstrap
 ---
 
 ## Kimi Code execution contract
@@ -8,7 +8,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 # PACT Refresh Protocol
 
-Reset the context window mid-workstream without losing state. Refresh harvests pending knowledge, persists a resumable checkpoint to the session journal, shuts down teammates, and stands by for the user to run `/compact` (canonical) and then `/PACT:bootstrap`. The workstream CONTINUES after the reset — nothing is closed, merged, or cleaned up.
+Reset the context window mid-workstream without losing state. Refresh harvests pending knowledge, persists a resumable checkpoint to the session journal, shuts down teammates, and stands by for the user to run `/compact` (canonical) and then `/pact-harness:bootstrap`. The workstream CONTINUES after the reset — nothing is closed, merged, or cleaned up.
 
 > **Cross-reference**: For a PR-open pause with later resumption, see [pause.md](pause.md). For end-of-session cleanup and close, see [wrap-up.md](wrap-up.md).
 
@@ -18,11 +18,11 @@ Reset the context window mid-workstream without losing state. Refresh harvests p
 
 | Command | Purpose | Workstream state after |
 |---------|---------|------------------------|
-| `/PACT:pause` | PR open, resume the review later | Paused (PR open) |
-| `/PACT:wrap-up` | End-of-session cleanup + close | Ended |
-| `/PACT:refresh` | Mid-workstream context checkpoint | **Active — continues after `/compact` + `/PACT:bootstrap`** |
+| `/pact-harness:pause` | PR open, resume the review later | Paused (PR open) |
+| `/pact-harness:wrap-up` | End-of-session cleanup + close | Ended |
+| `/pact-harness:refresh` | Mid-workstream context checkpoint | **Active — continues after `/compact` + `/pact-harness:bootstrap`** |
 
-Use refresh when the context window is near exhaustion while work is still mid-flight — for example CODE complete but TEST pending, a live HALT/algedonic signal, or worktrees holding unmerged commits. No orchestration retrospective runs (the arc is mid-flight, not ending); `/PACT:pin-memory` is optional; the harvest and its drain confirmation are MANDATORY.
+Use refresh when the context window is near exhaustion while work is still mid-flight — for example CODE complete but TEST pending, a live HALT/algedonic signal, or worktrees holding unmerged commits. No orchestration retrospective runs (the arc is mid-flight, not ending); `/pact-harness:pin-memory` is optional; the harvest and its drain confirmation are MANDATORY.
 
 ---
 
@@ -41,7 +41,7 @@ Use refresh when the context window is near exhaustion while work is still mid-f
 
 ### 1. Preflight — degenerate case
 
-Scan `pact_task_list` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
+Scan `pact_task_list` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/pact-harness:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
 
 ### 2. HARVEST — memory consolidation (Pass 2)
 
@@ -142,7 +142,7 @@ After the teammate loop, prune review scratch to the newest round: `python3 "{pl
 Report to the user:
 
 ```
-"Context checkpoint complete. Run /compact now, then /PACT:bootstrap to resume mid-flight."
+"Context checkpoint complete. Run /compact now, then /pact-harness:bootstrap to resume mid-flight."
 ```
 
 Until bootstrap runs:
@@ -155,5 +155,5 @@ Until bootstrap runs:
 If the Telegram bridge is active, send a notification:
 
 ```
-telegram_notify("Context checkpoint complete. Run /compact, then /PACT:bootstrap to resume mid-flight.")
+telegram_notify("Context checkpoint complete. Run /compact, then /pact-harness:bootstrap to resume mid-flight.")
 ```

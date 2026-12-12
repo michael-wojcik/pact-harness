@@ -179,7 +179,7 @@ describe('validateEmail', () => {
 
 Any hook (or component) whose observable value depends on an **integration seam** —
 task-directory resolution, the real session journal/inbox, an env-keyed path
-(`CLAUDE_*`), or the real platform task store — MUST have at least one test that
+(`PACT_*`, `KIMI_*`), or the real platform task store — MUST have at least one test that
 exercises that seam **for real** (a temp git repo, a real on-disk task JSON, a
 real journal write), not a mock or monkeypatch of the seam itself.
 

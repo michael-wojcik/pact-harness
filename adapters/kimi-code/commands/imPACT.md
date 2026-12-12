@@ -129,7 +129,7 @@ Answer three questions:
 |---------|------|--------|
 | **Redo prior phase** | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | **Augment present phase** | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
-| **Invoke rePACT** | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
+| **Invoke rePACT** | Sub-task needs own P→A→C→T cycle | Use `/pact-harness:rePACT` for nested cycle |
 | **Terminate agent** | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | Stop its active native background `task_id` with `TaskStop` when one exists, then lead-issued `pact_task_update(task_id, status="completed", metadata={"terminated": true, "reason": "..."})` and `pact_member_remove(name=<agent-name>)` after its terminal result |
 | **Not truly blocked** | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | **Escalate to user** | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
@@ -137,9 +137,9 @@ Answer three questions:
 **Return to the caller**: imPACT runs inside another workflow. After the chosen outcome is carried out and the blocker task is completed, resume the workflow whose task the blocker blocked, at the step that blocked. Never start a new workflow from imPACT.
 
 **When to consider rePACT**:
-If the blocker reveals that a sub-task is more complex than expected and needs its own research/design phase, use `/PACT:rePACT` instead of just augmenting:
+If the blocker reveals that a sub-task is more complex than expected and needs its own research/design phase, use `/pact-harness:rePACT` instead of just augmenting:
 ```
-/PACT:rePACT backend "implement the OAuth2 token refresh that's blocking us"
+/pact-harness:rePACT backend "implement the OAuth2 token refresh that's blocking us"
 ```
 
 **When to terminate**: Last resort — agent resumed once and stalled again, looping on the same error 3+ times, or context exhausted. If a native background task is active, stop that task id with `TaskStop`; then record `metadata.terminated=true` through a lead `pact_task_update` and deactivate the member with `pact_member_remove` after its terminal result. Do not resume that member. Bind a fresh member with `pact_member_add`, spawn one fresh Agent with the partial HANDOFF from `pact_task_get(...).task.metadata`, and wait for its result.

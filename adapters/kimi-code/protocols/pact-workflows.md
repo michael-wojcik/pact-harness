@@ -15,18 +15,18 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 | **wrap-up** | After a merge, or to end the session | Retrospective, memory consolidation, cleanup, session decision |
 | **pause** | PR open, not ready to merge | Consolidate memory, persist state, shut down teammates |
 
-**Chain**: `/PACT:orchestrate` or `/PACT:comPACT` → `/PACT:peer-review` → merge → `/PACT:wrap-up`. `/PACT:pause` and `/PACT:refresh` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `/PACT:imPACT` returns to the workflow it was triaging, and `/PACT:comPACT` or `/PACT:orchestrate` dispatched to fix review findings returns to that `/PACT:peer-review`.
+**Chain**: `/pact-harness:orchestrate` or `/pact-harness:comPACT` → `/pact-harness:peer-review` → merge → `/pact-harness:wrap-up`. `/pact-harness:pause` and `/pact-harness:refresh` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `/pact-harness:imPACT` returns to the workflow it was triaging, and `/pact-harness:comPACT` or `/pact-harness:orchestrate` dispatched to fix review findings returns to that `/pact-harness:peer-review`.
 
 ### Lead-vs-Teammate Completion Responsibilities (per workflow)
 
 | Workflow | Teammate completion authority | Lead completion authority |
 |---|---|---|
-| `/PACT:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
-| `/PACT:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
-| `/PACT:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
-| `/PACT:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
-| `/PACT:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
-| `/PACT:imPACT` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
+| `/pact-harness:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
+| `/pact-harness:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
+| `/pact-harness:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
+| `/pact-harness:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
+| `/pact-harness:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
+| `/pact-harness:imPACT` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
 
 Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), session briefing + memory-save (secretary), force-termination (imPACT). See [pact-completion-authority.md](pact-completion-authority.md) for the full acceptance + rejection recipes and carve-out rationale; [Completion Authority](pact-completion-authority.md#completion-authority) holds the slim team-lead-side summary.
 
@@ -53,16 +53,16 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 
 **Key rules**:
 - **No implementation** — planning consultation only
-- **No git branch** — that happens when `/PACT:orchestrate` runs
+- **No git branch** — that happens when `/pact-harness:orchestrate` runs
 - Specialists operate in "planning-only mode" (analysis, not action)
 - Conflicts surfaced and resolved (or flagged for user decision)
 
 **Output**: `docs/plans/{feature-slug}-plan.md`
 
-**After approval**: User runs `/PACT:orchestrate {task}`, which references the plan.
+**After approval**: User runs `/pact-harness:orchestrate {task}`, which references the plan.
 
 **When to recommend alternatives**:
-- Trivial task → `/PACT:comPACT`
+- Trivial task → `/pact-harness:comPACT`
 - Unclear requirements → Ask clarifying questions first
 - Need research before planning → Run preparation phase alone first
 
@@ -84,7 +84,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 |---------|------|--------|
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
-| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
+| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/pact-harness:rePACT` for nested cycle |
 | Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | Stop active native background `task_id` when present + lead `pact_task_update(..., status="completed", metadata={"terminated": true})` + `pact_member_remove` after terminal result + one fresh Agent with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | Escalate to user | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
@@ -142,7 +142,7 @@ Invoke multiple serial specialists when:
 
 ### Pre-Invocation (Required)
 
-1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
+1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `Skill("pact-harness:worktree-setup")` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 
@@ -161,10 +161,10 @@ Invoke multiple serial specialists when:
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
 - For serial dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
 
-**Escalate to `/PACT:orchestrate` when**:
+**Escalate to `/pact-harness:orchestrate` when**:
 - Task requires PREPARE or ARCHITECT phases (significant research or design decisions)
 - Shared-file dependencies need full phase-level coordination beyond comPACT's serial boundaries
-- Specialist reports a blocker (run `/PACT:imPACT` first)
+- Specialist reports a blocker (invoke `Skill("pact-harness:imPACT")` first)
 
 ### Auditor Dispatch
 
@@ -190,16 +190,16 @@ See the [serial Audit Protocol](pact-audit.md) for full details.
 4. **Create atomic commit(s)** — stage and commit before proceeding
 5. **Calibration** — The secretary gathers calibration metrics during HANDOFF processing. When asked, provide a brief difficulty assessment: was actual difficulty higher, lower, or about the same as predicted? Which dimensions surprised you?
 
-If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/pact-harness:peer-review` at its verify-only re-review.
 
 **Next steps** — After commit, use `AskUserQuestion` to ask: "Work committed. What next?"
-- Yes, create PR (Recommended) → invoke `/PACT:peer-review`
-- Continue working → stay in this workflow; more work may follow via `/PACT:comPACT` or `/PACT:orchestrate`
-- Pause work for now → invoke `/PACT:pause` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later.
+- Yes, create PR (Recommended) → invoke `Skill("pact-harness:peer-review")`
+- Continue working → stay in this workflow; more work may follow via `Skill("pact-harness:comPACT")` or `Skill("pact-harness:orchestrate")`
+- Pause work for now → invoke `Skill("pact-harness:pause")` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later.
 
 **If blocker reported**:
 1. Receive blocker from specialist
-2. Run `/PACT:imPACT` to triage
-3. May escalate to `/PACT:orchestrate` if task exceeds single-specialist scope
+2. Invoke `Skill("pact-harness:imPACT")` to triage
+3. May escalate to `/pact-harness:orchestrate` if task exceeds single-specialist scope
 
 ---

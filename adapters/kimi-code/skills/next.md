@@ -21,7 +21,7 @@ view of it is what you report. Reconcile before you steer.
 
 ## Mode
 
-- **Without arguments** (`/PACT:next`): report the reconciled backlog and
+- **Without arguments** (`/pact-harness:next`): report the reconciled backlog and
   recommend what to do next.
 - **With arguments**: apply what the user asked for, then report.
 

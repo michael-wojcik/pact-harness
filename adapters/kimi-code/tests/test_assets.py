@@ -94,6 +94,24 @@ class ManagedAssetsTest(unittest.TestCase):
             "platform provisions",
             "Agent resume does not work",
             "general-purpose",
+            "TeammateIdle",
+            "tmux",
+            "teammateMode",
+            "teammateModes",
+            "task-file-mtime",
+            "CLAUDE_CODE_TASK_LIST_ID",
+            "CLAUDE_PROJECT_DIR",
+            "~/.claude/pact-memory",
+            "$HOME/.claude/pact-telegram",
+            "Claude Code's Task",
+            "Claude Code Task",
+            "Claude Code's Bash permission",
+            "you wake on the inbound",
+            "inbound message wakes",
+            "message wakes the teammate",
+            "wakes the reviewer on",
+            "wake-signal pact_message_send",
+            "CLAUDE_*",
         )
         for path in behavioral_paths():
             text = path.read_text()
@@ -181,6 +199,7 @@ class ManagedAssetsTest(unittest.TestCase):
                 self.assertIn(canonical, text, path)
             self.assertNotRegex(text, r"(?i)(?:read|cat|grep)[^\n]{0,120}(?:tasks/|task-store|task store)[^\n]{0,80}\.json", path)
             self.assertNotRegex(text, r"\.task\.metadata\.\s*(?:\n|$)", path)
+            self.assertNotRegex(text, r"pact_task_update\([^)]*\)\.task\.metadata", path)
         for required in (
             "agents/pact-orchestrator.md",
             "skills/pact-agent-teams/SKILL.md",
@@ -188,8 +207,27 @@ class ManagedAssetsTest(unittest.TestCase):
             "protocols/pact-completion-authority.md",
             "protocols/pact-state-recovery.md",
             "protocols/pact-protocols.md",
+            "protocols/pact-scope-contract.md",
+            "protocols/pact-agent-stall.md",
         ):
             self.assertIn(canonical, (PLUGIN_ROOT / required).read_text(), required)
+
+    def test_native_parent_result_resume_and_board_sequence_contract(self) -> None:
+        for filename in (
+            "agents/pact-orchestrator.md",
+            "skills/pact-agent-teams/SKILL.md",
+            "protocols/pact-agent-stall.md",
+            "protocols/pact-completion-authority.md",
+            "protocols/pact-protocols.md",
+        ):
+            text = (PLUGIN_ROOT / filename).read_text()
+            self.assertIn("parent result", text, filename)
+            self.assertIn("resume=<persisted-agent-id>", text, filename)
+            self.assertIn("update_sequence", text, filename)
+            self.assertNotRegex(text, r"(?i)(?:wake|wakes|woken)\s+on\s+(?:the\s+)?inbound", filename)
+        completion = (PLUGIN_ROOT / "protocols" / "pact-completion-authority.md").read_text()
+        self.assertIn("update → message → same-id resume → parent result", completion)
+        self.assertIn("signal and secretary carve-outs", completion)
 
     def test_managed_plugin_and_board_team_lifecycle(self) -> None:
         forbidden = (

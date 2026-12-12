@@ -4,7 +4,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 ## Task Hierarchy
 
-This document explains how PACT uses Claude Code's Task system to track work at multiple levels.
+This document explains how PACT uses the managed `pact` MCP board to track work at multiple levels.
 
 ### Hierarchy Levels
 
@@ -104,7 +104,7 @@ Include `scope_id` in task metadata to enable structured filtering:
 }
 ```
 
-The parent orchestrator iterates all tasks and filters by `scope_id` metadata to track per-scope progress. Claude Code's Task API does not support native scope filtering, so this convention-based approach is required.
+The parent orchestrator iterates `pact_task_list` results and filters each task through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.scope_id`. Scope filtering is a PACT board convention, not a host task API.
 
 #### Scoped Hierarchy
 

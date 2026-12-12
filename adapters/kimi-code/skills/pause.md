@@ -11,7 +11,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 Pause the current session for later resumption. This is a **memory-critical subset of wrap-up** — it consolidates knowledge and persists session state without cleaning up the worktree or deleting tasks.
 
-> **Cross-reference**: For full end-of-session cleanup (worktree removal, task audit, session decision), see [wrap-up.md](wrap-up.md). Pause is invoked automatically when the user chooses "Pause work for now" in `/PACT:peer-review`, `/PACT:comPACT`, or `/PACT:wrap-up`.
+> **Cross-reference**: For full end-of-session cleanup (worktree removal, task audit, session decision), see [wrap-up.md](wrap-up.md). Pause is invoked automatically when the user chooses "Pause work for now" in `/pact-harness:peer-review`, `/pact-harness:comPACT`, or `/pact-harness:wrap-up`.
 
 ---
 
@@ -37,7 +37,7 @@ pact_task_update(task_id, owner="secretary")
 
 ### 2. Documentation Sync
 
-Run `/PACT:pin-memory` (no arguments): Reviews the session for pin-worthy context and pins what matters.
+Invoke `Skill("pact-harness:pin-memory")` (no arguments): Reviews the session for pin-worthy context and pins what matters.
 
 ### 3. Orchestration Retrospective
 
@@ -128,7 +128,7 @@ After the teammate loop, prune review scratch to the newest round: `python3 "{pl
 ### 7. Report
 
 ```
-"Session paused. PR #{N} open at {url}. Resume with `/PACT:peer-review`."
+"Session paused. PR #{N} open at {url}. Resume with `/pact-harness:peer-review`."
 ```
 
 If Telegram bridge is active, send a notification:

@@ -33,7 +33,7 @@ This is the deep-clean pass. Pass 1 (workflow-level HANDOFF review) is the prima
 
 ## 2. Documentation Sync
 
-1. **Run `/PACT:pin-memory`** (no arguments): Reviews the session for pin-worthy context and pins what matters.
+1. **Invoke `Skill("pact-harness:pin-memory")`** (no arguments): Reviews the session for pin-worthy context and pins what matters.
 2. **Verify docs**: Confirm that `docs/<feature>/preparation/` and `docs/<feature>/architecture/` are up-to-date with the implementation. Archive obsolete documentation to `docs/archive/`.
 
 ## 3. Workspace Cleanup
@@ -217,7 +217,7 @@ pact_message_send(to="secretary", message="[team-lead→secretary] Then propagat
 
 > This is the arc's terminal propagation, and its position is set by what it DEPENDS on rather than by where it reads tidily. It needs two things and only two: the step-5 drain, so the store it projects is the consolidated one — guaranteed for the whole of step 6 by the gate at the top of it, not by anything below — and a verified `MERGED`, which is what selecting this branch already means. Both hold before sub-step 1 runs. It depends on nothing the sub-steps produce: it carries no path, and the secretary resolves its own project by repository root, so removing the worktree cannot reach it. Placing it last gave a refused `--ff-only` pull in sub-step 4 the power to stop the sequence before the arc's only projection into the block — on a branch that writes no resumption claim, so nothing later retries it. It stays in the branch rather than moving back to step 1 because step 1 cannot know which branch this will be.
 
-1. **Remove the worktree.** Invoke `/PACT:worktree-cleanup` to remove the worktree cleanly. It runs its harvest-before-teardown guard (already satisfied by the step-5 drain), removes the worktree, and attempts a **safe** `git branch -d` — which succeeds on a true merge (deleting the local branch) and is declined on a squash merge ("not fully merged"). This leaves the shell CWD at the repo root.
+1. **Remove the worktree.** Invoke `Skill("pact-harness:worktree-cleanup")` to remove the worktree cleanly. It runs its harvest-before-teardown guard (already satisfied by the step-5 drain), removes the worktree, and attempts a **safe** `git branch -d` — which succeeds on a true merge (deleting the local branch) and is declined on a squash merge ("not fully merged"). This leaves the shell CWD at the repo root.
 2. **Minted local delete (only if the branch still exists).** If `BRANCH` still exists after worktree removal (the squash-merge case, where safe `-d` declined), authorize and run the force-delete through a single-leg `AskUserQuestion` — this one prompt IS both the decision and the authorization, and it names the exact command the guard will see run. When worktree-cleanup's safe `-d` declined, that skill offers its own force-delete option; it is **superseded** here: the user acts on THIS minted prompt, which is the single authorized force-delete path, not on the skill's force-delete suggestion, which is not an authorization by itself. This is wrap-up's own contract, not a quotation of the skill; do not reconcile the two wordings. Phrase it: `Delete the merged local branch now? On approval the team runs git branch -D <branch>` (where `<branch>` is `BRANCH`, the only variable). Use that single `AskUserQuestion` (single-select) with these exact options:
    - **"Yes, delete local branch"** (description: "Run `git branch -D <branch>` to delete the merged local branch") → On selection: run `git branch -D <branch>`
    - **"Skip"** (description: "Leave the local branch in place") → On selection: do nothing
@@ -239,15 +239,15 @@ pact_message_send(to="secretary", message="[team-lead→secretary] Then propagat
 pact_message_send(to="secretary", message="[team-lead→secretary] Then propagate the store into the Working Memory block.", summary="Propagate: arc closed with no PR")
 ```
 
-> It goes first here for the same reason it does in branch A, and the halt is a different one: `/PACT:worktree-cleanup` surfaces a loud warning when a worktree's `docs/` artifacts were never harvested and lets the user **abort**. An abort there would otherwise skip the arc's only projection into the block, on a branch that — like A — writes no resumption claim, so nothing later retries it.
+> It goes first here for the same reason it does in branch A, and the halt is a different one: `/pact-harness:worktree-cleanup` surfaces a loud warning when a worktree's `docs/` artifacts were never harvested and lets the user **abort**. An abort there would otherwise skip the arc's only projection into the block, on a branch that — like A — writes no resumption claim, so nothing later retries it.
 
-Then invoke `/PACT:worktree-cleanup` to remove the worktree cleanly, and fire **no** branch or remote delete. The `MERGED` gate is a precondition for any delete, and a worktree with no PR may hold **unmerged local work**, so any unmerged work must be **preserved** — worktree-cleanup's safe `git branch -d` declines a not-fully-merged branch (a fully-merged no-PR branch is safely deleted by that same `-d`, with no data loss), which is the correct, non-destructive outcome. No `main` sync.
+Then invoke `Skill("pact-harness:worktree-cleanup")` to remove the worktree cleanly, and fire **no** branch or remote delete. The `MERGED` gate is a precondition for any delete, and a worktree with no PR may hold **unmerged local work**, so any unmerged work must be **preserved** — worktree-cleanup's safe `git branch -d` declines a not-fully-merged branch (a fully-merged no-PR branch is safely deleted by that same `-d`, with no data loss), which is the correct, non-destructive outcome. No `main` sync.
 
-**C — PR exists but is not merged** (`pr_state` is `"OPEN"` or `"CLOSED"`): Skip worktree cleanup and fire no delete. Write a `session_paused` event to the journal (see the `session_paused` field table in [pause.md step 5](pause.md#5-write-paused-state-to-session-journal) for the event schema — wrap-up writes only the `session_paused` event here; the `session_consolidated` event was already emitted in step 5 above). Set `consolidation_completed: true` because wrap-up steps 1-4 already performed memory consolidation. Report: "Worktree preserved — PR still open. Use `/PACT:pause` to consolidate and pause, or `/PACT:peer-review` to continue review."
+**C — PR exists but is not merged** (`pr_state` is `"OPEN"` or `"CLOSED"`): Skip worktree cleanup and fire no delete. Write a `session_paused` event to the journal (see the `session_paused` field table in [pause.md step 5](pause.md#5-write-paused-state-to-session-journal) for the event schema — wrap-up writes only the `session_paused` event here; the `session_consolidated` event was already emitted in step 5 above). Set `consolidation_completed: true` because wrap-up steps 1-4 already performed memory consolidation. Report: "Worktree preserved — PR still open. Use `/pact-harness:pause` to consolidate and pause, or `/pact-harness:peer-review` to continue review."
 
 **Send NO propagate request on this branch, and the absence is the decision.** Branches A and B each end the arc; this one does not. The `session_paused` event written just above makes the next session a declared resumption, and the report just above sends the user back into review — so the agents that spawn next are the ones whose value is judging this arc, and propagating here would hand them this arc's own conclusions. The block therefore stays as this arc's earlier agents read it, and the arc's records reach it at whatever boundary actually closes the arc. Do not add a propagate request here to keep the four branches symmetric: the asymmetry IS the fix.
 
-**D — PR state unreadable** (`pr_state == "UNKNOWN"`): run no cleanup and no delete, and write no `session_paused` event. Report: "PR state unreadable; worktree preserved; run /PACT:wrap-up again once gh works."
+**D — PR state unreadable** (`pr_state == "UNKNOWN"`): run no cleanup and no delete, and write no `session_paused` event. Report: "PR state unreadable; worktree preserved; run /pact-harness:wrap-up again once gh works."
 
 > **Non-mocked seam-integration-test gate (projects with runtime hooks).** If this PR adds or changes a runtime hook whose observable value depends on an integration seam (task-dir resolution, the real session journal/inbox, an env-keyed path, or the platform task store), it MUST include at least one test that exercises that *real* seam rather than mocking it — a mocked-only suite can stay green while the one broken seam is the one every test stubs. See the non-mocked seam-test pattern in the pact-testing-strategies skill; the seam-dependent hook set is the SSOT in `hooks/shared/hook_infra_classifier.py`. Not applicable to projects without runtime hooks.
 
@@ -259,12 +259,13 @@ Audit and optionally clean up Task state:
 1. `pact_task_list`: Review all session tasks
 2. For abandoned in_progress tasks: complete or document reason
 3. Verify Feature task reflects final state
-4. Complete the "Invoke /PACT:wrap-up" task if one is pending
+4. Complete the "Invoke /pact-harness:wrap-up" task if one is pending
 5. Report task summary: "Session has N tasks (X completed, Y pending)"
-6. IF multi-session mode (CLAUDE_CODE_TASK_LIST_ID set):
+6. IF `pact_task_list` shows completed Feature hierarchies in this native session's board:
+   - Read their final metadata through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`
    - Offer: "Clean up completed workflows? (Context archived to memory)"
-   - User confirms → delete completed feature hierarchies
-   - User declines → leave as-is
+   - User confirms → mark the completed Feature hierarchy records deleted through the board
+   - User declines or any Feature remains active → leave the hierarchy unchanged
 ```
 
 **Cleanup rules**:
@@ -276,7 +277,7 @@ Audit and optionally clean up Task state:
 | Orphaned `in_progress` | Document abandonment reason, then delete |
 | `pending` blocked forever | Delete with note |
 
-**Why conservative:** Tasks are session-scoped by default. Cleanup only matters for multi-session work via `CLAUDE_CODE_TASK_LIST_ID`.
+**Why conservative:** Native board tasks retain audit evidence beyond an Agent turn. Clean up only completed hierarchies in the current `{project_dir, session_id, team}` board after explicit user confirmation; preserve active and unresolved work.
 
 ## 8. Session Decision
 
@@ -286,11 +287,11 @@ Run the backlog report before the decision below:
 python3 "{plugin_root}/hooks/shared/backlog.py" show
 ```
 
-This is a CALL SITE, not a boundary write: every status this session witnessed was already recorded at its own transition, so nothing has newly finished here. Report only the drift FLAGS and what remains open. The report is READ-ONLY in your hands — report a flag, never correct one; an item whose status looks wrong is corrected through `/PACT:next`, not here. If there are no flags and nothing is open, say nothing. If the report does not run, say so and carry on to the decision — never run `repair` here.
+This is a CALL SITE, not a boundary write: every status this session witnessed was already recorded at its own transition, so nothing has newly finished here. Report only the drift FLAGS and what remains open. The report is READ-ONLY in your hands — report a flag, never correct one; an item whose status looks wrong is corrected through `/pact-harness:next`, not here. If there are no flags and nothing is open, say nothing. If the report does not run, say so and carry on to the decision — never run `repair` here.
 
 Use `AskUserQuestion` with these exact options:
 - **"Yes, continue"** (description: "Keep team alive, ready for next task") → On selection: Report "Ready for next task." Teammates stay alive — do NOT stop them on this branch.
-- **"Pause work for now"** (description: "Save session knowledge and pause — resume later") → On selection: invoke `/PACT:pause`. That command owns the teammate shutdown — do NOT stop teammates here.
+- **"Pause work for now"** (description: "Save session knowledge and pause — resume later") → On selection: invoke `Skill("pact-harness:pause")`. That command owns the teammate shutdown — do NOT stop teammates here.
 - **"No, end session"** (description: "Stop teammates now, then close out — PACT's 30-day TTL cleans directories (recommended)") → On selection: run the teammate-shutdown loop below, then report.
 
 ### Teammate shutdown — end-session branch only

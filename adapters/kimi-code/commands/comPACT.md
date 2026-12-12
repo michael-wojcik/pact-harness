@@ -176,7 +176,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 
 ## Pre-Invocation (Required)
 
-1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
+1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `Skill("pact-harness:worktree-setup")` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 4. **Backlog boundary write** — starting the work is a transition you WITNESSED, so set this item's status to `active` WITHOUT asking. Run the command rather than editing the file: it loads through `load_or_create`, which is what stashes the compare-and-swap baseline. A document built any other way is written with NO lost-update protection and nothing reports that.
@@ -210,7 +210,7 @@ A_id = pact_task_create(
                 "Then send the notify pact_message_send carrying the canonical payload verbatim (pact-teachback Step 2). "
                 "SET intentional_wait{reason=awaiting_lead_completion, expected_resolver=lead, since=<canonical_since() output>, covers_since=<the same value as since>}. End the turn (idle). "
                 "DO NOT mark this task completed — team-lead-only completion. Lead will mark completed "
-                "after teachback acceptance, then send a wake-signal pact_message_send confirming Task B is claimable.\n\n"
+                "after teachback acceptance, then send a durable pact_message_send and explicitly resume your persisted agent id.\n\n"
                 "When Task B unblocks, claim it (pact_task_update status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
                 "Mission for Task B: the primary-work task assigned to you in your pact_task_list (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
 )
@@ -436,7 +436,7 @@ When dispatching an auditor, create its task with `metadata: {"completion_type":
 - [ ] Normal specialist tasks marked `completed` by the lead after HANDOFF acceptance; signal and secretary carve-out tasks self-completed by their assigned owner
 - [ ] **Agreement verification**: `pact_message_send` to specialist to confirm shared understanding of deliverables before committing. Background: [pact-ct-teachback.md](../protocols/pact-ct-teachback.md).
 - [ ] **Run the affected tests** — the tests the work affects, plus any suite subsets the plan names; if a mapping is unclear, run the smallest suite that contains the changed code. If tests fail → return to specialist for fixes (create new agent task, repeat). The full suite is the PR/project gate, not this boundary.
-- [ ] **Create atomic commit(s)** — stage and commit before proceeding. Lead owns commits; specialists stage + `pact_message_send` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so TeammateIdle hooks do not nag while the team-lead works through the commit sequence; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
+- [ ] **Create atomic commit(s)** — stage and commit before proceeding. Lead owns commits; specialists stage + `pact_message_send` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so the lead can inspect the pending commit through the board; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
 - [ ] **Journal events**: After each commit, write a `commit` event:
   ```bash
   set -e
@@ -476,7 +476,7 @@ JSON
   ```
 - [ ] **`pact_task_update`**: Feature task status = "completed"
 
-If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/pact-harness:peer-review` at its verify-only re-review.
 
 > ⚠️ **When you ask the question below, do not shut down specialists before the user answers.**
 
@@ -484,9 +484,9 @@ If `pact_task_list` shows an `in_progress` Review task whose subject ends with `
 
 | User's decision | Specialists | Next action |
 |----------------|-------------|-------------|
-| **Yes, create PR** (Recommended) | **Keep alive** — review often needs the original specialist to fix findings | Invoke `/PACT:peer-review`. `/PACT:wrap-up` on its end-session branch, or `/PACT:pause`, shuts the specialists down later. |
-| **Continue working** | **Keep alive** — apply Reuse vs. Spawn table for follow-up | Stay in this workflow; more work may follow via `/PACT:comPACT` or `/PACT:orchestrate`. |
-| **Pause work for now** | **Shut down after consolidation** — pause preserves knowledge | Invoke `/PACT:pause` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later. |
+| **Yes, create PR** (Recommended) | **Keep alive** — review often needs the original specialist to fix findings | Invoke `Skill("pact-harness:peer-review")`. `/pact-harness:wrap-up` on its end-session branch, or `/pact-harness:pause`, shuts the specialists down later. |
+| **Continue working** | **Keep alive** — apply Reuse vs. Spawn table for follow-up | Stay in this workflow; more work may follow via `/pact-harness:comPACT` or `/pact-harness:orchestrate`. |
+| **Pause work for now** | **Shut down after consolidation** — pause preserves knowledge | Invoke `Skill("pact-harness:pause")` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later. |
 
 **If blocker reported**:
 
@@ -499,14 +499,14 @@ Examples of blockers:
 
 When blocker is reported:
 1. Receive blocker report from specialist
-2. Run `/PACT:imPACT` to triage
-3. May escalate to `/PACT:orchestrate` if task exceeds self-contained scope
+2. Invoke `Skill("pact-harness:imPACT")` to triage
+3. May escalate to `/pact-harness:orchestrate` if task exceeds self-contained scope
 
 ---
 
 ## When to Escalate
 
-Recommend `/PACT:orchestrate` instead if:
+Recommend `/pact-harness:orchestrate` instead if:
 - Sub-tasks have shared-file dependencies requiring sequenced coordination
 - Task requires PREPARE or ARCHITECT phases (significant research or design decisions)
 - Architectural decisions affect multiple components
@@ -518,10 +518,10 @@ During comPACT execution, if you discover the task is more complex than expected
 
 | Discovery | Variety Signal | Action |
 |-----------|----------------|--------|
-| Sub-tasks have shared-file dependencies | Medium+ (7+) | Escalate to `/PACT:orchestrate` |
+| Sub-tasks have shared-file dependencies | Medium+ (7+) | Escalate to `/pact-harness:orchestrate` |
 | Significant ambiguity/uncertainty | High (11+) | Escalate; may need PREPARE phase |
 | Architectural decisions required | High (11+) | Escalate; need ARCHITECT phase |
-| Higher risk than expected | High (11+) | Consider `/PACT:plan-mode` first |
+| Higher risk than expected | High (11+) | Consider `/pact-harness:plan-mode` first |
 
 **Heuristic**: If re-assessing variety would now score Medium+ (7+), escalate.
 

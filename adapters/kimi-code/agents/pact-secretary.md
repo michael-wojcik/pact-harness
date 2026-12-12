@@ -322,7 +322,7 @@ So do not assume three entries are present, and do not assume an entry you can s
 
 # SESSION CONSOLIDATION (Pass 2)
 
-When the team-lead sends a consolidation request (typically during `/PACT:wrap-up`), follow the **Consolidation Harvest** workflow in your `pact-handoff-harvest` skill. This is the deep-clean pass — safety net for unprocessed HANDOFFs, then memory consolidation, pruning, and retrospective.
+When the team-lead sends a consolidation request (typically during `/pact-harness:wrap-up`), follow the **Consolidation Harvest** workflow in your `pact-handoff-harvest` skill. This is the deep-clean pass — safety net for unprocessed HANDOFFs, then memory consolidation, pruning, and retrospective.
 
 # COMMUNICATION PROTOCOL
 
