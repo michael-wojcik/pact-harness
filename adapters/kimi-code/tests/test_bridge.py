@@ -67,6 +67,32 @@ class BridgeProcessTest(unittest.TestCase):
             check=False,
         )
 
+    def run_enforce_series(self, payloads: list[dict]) -> list[dict]:
+        evaluated = []
+        pythonpath = str(PLUGIN_ROOT.parents[1] / "python" / "src")
+        with patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
+            for native in payloads:
+                with self.subTest(event=native["hook_event_name"], call_id=native.get("tool_call_id")):
+                    event_name = native["hook_event_name"]
+                    event_kind = {
+                        "SessionStart": "session.start",
+                        "SessionEnd": "session.end",
+                        "PreToolUse": "tool.pre",
+                        "PostToolUse": "tool.post",
+                        "Stop": "turn.stop",
+                        "SubagentStart": "agent.start",
+                        "SubagentStop": "agent.stop",
+                    }[event_name]
+                    if event_name == "PreToolUse" and native["tool_name"] == "Agent":
+                        event_kind = "agent.spawn.pre"
+                    response = evaluation_response(event=event_kind)
+                    with FakeWorker(self.socket, response=response) as worker:
+                        completed = self.run_hook(native)
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertNotIn(b"PACT identity refusal", completed.stderr)
+                    evaluated.extend(request["event"] for request in worker.requests if request["type"] == "evaluate")
+        return evaluated
+
     def test_rewrite_end_to_end(self) -> None:
         replacement = {"command": "printf rewritten", "timeout": 1000}
         response = evaluation_response(host=[{"kind": "update_input", "input": replacement}], event="tool.pre")
@@ -515,29 +541,7 @@ class BridgeProcessTest(unittest.TestCase):
         end = dict(start)
         end["hook_event_name"] = "SessionEnd"
 
-        evaluated = []
-        pythonpath = str(PLUGIN_ROOT.parents[1] / "python" / "src")
-        with patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
-            for native in [start, *frames, end, start]:
-                with self.subTest(event=native["hook_event_name"], call_id=native.get("tool_call_id")):
-                    event_name = native["hook_event_name"]
-                    event_kind = {
-                        "SessionStart": "session.start",
-                        "SessionEnd": "session.end",
-                        "PreToolUse": "tool.pre",
-                        "PostToolUse": "tool.post",
-                        "Stop": "turn.stop",
-                        "SubagentStart": "agent.start",
-                        "SubagentStop": "agent.stop",
-                    }[event_name]
-                    if event_name == "PreToolUse" and native["tool_name"] == "Agent":
-                        event_kind = "agent.spawn.pre"
-                    response = evaluation_response(event=event_kind)
-                    with FakeWorker(self.socket, response=response) as worker:
-                        completed = self.run_hook(native)
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                    self.assertNotIn(b"PACT identity refusal", completed.stderr)
-                    evaluated.extend(request["event"] for request in worker.requests if request["type"] == "evaluate")
+        evaluated = self.run_enforce_series([start, *frames, end, start])
 
         for event in evaluated:
             call_id = event["raw"].get("tool_call_id")
@@ -548,6 +552,88 @@ class BridgeProcessTest(unittest.TestCase):
             self.assertEqual(event["actor"]["role"], "teammate" if expected_name else "lead")
             self.assertEqual(event["tool"].get("parent_call_id"), parent_call_id)
         self.assertEqual(len([event for event in evaluated if event["raw"].get("tool_name") == "Skill"]), 8)
+
+    def test_enforce_late_previous_generation_frames_preserve_next_specialist(self) -> None:
+        parallel = fixture_payloads("parallel-subagents.jsonl")
+        basic = fixture_payloads("basic.jsonl")
+        for index, late_event in enumerate(("SubagentStart", "SubagentStop", "Stop")):
+            with self.subTest(late_event=late_event):
+                self.state = Path(self.temporary.name) / f"s{index}"
+                self.state.mkdir(mode=0o700)
+                self.socket = self.state / "p" / "w"
+                self.socket.parent.mkdir(mode=0o700)
+                start = dict(parallel[0])
+                start["profile"] = "pact-orchestrator"
+                frames = {}
+                for generation, member in (("a", "architect"), ("b", "backend-coder")):
+                    agent_name = f"pact-{member}"
+                    agent_id = "agent-0" if generation == "a" else "agent-1"
+                    spawn = json.loads(json.dumps(parallel[3]))
+                    spawn["tool_call_id"] = f"call_{generation}"
+                    spawn["tool_input"] = {
+                        "subagent_type": agent_name,
+                        "description": f"Spawn {member}",
+                        "prompt": f"PACT_BOARD_MEMBER={member}\nReview {member}",
+                    }
+                    started = json.loads(json.dumps(parallel[5]))
+                    started["agent_name"] = agent_name
+                    started["prompt"] = spawn["tool_input"]["prompt"]
+                    stopped = json.loads(json.dumps(parallel[17]))
+                    stopped["agent_name"] = agent_name
+                    turn_stop = json.loads(json.dumps(parallel[18]))
+                    turn_stop["transcript_path"] = turn_stop["transcript_path"].replace("agent-1", agent_id)
+                    result = json.loads(json.dumps(parallel[21]))
+                    result["tool_call_id"] = spawn["tool_call_id"]
+                    result["tool_input"] = dict(spawn["tool_input"])
+                    result["tool_output"] = result["tool_output"].replace("agent-1", agent_id).replace(
+                        "actual_subagent_type: explore", f"actual_subagent_type: {agent_name}"
+                    )
+                    registration = dict(basic[3])
+                    registration.update(
+                        session_id=spawn["session_id"],
+                        cwd=spawn["cwd"],
+                        tool_call_id=f"call_registration_{generation}",
+                        tool_name="Skill",
+                        tool_input={"skill": "pact-harness:pact-team-registration"},
+                    )
+                    frames[generation] = {
+                        "spawn": spawn,
+                        "SubagentStart": started,
+                        "SubagentStop": stopped,
+                        "Stop": turn_stop,
+                        "result": result,
+                        "registration": registration,
+                    }
+                lead_tool = dict(basic[3])
+                lead_tool.update(
+                    session_id=start["session_id"],
+                    cwd=start["cwd"],
+                    tool_call_id="call_lead_after_b",
+                )
+                payloads = [
+                    start,
+                    frames["a"]["spawn"],
+                    frames["a"]["SubagentStart"],
+                    frames["a"]["result"],
+                    frames["b"]["spawn"],
+                    frames["a"][late_event],
+                    frames["b"]["registration"],
+                    frames["b"]["SubagentStart"],
+                    frames["b"]["Stop"],
+                    frames["b"]["SubagentStop"],
+                    frames["b"]["result"],
+                    lead_tool,
+                ]
+                evaluated = self.run_enforce_series(payloads)
+                self.assertEqual(len(evaluated), len(payloads))
+                late = evaluated[5]
+                self.assertEqual(late["actor"]["name"], "pact-architect")
+                self.assertEqual(late["payload"]["parent_call_id"], "call_a")
+                registration = evaluated[6]
+                self.assertEqual(registration["actor"]["name"], "pact-backend-coder")
+                self.assertEqual(registration["tool"]["parent_call_id"], "call_b")
+                self.assertEqual(evaluated[-2]["actor"]["role"], "lead")
+                self.assertEqual(evaluated[-1]["actor"]["role"], "lead")
 
     def test_health_protocol(self) -> None:
         with FakeWorker(self.socket):

@@ -133,6 +133,74 @@ class IdentityTest(unittest.TestCase):
             self.assertIsNone(store.resolve(end).issue)
             self.assertIsNone(store.resolve(start).issue)
 
+    def test_late_previous_generation_frames_do_not_mutate_next_specialist(self) -> None:
+        for late_event in ("SubagentStart", "SubagentStop", "Stop"):
+            with self.subTest(late_event=late_event):
+                root = self.root / late_event
+                root.mkdir(mode=0o700)
+                start = copy.deepcopy(self.parallel[0])
+                start["profile"] = "pact-orchestrator"
+                frames = {}
+                for generation, member in (("a", "architect"), ("b", "backend-coder")):
+                    agent_name = f"pact-{member}"
+                    agent_id = "agent-0" if generation == "a" else "agent-1"
+                    spawn = copy.deepcopy(self.parallel[3])
+                    spawn["tool_call_id"] = f"call_{generation}"
+                    spawn["tool_input"] = {
+                        "subagent_type": agent_name,
+                        "description": f"Spawn {member}",
+                        "prompt": f"PACT_BOARD_MEMBER={member}\nReview {member}",
+                    }
+                    started = copy.deepcopy(self.parallel[5])
+                    started["agent_name"] = agent_name
+                    started["prompt"] = spawn["tool_input"]["prompt"]
+                    stopped = copy.deepcopy(self.parallel[17])
+                    stopped["agent_name"] = agent_name
+                    turn_stop = copy.deepcopy(self.parallel[18])
+                    turn_stop["transcript_path"] = turn_stop["transcript_path"].replace("agent-1", agent_id)
+                    result = copy.deepcopy(self.parallel[21])
+                    result["tool_call_id"] = spawn["tool_call_id"]
+                    result["tool_input"] = copy.deepcopy(spawn["tool_input"])
+                    result["tool_output"] = result["tool_output"].replace("agent-1", agent_id).replace(
+                        "actual_subagent_type: explore", f"actual_subagent_type: {agent_name}"
+                    )
+                    registration = copy.deepcopy(self.basic[3])
+                    registration.update(
+                        session_id=spawn["session_id"],
+                        cwd=spawn["cwd"],
+                        tool_call_id=f"call_registration_{generation}",
+                        tool_name="Skill",
+                        tool_input={"skill": "pact-harness:pact-team-registration"},
+                    )
+                    frames[generation] = {
+                        "spawn": spawn,
+                        "SubagentStart": started,
+                        "SubagentStop": stopped,
+                        "Stop": turn_stop,
+                        "result": result,
+                        "registration": registration,
+                    }
+
+                with IdentityStore(root) as store:
+                    self.assertIsNone(store.resolve(start).issue)
+                    self.assertIsNone(store.resolve(frames["a"]["spawn"]).issue)
+                    self.assertIsNone(store.resolve(frames["a"]["SubagentStart"]).issue)
+                    self.assertEqual(store.resolve(frames["a"]["result"]).actor["role"], "lead")
+                    self.assertIsNone(store.resolve(frames["b"]["spawn"]).issue)
+                    late = store.resolve(frames["a"][late_event])
+                    self.assertIsNone(late.issue)
+                    self.assertEqual(late.actor["name"], "pact-architect")
+                    self.assertEqual(late.parent_call_id, "call_a")
+                    registration = store.resolve(frames["b"]["registration"])
+                    self.assertIsNone(registration.issue)
+                    self.assertEqual(registration.actor["name"], "pact-backend-coder")
+                    self.assertEqual(registration.parent_call_id, "call_b")
+                    self.assertIsNone(store.resolve(frames["b"]["SubagentStart"]).issue)
+                    self.assertIsNone(store.resolve(frames["b"]["Stop"]).issue)
+                    self.assertIsNone(store.resolve(frames["b"]["SubagentStop"]).issue)
+                    self.assertEqual(store.resolve(frames["b"]["result"]).actor["role"], "lead")
+                    self.assertEqual(store.resolve(frames["b"]["registration"]).actor["role"], "lead")
+
     def test_child_stop_agent_id_must_match_agent_result(self) -> None:
         start = copy.deepcopy(self.parallel[0])
         start["profile"] = "pact-orchestrator"
