@@ -1119,3 +1119,187 @@ def test_pending_journal_recovers_without_loss_or_duplicate_events(
         for event in deduplicated
     ) == 1
     assert json.loads(state_file.read_text())["pending_journal"] == []
+
+
+def test_dispute_is_system_owned_and_only_accepted_completion_unblocks(board: BoardHarness) -> None:
+    coder = board.member()
+    board.dispatch(coder, "ordinary")
+    board.create_task("dependent", blocked_by=["ordinary"])
+    disputed = board.update(coder, "ordinary", status="completed")
+    assert disputed["task"]["accepted"] is False
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "ordinary", "metadata": {"completion_disputed": None}},
+            board.options,
+        ),
+        "system_metadata",
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {
+                **coder,
+                "task_id": "ordinary",
+                "metadata": {"completion_disputed": {"reason": "forged"}},
+            },
+            board.options,
+        ),
+        "system_metadata",
+    )
+    blocked = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "dependent"}, board.options))["task"]
+    assert blocked["blocked"] is True
+    board.update(coder, "ordinary", metadata={"handoff": _handoff()})
+    accepted = board.update(board.lead, "ordinary", status="completed")
+    assert accepted["task"]["accepted"] is True
+    resolved = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "dependent"}, board.options))["task"]
+    assert resolved["blocked"] is False
+    assert resolved["blockedBy"] == ["ordinary"]
+
+
+def test_teammate_subject_rename_cannot_bypass_teachback(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("unpaired")
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "unpaired", "subject": "coder: TEACHBACK temporary"},
+            board.options,
+        ),
+        "subject_immutable",
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "unpaired", "status": "in_progress"},
+            board.options,
+        ),
+        "teachback_required",
+    )
+    task = _ok(call_tool("pact_task_get", {**coder, "task_id": "unpaired"}, board.options))["task"]
+    assert task["subject"] == "Task unpaired"
+    assert task["status"] == "pending"
+
+
+def test_every_linked_work_task_contributes_required_variety_in_both_orders(board: BoardHarness) -> None:
+    coder = board.member()
+    for order in (("low", "high"), ("high", "low")):
+        suffix = "-".join(order)
+        gate_id = f"gate-{suffix}"
+        board.create_task(gate_id, teachback=True)
+        for kind in order:
+            variety = 6 if kind == "low" else 11
+            board.create_task(
+                f"{kind}-{suffix}",
+                metadata={"variety": {"total": variety}},
+                blocked_by=[gate_id],
+            )
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**coder, "task_id": gate_id, "metadata": {"teachback_submit": _teachback()}},
+                board.options,
+            ),
+            "missing_reasoning_reconstruction",
+        )
+        teachback = {**_teachback(), "reasoning_reconstruction": _reconstruction()}
+        board.update(coder, gate_id, metadata={"teachback_submit": teachback})
+        board.update(board.lead, gate_id, status="completed")
+        high_id = f"high-{suffix}"
+        started = board.update(coder, high_id, status="in_progress")
+        assert started["task"]["status"] == "in_progress"
+
+
+def test_custom_lead_is_refused_and_real_host_lead_inbox_drains(board: BoardHarness) -> None:
+    _error(
+        call_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(board.project),
+                "session_id": "custom-lead-session",
+                "team": "pact-custom-lead",
+                "lead_name": "main",
+            },
+            board.options,
+        ),
+        "unsupported_lead_name",
+    )
+    coder = board.member()
+    sent = _ok(
+        call_tool(
+            "pact_message_send",
+            {**coder, "to": "team-lead", "message": "lead acceptance wake"},
+            board.options,
+        )
+    )["message"]
+    assert sent["payload"] == {}
+    host_root = Path(
+        os.environ.get(
+            "PACT_KIMI_HOST_ROOT",
+            str(Path(__file__).resolve().parents[2] / "adapters" / "kimi-code"),
+        )
+    )
+    script = r'''
+import json, sys, time
+from types import SimpleNamespace
+from pact_kimi.board import acknowledge, context_documents, drain
+root, project, session = sys.argv[1:4]
+config = SimpleNamespace(state_root=root, python=sys.executable)
+native = {"cwd": project, "session_id": session}
+actor = {"role": "lead", "type": "pact-orchestrator"}
+messages = drain(config, native, actor, member_name="team-lead", deadline=time.monotonic() + 10)
+assert len(messages) == 1
+assert messages[0]["text"] == "lead acceptance wake"
+assert messages[0]["payload"] == {}
+assert len(context_documents(messages)) == 1
+acknowledge(config, native, actor, [messages[0]["id"]], member_name="team-lead", deadline=time.monotonic() + 10)
+assert drain(config, native, actor, member_name="team-lead", deadline=time.monotonic() + 10) == []
+print(json.dumps(messages))
+'''
+    env = dict(os.environ)
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = os.pathsep.join((source, str(host_root)))
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(board.options.state_root), str(board.project), "session-a"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)[0]["from"] == "coder"
+
+
+def test_deleted_and_lead_accepted_tasks_reject_teammate_status_overwrites(board: BoardHarness) -> None:
+    coder = board.member()
+    other = board.member("other", "pact-qa-engineer")
+    board.create_task("deleted", owner=None)
+    board.update(board.lead, "deleted", status="deleted")
+    for context in (coder, other):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**context, "task_id": "deleted", "status": "completed"},
+                board.options,
+            ),
+            "terminal_state",
+        )
+
+    board.dispatch(coder, "accepted")
+    board.update(coder, "accepted", status="in_progress", metadata={"handoff": _handoff()})
+    board.update(board.lead, "accepted", status="completed")
+    board.create_task("dependent", blocked_by=["accepted"])
+    for context, status in ((other, "completed"), (coder, "pending"), (coder, "in_progress")):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**context, "task_id": "accepted", "status": status},
+                board.options,
+            ),
+            "accepted_terminal",
+        )
+    accepted = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "accepted"}, board.options))["task"]
+    dependent = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "dependent"}, board.options))["task"]
+    assert accepted["accepted"] is True
+    assert dependent["blocked"] is False

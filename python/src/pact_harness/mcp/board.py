@@ -633,6 +633,8 @@ class Board:
         session = _session_id(session_id)
         _slug(team)
         normalized_lead = _slug(lead_name, allow_lead=True)
+        if normalized_lead != "team-lead":
+            raise BoardError("unsupported_lead_name", "Kimi host lead identity must be team-lead")
         token = _new_token()
 
         def create(state: dict[str, Any]) -> dict[str, Any]:
@@ -799,7 +801,11 @@ class Board:
     def _resolved(self, task: Mapping[str, Any]) -> bool:
         if task["status"] == "deleted":
             return True
-        return task["status"] == "completed" and "completion_disputed" not in task["metadata"]
+        return bool(
+            task["status"] == "completed"
+            and task.get("accepted_by") is not None
+            and "completion_disputed" not in task["metadata"]
+        )
 
     def _requires_teachback(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> bool:
         owner = self._owner(team, task.get("owner"))
@@ -978,6 +984,24 @@ class Board:
 
         return self._transaction(context["project_dir"], create, write=True)
 
+    def _metadata_variety_total(self, metadata: Mapping[str, Any]) -> int | None:
+        variety = metadata.get("variety")
+        if not isinstance(variety, Mapping):
+            variety = {}
+        total = variety.get("total")
+        if isinstance(total, int) and not isinstance(total, bool) and 4 <= total <= 16:
+            return total
+        score = variety.get("score")
+        if isinstance(score, int) and not isinstance(score, bool) and 4 <= score <= 16:
+            return score
+        sibling = metadata.get("variety_score")
+        if isinstance(sibling, int) and not isinstance(sibling, bool) and 4 <= sibling <= 16:
+            return sibling
+        dimensions = [variety.get(key) for key in ("novelty", "scope", "uncertainty", "risk")]
+        if all(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 4 for value in dimensions):
+            return sum(dimensions)
+        return None
+
     def _variety_total(self, task: Mapping[str, Any], team: Mapping[str, Any]) -> int | None:
         work_tasks = [
             team["tasks"][blocked_id]
@@ -985,23 +1009,9 @@ class Board:
             if blocked_id in team["tasks"] and not _is_teachback_subject(team["tasks"][blocked_id]["subject"])
         ]
         candidates = [*(work_task["metadata"] for work_task in work_tasks), task["metadata"]]
-        for metadata in candidates:
-            variety = metadata.get("variety")
-            if not isinstance(variety, Mapping):
-                variety = {}
-            total = variety.get("total")
-            if isinstance(total, int) and not isinstance(total, bool) and 4 <= total <= 16:
-                return total
-            score = variety.get("score")
-            if isinstance(score, int) and not isinstance(score, bool) and 4 <= score <= 16:
-                return score
-            sibling = metadata.get("variety_score")
-            if isinstance(sibling, int) and not isinstance(sibling, bool) and 4 <= sibling <= 16:
-                return sibling
-            dimensions = [variety.get(key) for key in ("novelty", "scope", "uncertainty", "risk")]
-            if all(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 4 for value in dimensions):
-                return sum(dimensions)
-        return None
+        totals = [self._metadata_variety_total(metadata) for metadata in candidates]
+        valid_totals = [total for total in totals if total is not None]
+        return max(valid_totals) if valid_totals else None
 
     def _validate_teachback(self, value: Any, task: Mapping[str, Any], team: Mapping[str, Any]) -> None:
         if not isinstance(value, Mapping):
@@ -1231,7 +1241,19 @@ class Board:
                 add_blocked_by=add_blocked_by,
                 add_blocks=add_blocks,
             )
+            if status is not None:
+                if previous["status"] == "deleted":
+                    raise BoardError("terminal_state", "deleted tasks cannot be reopened or completed")
+                if (
+                    actor["role"] != "lead"
+                    and previous["status"] == "completed"
+                    and previous.get("accepted_by") is not None
+                    and "completion_disputed" not in previous["metadata"]
+                ):
+                    raise BoardError("accepted_terminal", "teammates cannot overwrite a lead-accepted task")
             if subject is not None:
+                if actor["role"] != "lead" and subject != previous["subject"]:
+                    raise BoardError("subject_immutable", "teammates cannot change task classification or subject")
                 if not subject.strip():
                     raise BoardError("invalid_task", "subject must be non-empty")
                 task["subject"] = subject
@@ -1252,6 +1274,8 @@ class Board:
                     raise BoardError("lead_only", "teammates cannot write or erase lead rejection records")
                 if any(metadata.get(key, "missing") is None for key in rejection_keys):
                     raise BoardError("rejection_immutable", "lead rejection records cannot be erased")
+                if actor["role"] != "lead" and "completion_disputed" in metadata:
+                    raise BoardError("system_metadata", "completion_disputed is reserved for board completion authority")
                 for key, value in metadata.items():
                     if value is None:
                         task["metadata"].pop(key, None)
