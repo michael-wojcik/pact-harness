@@ -16,7 +16,6 @@ import argparse
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -45,6 +44,7 @@ from .paths import (
     resolve_state_root,
 )
 from .runtime.decode import sanitize_directive_text
+from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
@@ -1011,19 +1011,12 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
     # the doctor forever. O_NONBLOCK makes a FIFO open return immediately, and
     # fstat on the descriptor is the authoritative type decision.
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
+        opened = read_regular_file(path, max_bytes=FORGE_RECORD_MAX_BYTES)
+    except RecordReadError as exc:
+        return unreadable(str(exc))
+    if opened is None:
         return payload
-    except OSError as exc:
-        return unreadable(f"record unreadable: {exc}")
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return unreadable("record is not a regular file")
-        raw = os.read(descriptor, FORGE_RECORD_MAX_BYTES + 1)
-    except OSError as exc:
-        return unreadable(f"record unreadable: {exc}")
-    finally:
-        os.close(descriptor)
+    raw, _ = opened
     if len(raw) > FORGE_RECORD_MAX_BYTES:
         return unreadable("record exceeds the 64 KiB read cap")
     try:
