@@ -437,6 +437,9 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
     result = install(tmp_path, source)
     for name, value in environment(tmp_path).items():
         monkeypatch.setenv(name, value)
+    vendored = paths.resolve_plugin_root(env={}, harness_root=paths.find_harness_root())
+    assert vendored is not None and (vendored / "hooks" / "hooks.json").is_file()
+    monkeypatch.setenv("PACT_PLUGIN_ROOT", str(vendored))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("KIMI_CODE_HOME", str(result.kimi_home))
     monkeypatch.setenv("PACT_HOME", str(result.state_root))
@@ -462,6 +465,8 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
     assert payload["adapter"] == "kimi-code"
     assert payload["adapter_implemented"] is True
     assert payload["activation"]["enabled"] is True
+    assert payload["registry"]["registrations"] == 35
+    assert payload["event_coverage"]["registrations"] == 35
     assert payload["kimi_code"]["errors"] == []
     assert payload["errors"] == []
     assert payload["kimi_code"]["host_limitations"]

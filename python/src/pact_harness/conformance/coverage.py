@@ -1,33 +1,19 @@
-"""Event coverage: does the bridge emit what the registry and the claims assume?
+"""Event coverage: does each host bridge emit what the registry and claims assume?
 
-G-03's failure mode is an event that LOOKS alive: the doctor derives run/disable
-from the adapter's hand-declared capability set, so a hook whose event has no
-emitter is reported as running and the gate silently never fires. This module
-turns that into a checked cell.
+Two independent sources are compared: the vendored hook registry and the host's
+own event evidence. DSH reads its JavaScript declarations through one Node
+subprocess. Kimi executes its stdlib Python normalizer over the real captured
+JSONL hooks, including derived Agent spawn and TurnStarted completion events.
 
-Two independent sources are compared:
+The kind-to-manifest map is imported from runtime.manifest, shared with the
+engine and adapters. Matcher membership is the harness gate vocabulary, not the
+bridge inventory. A token the DSH adapter cannot emit is informational detail,
+because a gate may legitimately name a tool no adapter can emit.
 
-* the vendored registry (hooks/hooks.json, 35 registrations over 13 events) --
-  what would run if the platform delivered the event; and
-* the bridge's own declaration (adapters/dsh/lib/events.js, read through ONE
-  node subprocess) -- what the platform normaliser actually builds.
-
-There is deliberately no third copy of either list. The kind->manifest half is
-imported from runtime.manifest, the same dict the engine and the adapter use,
-so the declaration cannot drift from the frame map without the tests noticing.
-
-Matcher membership is the harness gate vocabulary (the canonical tools plus the
-declared upstream-only names), not the bridge inventory: MATCHER-GAP means a
-token outside the gate vocabulary. A token the DSH adapter cannot emit is
-reported in the row detail as an informational note -- dead weight on this
-platform, not a coverage failure -- because a gate may legitimately name a tool
-no adapter can emit.
-
-The checks are additive: a report is a table of per-registration verdicts plus a
-list of failure strings, so pact doctor and the contract tests print the same
-evidence. CoverageError means the evidence could not be READ (node absent, the
-bridge not installed, a malformed declaration); that is a warning in the doctor
-and a failure in the tests -- never a silent pass.
+A report contains per-registration verdicts and failure strings shared by pact
+doctor and contract tests. CoverageError means the evidence could not be read;
+DSH retains its warning-only doctor behavior, while declared Kimi evidence is
+required and its read failure is a doctor error.
 """
 
 from __future__ import annotations
@@ -35,7 +21,8 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +105,8 @@ class BridgeInventory:
     emitted: tuple[EmittedKind, ...]
     unsupported: tuple[UnsupportedDeclaration, ...]
     canonical_tools: frozenset[str]
+    native_tools: frozenset[str] = field(default_factory=frozenset)
+    evidence: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +119,8 @@ class CoverageReport:
     failures: tuple[str, ...]
     registrations: int
     canonical_tools: tuple[str, ...]
+    native_tools: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
 
 
 def bridge_inventory_paths(harness_root: Path) -> tuple[Path, Path]:
@@ -211,6 +202,191 @@ def read_bridge_inventory(
     return _inventory_from(payload, events_js, tools_js)
 
 
+_READ_KIMI_INVENTORY_PY = r'''
+import json
+import sys
+from pathlib import Path
+
+host_root = Path(sys.argv[1])
+sys.path.insert(0, str(host_root))
+from pact_kimi.events import CANONICAL_TOOLS, normalize
+
+manifest = json.loads((host_root / "kimi.plugin.json").read_text(encoding="utf-8"))
+hooks = manifest.get("hooks") if isinstance(manifest, dict) else None
+if not isinstance(hooks, list) or not hooks:
+    raise ValueError("Kimi managed manifest declares no hooks")
+declared_hooks = {
+    hook.get("event")
+    for hook in hooks
+    if isinstance(hook, dict) and isinstance(hook.get("event"), str)
+}
+if len(declared_hooks) != len(hooks):
+    raise ValueError("Kimi managed manifest has a malformed or duplicate hook")
+fixture_root = host_root / "fixtures"
+fixture_paths = sorted(fixture_root.glob("*.jsonl"))
+if not fixture_paths:
+    raise ValueError(f"Kimi captured fixtures are missing: {fixture_root}")
+emitted = {}
+native_tools = set()
+canonical_tools = set(CANONICAL_TOOLS.values())
+observed_hooks = set()
+evidence = []
+for fixture_path in fixture_paths:
+    normalized_count = 0
+    with fixture_path.open(encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            record = json.loads(line)
+            payload = record.get("payload", record) if isinstance(record, dict) else None
+            if not isinstance(payload, dict):
+                raise ValueError(f"{fixture_path}:{line_number}: capture is not an object")
+            native_hook = payload.get("hook_event_name")
+            if native_hook not in declared_hooks:
+                continue
+            observed_hooks.add(native_hook)
+            event = normalize(payload, now="2026-12-12T00:00:00Z")
+            if event is None:
+                continue
+            kind = event.get("kind")
+            if not isinstance(kind, str):
+                raise ValueError(f"{fixture_path}:{line_number}: normalized kind is missing")
+            emitted[(kind, native_hook)] = {"kind": kind, "dshHook": native_hook}
+            normalized_count += 1
+            tool = event.get("tool")
+            if isinstance(tool, dict):
+                native = tool.get("native")
+                canonical = tool.get("canonical")
+                if isinstance(native, str):
+                    native_tools.add(native)
+                if isinstance(canonical, str):
+                    canonical_tools.add(canonical)
+            spawn = event.get("payload")
+            if isinstance(spawn, dict) and isinstance(spawn.get("native"), str):
+                native_tools.add(spawn["native"])
+                canonical_tools.add(spawn["native"])
+    evidence.append(f"{fixture_path.name}:{normalized_count}")
+missing = sorted(declared_hooks - observed_hooks)
+if missing:
+    raise ValueError("Kimi declared hooks lack captured fixtures: " + ", ".join(missing))
+if not emitted:
+    raise ValueError("Kimi captured fixtures produced no normalized events")
+print(json.dumps({
+    "emitted": sorted(emitted.values(), key=lambda item: (item["kind"], item["dshHook"])),
+    "nativeTools": sorted(native_tools | set(CANONICAL_TOOLS)),
+    "canonicalTools": sorted(canonical_tools),
+    "evidence": evidence,
+}))
+'''
+
+
+def read_kimi_bridge_inventory(
+    harness_root: Path, *, python: str | None = None
+) -> BridgeInventory:
+    """Normalize the real captured Kimi hooks with the stdlib Python bridge."""
+    root = Path(harness_root)
+    host_root = root / "adapters" / "kimi-code"
+    for relative in ("pact_kimi/events.py", "kimi.plugin.json"):
+        if not (host_root / relative).is_file():
+            raise CoverageError(f"Kimi bridge evidence missing: {host_root / relative}")
+    executable = python or sys.executable
+    try:
+        completed = subprocess.run(
+            [executable, "-I", "-S", "-B", "-c", _READ_KIMI_INVENTORY_PY, str(host_root)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CoverageError(
+            f"Python timed out reading Kimi bridge evidence after {exc.timeout}s"
+        ) from exc
+    except OSError as exc:
+        raise CoverageError(f"Python could not read Kimi bridge evidence: {exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+        raise CoverageError(
+            "Kimi bridge evidence could not be normalized: "
+            + (detail[-1] if detail else "no output")
+        )
+    try:
+        payload = json.loads(completed.stdout)
+    except ValueError as exc:
+        raise CoverageError(f"Kimi bridge evidence is not JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise CoverageError("Kimi bridge evidence is not a JSON object")
+    emitted_raw = payload.get("emitted")
+    native_raw = payload.get("nativeTools")
+    canonical_raw = payload.get("canonicalTools")
+    evidence_raw = payload.get("evidence")
+    if not isinstance(emitted_raw, list) or not all(
+        isinstance(item, dict)
+        and isinstance(item.get("kind"), str)
+        and isinstance(item.get("dshHook"), str)
+        for item in emitted_raw
+    ):
+        raise CoverageError("Kimi emitted event evidence is malformed")
+    if not isinstance(native_raw, list) or not all(
+        isinstance(item, str) for item in native_raw
+    ):
+        raise CoverageError("Kimi native tool evidence is malformed")
+    if not isinstance(canonical_raw, list) or not all(
+        isinstance(item, str) for item in canonical_raw
+    ):
+        raise CoverageError("Kimi canonical tool evidence is malformed")
+    if not isinstance(evidence_raw, list) or not all(
+        isinstance(item, str) for item in evidence_raw
+    ):
+        raise CoverageError("Kimi fixture evidence is malformed")
+    unsupported = _read_kimi_unsupported(root)
+    return BridgeInventory(
+        emitted=tuple(
+            EmittedKind(
+                kind=item["kind"],
+                dsh_hook=item["dshHook"],
+                manifest=MANIFEST_BY_KIND.get(item["kind"], ""),
+            )
+            for item in emitted_raw
+        ),
+        unsupported=unsupported,
+        canonical_tools=frozenset(canonical_raw),
+        native_tools=frozenset(native_raw),
+        evidence=tuple(evidence_raw),
+    )
+
+
+def _read_kimi_unsupported(harness_root: Path) -> tuple[UnsupportedDeclaration, ...]:
+    path = harness_root / "docs" / "conformance" / "kimi-code-claim-matrix.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise CoverageError(f"Kimi unsupported-event declarations are unreadable: {exc}") from exc
+    capabilities = payload.get("capabilities") if isinstance(payload, dict) else None
+    if not isinstance(capabilities, dict):
+        raise CoverageError("Kimi claim matrix has no capability declarations")
+    declarations: list[UnsupportedDeclaration] = []
+    for capability, row in capabilities.items():
+        if not isinstance(row, dict) or row.get("status") != "declared-unsupported":
+            continue
+        if not capability.startswith("event."):
+            continue
+        kind = capability[len("event.") :]
+        manifest = MANIFEST_BY_KIND.get(kind)
+        reason = row.get("honestLimit")
+        if manifest is None or not isinstance(reason, str) or not reason.strip():
+            raise CoverageError(
+                f"Kimi unsupported-event declaration is malformed: {capability}"
+            )
+        declarations.append(
+            UnsupportedDeclaration(
+                manifest=manifest,
+                capability=capability,
+                reason=reason,
+                warning=f"{manifest}: {reason}",
+            )
+        )
+    return tuple(declarations)
+
+
 def _inventory_from(
     payload: dict[str, Any], events_js: Path, tools_js: Path
 ) -> BridgeInventory:
@@ -268,14 +444,11 @@ def _inventory_from(
 
 
 def _adapter_unemittable(
-    tokens: tuple[str, ...], inventory: BridgeInventory
+    tokens: tuple[str, ...], inventory: BridgeInventory, adapter_id: str
 ) -> tuple[str, ...]:
-    """The matcher tokens the DSH adapter cannot emit, as an informational detail.
-
-    Gate-language membership decides MATCHER-GAP; this decides only what the row
-    detail reports. A token here is dead weight on this platform, never a failure:
-    the gate still fires for every token the adapter can emit.
-    """
+    """The matcher tokens the DSH adapter cannot emit, as an informational detail."""
+    if adapter_id != "dsh":
+        return ()
     return tuple(token for token in tokens if token not in inventory.canonical_tools)
 
 
@@ -337,7 +510,7 @@ def evaluate_coverage(
             # The registry validated every matcher at load (registry.py), so a
             # MatcherSyntaxError cannot reach this loop.
             tokens = matcher_tokens(registration.matcher)
-            unemittable = _adapter_unemittable(tokens, inventory)
+            unemittable = _adapter_unemittable(tokens, inventory, adapter_id)
             bad_tokens = [token for token in tokens if token not in accepted]
             if bad_tokens:
                 detail = "not a gate vocabulary name: " + ", ".join(bad_tokens)
@@ -438,6 +611,8 @@ def evaluate_coverage(
         failures=tuple(failures),
         registrations=len(registry.registrations),
         canonical_tools=tuple(sorted(inventory.canonical_tools)),
+        native_tools=tuple(sorted(inventory.native_tools)),
+        evidence=inventory.evidence,
     )
 
 
@@ -459,6 +634,8 @@ def summarize(report: CoverageReport) -> dict[str, object]:
         "registrations": report.registrations,
         "reachable": reachable,
         "canonical_tools": list(report.canonical_tools),
+        "native_tools": list(report.native_tools),
+        "evidence": list(report.evidence),
     }
 
 
@@ -476,5 +653,6 @@ __all__ = [
     "bridge_inventory_paths",
     "evaluate_coverage",
     "read_bridge_inventory",
+    "read_kimi_bridge_inventory",
     "summarize",
 ]
