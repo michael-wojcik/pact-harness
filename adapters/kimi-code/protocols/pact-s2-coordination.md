@@ -1,25 +1,29 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 ## S2 Coordination Layer
 
 The coordination layer enables parallel agent operation without conflicts. S2 is **proactive** (prevents conflicts) not just **reactive** (resolves conflicts). Apply these protocols whenever multiple agents work concurrently.
 
 ### Task System Integration
 
-With PACT Task integration, the `TaskList` serves as a **shared state mechanism** for coordination:
+With PACT Task integration, the `pact_task_list` serves as a **shared state mechanism** for coordination:
 
-| Use Case | How `TaskList` Helps |
+| Use Case | How `pact_task_list` Helps |
 |----------|-------------------|
-| **Conflict detection** | Query `TaskList` to see what files/components other agents are working on |
-| **Parallel agent visibility** | All in_progress agent Tasks visible via `TaskList` |
+| **Conflict detection** | Query `pact_task_list` to see what files/components other agents are working on |
+| **Parallel agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
 | **Convention propagation** | First agent's metadata (decisions, patterns) queryable by later agents |
 | **Resource claims** | Agent Tasks can include metadata about claimed resources |
 
 **Coordination via Tasks:**
 ```
 Before parallel dispatch:
-1. `TaskList` → check for in_progress agents on same files
+1. `pact_task_list` → check for in_progress agents on same files
 2. If conflict detected → sequence or assign boundaries
 3. Dispatch agents with Task IDs
-4. Monitor via `TaskList` for completion/blockers
+4. Monitor via `pact_task_list` for completion/blockers
 ```
 
 ### Information Flows
@@ -31,7 +35,7 @@ S2 manages information flow between agents:
 | Earlier agent | Later agents | Conventions established, interfaces defined |
 | Orchestrator | All agents | Shared context, boundary assignments |
 | Any agent | Orchestrator → All others | Resource claims, conflict warnings |
-| `TaskList` | All agents | Current in_progress work, blockers, completed decisions |
+| `pact_task_list` | All agents | Current in_progress work, blockers, completed decisions |
 
 ### Pre-Parallel Coordination Check
 
@@ -45,7 +49,7 @@ Before invoking parallel agents, the orchestrator must:
 2. **Define boundaries or sequencing**:
    - If conflicts exist, either sequence the work or assign clear file/component boundaries
    - If no conflicts, proceed with parallel invocation
-   - **Persist `s2_boundaries`**: `TaskUpdate(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
+   - **Persist `s2_boundaries`**: `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
 
 3. **Establish resolution authority**:
    - Technical disagreements → Architect arbitrates
@@ -93,9 +97,9 @@ When "first agent's choice becomes standard," subsequent agents need to discover
    - Or: Run one agent first to establish conventions, then invoke the rest concurrently
    - **Tie-breaker**: If agents complete simultaneously and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
 
-4. **Persist `established_conventions`**: `TaskUpdate(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
+4. **Persist `established_conventions`**: `pact_task_update(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
 
-> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`TaskGet` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
+> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
 
 ### Shared Language
 
@@ -153,7 +157,7 @@ When dispatching agents during parallel execution, the codebase may have changed
 
 **When an agent completes and another agent is still running**:
 - Check if the completing agent modified files in the running agent's scope
-- If so, send a brief `SendMessage` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
+- If so, send a brief `pact_message_send` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
 
 **Skip when**: Single-agent execution (no parallel agents = no drift risk).
 

@@ -62,6 +62,36 @@ class ManagedAssetsTest(unittest.TestCase):
                     for name in names:
                         self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"pact_kimi", "pact_harness"}, f"{path}: {name}")
 
+    def test_every_behavioral_markdown_file_uses_the_real_execution_contract(self) -> None:
+        paths = [
+            *(PLUGIN_ROOT / "agents").glob("*.md"),
+            *(PLUGIN_ROOT / "commands").glob("*.md"),
+            *(PLUGIN_ROOT / "protocols").glob("*.md"),
+            *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
+        ]
+        self.assertEqual(len(paths), 70)
+        forbidden = (
+            "TaskCreate",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "SendMessage",
+            "taskId",
+            "TeamCreate",
+            "TeamDelete",
+            "two-call",
+            "provisioned automatically",
+            "platform-provisioned",
+            "platform pre-creates",
+            "platform provisions",
+            "Agent resume does not work",
+        )
+        for path in paths:
+            text = path.read_text()
+            self.assertIn("## Kimi Code execution contract", path.read_text(), path)
+            for phrase in forbidden:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+
     def test_real_schemas_helpers_and_wake_choreography(self) -> None:
         self.assertTrue((PLUGIN_ROOT / "scripts" / "review_scratch.py").is_file())
         self.assertTrue((PLUGIN_ROOT / "hooks" / "shared" / "session_journal.py").is_file())

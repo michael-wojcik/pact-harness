@@ -3,6 +3,11 @@ description: Report the cross-session backlog reconciled against git, the tracke
 argument-hint: "[optional: e.g., add <title>, that one is done, do those two together]"
 ---
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
+
 ## What this command is for
 
 The backlog holds **what the user intends to do next**, in order. It is not a

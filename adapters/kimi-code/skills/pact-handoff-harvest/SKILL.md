@@ -7,6 +7,11 @@ description: |
   Triggers: harvest HANDOFFs, process HANDOFFs, incremental, consolidation, handoff recovery.
 ---
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
+
 # PACT Handoff Harvest
 
 This skill provides the complete workflow for discovering, reviewing, and saving agent HANDOFFs as institutional knowledge. It is the single source of truth for HANDOFF processing — the secretary's agent definition describes *what role you play*; this skill describes *how you do the work*.
@@ -88,7 +93,7 @@ You have several sources for finding completed agent tasks. Sources 1 and 2 find
    `read` prints a **JSON ARRAY** to stdout (`[ {...}, {...} ]`), NOT one JSON object per line. So parse the whole stdout once — `json.loads(JOURNAL)` → a list of event dicts — then iterate the list (do **not** iterate line-by-line). **KEEP THAT LIST IN JOURNAL ORDER: it is the `journal` input of the Step 3 block, and Step 3 reads its `agent_handoff`, `task_created` and `task_metadata_snapshot` events from it.** Assign arcs from this one list's order; never from `ts`, which ties within a second. An `agent_handoff` event is `{"type": "agent_handoff", "agent": "...", "task_id": "...", "task_subject": "...", "handoff": {...}, "team": "<task-store name>", "ts": "..."}` — full HANDOFF content inline, garbage-collection-proof. `team` names the task-store directory the emitting path read its task file from. It is ABSENT on an event written before that field existed; such an event is OLD-FORMAT, and the SELECTION rule below decides it. A `task_created` event records one creation of a task: `{"type": "task_created", "task_id": "...", "team": "...", "subject": "..."}`.
 
    **Skip an `agent_handoff` event whose `task_id` is not a non-empty string, and report it once: `handoff event skipped: task id <value> is not a non-empty string`.** **Route each remaining `agent_handoff` event at discovery with `partition_destination`, and collect `(section, task_id)` pairs, never bare ids.** `PARTITION_THIS` and `PARTITION_OLD_FORMAT` add `(this team, id)`; `PARTITION_FROM` adds `({team}, id)` for the event's own team; `PARTITION_FOREIGN` and any unknown label add nothing — report `handoff identity mismatch for task N: journal event names team <team>; this store is team <name>` once per id whose ONLY events are foreign. When `this_team` is empty, every event is OLD-FORMAT and adds `(this team, id)`.
-2. **`TaskList`** (supplementary): Read `TaskList` for completed tasks owned by agents. Useful as a cross-reference and for catching tasks where the completion hook didn't fire. Note: the platform garbage-collects older task files during long sessions, so `TaskList` may be incomplete.
+2. **`pact_task_list`** (supplementary): Read `pact_task_list` for completed tasks owned by agents. Useful as a cross-reference and for catching tasks where the completion hook didn't fire. Note: the platform garbage-collects older task files during long sessions, so `pact_task_list` may be incomplete.
 3. **Task-file metadata census** (required for coverage): list the team's task files under the task-list directory named in your context (`Task list: <abs>`) and read the **metadata key set** of every completed task. A task is in scope when it carries ANY agent-authored key — `handoff`, `handoff_amendment`, `handoff_addendum`, `teachback_submit`, `post_completion_verification`, `audit_summary`, `audit_summary_authored`, or any key not on this list. **Enumerate the keys each task carries; never test for one key.** A task whose content sits only in a non-`handoff` key emits no `agent_handoff` event, so sources 1 and 2 cannot see it — resolving `handoff` alone finds nothing on that task and reports success. An auditor carries its findings in `audit_summary`, mirrored to `audit_summary_authored`, and its task carries no `handoff` key at all, so a census that resolves `handoff` reports an auditor as having produced nothing.
 
 4. **Earlier team's task store** (required when the journal names one): read `team_realigned` events the same way as source 1 (`--type team_realigned`). Build the from-team list with the `safe_from_teams` route: it keeps each `from` that is a valid team name and is not this team, once. Never join a `from` that route rejected into a path, and report each rejection it returns. For each kept team `{from}`, run the source 3 census on its directory — the `Task list:` path in your context with its last component replaced by `{from}` — and add `({from}, id)` for each id that store's census admits. Those task ids belong to team `{from}`, not to your team: the same id can name a different task in each store. **Admission is per store: an id admitted in one from store never admits another store's file of the same number.** Synthesize each of their work units under Steps 4-7, and name team `{from}` as the source in the entry's context so the record is not read as this team's. Step 3 records each of their units under a `{from}/` token, so a later pass skips them and never mistakes them for this team's task of the same number.
@@ -106,7 +111,7 @@ If none of these sources have completed agent tasks, report "No pending HANDOFFs
 For each discovered task, read the HANDOFF from the two copies and combine them. This is **not** a fallback chain. Each copy can hold content the other does not.
 
 1. **Session journal** (GC-proof): If the task was discovered through `agent_handoff` journal events, the event's `handoff` field contains the full HANDOFF content inline. **The journal carries the HANDOFF as it stood at the LAST EMITTING WRITE.** Do not read it as the accepted HANDOFF. A revision that lands before completion reaches the journal. A revision that lands after completion can reach no journal event, so the journal copy can be the superseded one.
-2. **Task file** (freshest, and the task-store drain removes it): the `read_task_json` route in HOW TO CALL, `read_task_json(task_id, team_name, base_fallback=False)`, the raw task JSON, which carries `owner`, `subject` and `metadata`. The HANDOFF is `metadata.handoff` (`TaskGet` is metadata-blind). ⚠️ **THAT READER RETURNS AN EMPTY DICT ON A MISSING FILE, NOT `None`.** It is fail-open by design, so a drained task file, a malformed JSON file and an IO error all give `{}`. Test the drained case as EMPTINESS (`if not task:`), and do NOT test `task is None`, which is False for every one of those states. Read a named store's task file with this route only; it never reads a file outside that store.
+2. **Task file** (freshest, and the task-store drain removes it): the `read_task_json` route in HOW TO CALL, `read_task_json(task_id, team_name, base_fallback=False)`, the raw task JSON, which carries `owner`, `subject` and `metadata`. The HANDOFF is `metadata.handoff` (`pact_task_get` is metadata-blind). ⚠️ **THAT READER RETURNS AN EMPTY DICT ON A MISSING FILE, NOT `None`.** It is fail-open by design, so a drained task file, a malformed JSON file and an IO error all give `{}`. Test the drained case as EMPTINESS (`if not task:`), and do NOT test `task is None`, which is False for every one of those states. Read a named store's task file with this route only; it never reads a file outside that store.
 3. **Take the UNION of the two copies, and PREFER THE TASK FILE on a conflict, apart from the two states below. Both states are decided by the two copies' REQUIRED key sets, both are reported, and neither is decided by an empty or missing value alone.** Keep each field that is in one copy alone, except a REQUIRED field the task file lacks in the incomparable state, which is dropped and reported. When the two hold different content for one field, keep the task-file content.
 
 **SCOPE THE COMPARISON TO THE REQUIRED FIELD SET.** `reasoning_chain` is recommended, so a legal revision may omit it, and a journal copy may carry keys the task file never had; a comparison over every key calls a complete revision partial and restores the cleared field. **NORMALIZE LEGACY SPELLINGS IN BOTH COPIES BEFORE THE COMPARISON** — derive each raw key's canonical identity with the shared `HANDOFF_LEGACY_ALIASES` map (`key_decisions`→`decisions`, `areas_of_uncertainty`→`uncertainty`, `integration_points`→`integration`, and every other key is its own identity) — because a field renamed to a legacy spelling would otherwise leave the required set entirely. **`resolve_handoff_field` IS NOT A KEY NORMALISER:** it resolves a canonical NAME to a VALUE and returns `None` for both an absent key and a present `None`, so using it for this step collapses present-and-empty into absent — the distinction States A and B rest on. **VALUE SELECTION FOR A DUAL-SPELLED COPY IS A SEPARATE STEP:** when one copy carries both spellings, the canonical spelling wins when its value is not EMPTY, and an EMPTY canonical falls through to the FIRST alias spelling whose value is not EMPTY — the same rule `resolve_handoff_field` applies on read. When the canonical spelling and every alias spelling are EMPTY, the CANONICAL spelling wins. EMPTY is membership in `(None, '', [], {})`, so a `0` or `False` is content. The selected raw key is the one the output carries WHEN THE TASK FILE WINS that field; when the JOURNAL value wins a dual-spelled field (a restore or a journal-only keep), the merged output starts from the journal mapping and BOTH spellings survive. Normalize both sides, never one: the journal is append-only and carries legacy spellings, and the task file is mostly canonical but not guaranteed. **EQUALITY COUNTS AS COVERING:** a task-file required set equal to the journal's is a complete revision.
@@ -332,7 +337,7 @@ Pseudocode for the read. It carries all the selection steps, because a task_id r
 #   task_list_dir    the `Task list:` directory in your context ("" when absent)
 #   realign_events   `team_realigned` events (Step 1 source 4)
 #   journal          the ONE whole-journal read, in order (Step 1 source 1)
-#   tasklist_ids     completed task ids from `TaskList` (Step 1 source 2)
+#   tasklist_ids     completed task ids from `pact_task_list` (Step 1 source 2)
 #   census           {store name: set of task ids} for THIS store and each
 #                    from store (Step 1 sources 3 and 4)
 #   processed_tokens the `parse_ledger_tokens` result (Step 2)
@@ -625,7 +630,7 @@ Focus on:
 
 ### Step 5: Capture Organizational State
 
-Alongside institutional knowledge, snapshot the current workflow state for session recovery. Read `TaskList` (`TaskList` is authoritative for current workflow state; session journal is primary for HANDOFF content) and extract:
+Alongside institutional knowledge, snapshot the current workflow state for session recovery. Read `pact_task_list` (`pact_task_list` is authoritative for current workflow state; session journal is primary for HANDOFF content) and extract:
 - Current phase statuses (which phases are completed, in-progress, pending)
 - Active agents and their roles/task assignments
 - Key decisions extracted from the HANDOFFs being processed (the "why" behind implementation choices)
@@ -702,7 +707,7 @@ Write each `Processed task IDs` line at column 0, exactly as the template shows;
 Report to the team-lead:
 
 ```
-SendMessage(to="team-lead",
+pact_message_send(to="team-lead",
   message="[secretary→team-lead] HANDOFF review complete. Saved N memories from M HANDOFFs.
 - {memory summary 1}
 - {memory summary 2}
@@ -716,13 +721,13 @@ Gaps: {any HANDOFFs that were thin or missing}",
 After processing HANDOFFs, gather calibration metrics for the orchestrator's variety scoring feedback loop:
 - Read `initial_variety_score` from the journal's `variety_assessed` event (GC-proof, survives the task-store drain), using the Step 0 `$SESSION_DIR` via the existing `session_journal.py read` subcommand: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "$SESSION_DIR" --type variety_assessed`. As in Step 1, `read` prints a **JSON ARRAY** — `json.loads` the whole stdout into a list, then iterate (not line-by-line). **Select the event for THIS feature** — `variety_assessed` events carry a `task_id`, and a resumed/multi-feature session holds one per feature (plus, because the platform reuses task_ids across arcs, the current feature's id can match a PRIOR arc too). So do NOT take the first event: filter to events whose `task_id` matches the feature task being harvested AND whose top-level `scope` is not `"dispatch"` (per-dispatch mirrors carry the dispatch task's id, so they never match a feature id by design — the exclusion makes that structural rather than incidental, and `resolve_arc_start` applies it too), and take the **latest-`ts`** match — the `resolve_arc_start(events, feature_task_id)` semantics the wrap-up retrospective uses (`shared/variety_divergence.resolve_arc_start` is the canonical implementation). Then resolve the scalar total from that event's `variety` dict via the pure `resolve_variety_total(variety)` helper (`shared/teachback_schema.py`) rather than indexing `variety['total']` directly — it prefers the canonical `total` key, falls through a documented fallback chain, and returns `None` instead of raising `KeyError` if the dict is malformed or `total` is missing. If no `variety_assessed` event matches this feature (e.g., a feature dispatched without a variety emit), or `resolve_variety_total` returns `None`, ask the team-lead for the variety score instead.
   **THE FEATURE TASK ID IS THE ONE VALUE YOU MAY TAKE FROM YOUR DISPATCH, AND IT IS A BOUNDED EXCEPTION.** Nothing in the journal says which task is the feature task, so unlike the feature set in Step 3.5 this one cannot be derived. Take that id and take nothing else with it: it selects which `variety_assessed` event to read, and it does not narrow the HANDOFF population Step 1 and Step 2 built. If your dispatch names no feature task, ask the team-lead for it rather than inferring one from a task set.
-- Scan `TaskList` for blocker count (tasks with "BLOCKER:" in subject). Note: `TaskList` may be incomplete in long sessions due to garbage collection — report what's available.
-- Scan `TaskList` for phase rerun count (retry/redo phase tasks)
+- Scan `pact_task_list` for blocker count (tasks with "BLOCKER:" in subject). Note: `pact_task_list` may be incomplete in long sessions due to garbage collection — report what's available.
+- Scan `pact_task_list` for phase rerun count (retry/redo phase tasks)
 - Note domain from feature task description
 - Infer specialist fit from HANDOFF content (scope mismatch signals, blocker patterns)
 - Send a calibration check to the team-lead:
   ```
-  SendMessage(to="team-lead",
+  pact_message_send(to="team-lead",
     message="[secretary→team-lead] Calibration: variety was scored {X}. Blockers: {N}, reruns: {N}. Was actual difficulty higher, lower, or about the same? Any dimensions that surprised you?",
     summary="Calibration check: variety {X}")
   ```
@@ -843,7 +848,7 @@ HANDOFFs are agent-written summaries — they may omit implicit learnings (faile
 **Direct teammate communication**: Message implementing agents **directly** — not through the team-lead. The team-lead does not need to be in the loop for these exchanges.
 
 ```
-SendMessage(to="{agent-name}",
+pact_message_send(to="{agent-name}",
   message="[secretary→{agent-name}] Your HANDOFF mentions {decision}. What alternatives did you consider and why were they rejected?",
   summary="Elaboration request: {topic}")
 ```

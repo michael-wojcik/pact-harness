@@ -1,11 +1,15 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 ## Agent Stall Detection
 
 **Stalled indicators** (Agent Teams model):
-- TeammateIdle event received but no completion message or blocker was sent via `SendMessage`
-- Task status in `TaskList` shows `in_progress` but no `SendMessage` activity from the teammate
-- Teammate process terminated without sending a completion message or blocker via `SendMessage`
+- TeammateIdle event received but no completion message or blocker was sent via `pact_message_send`
+- Task status in `pact_task_list` shows `in_progress` but no `pact_message_send` activity from the teammate
+- Teammate process terminated without sending a completion message or blocker via `pact_message_send`
 
-Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `SendMessage` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
+Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `pact_message_send` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
 stalled immediately — UNLESS the idle crosses a directive you just sent in
 either order (a tick whose timestamp predates your send is a straggler from
 prior-turn state; a tick that postdates it may simply not have been acted on
@@ -20,7 +24,7 @@ task-file-mtime plus sustained-silence evidence.
 
 ### Recovery Protocol
 
-1. Check the teammate's `TaskList` status and any partial task metadata or `SendMessage` output for context on what happened
+1. Check the teammate's `pact_task_list` status and any partial task metadata or `pact_message_send` output for context on what happened
 2. Mark the stalled agent task as `completed` with `metadata={"stalled": true, "reason": "{what happened}"}`
 3. Assess: Is the work partially done? Can it be continued from where it stopped?
 4. Create a new agent task and spawn a new teammate to retry or continue the work, passing any partial output as context
@@ -28,7 +32,7 @@ task-file-mtime plus sustained-silence evidence.
 
 ### Prevention
 
-Include in agent prompts: "If you encounter an error that prevents completion, send a message via `SendMessage` describing what you completed and store a partial HANDOFF in task metadata rather than silently failing."
+Include in agent prompts: "If you encounter an error that prevents completion, send a message via `pact_message_send` describing what you completed and store a partial HANDOFF in task metadata rather than silently failing."
 
 ### Non-Happy-Path Task Termination
 

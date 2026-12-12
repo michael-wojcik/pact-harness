@@ -177,7 +177,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 ## Pre-Invocation (Required)
 
 1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
-2. **Session team** — The `{team_name}` team is provisioned automatically by the platform — use it for dispatches; you do not create it.
+2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **S2 coordination** (if concurrent) — Check for file conflicts, assign boundaries
 4. **Backlog boundary write** — starting the work is a transition you WITNESSED, so set this item's status to `active` WITHOUT asking. Run the command rather than editing the file: it loads through `load_or_create`, which is what stashes the compare-and-swap baseline. A document built any other way is written with NO lost-update protection and nothing reports that.
    ```bash
@@ -196,7 +196,7 @@ Every specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{specialist}: TEACHBACK for {sub-task}"`, owner = teammate. Description: teachback expectations + dispatch context.
 - **Task B** — primary work. `subject = "{specialist}: {sub-task}"`, owner = teammate, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the teammate wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the three-step acceptance-and-wake sequence: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the teammate wakes to claim B.
 
 **Dispatch sequence (replaces single-task dispatch)**:
 

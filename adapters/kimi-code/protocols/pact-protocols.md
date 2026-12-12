@@ -1,3 +1,7 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 # PACT Protocols (Lean Reference)
 
 > **Purpose**: Minimal protocols for PACT workflows. Agents reference this when needed, not memorized.
@@ -191,7 +195,7 @@ At phase boundaries, the orchestrator performs an S4 checkpoint to assess whethe
    - Key decisions interpreted consistently?
    - No misunderstandings disguised as agreement?
 
-   *Verification*: At final gates (TEST→PR, comPACT, plan-mode), `SendMessage` to the completing specialist to confirm your understanding. At intermediate boundaries, the downstream agent's teachback verifies shared understanding. Background: [pact-ct-teachback.md](pact-ct-teachback.md).
+   *Verification*: At final gates (TEST→PR, comPACT, plan-mode), `pact_message_send` to the completing specialist to confirm your understanding. At intermediate boundaries, the downstream agent's teachback verifies shared understanding. Background: [pact-ct-teachback.md](pact-ct-teachback.md).
 
 ### Checkpoint Outcomes
 
@@ -400,7 +404,7 @@ For LLM agents, **conversation IS cognition**. Understanding doesn't exist insid
 
 ### Teachback Mechanism
 
-When a downstream agent receives an upstream handoff (by reading the upstream task's file — `TaskGet` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
+When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
 
 #### Flow
 
@@ -408,14 +412,14 @@ When a downstream agent receives an upstream handoff (by reading the upstream ta
 1. Agent dispatched as a Task A (TEACHBACK gate) + Task B (primary work, blockedBy=[A]) pair
 2. Agent claims Task A, reads the upstream handoff/mission from the upstream task file
 3. Agent writes its teachback to Task A metadata (`metadata.teachback_submit`, 5 canonical
-   fields) and sends a wake-signal `SendMessage` carrying the canonical payload verbatim
+   fields) and sends a durable `pact_message_send` followed by `Agent(resume=...)` carrying the canonical payload verbatim
    (per pact-teachback Step 2).
 4. Agent SETs `intentional_wait{reason=awaiting_lead_completion}` and idles — it does NOT
    begin Task B (blocking)
 5. Team-lead reviews the teachback. On acceptance:
-   `TaskUpdate(A, status="completed")` FIRST — this unblocks Task B — then
-   the wake-signal `SendMessage`. On misunderstanding: write
-   `metadata.teachback_rejection` + a correction `SendMessage`; the agent revises on Task A.
+   `pact_task_update(A, status="completed")` FIRST — this unblocks Task B — then
+   the durable `pact_message_send` followed by `Agent(resume=...)`. On misunderstanding: write
+   `metadata.teachback_rejection` + a correction `pact_message_send`; the agent revises on Task A.
    The block holds until acceptance.
 ```
 
@@ -458,8 +462,8 @@ The L1.5 gate runs against the dispatching task's variety score (see `hooks/shar
 | Variety score | Workflow route | Method reconstruction | Lead behavior on absence |
 |---|---|---|---|
 | 4–6 | `ROUTE_COMPACT` (comPACT) | **Skipped** — not required, not recommended | Accept teachback; absence is the expected default. |
-| 7–10 | `ROUTE_ORCHESTRATE` (orchestrate) | **Recommended** — teammate may include; lead MAY ask for it on follow-up | Accept teachback; lead may `SendMessage` requesting reconstruction on follow-up if upstream decisions are non-trivial. |
-| 11–14 | `ROUTE_PLAN_MODE` (plan-mode + orchestrate) | **Required** — teammate MUST include; absence is rejection signal | Reject teachback with `metadata.teachback_rejection{reason="missing_reasoning_reconstruction"}` plus a correction `SendMessage`. |
+| 7–10 | `ROUTE_ORCHESTRATE` (orchestrate) | **Recommended** — teammate may include; lead MAY ask for it on follow-up | Accept teachback; lead may `pact_message_send` requesting reconstruction on follow-up if upstream decisions are non-trivial. |
+| 11–14 | `ROUTE_PLAN_MODE` (plan-mode + orchestrate) | **Required** — teammate MUST include; absence is rejection signal | Reject teachback with `metadata.teachback_rejection{reason="missing_reasoning_reconstruction"}` plus a correction `pact_message_send`. |
 | 15–16 | `ROUTE_RESEARCH_SPIKE` (research-spike) | **Required** (treated identically to plan-mode) | Same as plan-mode — reject on absence. |
 
 The lead-side validation gate emits one of 3 rejection reasons in `metadata.teachback_rejection.reason`:
@@ -476,7 +480,7 @@ The `TEACHBACK_EXEMPT_AGENT_TYPES` exemption (currently `{pact-secretary}`, defi
 
 #### Cost
 
-One extra `SendMessage` per agent dispatch (~100-200 tokens). Cheap insurance against the most dangerous failure mode: **misunderstanding disguised as agreement** — where an agent proceeds with wrong understanding, undetected until TEST phase. When method reconstruction is required (variety ≥ 11), an additional ~50-100 tokens per teachback round-trip.
+One extra `pact_message_send` per agent dispatch (~100-200 tokens). Cheap insurance against the most dangerous failure mode: **misunderstanding disguised as agreement** — where an agent proceeds with wrong understanding, undetected until TEST phase. When method reconstruction is required (variety ≥ 11), an additional ~50-100 tokens per teachback round-trip.
 
 ### Agreement Verification (Orchestrator-Side)
 
@@ -497,7 +501,7 @@ Teachback verifies understanding **downstream** (next agent → team-lead). Agre
 ```
 1. Specialist completes, delivers handoff
 2. Orchestrator reads handoff, forms understanding
-3. Orchestrator must `SendMessage` to specialist: "Confirming my understanding: [restates key decisions]. Correct?"
+3. Orchestrator must `pact_message_send` to specialist: "Confirming my understanding: [restates key decisions]. Correct?"
 4. Specialist confirms or corrects
 5. Orchestrator proceeds with verified understanding (commit, create PR, etc.)
 ```
@@ -514,7 +518,7 @@ If the specialist has been shut down or is unresponsive when agreement verificat
 
 - **S4 Checkpoints**: Agreement verification extends S4 checkpoints with a CT-informed question. Both run at phase boundaries; S4 asks "is our plan valid?" while CT asks "do we share understanding?"
 - **HANDOFF format**: Teachback doesn't change the handoff format. It adds a verification conversation on top of the existing document-based handoff.
-- **`SendMessage` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
+- **`pact_message_send` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
 - **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's parallel reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
 - **Conversation Failure Taxonomy**: See [pact-workflows.md](pact-workflows.md) (imPACT section) for diagnosing communication failures between agents.
 
@@ -526,22 +530,22 @@ The coordination layer enables parallel agent operation without conflicts. S2 is
 
 ### Task System Integration
 
-With PACT Task integration, the `TaskList` serves as a **shared state mechanism** for coordination:
+With PACT Task integration, the `pact_task_list` serves as a **shared state mechanism** for coordination:
 
-| Use Case | How `TaskList` Helps |
+| Use Case | How `pact_task_list` Helps |
 |----------|-------------------|
-| **Conflict detection** | Query `TaskList` to see what files/components other agents are working on |
-| **Parallel agent visibility** | All in_progress agent Tasks visible via `TaskList` |
+| **Conflict detection** | Query `pact_task_list` to see what files/components other agents are working on |
+| **Parallel agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
 | **Convention propagation** | First agent's metadata (decisions, patterns) queryable by later agents |
 | **Resource claims** | Agent Tasks can include metadata about claimed resources |
 
 **Coordination via Tasks:**
 ```
 Before parallel dispatch:
-1. `TaskList` → check for in_progress agents on same files
+1. `pact_task_list` → check for in_progress agents on same files
 2. If conflict detected → sequence or assign boundaries
 3. Dispatch agents with Task IDs
-4. Monitor via `TaskList` for completion/blockers
+4. Monitor via `pact_task_list` for completion/blockers
 ```
 
 ### Information Flows
@@ -553,7 +557,7 @@ S2 manages information flow between agents:
 | Earlier agent | Later agents | Conventions established, interfaces defined |
 | Orchestrator | All agents | Shared context, boundary assignments |
 | Any agent | Orchestrator → All others | Resource claims, conflict warnings |
-| `TaskList` | All agents | Current in_progress work, blockers, completed decisions |
+| `pact_task_list` | All agents | Current in_progress work, blockers, completed decisions |
 
 ### Pre-Parallel Coordination Check
 
@@ -567,7 +571,7 @@ Before invoking parallel agents, the orchestrator must:
 2. **Define boundaries or sequencing**:
    - If conflicts exist, either sequence the work or assign clear file/component boundaries
    - If no conflicts, proceed with parallel invocation
-   - **Persist `s2_boundaries`**: `TaskUpdate(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
+   - **Persist `s2_boundaries`**: `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
 
 3. **Establish resolution authority**:
    - Technical disagreements → Architect arbitrates
@@ -615,9 +619,9 @@ When "first agent's choice becomes standard," subsequent agents need to discover
    - Or: Run one agent first to establish conventions, then invoke the rest concurrently
    - **Tie-breaker**: If agents complete simultaneously and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
 
-4. **Persist `established_conventions`**: `TaskUpdate(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
+4. **Persist `established_conventions`**: `pact_task_update(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
 
-> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`TaskGet` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
+> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
 
 ### Shared Language
 
@@ -675,7 +679,7 @@ When dispatching agents during parallel execution, the codebase may have changed
 
 **When an agent completes and another agent is still running**:
 - Check if the completing agent modified files in the running agent's scope
-- If so, send a brief `SendMessage` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
+- If so, send a brief `pact_message_send` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
 
 **Skip when**: Single-agent execution (no parallel agents = no drift risk).
 
@@ -879,7 +883,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 |-------|-----------|-------------------|
 | **Converging** | Progress signals show forward movement (files modified, tests passing) | No intervention needed |
 | **Exploring** | Progress signals show searching behavior (reading files, no modifications yet) | Normal for early task stages; intervene if persists past ~50% of expected duration |
-| **Stuck** | No progress signals for extended period; stall detection triggers | Send context/guidance via `SendMessage`; escalate to imPACT if unresponsive |
+| **Stuck** | No progress signals for extended period; stall detection triggers | Send context/guidance via `pact_message_send`; escalate to imPACT if unresponsive |
 
 **State transitions**:
 - Exploring → Converging: Normal (agent found approach, started implementing)
@@ -917,16 +921,16 @@ CalibrationRecord:
 
 **Post-cycle comparison**: During HANDOFF processing, the secretary:
 1. Reads feature task metadata for initial_variety_score
-2. Scans `TaskList` for blocker count and phase rerun count
+2. Scans `pact_task_list` for blocker count and phase rerun count
 3. Asks the team-lead for a brief difficulty assessment (higher, lower, or about the same)
 4. Computes the full CalibrationRecord and saves to pact-memory
 5. If drift exceeds 2 in any dimension, notes as significant for future Learning II queries
 
 #### Per-Dispatch Variety Stamping
 
-The feature-level CalibrationRecord above coexists with per-dispatch variety stamping. Every primary work task (Task B in the Teachback-Gated Dispatch shape) receives `metadata.variety` at `TaskCreate`-time using the per-dimension rationale schema. The orchestrator scores THIS dispatch's complexity afresh — NOT inherited from feature variety, NOT capped by feature variety.
+The feature-level CalibrationRecord above coexists with per-dispatch variety stamping. Every primary work task (Task B in the Teachback-Gated Dispatch shape) receives `metadata.variety` at `pact_task_create`-time using the per-dimension rationale schema. The orchestrator scores THIS dispatch's complexity afresh — NOT inherited from feature variety, NOT capped by feature variety.
 
-**Per-dispatch schema** (stamped at TaskCreate-time on each Task B):
+**Per-dispatch schema** (stamped at pact_task_create-time on each Task B):
 
 ```
 {
@@ -950,7 +954,7 @@ The feature-level CalibrationRecord above coexists with per-dispatch variety sta
 
 > **Inheritance fallback (resolver-side, not stamp-side).** If a Task B is dispatched WITHOUT a resolvable `metadata.variety` despite the requirement above, the band resolver inherits the band from the PARENT (Plan/feature/umbrella) task that Task B blocks — so `reasoning_reconstruction` stays resolvable rather than silently mis-resolving as `skipped` (consultation Task Bs are frequently 11-13). This is a read-time SAFETY NET for an omission, NOT a license to skip stamping: orchestrators still stamp each Task B afresh per the directive above. Inheritance fires only when the parent pointer is unambiguous (Task B blocks exactly one task) and that parent is itself stamped; otherwise the resolver fails open to `unresolvable`.
 
-> **Enforcement split (dispatch-boundary vs advisory).** A MISSING stamp on a dispatched Task B is REFUSED at the terminal dispatch-wiring write (the `TaskUpdate` setting `owner`+`addBlockedBy`): `PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or `shadow` opts a consumer DOWN. A stamp that IS present but malformed/untotaled stays a post-write advisory. The wiring-write gate reads the linked Task B's variety structurally — it never keys on actor identity.
+> **Enforcement split (dispatch-boundary vs advisory).** A MISSING stamp on a dispatched Task B is REFUSED at the terminal dispatch-wiring write (the `pact_task_update` setting `owner`+`addBlockedBy`): `PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or `shadow` opts a consumer DOWN. A stamp that IS present but malformed/untotaled stays a post-write advisory. The wiring-write gate reads the linked Task B's variety structurally — it never keys on actor identity.
 
 > **Journal mirror (per-dispatch `variety_assessed` event).** Every dispatch site that stamps `metadata.variety` on a Task B also writes a `variety_assessed` journal event keyed on THAT task's id, carrying the four dimension scores and the total (`*_rationale` strings omitted), with the TOP-LEVEL `"scope": "dispatch"` discriminator present. The FEATURE-level assessment event carries NO `scope` field, and journal readers key on that difference: arc-start resolution and first-event feature derivation exclude dispatch-marked events, and the wrap-up Q5 join consumes them as an as-dispatched fallback source. A hand-written emission that omits the field degrades to feature-level (the legacy behavior), never silently corrupts dispatch semantics — but omit it and the dispatch site loses its journal mirror, so write it.
 
@@ -967,7 +971,7 @@ Portability is not the fault. A rationale that names a coupled file pair or a pe
 
 The wrap-up retrospective's Q5 reports the CALIBRATION DELTA — the feature-level variety estimate against the distribution of per-dispatch variety the arc actually produced. It does NOT report a stamping-compliance ratio: stamping is refused at the dispatch-wiring write per the Enforcement split above, so compliance has no variance left to measure. Whether the estimate was well-calibrated is the question enforcement cannot answer, and it is the one this question keeps.
 
-**Population — the `dispatch_site` journal stream, scoped to the current arc.** Its membership is the OWNER-WITNESSED dispatch sites: the emit fires on a `TaskUpdate` that names a pact-specialist `owner` on a non-teachback, non-exempt task, and on nothing else — one event witnesses a dispatch and contributes one counted site per (team, task), never by inference; it does not prove one dispatch per task across arcs. An owner write in a SPLIT wiring (owner set in one update, blockers at creation or in another) is a full witness; the composite owner+addBlockedBy write is NOT required. Membership is PATH-BLIND: a reviewer dispatch whose `TaskUpdate` carries an owner resolving to a pact specialist IS a dispatch site, exactly like a work dispatch — the dispatching path is never a membership input. The stream counts ONE SITE PER (team, task), not one per owner-bearing write: the emit's dedup marker is task-scoped, so a repeat owner write on the same task, and a later arc reusing the same task id, each leave no second event. The second is UNREPORTABLE: no counter records a deduped emit, so a reused-task-id dispatch is silently absent and the arc cannot be reported as fully accounted for. The dark set is DEFINED BY MECHANISM, never by lane: a dispatch is dark when any leg of the witness fails — owner absent, owner not resolving to a pact specialist, teachback-shaped subject, teachback-exempt owner — when the emit's own preconditions fail (a write from a non-canonical journal frame, an unresolvable team or task id, a write that also sets `status` to `completed`), or when there is no task at all, as with a taskless or anonymous subagent lane; a lead-owned coordination umbrella is a task, and it is dark through the SAME owner leg — its write names no pact specialist — never through a separate umbrella rule; those lanes are examples of the mechanism, never its definition. Review panels dispatched by the peer-review command are IN this population — each owner-wired reviewer dispatch is itself a `dispatch_site` — and the `review_dispatch` stream is a second, independent record of the panel roster, never a substitute for this population; an external review lane has no command-specific `review_dispatch` roster event, but an owner-wired review task still emits `dispatch_site`; the peer-review cold lane is taskless, so it has no `dispatch_site` while its roster entry remains in `review_dispatch`. MEMBERSHIP DEPENDS ON THE TEACHBACK SUBJECT CONVENTION: a teachback Task-A gate receives the same owner-only split wiring a work task does, so the subject carve-out is the SOLE discriminator excluding those gates, and a gate whose subject loses the TEACHBACK marker is counted as a site. Because the platform reuses task_ids across arcs in a resumed session, the stream MUST be scoped to the current arc before use. Do NOT widen the population to another source — a scan of the task store answers "which tasks happen to carry a stamp", whose membership moves with any later decision about which sites get stamped, and the substitution is silent because the wrong population still yields a mean that renders.
+**Population — the `dispatch_site` journal stream, scoped to the current arc.** Its membership is the OWNER-WITNESSED dispatch sites: the emit fires on a `pact_task_update` that names a pact-specialist `owner` on a non-teachback, non-exempt task, and on nothing else — one event witnesses a dispatch and contributes one counted site per (team, task), never by inference; it does not prove one dispatch per task across arcs. An owner write in a SPLIT wiring (owner set in one update, blockers at creation or in another) is a full witness; the composite owner+addBlockedBy write is NOT required. Membership is PATH-BLIND: a reviewer dispatch whose `pact_task_update` carries an owner resolving to a pact specialist IS a dispatch site, exactly like a work dispatch — the dispatching path is never a membership input. The stream counts ONE SITE PER (team, task), not one per owner-bearing write: the emit's dedup marker is task-scoped, so a repeat owner write on the same task, and a later arc reusing the same task id, each leave no second event. The second is UNREPORTABLE: no counter records a deduped emit, so a reused-task-id dispatch is silently absent and the arc cannot be reported as fully accounted for. The dark set is DEFINED BY MECHANISM, never by lane: a dispatch is dark when any leg of the witness fails — owner absent, owner not resolving to a pact specialist, teachback-shaped subject, teachback-exempt owner — when the emit's own preconditions fail (a write from a non-canonical journal frame, an unresolvable team or task id, a write that also sets `status` to `completed`), or when there is no task at all, as with a taskless or anonymous subagent lane; a lead-owned coordination umbrella is a task, and it is dark through the SAME owner leg — its write names no pact specialist — never through a separate umbrella rule; those lanes are examples of the mechanism, never its definition. Review panels dispatched by the peer-review command are IN this population — each owner-wired reviewer dispatch is itself a `dispatch_site` — and the `review_dispatch` stream is a second, independent record of the panel roster, never a substitute for this population; an external review lane has no command-specific `review_dispatch` roster event, but an owner-wired review task still emits `dispatch_site`; the peer-review cold lane is taskless, so it has no `dispatch_site` while its roster entry remains in `review_dispatch`. MEMBERSHIP DEPENDS ON THE TEACHBACK SUBJECT CONVENTION: a teachback Task-A gate receives the same owner-only split wiring a work task does, so the subject carve-out is the SOLE discriminator excluding those gates, and a gate whose subject loses the TEACHBACK marker is counted as a site. Because the platform reuses task_ids across arcs in a resumed session, the stream MUST be scoped to the current arc before use. Do NOT widen the population to another source — a scan of the task store answers "which tasks happen to carry a stamp", whose membership moves with any later decision about which sites get stamped, and the substitution is silent because the wrong population still yields a mean that renders.
 
 **Terms.** One pass of the pure helper `extract_final_dispatch_coverage` over the `dispatch_site` stream, the `task_metadata_snapshot` stream, and the arc-scoped dispatch-marked `variety_assessed` events returns a dict of ten values. MEMBERSHIP comes from `dispatch_site` and the VALUE comes from the latest `task_metadata_snapshot` for the same task, so the distribution holds the FINAL total rather than the as-dispatched one:
 
@@ -1020,13 +1024,13 @@ The teammate becomes the peer reviewer of the orchestrator's variety scoring. Th
 
 The lead reviews `variety_acknowledgment` as part of teachback acceptance per [pact-completion-authority.md §Teachback Review](pact-completion-authority.md#teachback-review). Two acceptance paths:
 
-- **`"yes"`**: standard teachback acceptance; lead marks Task A completed + sends paired wake-signal `SendMessage`.
+- **`"yes"`**: standard teachback acceptance; lead marks Task A completed + sends paired durable `pact_message_send` followed by `Agent(resume=...)`.
 - **`"no"` or `"concern"`**: lead has two corrective options before acceptance:
   - **EXCEPTION — a withheld stamp**: when Task B's rationales read `WITHHELD: ignorance-dependent dispatch` and the `concern` names that withholding, take NEITHER option — accept the teachback and leave the stamp as written. This overrides the preference for orchestrator-side correction: the teammate's flag is correct BY CONSTRUCTION here, and re-stamping writes the hypothesis the withholding exists to keep out of the task.
 
-  - *Orchestrator-side correction* (preferred when teammate's flag is correct): re-stamp `metadata.variety` on Task B via `TaskUpdate` with refined per-dimension rationales, THEN accept the teachback. The teammate's acknowledgment becomes part of the audit trail; no rejection needed.
+  - *Orchestrator-side correction* (preferred when teammate's flag is correct): re-stamp `metadata.variety` on Task B via `pact_task_update` with refined per-dimension rationales, THEN accept the teachback. The teammate's acknowledgment becomes part of the audit trail; no rejection needed.
 
-    > ⚠️ To re-stamp, RE-SEND THE FULL `variety` OBJECT in ONE `TaskUpdate` call, and include each field you did not revise, unchanged. A write that names `variety` REPLACES the whole object, and it erases each field you omit. It reports no error. Then read the task file back and enumerate the keys of `metadata.variety`.
+    > ⚠️ To re-stamp, RE-SEND THE FULL `variety` OBJECT in ONE `pact_task_update` call, and include each field you did not revise, unchanged. A write that names `variety` REPLACES the whole object, and it erases each field you omit. It reports no error. Then read the task file back and enumerate the keys of `metadata.variety`.
 
   - *Teammate-side correction* (when teammate's flag is erroneous): reject the teachback via `metadata.teachback_rejection` with reason explaining why the variety scoring stands as-is; teammate revises and resubmits.
 
@@ -1130,7 +1134,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
 | Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
-| Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop(task_id=taskId)` (force-stop) + `TaskUpdate(taskId, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
+| Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop(task_id=task_id)` (force-stop) + `pact_task_update(task_id, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | Escalate to user | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
 
@@ -1188,7 +1192,7 @@ Invoke multiple specialists when:
 ### Pre-Invocation (Required)
 
 1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
-2. **Session team** — The `{team_name}` team is provisioned automatically by the platform — use it for dispatches; you do not create it.
+2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **S2 coordination** (if concurrent) — Check for file conflicts, assign boundaries
 
 ### S2 Light Coordination (for parallel comPACT)
@@ -1235,7 +1239,7 @@ See the [Concurrent Audit Protocol](pact-audit.md) for full details.
 4. **Create atomic commit(s)** — stage and commit before proceeding
 5. **Calibration** — The secretary gathers calibration metrics during HANDOFF processing. When asked, provide a brief difficulty assessment: was actual difficulty higher, lower, or about the same as predicted? Which dimensions surprised you?
 
-If `TaskList` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
 
 **Next steps** — After commit, use `AskUserQuestion` to ask: "Work committed. What next?"
 - Yes, create PR (Recommended) → invoke `/PACT:peer-review`
@@ -1281,9 +1285,9 @@ Feature Task (created by orchestrator)
 |-------|------------|----------|-----------|
 | Feature | Orchestrator | Orchestrator | Spans entire workflow |
 | Phase | Orchestrator | Orchestrator | Active during phase |
-| Agent | Orchestrator | Specialist (claim-only); Orchestrator (completion authority) | Specialist claims via `TaskUpdate(status="in_progress")`; orchestrator completes via `TaskUpdate(status="completed")` paired with a wake-signal `SendMessage` |
+| Agent | Orchestrator | Specialist (claim-only); Orchestrator (completion authority) | Specialist claims via `pact_task_update(status="in_progress")`; orchestrator completes via `pact_task_update(status="completed")` paired with a durable `pact_message_send` followed by `Agent(resume=...)` |
 
-Under Agent Teams, specialists claim agent tasks (`pending → in_progress`) and store HANDOFFs in `metadata.handoff`, but the orchestrator transitions agent tasks to `completed` after accepting the HANDOFF payload the notify `SendMessage` carries (the raw read is the deferred audit). Two narrow carve-outs (signal-tasks; secretary session briefing + memory-save) self-complete; see [Completion Authority](pact-completion-authority.md#completion-authority).
+Under Agent Teams, specialists claim agent tasks (`pending → in_progress`) and store HANDOFFs in `metadata.handoff`, but the orchestrator transitions agent tasks to `completed` after accepting the HANDOFF payload the notify `pact_message_send` carries (the raw read is the deferred audit). Two narrow carve-outs (signal-tasks; secretary session briefing + memory-save) self-complete; see [Completion Authority](pact-completion-authority.md#completion-authority).
 
 ### Task States
 
@@ -1299,13 +1303,13 @@ Tasks progress through: `pending` → `in_progress` → `completed`
 |---|---|---|
 | `pending → in_progress` (claim) | Teammate | Owns the task; `blockedBy` is empty |
 | `in_progress → in_progress` (metadata work) | Teammate | Writes `metadata.handoff` / `metadata.teachback_submit` |
-| `in_progress → in_progress` (rejection metadata) | Lead | Writes `metadata.teachback_rejection` / `metadata.handoff_rejection` + sends wake-signal `SendMessage` |
-| `in_progress → completed` | **LEAD ONLY** on teammate-owned tasks | Pairs with wake-signal `SendMessage`; carve-outs: signal-tasks, secretary session briefing + memory-save, imPACT force-term |
+| `in_progress → in_progress` (rejection metadata) | Lead | Writes `metadata.teachback_rejection` / `metadata.handoff_rejection` + sends durable `pact_message_send` followed by `Agent(resume=...)` |
+| `in_progress → completed` | **LEAD ONLY** on teammate-owned tasks | Pairs with durable `pact_message_send` followed by `Agent(resume=...)`; carve-outs: signal-tasks, secretary session briefing + memory-save, imPACT force-term |
 | `pending → completed` (skip) | Lead | Phase-skip with `metadata.skipped = true` |
 
 ### Task A + Task B Dispatch Shape
 
-Every specialist dispatch creates a Task A (teachback) + Task B (primary work) pair, with Task A created FIRST so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading; canonical create sequence in `agents/pact-orchestrator.md` §11). Task B has `blockedBy=[A]`. Lead-completion of Task A auto-unblocks Task B in the task graph; the team-lead pairs the status flip with a wake-signal `SendMessage` so the idle teammate (on `intentional_wait{reason=awaiting_lead_completion}`) wakes to claim B. The platform does not push a wake on blocker resolution — `blockedBy` is computed at `TaskList` query time, so the wake-signal `SendMessage` is required.
+Every specialist dispatch creates a Task A (teachback) + Task B (primary work) pair, with Task A created FIRST so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading; canonical create sequence in `agents/pact-orchestrator.md` §11). Task B has `blockedBy=[A]`. Lead-completion of Task A auto-unblocks Task B in the task graph; the team-lead pairs the status flip with a durable `pact_message_send` followed by `Agent(resume=...)` so the idle teammate (on `intentional_wait{reason=awaiting_lead_completion}`) wakes to claim B. The platform does not push a wake on blocker resolution — `blockedBy` is computed at `pact_task_list` query time, so the durable `pact_message_send` followed by `Agent(resume=...)` is required.
 
 ### Blocking Relationships
 
@@ -1340,7 +1344,7 @@ When decomposition creates sub-scopes, tasks use naming and metadata conventions
 
 #### Naming Convention
 
-Prefix task subjects with `[scope:{scope_id}]` to make `TaskList` output scannable:
+Prefix task subjects with `[scope:{scope_id}]` to make `pact_task_list` output scannable:
 
 ```
 [scope:backend-api] ARCHITECT: backend-api
@@ -1502,11 +1506,11 @@ Skip for simple features or when "just build it."
 ## Agent Stall Detection
 
 **Stalled indicators** (Agent Teams model):
-- TeammateIdle event received but no completion message or blocker was sent via `SendMessage`
-- Task status in `TaskList` shows `in_progress` but no `SendMessage` activity from the teammate
-- Teammate process terminated without sending a completion message or blocker via `SendMessage`
+- TeammateIdle event received but no completion message or blocker was sent via `pact_message_send`
+- Task status in `pact_task_list` shows `in_progress` but no `pact_message_send` activity from the teammate
+- Teammate process terminated without sending a completion message or blocker via `pact_message_send`
 
-Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `SendMessage` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
+Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `pact_message_send` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
 stalled immediately — UNLESS the idle crosses a directive you just sent in
 either order (a tick whose timestamp predates your send is a straggler from
 prior-turn state; a tick that postdates it may simply not have been acted on
@@ -1521,7 +1525,7 @@ task-file-mtime plus sustained-silence evidence.
 
 ### Recovery Protocol
 
-1. Check the teammate's `TaskList` status and any partial task metadata or `SendMessage` output for context on what happened
+1. Check the teammate's `pact_task_list` status and any partial task metadata or `pact_message_send` output for context on what happened
 2. Mark the stalled agent task as `completed` with `metadata={"stalled": true, "reason": "{what happened}"}`
 3. Assess: Is the work partially done? Can it be continued from where it stopped?
 4. Create a new agent task and spawn a new teammate to retry or continue the work, passing any partial output as context
@@ -1529,7 +1533,7 @@ task-file-mtime plus sustained-silence evidence.
 
 ### Prevention
 
-Include in agent prompts: "If you encounter an error that prevents completion, send a message via `SendMessage` describing what you completed and store a partial HANDOFF in task metadata rather than silently failing."
+Include in agent prompts: "If you encounter an error that prevents completion, send a message via `pact_message_send` describing what you completed and store a partial HANDOFF in task metadata rather than silently failing."
 
 ### Non-Happy-Path Task Termination
 
@@ -1808,7 +1812,7 @@ Output:
   status: completed  # Non-happy-path uses completed with metadata (e.g., {"stalled": true} or {"blocked": true}) per task lifecycle conventions
 ```
 
-> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `pact_task_get` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
 #### Current Executor: rePACT
 
@@ -1842,9 +1846,9 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 | **Input: feature_context** | Inherited via CLAUDE.md (auto-loaded by teammates) plus the spawn prompt |
 | **Input: worktree_path** | Worktree working directory (teammate operates in the assigned worktree) |
 | **Input: nesting_depth** | Communicated in the spawn prompt; no nested teams allowed (enforced by Agent Teams) |
-| **Output: handoff** | `SendMessage` (type: `"message"`) from teammate to team-lead |
+| **Output: handoff** | `pact_message_send` (type: `"message"`) from teammate to team-lead |
 | **Output: commits** | Teammate commits directly to the feature branch |
-| **Output: status** | `TaskUpdate` via shared task list (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`) |
+| **Output: status** | `pact_task_update` via shared task list (`pact_task_create`/`pact_task_update`/`pact_task_list`/`pact_task_get`) |
 | **Delivery mechanism** | Asynchronous — teammates operate independently; team-lead receives messages and task updates automatically |
 
 **Key Agent Teams tools**:
@@ -1852,15 +1856,15 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 | Tool | Purpose | PACT Mapping |
 |------|---------|--------------|
 | `Agent` (with `team_name`, `name`) | Spawn a teammate into the team | One teammate per sub-scope |
-| `SendMessage` (type: `"message"`) | Direct message from teammate to team-lead | Handoff delivery, blocker reporting |
-| `SendMessage` (type: `"shutdown_request"`) | Request teammate graceful exit | Sub-scope completion acknowledgment |
-| `TaskCreate`/`TaskUpdate` | Shared task list management | Status tracking across sub-scopes |
+| `pact_message_send` (type: `"message"`) | Direct message from teammate to team-lead | Handoff delivery, blocker reporting |
+| `pact_message_send` (type: `"shutdown_request"`) | Request teammate graceful exit | Sub-scope completion acknowledgment |
+| `pact_task_create`/`pact_task_update` | Shared task list management | Status tracking across sub-scopes |
 
 **Architectural notes**:
 
 - Teammates load CLAUDE.md, MCP servers, and skills automatically but do **not** inherit the team-lead's conversation history — they receive only the spawn prompt (scope contract + feature context).
 - No nested teams are allowed. This parallels PACT's 1-level nesting limit but is enforced architecturally by Agent Teams rather than by convention.
-- Agent Teams supports peer-to-peer messaging between teammates (`SendMessage` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
+- Agent Teams supports peer-to-peer messaging between teammates (`pact_message_send` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
 
 #### Design Constraints
 
@@ -1886,7 +1890,7 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 1. Invoke `/PACT:worktree-setup` with suffix branch: `feature-X--{scope_id}`
 2. Pass the worktree path to the rePACT invocation so the sub-scope operates in its own filesystem
 
-**Persist scope state**: `TaskUpdate(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
+**Persist scope state**: `pact_task_update(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
 
 **Dispatch**: Invoke `/PACT:rePACT` for each sub-scope. Sub-scopes read their scope contract from task metadata (not the prompt). Sub-scopes run concurrently (default) unless they share files. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
@@ -1906,7 +1910,7 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 This phase verifies that independently-developed sub-scopes are compatible before comprehensive testing.
 
-**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `TaskGet` does NOT surface task metadata: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
+**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `pact_task_get` does NOT surface task metadata: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
 
 **Merge sub-scope branches**: Before running contract verification, merge each sub-scope's work back:
 1. For each completed sub-scope, merge its suffix branch to the feature branch
@@ -1982,8 +1986,8 @@ The auditor operates primarily through file observation, not messaging. This min
 | Method | When | Cost |
 |--------|------|------|
 | **File reading** (git diff, Read) | Primary — every observation cycle | Zero disruption |
-| **`TaskList` monitoring** | Check coder progress, task status | Zero disruption |
-| **`SendMessage` to coder** | Only when file observation raises a question code alone can't answer | Low disruption (one specific question per message) |
+| **`pact_task_list` monitoring** | Check coder progress, task status | Zero disruption |
+| **`pact_message_send` to coder** | Only when file observation raises a question code alone can't answer | Low disruption (one specific question per message) |
 | **RED signal to orchestrator** | Clear architecture violation or requirement misunderstanding | Appropriate disruption |
 
 **Rule of thumb**: 80%+ of observation should be silent file reading. If the auditor is messaging coders frequently, it's disrupting more than observing.
@@ -1993,7 +1997,7 @@ The auditor operates primarily through file observation, not messaging. This min
 **Phase A: Warm-up** (while coders start):
 1. Read all available references (architecture doc, plan, dispatch context)
 2. Identify key interfaces, high-risk dimensions, cross-cutting requirements
-3. Note coder assignments from `TaskList`
+3. Note coder assignments from `pact_task_list`
 4. Wait for coders to produce initial output before observing. The wake is the orchestrator's stage-ready relay — no PACT hook sends a message, so do not end the turn with a background process as the route back; backgrounding a long command is fine while the auditor stays in its turn and polls it. If no relay has arrived, poll `git status --porcelain` on a bounded cadence within the current turn rather than ending it. If the cadence is exhausted and the turn must end, SET `intentional_wait` (reason `awaiting_coder_output`, resolver `lead`) first, and CLEAR it on the relay.
 
 **Phase B: Observation cycles** (periodic):
@@ -2002,7 +2006,7 @@ The auditor operates primarily through file observation, not messaging. This min
 3. Assess concern level and respond:
    - No concern → silent, continue next cycle
    - Minor concern → log internally, observe next cycle (may self-resolve)
-   - Significant but ambiguous → `SendMessage` to coder (one specific question)
+   - Significant but ambiguous → `pact_message_send` to coder (one specific question)
    - Clear violation → RED signal to orchestrator immediately
 
 **Phase C: Final observation** (triggered by an orchestrator message, or by all coders completing — a state the auditor checks, not a message that arrives):
@@ -2065,7 +2069,7 @@ Action: [None (GREEN) / Route to test (YELLOW) / Intervene (RED)]
 |--------|---------|------|---------------------|
 | **GREEN** | On track | Final summary; silence during cycles is implicit GREEN | None needed |
 | **YELLOW** | Worth noting | Minor drift, convention inconsistency, potential edge case | Pass finding to test engineer as focus area |
-| **RED** | Intervene now | Architecture violation, requirement misunderstanding, security concern | `SendMessage` to affected coder; may pause coder's work |
+| **RED** | Intervene now | Architecture violation, requirement misunderstanding, security concern | `pact_message_send` to affected coder; may pause coder's work |
 
 **Before emitting RED**: Verify via targeted question to the coder when practical. Skip verification for clear-cut violations (e.g., wrong module boundary, missing auth check on sensitive endpoint).
 
@@ -2085,9 +2089,9 @@ If no reference exists for a concern, the auditor logs it as YELLOW (convention 
 The auditor uses signal-based completion rather than standard HANDOFF:
 
 1. Task is created with `metadata: {"completion_type": "signal"}`
-2. Auditor stores final signal as `metadata.audit_summary` via `TaskUpdate`
+2. Auditor stores final signal as `metadata.audit_summary` via `pact_task_update`
 3. Auditor marks task completed
-4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `TaskGet` does NOT surface metadata).
+4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `pact_task_get` does NOT surface metadata).
 
 **audit_summary format**:
 ```json
@@ -2105,9 +2109,9 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 
 The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it never received.
 
-Treat absence as a prompt to act, not to conclude. Before dispatching TEST, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, `SendMessage` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
+Treat absence as a prompt to act, not to conclude. Before dispatching TEST, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
 
-The team-lead retains the authority to override an auditor verdict (a `TaskUpdate` that rewrites `audit_summary`), and that override is made safe rather than blocked. When a lead `TaskUpdate` overwrites an auditor-authored verdict, the lifecycle gate preserves the auditor's original to `metadata.audit_summary_authored`, routes the lead's value to `metadata.lead_close_note`, and emits an `audit_summary_overwrite` advisory (severity-escalated when the override lowers the verdict, e.g. RED→GREEN). The verdict is therefore never silently lost; a consumer reading the authoritative auditor signal should prefer `metadata.audit_summary_authored` when present. This front-line discipline (never overwrite on inferred silence) reduces how often the gate fires — the gate is the durable backstop, not a substitute for the discipline.
+The team-lead retains the authority to override an auditor verdict (a `pact_task_update` that rewrites `audit_summary`), and that override is made safe rather than blocked. When a lead `pact_task_update` overwrites an auditor-authored verdict, the lifecycle gate preserves the auditor's original to `metadata.audit_summary_authored`, routes the lead's value to `metadata.lead_close_note`, and emits an `audit_summary_overwrite` advisory (severity-escalated when the override lowers the verdict, e.g. RED→GREEN). The verdict is therefore never silently lost; a consumer reading the authoritative auditor signal should prefer `metadata.audit_summary_authored` when present. This front-line discipline (never overwrite on inferred silence) reduces how often the gate fires — the gate is the durable backstop, not a substitute for the discipline.
 
 **Reading the verdict**: to READ an auditor's verdict, prefer `metadata.audit_summary_authored` (the durable mirror written at auditor-author time) over `metadata.audit_summary` — a lead close/overwrite may have replaced `audit_summary` with a lead-authored value, and the mirror survives it. Fall back to `audit_summary` only if no mirror exists. (Today no code consumer reads the verdict VALUE — `validate_handoff` keys on the `audit_summary` token appearing in the completion transcript, not on the field — so this is guidance for the team-lead and any future value-consumer.)
 
@@ -2135,53 +2139,53 @@ The auditor is additive — it catches issues during CODE that would otherwise o
 
 ## Completion Authority
 
-> **Purpose**: Lead-only completion of teammate-owned tasks. Acceptance is a two-call atomic pair (status flip FIRST, then wake-signal `SendMessage`); rejection is dual-channel (metadata write FIRST, then wake-signal `SendMessage`).
+> **Purpose**: Lead-only completion of teammate-owned tasks. Acceptance is a three-step acceptance-and-wake sequence (status flip FIRST, then durable `pact_message_send` followed by `Agent(resume=...)`); rejection is dual-channel (metadata write FIRST, then durable `pact_message_send` followed by `Agent(resume=...)`).
 >
 > **Audience**: PACT team-lead (orchestrator). Teammate-side rules live in [pact-agent-teams §On Completion](../skills/pact-agent-teams/SKILL.md#on-completion--handoff-required) and [pact-agent-teams §On Rejection](../skills/pact-agent-teams/SKILL.md#on-rejection-wake-signal-receipt).
 
-You — the team-lead — are the **only** actor who marks teammate-owned tasks `completed`. Teammates write HANDOFFs to `metadata.handoff`, idle on `intentional_wait{reason=awaiting_lead_completion}`, and wait for your acceptance. The `TaskUpdate(status="completed")` flip is the load-bearing approval action; the paired wake-signal `SendMessage` is the load-bearing wake.
+You — the team-lead — are the **only** actor who marks teammate-owned tasks `completed`. Teammates write HANDOFFs to `metadata.handoff`, idle on `intentional_wait{reason=awaiting_lead_completion}`, and wait for your acceptance. The `pact_task_update(status="completed")` flip is the load-bearing approval action; the paired durable `pact_message_send` followed by `Agent(resume=...)` is the load-bearing wake.
 
-`blockedBy` is pull-only at the platform level — the platform does NOT push a wake on blocker resolution; `blockedBy` is computed at `TaskList` query time. Idle teammates cannot self-wake to re-poll, so the wake-signal `SendMessage` is paired with each metadata or status write that resolves their wait.
+`blockedBy` is pull-only at the platform level — the platform does NOT push a wake on blocker resolution; `blockedBy` is computed at `pact_task_list` query time. Idle teammates cannot self-wake to re-poll, so the durable `pact_message_send` followed by `Agent(resume=...)` is paired with each metadata or status write that resolves their wait.
 
 ### Dispatch recovery
 
 Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected teammate self-helps in A and relays in G; the lead owns B–F and the final blocker report. Do not start with a respawn, and do not treat a harness label as proof of the cause.
 
-A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If a teammate's tools load, it continues without a respawn. If they remain absent, the teammate reports the exact missing tools and load result to its lead when messaging permits, then stops implementation work and idles while the lead continues below. The lead's own successful ToolSearch proves only the lead's tool surface, never the teammate's.
+A. **Load deferred tools.** The actor missing Task tools runs `select_tools "select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send"` when it has not already run. If a teammate's tools load, it continues without a respawn. If they remain absent, the teammate reports the exact missing tools and load result to its lead when messaging permits, then stops implementation work and idles while the lead continues below. The lead's own successful select_tools proves only the lead's tool surface, never the teammate's.
 B. **Check the lead session.** The lead checks its own four Task tools. If they are missing, the lead fixes the session opt-in/settings and must start the required new session. Never respawn a teammate for this cause; the teammate does not restart the session.
 C. **Compare the call with the live Agent schema.** The lead compares its dispatch with the live schema. Current teammate creation requires an interactive session, agent teams enabled, and a named, non-fork, non-isolation Agent call. The lead corrects `Task(...)`, a missing `name`, fork/isolation, or non-interactive `-p` usage. Never add a parameter absent from the live schema or substitute subagent-definition frontmatter for an Agent argument; the teammate does not rewrite the lead's call.
 D. **Confirm named-teammate creation and addressability.** The lead uses platform spawn, roster, and messaging evidence, including the teammate's exact report. A missing `config.json` alone is not failure in a config-less cloud session. A named `-p` agent is an ordinary subagent, not evidence of team formation; the lead corrects team enablement/registration instead.
 E. **Apply display-mode inheritance.** The lead checks the actual teammate display mode. In-process teammates follow the lead session. For split-pane, the lead checks `--tools`/deny rules and environment forwarding through `--settings`, then corrects launch configuration before replacement; the teammate does not change it.
 <!-- planning-artifact-exempt: historical issue reference for the measured legacy runtime -->
 F. **Use the legacy-only branch only after A–E.** For an older non-TTY runtime exhibiting the #1658 symptom, only the lead follows the single operational legacy note in `pact-plugin/README.md`; the teammate never applies legacy dispatch. Do not copy its dispatch template into current guidance or treat schema presence alone as lifecycle evidence.
-G. **Relay residual structured content.** If Task tools remain absent but `SendMessage` reaches `team-lead` or `main`, the teammate relays the teachback/HANDOFF content and the lead writes metadata. Acceptance/rejection ordering is unchanged; no hook suppression logic or relay marker is involved, and no respawn loop follows.
-H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreachable, the teammate cannot relay and stops/idles. The lead reports the team-formation/messaging blocker with the evidence gathered above.
+G. **Relay residual structured content.** If Task tools remain absent but `pact_message_send` reaches `team-lead` or `main`, the teammate relays the teachback/HANDOFF content and the lead writes metadata. Acceptance/rejection ordering is unchanged; no hook suppression logic or relay marker is involved, and no respawn loop follows.
+H. **Stop on messaging failure.** If `pact_message_send` is also unavailable or unreachable, the teammate cannot relay and stops/idles. The lead reports the team-formation/messaging blocker with the evidence gathered above.
 
-### Acceptance — two-call atomic pair (BOTH required, `TaskUpdate` FIRST)
+### Acceptance — three-step acceptance-and-wake sequence (BOTH required, `pact_task_update` FIRST)
 
-1. `TaskUpdate(taskId, status="completed")` — status flip; auto-unblocks any tasks with `blockedBy=[<id>]`
-2. `SendMessage(to="<teammate>", "[team-lead→<teammate>] Task #<id> accepted. Work complete.", summary="Task accepted")` — wakes the idle teammate so they can claim the next task
+1. `pact_task_update(task_id, status="completed")` — status flip; auto-unblocks any tasks with `blockedBy=[<id>]`
+2. `pact_message_send(to="<teammate>", "[team-lead→<teammate>] Task #<id> accepted. Work complete.", summary="Task accepted")` — wakes the idle teammate so they can claim the next task
 
-Both calls are **required**, `TaskUpdate` FIRST — the wake-signal `SendMessage` is the last call. If the `TaskUpdate` succeeds and the `SendMessage` errors, retry the send on the tool error; a teammate left gate-open with no wake is recovered only when something wakes them (the retried send, a peer message, your next dispatch) — their disk-first re-read then resolves the open gate. Skipping the `SendMessage` entirely strands the teammate idle on `awaiting_lead_completion` until something else (peer message, your next dispatch) wakes them; `blockedBy` resolution is invisible without the wake.
+All three steps are **required**, `pact_task_update` FIRST — the durable `pact_message_send` followed by `Agent(resume=...)` is the last call. If the `pact_task_update` succeeds and the `pact_message_send` errors, retry the send on the tool error; a teammate left gate-open with no wake is recovered only when something wakes them (the retried send, a peer message, your next dispatch) — their disk-first re-read then resolves the open gate. Skipping the `pact_message_send` entirely strands the teammate idle on `awaiting_lead_completion` until something else (peer message, your next dispatch) wakes them; `blockedBy` resolution is invisible without the wake.
 
 An acceptance-stall stop never accepts, rejects, or sends a wake for you; its stop text names the denied call, each pending task and its owner, and the ways out.
 
-The gate counts only calls to these tools, each of which changes something or messages someone: `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Bash`, `TaskCreate`, `TaskUpdate`, `TaskStop`, `SendMessage`, `Agent`, `Task`, `CronCreate`, `CronDelete`, `Workflow`, `RemoteTrigger`, `PushNotification`, `EnterWorktree`, `ExitWorktree` and `KillShell`. A call to any other tool is never counted or denied. A `Bash` call is not counted when it is a foreground command made only of read-only commands (`cat`, `jq`, `ls`, `grep`, `stat`, `date`, `test`, and `git` and `gh` reads such as `git status`, `git diff`, `git log` and `gh pr view`) joined by `|`, `&&`, `||`, `;` or a line break, with no redirect to a file and no command substitution. Any other shell command is counted, including a `git` or `gh` command that changes something, asks for a program itself, writes a file, or opens a browser. A `REPL` or `Poll` wrapper call is not counted, and each tool call made inside a wrapper is judged as listed here.
+The gate counts only calls to these tools, each of which changes something or messages someone: `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Bash`, `pact_task_create`, `pact_task_update`, `TaskStop`, `pact_message_send`, `Agent`, `Task`, `CronCreate`, `CronDelete`, `Workflow`, `RemoteTrigger`, `PushNotification`, `EnterWorktree`, `ExitWorktree` and `KillShell`. A call to any other tool is never counted or denied. A `Bash` call is not counted when it is a foreground command made only of read-only commands (`cat`, `jq`, `ls`, `grep`, `stat`, `date`, `test`, and `git` and `gh` reads such as `git status`, `git diff`, `git log` and `gh pr view`) joined by `|`, `&&`, `||`, `;` or a line break, with no redirect to a file and no command substitution. Any other shell command is counted, including a `git` or `gh` command that changes something, asks for a program itself, writes a file, or opens a browser. A `REPL` or `Poll` wrapper call is not counted, and each tool call made inside a wrapper is judged as listed here.
 
 The first two counted calls run. The third and fourth are denied and the turn goes on; the fifth and each later one are denied and end the turn. The exception is a call sent directly, not inside a `REPL` or `Poll` wrapper, in the same message as the first denial: it is denied and the turn goes on, unless a call made inside a wrapper, or one the gate could not find in the session transcript, was already denied.
 
-These stay available throughout and are not counted: a `TaskUpdate` on any teammate-owned task that completes it or rejects its current revision, and one that deletes (`status="deleted"`) a pending teachback task; one further `TaskUpdate` per teammate-owned task that changes its metadata (your review record, a re-stamp; on a pending teachback task a write that changes the submission, its revision, or the task's owner, subject or status is counted); the paired wake for each decided task, which is a `SendMessage` to that task's owner whose text names `Task #<id>`, sent after its `TaskUpdate` succeeds, and one message may name several decided tasks of that owner; one shutdown request or `TaskStop` for each teammate, named by its name or its agent id, which does not clear the stop; one HALT message to each teammate; and, for a HALT or a blocker report, a `TaskCreate` of the signal task (`metadata.type` `"blocker"` or `"algedonic"`), one `TaskUpdate` per task that only adds `blockedBy` or `blocks` edges to or from a signal task, and one `TaskUpdate` that completes each signal task. Each decided task carries its own wake, so several decisions followed by their wakes all stay available; retry a failed wake with identical text before you send that owner anything else — a different message to that owner retires the wake, and the retry then counts. A decision that does not land, including one another hook refuses, and its wake are each uncounted three times; a fourth attempt is counted. Any other `SendMessage` counts as non-resolution.
+These stay available throughout and are not counted: a `pact_task_update` on any teammate-owned task that completes it or rejects its current revision, and one that deletes (`status="deleted"`) a pending teachback task; one further `pact_task_update` per teammate-owned task that changes its metadata (your review record, a re-stamp; on a pending teachback task a write that changes the submission, its revision, or the task's owner, subject or status is counted); the paired wake for each decided task, which is a `pact_message_send` to that task's owner whose text names `Task #<id>`, sent after its `pact_task_update` succeeds, and one message may name several decided tasks of that owner; one shutdown request or `TaskStop` for each teammate, named by its name or its agent id, which does not clear the stop; one HALT message to each teammate; and, for a HALT or a blocker report, a `pact_task_create` of the signal task (`metadata.type` `"blocker"` or `"algedonic"`), one `pact_task_update` per task that only adds `blockedBy` or `blocks` edges to or from a signal task, and one `pact_task_update` that completes each signal task. Each decided task carries its own wake, so several decisions followed by their wakes all stay available; retry a failed wake with identical text before you send that owner anything else — a different message to that owner retires the wake, and the retry then counts. A decision that does not land, including one another hook refuses, and its wake are each uncounted three times; a fourth attempt is counted. Any other `pact_message_send` counts as non-resolution.
 
 When a `REPL` or `Poll` call returns an acceptance-stall notice, decide the pending tasks it names before anything else. While a teachback awaits your decision, decide it before any other counted call, including work described here for another teammate: the redundant confirm, a nudge, a dispatch, and arming a watcher all wait until no teachback is pending. A HALT and a blocker report do not wait: the HALT messages, the signal task, its block edges and closing it are not counted. A denied call did not run. A denial can name a task before its teammate's notify message reaches you: read that task's file, which is never counted, and decide from it. After the first denial, use the delivered payload and perform the normal accept/reject-then-wake pair in the same turn. If a payload is no longer in your context, read that task's file; otherwise keep the raw read for the deferred audit after the decision.
 
 Only an observed change in the pending target, revision, or submission content, or a new prompt the user typed, including one typed while you are working and one typed after your own edit of a pending teachback, resets the stopped latch; a failed resolution, an owner shutdown, an unrelated message, or a task file that cannot be read does not. A pending task whose file cannot be read stays pending: deciding it does not release the stop until its file reads again or is removed.
 
-### Rejection — two-call atomic pair (BOTH required, `TaskUpdate` FIRST)
+### Rejection — three-step acceptance-and-wake sequence (BOTH required, `pact_task_update` FIRST)
 
-1. `TaskUpdate(taskId, metadata={"teachback_rejection": {...}})` (Task A) OR `TaskUpdate(taskId, metadata={"handoff_rejection": {...}})` (Task B) — payload `{reason, corrections, since, revision_number}`; for `since`, write the current UTC time to the second, as `date -u +%Y-%m-%dT%H:%M:%S+00:00` prints it
-2. `SendMessage(to="<teammate>", "[team-lead→<teammate>] Rejected on Task #<id>. REJECTION-PAYLOAD-BEGIN reason: <one-line summary> corrections: [<correction 1>, <correction 2>, ...] since: <canonical_since() output> revision_number: <the revision being rejected> REJECTION-PAYLOAD-END The payload is a verbatim copy of metadata.{teachback,handoff}_rejection. Revise.", summary="Rejected; revise")` — wakes the teammate; the corrections they act on ride the message
+1. `pact_task_update(task_id, metadata={"teachback_rejection": {...}})` (Task A) OR `pact_task_update(task_id, metadata={"handoff_rejection": {...}})` (Task B) — payload `{reason, corrections, since, revision_number}`; for `since`, write the current UTC time to the second, as `date -u +%Y-%m-%dT%H:%M:%S+00:00` prints it
+2. `pact_message_send(to="<teammate>", "[team-lead→<teammate>] Rejected on Task #<id>. REJECTION-PAYLOAD-BEGIN reason: <one-line summary> corrections: [<correction 1>, <correction 2>, ...] since: <canonical_since() output> revision_number: <the revision being rejected> REJECTION-PAYLOAD-END The payload is a verbatim copy of metadata.{teachback,handoff}_rejection. Revise.", summary="Rejected; revise")` — wakes the teammate; the corrections they act on ride the message
 
-Both calls are **required**, and the ordering matches Acceptance for the same reason: the wake-signal `SendMessage` is what un-idles the teammate, who cannot self-observe the rejection metadata on a pull-only wait. If the `TaskUpdate` succeeds and the `SendMessage` errors, retry the send on the tool error. Skipping the `SendMessage` leaves the teammate idle on stale `awaiting_lead_completion`, never seeing the corrections — symmetric failure to skipping wake on acceptance. The teammate's `intentional_wait` does not auto-clear when you write rejection metadata; only the wake-signal triggers their CLEAR-and-revise flow. **3+ rejection cycles** on the same task is an imPACT META-BLOCK signal.
+All three steps are **required**, and the ordering matches Acceptance for the same reason: the durable `pact_message_send` followed by `Agent(resume=...)` is what un-idles the teammate, who cannot self-observe the rejection metadata on a pull-only wait. If the `pact_task_update` succeeds and the `pact_message_send` errors, retry the send on the tool error. Skipping the `pact_message_send` leaves the teammate idle on stale `awaiting_lead_completion`, never seeing the corrections — symmetric failure to skipping wake on acceptance. The teammate's `intentional_wait` does not auto-clear when you write rejection metadata; only the wake-signal triggers their CLEAR-and-revise flow. **3+ rejection cycles** on the same task is an imPACT META-BLOCK signal.
 
 **Teammate self-completion carve-outs (predicate-witnessed)** — narrow exemptions where the teammate marks `completed` themselves:
 
@@ -2198,19 +2202,19 @@ The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/in
 
 | Path | Trigger | Rule |
 |---|---|---|
-| imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `TaskUpdate(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
+| imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `pact_task_update(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
 
-**`TaskGet` metadata-blindness reminder**: `TaskGet` does NOT surface metadata. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+**`pact_task_get` metadata-blindness reminder**: `pact_task_get` does NOT surface metadata. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff
+cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.handoff
 ```
 
-Accept or reject on the payload carried by the teammate's notify `SendMessage` — its arrival is demonstrable; it is the wake. The raw metadata read is a DEFERRED audit: run it at your next turn boundary, before acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding — record it per the Read-Trigger Precondition's deferred-audit point and, when the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context, in one `TaskUpdate` with the finding, after your decision on that task has landed: a repair written while the teachback is still pending changes the submission and is a counted call. It is never a basis for rejecting a submission you have already acted on.
+Accept or reject on the payload carried by the teammate's notify `pact_message_send` — its arrival is demonstrable; it is the wake. The raw metadata read is a DEFERRED audit: run it at your next turn boundary, before acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding — record it per the Read-Trigger Precondition's deferred-audit point and, when the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context, in one `pact_task_update` with the finding, after your decision on that task has landed: a repair written while the teachback is still pending changes the submission and is a counted call. It is never a basis for rejecting a submission you have already acted on.
 
 ### Crossed-Wake Idles: Discriminate by Timestamp Direction
 
-Your wake-signal `SendMessage` races the teammate's turn-end idle notification: inbox
+Your durable `pact_message_send` followed by `Agent(resume=...)` races the teammate's turn-end idle notification: inbox
 files are written asynchronously on delivery, so a teammate's idle notification can
 reach you AFTER your directive send while the teammate has not yet seen the wake. This
 happens at every wait-resolution seam — teachback acceptance, HANDOFF acceptance,
@@ -2218,7 +2222,7 @@ commit confirmation, rejection — and identically under in-process and tmux
 teammateMode: the race is delivery-ordering, not mode-specific. The
 teachback-acceptance seam named here is this delivery-ordering race — your wake
 crossing the teammate's idle notification — not the disk-read stranding race the
-TaskUpdate-first pair ordering removed. The idle
+pact_task_update-first pair ordering removed. The idle
 notification alone cannot distinguish "idle because my wake has not landed yet"
 from "idle because the teammate stalled".
 
@@ -2233,7 +2237,7 @@ handling:
   before your directive was sent is a late delivery of prior-turn state.
   Take no action and proceed — it is not a stall signal at all.
 - **On ambiguous timestamps, one durable read settles it.** Take the durable
-  read of step 1 below (raw JSON — `TaskGet` is metadata-blind) and apply its
+  read of step 1 below (raw JSON — `pact_task_get` is metadata-blind) and apply its
   predicate: a claim present means the teammate is proceeding on the
   directive; a claim absent falls through to the postdating procedure (one
   redundant confirm, then stop).
@@ -2251,7 +2255,7 @@ have acted on it yet — apply the redundant-confirm procedure. Decide any
 pending teachback first: the confirm below is counted while one is pending.
 
 1. **On an idle notification that postdates your directive send**, take a durable read
-   of the teammate's task (raw JSON — `TaskGet` is metadata-blind). If the read
+   of the teammate's task (raw JSON — `pact_task_get` is metadata-blind). If the read
    shows the wait resolved AND acted on (e.g., the follow-on task claimed), do
    nothing: the wake landed.
 2. **If the durable read shows the wait resolved but not yet acted on (or
@@ -2264,11 +2268,11 @@ pending teachback first: the confirm below is counted while one is pending.
    further confirms and do not read subsequent idle notifications as stall
    evidence. Escalate to stall diagnosis (see [pact-agent-stall.md](pact-agent-stall.md))
    only on task-file-mtime plus sustained-silence evidence: the task file unchanged
-   AND no inbound `SendMessage` from the teammate across multiple idle cycles well
+   AND no inbound `pact_message_send` from the teammate across multiple idle cycles well
    past your directive send.
 
 **Non-goal — no synchronous SEND-SIDE wake detection.** Do not attempt to close this race with a
-synchronous hook on the lead's send path, and reject future proposals to reintroduce one: `SendMessage`
+synchronous hook on the lead's send path, and reject future proposals to reintroduce one: `pact_message_send`
 does fire `PreToolUse`, but that hook runs before delivery, so it cannot observe
 the wake; `PostToolUse` remains unmeasured, not refuted; inbox files are written
 asynchronously on delivery; ordinary `TeammateIdle` notifications fire at turn-end regardless of what has just
@@ -2284,7 +2288,7 @@ plus the teammate-side disk-first re-read in
 [pact-agent-teams §On Wake](../skills/pact-agent-teams/SKILL.md#on-wake-disk-first-re-read-seam-agnostic))
 plus the duration-keyed `missed_wake_scan` hook that re-surfaces stale
 `awaiting_lead_completion` waits at your next user prompt or session start. Deferred-audit content comparison remains a non-goal: the delivered message drains from disk on recipient consumption and survives only in the recipient's conversation context, so no hook running at a later turn boundary can read the message bytes — the deferred disk-vs-message audit is instruction-layer by necessity; reject future proposals to mechanize it. The
-two-call atomic pairs above are unchanged by this rule — TaskUpdate-first ordering
+three-step acceptance-and-wake sequences above are unchanged by this rule — pact_task_update-first ordering
 stays load-bearing.
 
 ---
@@ -2296,11 +2300,11 @@ The Task A + Task B dispatch shape gates implementation work behind teachback ap
 - **Task A**: `subject="<role>: TEACHBACK for <feature>"`, owner = teammate. Description states: "Submit TEACHBACK via `metadata.teachback_submit`. SET `intentional_wait{reason=awaiting_lead_completion}`. Do NOT begin Task B."
 - **Task B**: `subject="<role>: <primary mission>"`, owner = teammate, `blockedBy=[<Task A id>]`.
 
-Both tasks are created at dispatch time; the teammate receives both in their initial `TaskList` view, with B greyed out by `blockedBy`. **Create Task A FIRST**, before Task B, so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading). Task A's description must NOT name Task B by id — point the teammate at Task B by its subject pattern so A is creatable before B exists. Canonical create sequence: `agents/pact-orchestrator.md` §11 + the command dispatch templates' [Teachback-Gated Dispatch](../commands/orchestrate.md#teachback-gated-dispatch).
+Both tasks are created at dispatch time; the teammate receives both in their initial `pact_task_list` view, with B greyed out by `blockedBy`. **Create Task A FIRST**, before Task B, so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading). Task A's description must NOT name Task B by id — point the teammate at Task B by its subject pattern so A is creatable before B exists. Canonical create sequence: `agents/pact-orchestrator.md` §11 + the command dispatch templates' [Teachback-Gated Dispatch](../commands/orchestrate.md#teachback-gated-dispatch).
 
 **Reviewing the TEACHBACK**:
 
-Decide from the `metadata.teachback_submit` payload the teammate's notify `SendMessage` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+Decide from the `metadata.teachback_submit` payload the teammate's notify `pact_message_send` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
 
 ```
 cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit
@@ -2308,23 +2312,23 @@ cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .me
 
 ### Read-Trigger Precondition
 
-Before the raw JSON read above is load-bearing, you MUST wait for teammate's wake-signal `SendMessage`. The 4-point rule:
+Before the raw JSON read above is load-bearing, you MUST wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)`. The 4-point rule:
 
-1. **Wake-signal `SendMessage` is the load-bearing content-arrival signal.** The teammate's notify `SendMessage` (sent immediately after their `metadata.teachback_submit` write per [pact-teachback Step 2](../skills/pact-teachback/SKILL.md)) is the only durable signal that the metadata write has landed on disk. Acting on a raw JSON read before that `SendMessage` arrives risks reading empty or stale metadata mid-write.
-2. **Raw read MUST follow `SendMessage` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `SendMessage` → platform poller delivers between-tool-call → your turn opens with the `SendMessage` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
-3. **Mitigation for residual race.** If your raw read returns empty `{}`, the metadata write may still be in flight on the platform side. The payload the `SendMessage` carried stays the basis of your decision and the raw read is audit-only. Before you treat an empty read as a missing disk copy under point 4, re-read after a brief 1-2s delay and treat empty as authoritative only if both reads agree. Do NOT reject a teachback or HANDOFF on an empty raw read.
-4. **Deferred audit — disk vs message.** After acting on a message-carried payload, compare it field-by-field against a fresh raw read of the task metadata at your next turn boundary, BEFORE acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding regardless of origin (the divergence can be a failed disk write OR sender-side composition drift — the channel is faithful, the composer is fallible): record `metadata.integrity_finding` on the affected task and surface it; never reject an already-acted-on submission for it, and never re-attempt it with a hook — the message copy has no durable on-disk home (the inbox drains on delivery), so no later-turn hook can read the message bytes. `metadata.integrity_finding` is advisory by design — no automated reader consumes it; you record the divergence and act on it. When the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context; write the finding and the repair in one `TaskUpdate`, after your decision on that task has landed.
+1. **Wake-signal `pact_message_send` is the load-bearing content-arrival signal.** The teammate's notify `pact_message_send` (sent immediately after their `metadata.teachback_submit` write per [pact-teachback Step 2](../skills/pact-teachback/SKILL.md)) is the only durable signal that the metadata write has landed on disk. Acting on a raw JSON read before that `pact_message_send` arrives risks reading empty or stale metadata mid-write.
+2. **Raw read MUST follow `pact_message_send` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `pact_message_send` → platform poller delivers between-tool-call → your turn opens with the `pact_message_send` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
+3. **Mitigation for residual race.** If your raw read returns empty `{}`, the metadata write may still be in flight on the platform side. The payload the `pact_message_send` carried stays the basis of your decision and the raw read is audit-only. Before you treat an empty read as a missing disk copy under point 4, re-read after a brief 1-2s delay and treat empty as authoritative only if both reads agree. Do NOT reject a teachback or HANDOFF on an empty raw read.
+4. **Deferred audit — disk vs message.** After acting on a message-carried payload, compare it field-by-field against a fresh raw read of the task metadata at your next turn boundary, BEFORE acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding regardless of origin (the divergence can be a failed disk write OR sender-side composition drift — the channel is faithful, the composer is fallible): record `metadata.integrity_finding` on the affected task and surface it; never reject an already-acted-on submission for it, and never re-attempt it with a hook — the message copy has no durable on-disk home (the inbox drains on delivery), so no later-turn hook can read the message bytes. `metadata.integrity_finding` is advisory by design — no automated reader consumes it; you record the divergence and act on it. When the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context; write the finding and the repair in one `pact_task_update`, after your decision on that task has landed.
 
-The symmetric rule applies to HANDOFF inspection (the raw `cat ... | jq .metadata.handoff` read in §Completion Authority above): wait for teammate's wake-signal `SendMessage` there too before treating the raw read as authoritative. The deferred audit of point 4 applies identically to the HANDOFF path.
+The symmetric rule applies to HANDOFF inspection (the raw `cat ... | jq .metadata.handoff` read in §Completion Authority above): wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)` there too before treating the raw read as authoritative. The deferred audit of point 4 applies identically to the HANDOFF path.
 
-The same precondition applies symmetrically to the **rejection-receipt path** (see [Rejection Flow](#rejection-flow) below): the teammate must wait for the lead's wake-signal `SendMessage` notifying of `metadata.teachback_rejection` or `metadata.handoff_rejection` BEFORE reading the rejection metadata via raw JSON. The asymmetry on either side produces the same read-after-write race class.
+The same precondition applies symmetrically to the **rejection-receipt path** (see [Rejection Flow](#rejection-flow) below): the teammate must wait for the lead's durable `pact_message_send` followed by `Agent(resume=...)` notifying of `metadata.teachback_rejection` or `metadata.handoff_rejection` BEFORE reading the rejection metadata via raw JSON. The asymmetry on either side produces the same read-after-write race class.
 
 Compare against the dispatched task description. Apply the validation discipline from [Validating Incoming Teachbacks](#validating-incoming-teachbacks) — check for both misstatements AND omissions.
 
 **Optional audit step** — write a `teachback_resolution` record before flipping status:
 
 ```
-TaskUpdate(A_id, metadata={"teachback_resolution": {
+pact_task_update(A_id, metadata={"teachback_resolution": {
     "conditions_met": true,
     "resolution_comment": "<optional one-line rationale>"
 }})
@@ -2332,11 +2336,11 @@ TaskUpdate(A_id, metadata={"teachback_resolution": {
 
 This write is optional but recommended for audit. It is NOT one of the required calls below.
 
-**Approving the TEACHBACK — two-call atomic pair (BOTH required, `TaskUpdate` FIRST)**:
+**Approving the TEACHBACK — three-step acceptance-and-wake sequence (BOTH required, `pact_task_update` FIRST)**:
 
 ```
-TaskUpdate(A_id, status="completed")
-SendMessage(
+pact_task_update(A_id, status="completed")
+pact_message_send(
     to="<teammate>",
     message=(
         "[team-lead→<teammate>] Teachback accepted on Task #<A_id>. "
@@ -2346,7 +2350,7 @@ SendMessage(
 )
 ```
 
-The status flip is the load-bearing approval action; the `SendMessage` is the load-bearing wake. Ordering is load-bearing for the same reason as the top-of-file Acceptance pair — `TaskUpdate` first, then the wake-signal `SendMessage` as the last call; if the `TaskUpdate` succeeds and the `SendMessage` errors, retry the send on the tool error.
+The status flip is the load-bearing approval action; the `pact_message_send` is the load-bearing wake. Ordering is load-bearing for the same reason as the top-of-file Acceptance pair — `pact_task_update` first, then the durable `pact_message_send` followed by `Agent(resume=...)` as the last call; if the `pact_task_update` succeeds and the `pact_message_send` errors, retry the send on the tool error.
 
 **Rejecting the TEACHBACK** — see [Rejection Flow](#rejection-flow) below.
 
@@ -2354,7 +2358,7 @@ The status flip is the load-bearing approval action; the `SendMessage` is the lo
 
 ### Validating Incoming Teachbacks
 
-When an agent sends a TEACHBACK, **compare it against the task as you dispatched it — check for both misstatements AND omissions of the objective, constraints, or success criteria**. If you spot a misunderstanding, do NOT accept: write `metadata.teachback_rejection` with the correction and send a correction `SendMessage`. The agent is idling on `awaiting_lead_completion` (blocked, not yet working), so the block holds until you accept — there is no proceed-race; reject and let the agent revise on Task A. Prevents **misunderstanding disguised as agreement** from going undetected until TEST phase. Once decided, follow the [Acceptance or Rejection two-call atomic pair](#completion-authority).
+When an agent sends a TEACHBACK, **compare it against the task as you dispatched it — check for both misstatements AND omissions of the objective, constraints, or success criteria**. If you spot a misunderstanding, do NOT accept: write `metadata.teachback_rejection` with the correction and send a correction `pact_message_send`. The agent is idling on `awaiting_lead_completion` (blocked, not yet working), so the block holds until you accept — there is no proceed-race; reject and let the agent revise on Task A. Prevents **misunderstanding disguised as agreement** from going undetected until TEST phase. Once decided, follow the [Acceptance or Rejection three-step acceptance-and-wake sequence](#completion-authority).
 
 ### Directive-Reflection Check
 
@@ -2394,18 +2398,18 @@ teammate misunderstanding the original dispatch.
 
 ## Rejection Flow
 
-Teachback or HANDOFF inadequate? Reject with **dual-channel delivery** (metadata + `SendMessage`). Same shape for both rejection types:
+Teachback or HANDOFF inadequate? Reject with **dual-channel delivery** (metadata + `pact_message_send`). Same shape for both rejection types:
 
-**Teachback rejection** (`TaskUpdate` FIRST):
+**Teachback rejection** (`pact_task_update` FIRST):
 
 ```
-TaskUpdate(A_id, metadata={"teachback_rejection": {
+pact_task_update(A_id, metadata={"teachback_rejection": {
     "reason": "<one-line summary>",
     "corrections": ["<correction 1>", "<correction 2>", ...],
     "since": "<canonical_since() output>",
     "revision_number": <the revision being rejected: the teammate's current metadata.revision_number, 1 when absent>
 }})
-SendMessage(
+pact_message_send(
     to="<teammate>",
     message=(
         "[team-lead→<teammate>] Teachback rejected on Task #<A_id>. "
@@ -2422,16 +2426,16 @@ SendMessage(
 )
 ```
 
-**HANDOFF rejection** (Task B, `TaskUpdate` FIRST):
+**HANDOFF rejection** (Task B, `pact_task_update` FIRST):
 
 ```
-TaskUpdate(B_id, metadata={"handoff_rejection": {
+pact_task_update(B_id, metadata={"handoff_rejection": {
     "reason": "...",
     "corrections": [...],
     "since": "<canonical_since() output>",
     "revision_number": <the revision being rejected: the teammate's current metadata.revision_number, 1 when absent>
 }})
-SendMessage(
+pact_message_send(
     to="<teammate>",
     message=(
         "[team-lead→<teammate>] HANDOFF rejected on Task #<B_id>. "
@@ -2447,14 +2451,14 @@ SendMessage(
 )
 ```
 
-**Why dual-channel**: metadata gives the durable revision spec; the wake-signal `SendMessage` carries that payload verbatim, so the teammate wakes and reads the corrections in the message itself — the disk copy is confirmation, not the primary. Single-channel via metadata only fails because the idle teammate can't self-wake to read it. Single-channel via `SendMessage` only loses durability — the corrections need to survive teammate compaction or agent restart.
+**Why dual-channel**: metadata gives the durable revision spec; the durable `pact_message_send` followed by `Agent(resume=...)` carries that payload verbatim, so the teammate wakes and reads the corrections in the message itself — the disk copy is confirmation, not the primary. Single-channel via metadata only fails because the idle teammate can't self-wake to read it. Single-channel via `pact_message_send` only loses durability — the corrections need to survive teammate compaction or agent restart.
 
 **Recovery flow on rejection**:
 
 1. Lead writes rejection metadata + sends wake-signal.
 2. Teammate wakes on the message, CLEARs `intentional_wait`, reads the rejection payload the message carries (the disk copy is confirmation).
 3. Teammate revises (`metadata.teachback_submit` for A, or revises deliverable + `metadata.handoff` for B).
-4. Teammate raises `metadata.revision_number` by one in the same `TaskUpdate` that writes the revised deliverable, sends the notify `SendMessage` carrying the revised payload verbatim, re-SETs `intentional_wait` with a fresh `since` and a `covers_since` equal to it.
+4. Teammate raises `metadata.revision_number` by one in the same `pact_task_update` that writes the revised deliverable, sends the notify `pact_message_send` carrying the revised payload verbatim, re-SETs `intentional_wait` with a fresh `since` and a `covers_since` equal to it.
 5. Lead reviews; either accepts (per [Completion Authority](#completion-authority)) or rejects again, setting `revision_number` to the revision being rejected: the teammate's current `metadata.revision_number`, 1 when absent.
 
 > **Cycle limit**: 3+ rejection cycles on the same task is an imPACT META-BLOCK signal. See [imPACT.md](../commands/imPACT.md).
@@ -2490,7 +2494,7 @@ From most to least durable:
 | Source | Location | Survives | Use For |
 |--------|----------|----------|---------|
 | **Session journal** | `{session_dir}/session-journal.jsonl` | Compaction, task GC, team teardown, crashes | HANDOFFs, phase progress, variety scores, commits, pause state |
-| **Task system** | `TaskList` / `TaskGet` | Compaction (summaries only) | Status, blocking, assignment. Task *files* (metadata) may be GC'd |
+| **Task system** | `pact_task_list` / `pact_task_get` | Compaction (summaries only) | Status, blocking, assignment. Task *files* (metadata) may be GC'd |
 | **pact-memory** | `~/.claude/pact-memory/memory.db` (matches a default-root pin in code — do not migrate) | Permanently | Cross-session knowledge (not workflow state) |
 
 <!-- PACT_STORE_BAR_BEGIN -->
@@ -2577,8 +2581,8 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 **Post-compaction recovery** (orchestrator rebuilds mid-session):
 
 1. Read session journal for current session → full event history survives
-2. `TaskList` → task summaries (status, blocking, ownership)
-3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `TaskGet` does NOT surface it
+2. `pact_task_list` → task summaries (status, blocking, ownership)
+3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
 
@@ -2589,11 +2593,11 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):
 
-1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `TaskCreate` and `TaskUpdate` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
+1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `pact_task_create` and `pact_task_update` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
 2. Ambiguity notice: do not spawn. Put the named teams to the user with `AskUserQuestion`, then run `cd "{plugin_root}/hooks" && python3 -m shared.realign_team --team <chosen team>`. Only the lead runs this command; a teammate never does. On a nonzero exit, report its reason to the user and do not spawn. If it reports nothing to carry across, the recovery is done.
 3. Read the latest `team_realigned` event: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir '{session_dir}' --type team_realigned`. Its `from` is the earlier team. Its `to` is this session's team: use it as `{team_name}` from here on, in place of any team name the SessionStart context gave.
-4. `TaskList` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `TaskCreate` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
-5. When you re-create a teachback task and the work task it gates, link them again: `TaskUpdate(<teachback id>, addBlocks=[<work id>])` and `TaskUpdate(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
+4. `pact_task_list` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `pact_task_create` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
+5. When you re-create a teachback task and the work task it gates, link them again: `pact_task_update(<teachback id>, addBlocks=[<work id>])` and `pact_task_update(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
 6. At the next harvest, tell the secretary the journal holds a `team_realigned` event; the harvest reads `tasks/{from}/` as well.
 
 ### Crash Recovery
@@ -2610,7 +2614,7 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 ### Re-reading Cut Workflow Commands
 
-After a compaction, if a PACT workflow you started is still in progress in `TaskList`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
+After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
 ### Malformed-Stdin Failure Log
 

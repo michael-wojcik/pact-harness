@@ -1,3 +1,7 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 ## Scope Contract
 
 > **Purpose**: Define what a sub-scope promises to deliver to its parent orchestrator.
@@ -93,7 +97,7 @@ Output:
   status: completed  # Non-happy-path uses completed with metadata (e.g., {"stalled": true} or {"blocked": true}) per task lifecycle conventions
 ```
 
-> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `pact_task_get` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
 #### Current Executor: rePACT
 
@@ -127,9 +131,9 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 | **Input: feature_context** | Inherited via CLAUDE.md (auto-loaded by teammates) plus the spawn prompt |
 | **Input: worktree_path** | Worktree working directory (teammate operates in the assigned worktree) |
 | **Input: nesting_depth** | Communicated in the spawn prompt; no nested teams allowed (enforced by Agent Teams) |
-| **Output: handoff** | `SendMessage` (type: `"message"`) from teammate to team-lead |
+| **Output: handoff** | `pact_message_send` (type: `"message"`) from teammate to team-lead |
 | **Output: commits** | Teammate commits directly to the feature branch |
-| **Output: status** | `TaskUpdate` via shared task list (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`) |
+| **Output: status** | `pact_task_update` via shared task list (`pact_task_create`/`pact_task_update`/`pact_task_list`/`pact_task_get`) |
 | **Delivery mechanism** | Asynchronous — teammates operate independently; team-lead receives messages and task updates automatically |
 
 **Key Agent Teams tools**:
@@ -137,15 +141,15 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 | Tool | Purpose | PACT Mapping |
 |------|---------|--------------|
 | `Agent` (with `team_name`, `name`) | Spawn a teammate into the team | One teammate per sub-scope |
-| `SendMessage` (type: `"message"`) | Direct message from teammate to team-lead | Handoff delivery, blocker reporting |
-| `SendMessage` (type: `"shutdown_request"`) | Request teammate graceful exit | Sub-scope completion acknowledgment |
-| `TaskCreate`/`TaskUpdate` | Shared task list management | Status tracking across sub-scopes |
+| `pact_message_send` (type: `"message"`) | Direct message from teammate to team-lead | Handoff delivery, blocker reporting |
+| `pact_message_send` (type: `"shutdown_request"`) | Request teammate graceful exit | Sub-scope completion acknowledgment |
+| `pact_task_create`/`pact_task_update` | Shared task list management | Status tracking across sub-scopes |
 
 **Architectural notes**:
 
 - Teammates load CLAUDE.md, MCP servers, and skills automatically but do **not** inherit the team-lead's conversation history — they receive only the spawn prompt (scope contract + feature context).
 - No nested teams are allowed. This parallels PACT's 1-level nesting limit but is enforced architecturally by Agent Teams rather than by convention.
-- Agent Teams supports peer-to-peer messaging between teammates (`SendMessage` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
+- Agent Teams supports peer-to-peer messaging between teammates (`pact_message_send` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
 
 #### Design Constraints
 

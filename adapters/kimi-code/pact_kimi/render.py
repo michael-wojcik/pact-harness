@@ -94,6 +94,14 @@ def observation_blocks(response: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def observation_refusals(response: Mapping[str, Any]) -> list[str]:
+    reasons = []
+    for item in response["envelope"]["directives"]:
+        if item["kind"] in {"deny", "block", "cancel"}:
+            reasons.append(str(item.get("reason") or item["kind"]))
+    return reasons
+
+
 def _refusal(directives: list[dict[str, Any]], native: Mapping[str, Any]) -> dict[str, Any] | None:
     event = native.get("hook_event_name")
     kinds = {"deny", "cancel"} if event in {"PreToolUse", "UserPromptSubmit"} else set()

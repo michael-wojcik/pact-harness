@@ -2,6 +2,11 @@
 description: Peer review of current work (commit, create PR, multi-agent review)
 argument-hint: [e.g., feature X implementation]
 ---
+
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 Review the current work: $ARGUMENTS
 
 ## Kimi Code host contract
@@ -137,7 +142,7 @@ This trigger fires only when remediation occurred and changed things. Skip if no
 
 **PR Review Workflow**
 
-**Session team**: The `{team_name}` team is provisioned automatically by the platform — use it for dispatches; you do not create it.
+**Session team**: The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 
 Pull request reviews should mirror real-world team practices where multiple reviewers sign off before merging. Dispatch **at least 3 warm reviewers serially**, plus the cold reviewer, to provide comprehensive review coverage:
 

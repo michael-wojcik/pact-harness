@@ -90,6 +90,24 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertIn("observation-only", result.output["systemMessage"])
 
+    def test_every_minimal_valid_core_directive_is_accepted(self) -> None:
+        directives = [
+            {"kind": "deny", "reason": "r"},
+            {"kind": "ask"},
+            {"kind": "cancel"},
+            {"kind": "allow"},
+            {"kind": "inject", "text": "t", "target": "step", "source": "pact"},
+            {"kind": "notify", "text": "n", "level": "info"},
+            {"kind": "block", "reason": "b"},
+            {"kind": "compact_instructions", "text": "c"},
+            {"kind": "silent"},
+            {"kind": "hook_error", "hook": "h", "stage": "launch", "message": "m"},
+        ]
+        for directive in directives:
+            with self.subTest(directive=directive):
+                response = validate_evaluation_response(evaluation_response([directive]))
+                self.assertEqual(response["envelope"]["directives"], [directive])
+
     def test_malformed_worker_envelopes_are_rejected(self) -> None:
         bad_values = [
             [],

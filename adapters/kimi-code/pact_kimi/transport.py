@@ -398,6 +398,8 @@ def _validate_core_directive(directive: dict[str, Any], index: int) -> None:
     required, optional = _CORE_FIELDS[kind]
     exact_keys(directive, f"directive[{index}]", required={"kind", *required}, optional=optional)
     for key in required | optional:
+        if key not in directive:
+            continue
         if key == "info":
             object_value(directive[key], f"directive[{index}].info")
         elif key == "fatal":

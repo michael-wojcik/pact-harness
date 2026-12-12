@@ -1,3 +1,7 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 ## State Recovery Protocol
 
 > **Purpose**: Define how PACT reconstructs workflow state after context compaction,
@@ -11,7 +15,7 @@ From most to least durable:
 | Source | Location | Survives | Use For |
 |--------|----------|----------|---------|
 | **Session journal** | `{session_dir}/session-journal.jsonl` | Compaction, task GC, team teardown, crashes | HANDOFFs, phase progress, variety scores, commits, pause state |
-| **Task system** | `TaskList` / `TaskGet` | Compaction (summaries only) | Status, blocking, assignment. Task *files* (metadata) may be GC'd |
+| **Task system** | `pact_task_list` / `pact_task_get` | Compaction (summaries only) | Status, blocking, assignment. Task *files* (metadata) may be GC'd |
 | **pact-memory** | `~/.claude/pact-memory/memory.db` (matches a default-root pin in code — do not migrate) | Permanently | Cross-session knowledge (not workflow state) |
 
 <!-- PACT_STORE_BAR_BEGIN -->
@@ -98,8 +102,8 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 **Post-compaction recovery** (orchestrator rebuilds mid-session):
 
 1. Read session journal for current session → full event history survives
-2. `TaskList` → task summaries (status, blocking, ownership)
-3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `TaskGet` does NOT surface it
+2. `pact_task_list` → task summaries (status, blocking, ownership)
+3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
 
@@ -110,11 +114,11 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):
 
-1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `TaskCreate` and `TaskUpdate` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
+1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `pact_task_create` and `pact_task_update` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
 2. Ambiguity notice: do not spawn. Put the named teams to the user with `AskUserQuestion`, then run `cd "{plugin_root}/hooks" && python3 -m shared.realign_team --team <chosen team>`. Only the lead runs this command; a teammate never does. On a nonzero exit, report its reason to the user and do not spawn. If it reports nothing to carry across, the recovery is done.
 3. Read the latest `team_realigned` event: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir '{session_dir}' --type team_realigned`. Its `from` is the earlier team. Its `to` is this session's team: use it as `{team_name}` from here on, in place of any team name the SessionStart context gave.
-4. `TaskList` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `TaskCreate` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
-5. When you re-create a teachback task and the work task it gates, link them again: `TaskUpdate(<teachback id>, addBlocks=[<work id>])` and `TaskUpdate(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
+4. `pact_task_list` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `pact_task_create` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
+5. When you re-create a teachback task and the work task it gates, link them again: `pact_task_update(<teachback id>, addBlocks=[<work id>])` and `pact_task_update(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
 6. At the next harvest, tell the secretary the journal holds a `team_realigned` event; the harvest reads `tasks/{from}/` as well.
 
 ### Crash Recovery
@@ -131,7 +135,7 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 ### Re-reading Cut Workflow Commands
 
-After a compaction, if a PACT workflow you started is still in progress in `TaskList`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
+After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
 ### Malformed-Stdin Failure Log
 

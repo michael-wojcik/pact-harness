@@ -1,3 +1,7 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 # Algedonic Signals Protocol
 
 > **Purpose**: Emergency bypass for viability-threatening conditions.
@@ -91,37 +95,37 @@ With PACT Task integration, algedonic signals create **signal Tasks** that persi
 
 **Agent behavior on algedonic signal:**
 
-Under Agent Teams, the algedonic signal travels on `SendMessage`, which does not depend on the Task tools. If the Task tools (`TaskGet`, `TaskUpdate`, `TaskList`) are not available to you, send the signal anyway. When an agent detects a viability threat:
+Under Agent Teams, the algedonic signal travels on `pact_message_send`, which does not depend on the Task tools. If the Task tools (`pact_task_get`, `pact_task_update`, `pact_task_list`) are not available to you, send the signal anyway. When an agent detects a viability threat:
 1. Stop work immediately
-2. Send the signal to the team-lead via `SendMessage` (using the Signal Format above):
+2. Send the signal to the team-lead via `pact_message_send` (using the Signal Format above):
    ```
-   SendMessage(to="team-lead",
+   pact_message_send(to="team-lead",
      message="[{sender}→team-lead] ⚠️ ALGEDONIC [HALT|ALERT]: {Category}\n\nIssue: ...\nEvidence: ...\nImpact: ...\nRecommended Action: ...\n\nPartial HANDOFF:\n...",
      summary="ALGEDONIC [HALT|ALERT]: [category]")
    ```
 3. Provide a partial handoff with whatever work was completed
 
-The team-lead receives the `SendMessage` signal and handles algedonic Task creation and scope amplification.
+The team-lead receives the `pact_message_send` signal and handles algedonic Task creation and scope amplification.
 
 **Orchestrator creates and manages the algedonic Task:**
-1. `TaskCreate(subject="[HALT|ALERT]: {category}", metadata={"type": "algedonic", "level": "...", "category": "..."})` — creates the signal Task
-2. `TaskUpdate(agent_task_id, addBlockedBy=[algedonic_task_id])` — blocks the reporting agent's task
+1. `pact_task_create(subject="[HALT|ALERT]: {category}", metadata={"type": "algedonic", "level": "...", "category": "..."})` — creates the signal Task
+2. `pact_task_update(agent_task_id, addBlockedBy=[algedonic_task_id])` — blocks the reporting agent's task
 
 **Orchestrator amplifies scope:**
 | Signal Level | Orchestrator Action |
 |--------------|---------------------|
-| **ALERT** | `TaskUpdate(current_phase_id, addBlockedBy=[algedonic_id])` — blocks phase |
-| **HALT** | `TaskUpdate(feature_task_id, addBlockedBy=[algedonic_id])` — blocks entire workflow |
+| **ALERT** | `pact_task_update(current_phase_id, addBlockedBy=[algedonic_id])` — blocks phase |
+| **HALT** | `pact_task_update(feature_task_id, addBlockedBy=[algedonic_id])` — blocks entire workflow |
 
 **Resolution:**
 ```
 1. User acknowledges/resolves the issue
-2. `TaskUpdate(algedonic_task_id, status="completed")`
+2. `pact_task_update(algedonic_task_id, status="completed")`
 3. Blocked Tasks become unblocked automatically
 4. Work can resume
 ```
 
-This makes algedonic signals **visible in `TaskList`** and ensures they properly block affected work until resolved.
+This makes algedonic signals **visible in `pact_task_list`** and ensures they properly block affected work until resolved.
 
 ### Flow
 
@@ -130,7 +134,7 @@ Agent detects trigger condition
     ↓
 Agent stops work immediately
     ↓
-Agent sends algedonic signal via `SendMessage` to team-lead + provides partial handoff
+Agent sends algedonic signal via `pact_message_send` to team-lead + provides partial handoff
     ↓
 Orchestrator creates algedonic Task + blocks agent's task (addBlockedBy)
     ↓
@@ -171,17 +175,17 @@ After HALT is resolved:
 
 ### Lead-Side HALT Fan-Out
 
-To stop all in-progress teammates (HALT, shutdown, or any other team-lead-to-many signal), iterate `TaskList` for tasks with `status="in_progress"` and send the signal individually to each owner:
+To stop all in-progress teammates (HALT, shutdown, or any other team-lead-to-many signal), iterate `pact_task_list` for tasks with `status="in_progress"` and send the signal individually to each owner:
 
-    in_progress = [t for t in TaskList() if t["status"] == "in_progress" and t["owner"]]
+    in_progress = [t for t in pact_task_list() if t["status"] == "in_progress" and t["owner"]]
     for task in in_progress:
-        SendMessage(
+        pact_message_send(
             to=task["owner"],
             message=f"[team-lead→{task['owner']}] ⚠️ HALT: {category}. Stop all work immediately. Preserve current state and await further instructions.",
             summary=f"HALT: {category}",
         )
 
-Each message lands at the teammate's next idle boundary (see [Algedonic-Signal Latency Caveat](pact-communication-charter.md#algedonic-signal-latency-caveat)). For immediate halt of in-flight teammate work, escalate to user for manual interrupt — `SendMessage` cannot interrupt a mid-turn teammate.
+Each message lands at the teammate's next idle boundary (see [Algedonic-Signal Latency Caveat](pact-communication-charter.md#algedonic-signal-latency-caveat)). For immediate halt of in-flight teammate work, escalate to user for manual interrupt — `pact_message_send` cannot interrupt a mid-turn teammate.
 
 Use the same iterate-by-name pattern for any other team-lead-to-many signal (`plan_approval_request`, plain-text announcements, or a `shutdown_request` on the rare occasion a user asks for one — PACT's own flows send none). There is no broadcast addressing mode.
 

@@ -64,7 +64,7 @@ Every specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{role}: TEACHBACK for {feature}"`, owner = teammate. Description: teachback expectations + dispatch context.
 - **Task B** — primary work. `subject = "{role}: {mission}"`, owner = teammate, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review the TEACHBACK, then accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. The teammate wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review the TEACHBACK, then accept via the three-step acceptance-and-wake sequence: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. The teammate wakes to claim B.
 
 **Dispatch sequence (replaces single-task dispatch)**:
 
@@ -270,7 +270,7 @@ Sequential execution is the exception requiring explicit justification. When ass
 ---
 
 1. **Set up worktree**: If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. This creates both the feature branch and its worktree. All subsequent phases work in the worktree.
-2. **Session team**: The `{team_name}` team is provisioned automatically by the platform — use it for dispatches; you do not create it.
+2. **Session team**: The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 3. **Check for plan** in `docs/plans/` matching this task
 
 ### Plan Status Handling
@@ -841,7 +841,7 @@ Agent(
 
 The auditor stores its final signal as `metadata.audit_summary` via `pact_task_update` before marking the task completed. On a RED signal, YOU `pact_message_send` the affected coder and may pause their work — the auditor reports to you and never directs coders itself. On YELLOW: pass finding to test engineer as focus area. See [pact-audit.md](../protocols/pact-audit.md) for the full Concurrent Audit Protocol.
 
-When a coder reports stage-ready, send a wake-signal `pact_message_send` to the concurrent auditor: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
+When a coder reports stage-ready, send a durable `pact_message_send` followed by `Agent(resume=...)` to the concurrent auditor: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
 
 Pass through whatever the coder's stage-ready message claimed about the staged work — counts, paths, what it says it did not touch, anything it corrected — labelled as claims for the auditor to verify against the diff, not as findings. Forward what the coder already wrote rather than composing a summary; if that would delay the wake, send the wake line first and the claims after.
 
@@ -1020,9 +1020,9 @@ When an agent reports a blocker or algedonic signal via `pact_message_send`:
 
 ### Blocker Recovery: Message the Teammate, or Spawn Fresh
 
-🔴 **The `Agent` tool has no working `resume` parameter. Do not pass one.** A call that carries `resume=` does NOT error. The tool drops the key. A FRESH agent then starts with none of the prior work. The call succeeds and reports an agent, so the call site shows no defect. The defect appears later, as a teammate that knows nothing.
+**Agent resume is required for reuse and wake.** Call `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` without `subagent_type`. The parent result must report the same agent id; if it does not, refuse to continue rather than starting a fresh agent with lost context.
 
-After you resolve a blocker, message the teammate by name. Spawn fresh if the teammate stopped, or if its approach was incorrect.
+After you resolve a blocker, resume the teammate by its persisted agent id. Spawn fresh only if the prior agent stopped or its approach was incorrect.
 
 **Decision matrix**:
 

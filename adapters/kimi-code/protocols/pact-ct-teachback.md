@@ -1,3 +1,7 @@
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
 ## Conversation Theory: Teachback Protocol
 
 > **Source**: Gordon Pask's Conversation Theory, applied to LLM multi-agent systems.
@@ -23,7 +27,7 @@ For LLM agents, **conversation IS cognition**. Understanding doesn't exist insid
 
 ### Teachback Mechanism
 
-When a downstream agent receives an upstream handoff (by reading the upstream task's file — `TaskGet` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
+When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
 
 #### Flow
 
@@ -31,14 +35,14 @@ When a downstream agent receives an upstream handoff (by reading the upstream ta
 1. Agent dispatched as a Task A (TEACHBACK gate) + Task B (primary work, blockedBy=[A]) pair
 2. Agent claims Task A, reads the upstream handoff/mission from the upstream task file
 3. Agent writes its teachback to Task A metadata (`metadata.teachback_submit`, 5 canonical
-   fields) and sends a wake-signal `SendMessage` carrying the canonical payload verbatim
+   fields) and sends a durable `pact_message_send` followed by `Agent(resume=...)` carrying the canonical payload verbatim
    (per pact-teachback Step 2).
 4. Agent SETs `intentional_wait{reason=awaiting_lead_completion}` and idles — it does NOT
    begin Task B (blocking)
 5. Team-lead reviews the teachback. On acceptance:
-   `TaskUpdate(A, status="completed")` FIRST — this unblocks Task B — then
-   the wake-signal `SendMessage`. On misunderstanding: write
-   `metadata.teachback_rejection` + a correction `SendMessage`; the agent revises on Task A.
+   `pact_task_update(A, status="completed")` FIRST — this unblocks Task B — then
+   the durable `pact_message_send` followed by `Agent(resume=...)`. On misunderstanding: write
+   `metadata.teachback_rejection` + a correction `pact_message_send`; the agent revises on Task A.
    The block holds until acceptance.
 ```
 
@@ -81,8 +85,8 @@ The L1.5 gate runs against the dispatching task's variety score (see `hooks/shar
 | Variety score | Workflow route | Method reconstruction | Lead behavior on absence |
 |---|---|---|---|
 | 4–6 | `ROUTE_COMPACT` (comPACT) | **Skipped** — not required, not recommended | Accept teachback; absence is the expected default. |
-| 7–10 | `ROUTE_ORCHESTRATE` (orchestrate) | **Recommended** — teammate may include; lead MAY ask for it on follow-up | Accept teachback; lead may `SendMessage` requesting reconstruction on follow-up if upstream decisions are non-trivial. |
-| 11–14 | `ROUTE_PLAN_MODE` (plan-mode + orchestrate) | **Required** — teammate MUST include; absence is rejection signal | Reject teachback with `metadata.teachback_rejection{reason="missing_reasoning_reconstruction"}` plus a correction `SendMessage`. |
+| 7–10 | `ROUTE_ORCHESTRATE` (orchestrate) | **Recommended** — teammate may include; lead MAY ask for it on follow-up | Accept teachback; lead may `pact_message_send` requesting reconstruction on follow-up if upstream decisions are non-trivial. |
+| 11–14 | `ROUTE_PLAN_MODE` (plan-mode + orchestrate) | **Required** — teammate MUST include; absence is rejection signal | Reject teachback with `metadata.teachback_rejection{reason="missing_reasoning_reconstruction"}` plus a correction `pact_message_send`. |
 | 15–16 | `ROUTE_RESEARCH_SPIKE` (research-spike) | **Required** (treated identically to plan-mode) | Same as plan-mode — reject on absence. |
 
 The lead-side validation gate emits one of 3 rejection reasons in `metadata.teachback_rejection.reason`:
@@ -99,7 +103,7 @@ The `TEACHBACK_EXEMPT_AGENT_TYPES` exemption (currently `{pact-secretary}`, defi
 
 #### Cost
 
-One extra `SendMessage` per agent dispatch (~100-200 tokens). Cheap insurance against the most dangerous failure mode: **misunderstanding disguised as agreement** — where an agent proceeds with wrong understanding, undetected until TEST phase. When method reconstruction is required (variety ≥ 11), an additional ~50-100 tokens per teachback round-trip.
+One extra `pact_message_send` per agent dispatch (~100-200 tokens). Cheap insurance against the most dangerous failure mode: **misunderstanding disguised as agreement** — where an agent proceeds with wrong understanding, undetected until TEST phase. When method reconstruction is required (variety ≥ 11), an additional ~50-100 tokens per teachback round-trip.
 
 ### Agreement Verification (Orchestrator-Side)
 
@@ -120,7 +124,7 @@ Teachback verifies understanding **downstream** (next agent → team-lead). Agre
 ```
 1. Specialist completes, delivers handoff
 2. Orchestrator reads handoff, forms understanding
-3. Orchestrator must `SendMessage` to specialist: "Confirming my understanding: [restates key decisions]. Correct?"
+3. Orchestrator must `pact_message_send` to specialist: "Confirming my understanding: [restates key decisions]. Correct?"
 4. Specialist confirms or corrects
 5. Orchestrator proceeds with verified understanding (commit, create PR, etc.)
 ```
@@ -137,7 +141,7 @@ If the specialist has been shut down or is unresponsive when agreement verificat
 
 - **S4 Checkpoints**: Agreement verification extends S4 checkpoints with a CT-informed question. Both run at phase boundaries; S4 asks "is our plan valid?" while CT asks "do we share understanding?"
 - **HANDOFF format**: Teachback doesn't change the handoff format. It adds a verification conversation on top of the existing document-based handoff.
-- **`SendMessage` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
+- **`pact_message_send` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
 - **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's parallel reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
 - **Conversation Failure Taxonomy**: See [pact-workflows.md](pact-workflows.md) (imPACT section) for diagnosing communication failures between agents.
 

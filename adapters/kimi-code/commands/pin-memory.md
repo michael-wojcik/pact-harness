@@ -3,6 +3,11 @@ description: Pin important context permanently to CLAUDE.md, or review the sessi
 argument-hint: "[optional: e.g., critical gotcha, key architectural decision]"
 ---
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
+
+
 ## Mode
 
 - **With arguments** (`/PACT:pin-memory <content>`): Pin the specified content.

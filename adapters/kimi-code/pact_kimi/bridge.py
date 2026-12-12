@@ -10,7 +10,7 @@ from .config import ConfigError, HostConfig
 from .events import EventError, normalize, normalize_id
 from .identity import IdentityError, IdentityStore
 from .jsonutil import JsonError, dumps, loads, object_value
-from .render import RenderResult, failure_result, observation_blocks, render_success
+from .render import RenderResult, failure_result, observation_blocks, observation_refusals, render_success
 from .transport import TransportError, WorkerClient
 
 
@@ -60,6 +60,8 @@ def _evaluate(config: HostConfig, native: dict[str, Any], deadline: float) -> in
         event_name = native["hook_event_name"]
         if event_name == "SubagentStop" and config.mode == "enforce":
             store.defer(native, observation_blocks(response), deadline=deadline)
+        if event_name in {"PostToolUse", "PostToolUseFailure"} and config.mode == "enforce":
+            store.defer(native, observation_refusals(response), deadline=deadline)
         deferred = store.deferred(native, deadline=deadline) if _can_consume(native) else []
         result = render_success(
             native,

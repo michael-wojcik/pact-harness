@@ -209,6 +209,61 @@ class BridgeProcessTest(unittest.TestCase):
         self.assertEqual(shadow.returncode, 0)
         self.assertIn("host failure", shadow.stdout.decode())
 
+    def test_every_minimal_directive_reaches_pre_tool_without_key_errors(self) -> None:
+        directives = [
+            {"kind": "deny", "reason": "r"},
+            {"kind": "ask"},
+            {"kind": "cancel"},
+            {"kind": "allow"},
+            {"kind": "inject", "text": "t", "target": "step", "source": "pact"},
+            {"kind": "notify", "text": "n", "level": "info"},
+            {"kind": "block", "reason": "b"},
+            {"kind": "compact_instructions", "text": "c"},
+            {"kind": "silent"},
+            {"kind": "hook_error", "hook": "h", "stage": "launch", "message": "m"},
+        ]
+        pre = fixture_payloads("basic.jsonl")[3]
+        for mode in ("shadow", "enforce"):
+            for directive in directives:
+                with self.subTest(mode=mode, kind=directive["kind"]), FakeWorker(self.socket, response=evaluation_response([directive])):
+                    result = self.run_hook(pre, mode=mode)
+                self.assertNotIn("KeyError", result.stderr.decode())
+                self.assertNotIn("host failure", result.stderr.decode())
+                expected = 2 if mode == "enforce" and directive["kind"] in {"deny", "cancel"} else 0
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_post_tool_refusals_defer_to_successful_pre_tool_denial(self) -> None:
+        post = fixture_payloads("basic.jsonl")[4]
+        pre = fixture_payloads("basic.jsonl")[3]
+        response = evaluation_response([{"kind": "deny", "reason": "post refusal"}], event="tool.post")
+        with FakeWorker(self.socket, response=response):
+            observed = self.run_hook(post)
+        self.assertEqual(observed.returncode, 0)
+        with IdentityStore(self.state) as store:
+            self.assertTrue(store.deferred(post))
+        with FakeWorker(self.socket):
+            blocked = self.run_hook(pre)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("post refusal", blocked.stderr.decode())
+        with IdentityStore(self.state) as store:
+            self.assertEqual(store.deferred(pre), [])
+
+    def test_post_tool_failure_refusal_defers(self) -> None:
+        failure = fixture_payloads("parallel-subagents.jsonl")[13]
+        pre = fixture_payloads("basic.jsonl")[3]
+        pre["session_id"] = failure["session_id"]
+        pre["cwd"] = failure["cwd"]
+        response = evaluation_response([{"kind": "deny", "reason": "failure refusal"}], event="tool.fail")
+        with FakeWorker(self.socket, response=response):
+            observed = self.run_hook(failure)
+        self.assertEqual(observed.returncode, 0)
+        with IdentityStore(self.state) as store:
+            self.assertTrue(store.deferred(failure))
+        with FakeWorker(self.socket):
+            blocked = self.run_hook(pre)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("failure refusal", blocked.stderr.decode())
+
     def test_observation_failures_are_deferred_and_consumed_after_denial(self) -> None:
         post = fixture_payloads("basic.jsonl")[4]
         pre = fixture_payloads("basic.jsonl")[3]
