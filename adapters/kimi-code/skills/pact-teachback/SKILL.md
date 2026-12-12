@@ -122,7 +122,7 @@ pact_task_update(task_id, metadata={"teachback_submit": {
 }})
 ```
 
-Read Task B's four variety SCORES (via Task A's `blocks[0]`) when needed; read the `*_rationale` strings ONLY AFTER composing the other four fields above. **Required: a rationale read earlier cannot be un-read.** — `pact_task_get` is metadata-aware; call pact_task_get with task_id and the required project/session/team/actor context and read task.metadata (team name from the active board `team` field). SCORES: `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.'.metadata.variety|map_values(select(type=="number"))'`. RATIONALES, afterwards: the same `cat` piped to `jq .metadata.variety`. Judge each of the four per-dimension rationales against THIS dispatch's complexity and record `yes` / `no` / `concern`; when not `yes`, name the smell in `concern`. **A rationale reading `WITHHELD: ignorance-dependent dispatch` is deliberate, not malformed — record `concern` QUOTING that literal verbatim; do NOT ask for a re-stamp.** Full review workflow: [`protocols/pact-variety.md` §Variety Calibration Record](../../protocols/pact-variety.md#variety-calibration-record).
+Read Task B's four variety SCORES (via Task A's `blocks[0]`) when needed; read the `*_rationale` strings ONLY AFTER composing the other four fields above. **Required: a rationale read earlier cannot be un-read.** Use the active board `team` and your protected actor binding. SCORES and RATIONALES: `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.variety`. Judge each of the four per-dimension rationales against THIS dispatch's complexity and record `yes` / `no` / `concern`; when not `yes`, name the smell in `concern`. **A rationale reading `WITHHELD: ignorance-dependent dispatch` is deliberate, not malformed — record `concern` QUOTING that literal verbatim; do NOT ask for a re-stamp.** Full review workflow: [`protocols/pact-variety.md` §Variety Calibration Record](../../protocols/pact-variety.md#variety-calibration-record).
 
 **Step 2 — notify the team-lead** (carrying the canonical payload verbatim):
 
@@ -151,7 +151,7 @@ pact_message_send(
 ```
 
 > One line, space-joined; the `summary` never carries payload content (it truncates at 200 chars). If `team-lead` is unreachable, send the notify to `main`.
-> After writing the payload, read the task JSON back and confirm every field is present, non-empty, and ends on its intended final content — a sender-side output cut lands mid-JSON and surfaces as a write error, not as silence. This check holds at any size.
+> After writing the payload, read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.teachback_submit` and confirm every field is present, non-empty, and ends on its intended final content. A truncated or failed board read is an integrity error, not an empty submission.
 
 > # ANTI-PATTERN: Step 1 and Step 3 are SEPARATE `pact_task_update` calls writing
 > SEPARATE top-level metadata keys. Nesting `intentional_wait` INSIDE
@@ -174,7 +174,7 @@ pact_task_update(task_id, metadata={"intentional_wait": {
 }})
 ```
 
-Do NOT begin Task B until Task A's status transitions to `completed`. The lead's acceptance `pact_message_send` resumes you — you cannot self-wake to poll `pact_task_list` while idle. Then END THE TURN (idle).
+Do NOT begin Task B until the lead completes Task A, sends acceptance, and resumes your persisted agent id with `Agent(description=..., prompt=..., resume=<persisted-agent-id>)`. Drain and acknowledge the acceptance after the resume starts, and require the lead to consume your parent result before any further specialist dispatch. You cannot self-wake to poll `pact_task_list` while idle. END THE TURN after submitting Task A so the lead receives your parent result.
 
 **On rejection** (team-lead writes `metadata.teachback_rejection` and sends a durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` carrying the rejection payload verbatim): see [pact-agent-teams §On Rejection](../pact-agent-teams/SKILL.md#on-rejection-wake-signal-receipt).
 

@@ -4,11 +4,11 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 ## Completion Authority
 
-> **Purpose**: Lead-only completion of teammate-owned tasks. Acceptance is a three-step acceptance-and-wake sequence (status flip FIRST, then durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)`); rejection is dual-channel (metadata write FIRST, then durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)`).
+> **Purpose**: Lead-only completion of teammate-owned tasks. Acceptance and rejection both require update → message → same-id resume → parent result, in that order.
 >
 > **Audience**: PACT team-lead (orchestrator). Teammate-side rules live in [pact-agent-teams §On Completion](../skills/pact-agent-teams/SKILL.md#on-completion--handoff-required) and [pact-agent-teams §On Rejection](../skills/pact-agent-teams/SKILL.md#on-rejection-wake-signal-receipt).
 
-You — the team-lead — are the **only** actor who marks teammate-owned tasks `completed`. Teammates write HANDOFFs to `metadata.handoff`, idle on `intentional_wait{reason=awaiting_lead_completion}`, and wait for your acceptance. The `pact_task_update(status="completed")` flip is the load-bearing approval action; the paired durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` is the load-bearing wake.
+You — the team-lead — are the **only** actor who marks teammate-owned tasks `completed`. Teammates write HANDOFFs to `metadata.handoff`, idle on `intentional_wait{reason=awaiting_lead_completion}`, and wait for your acceptance. The `pact_task_update(status="completed")` flip is the approval action; the same-id Agent resume is the wake, and its parent result is required before further dispatch.
 
 `blockedBy` is pull-only at the platform level — the platform does NOT push a wake on blocker resolution; `blockedBy` is computed at `pact_task_list` query time. Idle teammates cannot self-wake to re-poll, so the durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` is paired with each metadata or status write that resolves their wait.
 
@@ -147,7 +147,7 @@ plus the teammate-side disk-first re-read in
 [pact-agent-teams §On Wake](../skills/pact-agent-teams/SKILL.md#on-wake-disk-first-re-read-seam-agnostic))
 plus the duration-keyed `missed_wake_scan` hook that re-surfaces stale
 `awaiting_lead_completion` waits at your next user prompt or session start. Deferred-audit content comparison remains a non-goal: the delivered message drains from disk on recipient consumption and survives only in the recipient's conversation context, so no hook running at a later turn boundary can read the message bytes — the deferred disk-vs-message audit is instruction-layer by necessity; reject future proposals to mechanize it. The
-three-step acceptance-and-wake sequences above are unchanged by this rule — pact_task_update-first ordering
+update → message → same-id resume → parent-result ordering above is unchanged by this rule — pact_task_update-first ordering
 stays load-bearing.
 
 ---
@@ -191,7 +191,7 @@ pact_task_update(A_id, metadata={"teachback_resolution": {
 
 This write is optional but recommended for audit. It is NOT one of the required calls below.
 
-**Approving the TEACHBACK — three-step acceptance-and-wake sequence (BOTH required, `pact_task_update` FIRST)**:
+**Approving the TEACHBACK — update → message → same-id resume → parent result**:
 
 ```
 pact_task_update(A_id, status="completed")
@@ -203,9 +203,14 @@ pact_message_send(
     ),
     summary="Teachback accepted; Task B claimable"
 )
+Agent(
+    description="Wake teammate for accepted teachback",
+    prompt="PACT_BOARD_MEMBER=<teammate>\n\nDrain and acknowledge the acceptance, then claim Task B.",
+    resume=<persisted-agent-id>
+)
 ```
 
-The status flip is the load-bearing approval action; the `pact_message_send` is the load-bearing wake. Ordering is load-bearing for the same reason as the top-of-file Acceptance pair — `pact_task_update` first, then the durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` as the last call; if the `pact_task_update` succeeds and the `pact_message_send` errors, retry the send on the tool error.
+The status flip is the approval action and the same-id Agent resume is the wake. Omit `subagent_type` on resume, wait for its parent result, and require the same returned agent id before any other specialist dispatch. The teammate drains and acknowledges acceptance before claiming B. If the send fails, retry it before resuming.
 
 **Rejecting the TEACHBACK** — see [Rejection Flow](#rejection-flow) below.
 
@@ -213,7 +218,7 @@ The status flip is the load-bearing approval action; the `pact_message_send` is 
 
 ### Validating Incoming Teachbacks
 
-When an agent sends a TEACHBACK, **compare it against the task as you dispatched it — check for both misstatements AND omissions of the objective, constraints, or success criteria**. If you spot a misunderstanding, do NOT accept: write `metadata.teachback_rejection` with the correction and send a correction `pact_message_send`. The agent is idling on `awaiting_lead_completion` (blocked, not yet working), so the block holds until you accept — there is no proceed-race; reject and let the agent revise on Task A. Prevents **misunderstanding disguised as agreement** from going undetected until TEST phase. Once decided, follow the [Acceptance or Rejection three-step acceptance-and-wake sequence](#completion-authority).
+When an agent sends a TEACHBACK, **compare it against the task as you dispatched it — check for both misstatements AND omissions of the objective, constraints, or success criteria**. If you spot a misunderstanding, do NOT accept: write `metadata.teachback_rejection` with the correction and send a correction `pact_message_send`. The agent is idling on `awaiting_lead_completion` (blocked, not yet working), so the block holds until you accept — there is no proceed-race; reject and let the agent revise on Task A. Prevents **misunderstanding disguised as agreement** from going undetected until TEST phase. Once decided, follow [update → message → same-id resume → parent result](#completion-authority).
 
 ### Directive-Reflection Check
 
@@ -310,11 +315,11 @@ pact_message_send(
 
 **Recovery flow on rejection**:
 
-1. Lead writes rejection metadata + sends wake-signal.
-2. Teammate wakes on the message, CLEARs `intentional_wait`, reads the rejection payload the message carries (the disk copy is confirmation).
+1. Lead writes rejection metadata, sends the rejection message, then calls `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` without `subagent_type` and waits for the parent result.
+2. On resume, the teammate drains and acknowledges the rejection, CLEARs `intentional_wait`, and confirms the payload through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`.
 3. Teammate revises (`metadata.teachback_submit` for A, or revises deliverable + `metadata.handoff` for B).
-4. Teammate raises `metadata.revision_number` by one in the same `pact_task_update` that writes the revised deliverable, sends the notify `pact_message_send` carrying the revised payload verbatim, re-SETs `intentional_wait` with a fresh `since` and a `covers_since` equal to it.
-5. Lead reviews; either accepts (per [Completion Authority](#completion-authority)) or rejects again, setting `revision_number` to the revision being rejected: the teammate's current `metadata.revision_number`, 1 when absent.
+4. Teammate raises `metadata.revision_number` by one in the same `pact_task_update` that writes the revised deliverable, sends the notify `pact_message_send` carrying the revised payload verbatim, re-SETs `intentional_wait` with a fresh `since` and a `covers_since` equal to it, and ends the Agent turn.
+5. Lead consumes the resume result and the new submission, then accepts (per [Completion Authority](#completion-authority)) or rejects again with the same update → message → same-id resume → parent-result sequence.
 
 > **Cycle limit**: 3+ rejection cycles on the same task is an imPACT META-BLOCK signal. See [imPACT.md](../commands/imPACT.md).
 

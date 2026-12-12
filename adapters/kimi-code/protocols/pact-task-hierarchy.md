@@ -47,7 +47,7 @@ Tasks progress through: `pending` → `in_progress` → `completed`
 
 ### Task A + Task B Dispatch Shape
 
-Every specialist dispatch creates a Task A (teachback) + Task B (primary work) pair, with Task A created FIRST so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading; canonical create sequence in `agents/pact-orchestrator.md` §11). Task B has `blockedBy=[A]`. Lead-completion of Task A auto-unblocks Task B in the task graph; the team-lead pairs the status flip with a durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` so the idle teammate (on `intentional_wait{reason=awaiting_lead_completion}`) wakes to claim B. The platform does not push a wake on blocker resolution — `blockedBy` is computed at `pact_task_list` query time, so the durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` is required.
+Every specialist dispatch creates a Task A (teachback) + Task B (primary work) pair, with Task A created FIRST so the teachback gate gets the LOWER id (creating B first inverts the intuitive "lower id = earlier" reading; canonical create sequence in `agents/pact-orchestrator.md` §11). Task B has `blockedBy=[A]`. Lead-completion of Task A auto-unblocks Task B in the task graph. The lead sends acceptance, then calls `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` and waits for its parent result; the teammate drains and acknowledges acceptance before claiming B. Board messages alone do not wake an idle teammate, and the lead does not dispatch another specialist until that result returns.
 
 ### Blocking Relationships
 
@@ -136,7 +136,7 @@ Scope tasks are created during the ATOMIZE phase. The CONSOLIDATE phase task is 
 1. Orchestrator creates Feature task: "Implement user authentication" (parent container)
 2. Orchestrator creates PREPARE phase task under the Feature task
 3. Orchestrator dispatches pact-preparer with agent task (blocked by PREPARE phase task)
-4. Preparer completes, updates task to completed with handoff metadata
+4. Preparer writes handoff metadata and ends its Agent turn; the orchestrator drains the notify, verifies it through `pact_task_get(...).task.metadata`, then accepts with update → message → same-id resume → parent result
 5. Orchestrator marks PREPARE complete, creates ARCHITECT phase task
 6. Orchestrator creates CODE phase task (blocked by ARCHITECT phase task)
 7. Pattern continues through remaining phases

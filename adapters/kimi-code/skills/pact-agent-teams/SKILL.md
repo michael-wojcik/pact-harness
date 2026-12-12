@@ -223,7 +223,7 @@ If ANY precondition is unmet, KEEP WORKING. Do not write `metadata.handoff` to "
    ```
 
    > The payload block carries every field you wrote to `metadata.handoff`, verbatim, single-line; omit fields you did not write. The `summary` never carries payload content (it truncates at 200 chars).
-   > After writing the payload, read the task JSON back and confirm every field is present, non-empty, and ends on its intended final content — a sender-side output cut lands mid-JSON and surfaces as a write error, not as silence. This check holds at any size.
+   > After writing the payload, read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` and confirm every field is present, non-empty, and ends on its intended final content. A truncated or failed board read is an integrity error, not an empty submission.
 
 3. **SET `intentional_wait`, then end the turn**:
    ```

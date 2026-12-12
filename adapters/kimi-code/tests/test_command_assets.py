@@ -83,6 +83,32 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
         for required in ("bootstrap", "orchestrate", "comPACT", "peer-review", "pact-team-registration"):
             self.assertIn(required, seen, required)
 
+    def test_telegram_setup_never_exposes_secrets_in_tool_commands(self) -> None:
+        command = (PLUGIN_ROOT / "commands" / "telegram-setup.md").read_text()
+        wrapper = (PLUGIN_ROOT / "skills" / "telegram-setup.md").read_text()
+        _, command_body = frontmatter_and_body(command)
+        _, wrapper_body = frontmatter_and_body(wrapper)
+        self.assertEqual(wrapper_body, command_body)
+        for line in command_body.splitlines():
+            if line.lstrip().startswith("curl "):
+                self.assertIn("--config", line, line)
+                self.assertNotRegex(line, r"(?i)(token|api\.telegram\.org/bot)", line)
+        for forbidden in (
+            "bot${",
+            "bot$",
+            "${TOKEN}",
+            "$TOKEN",
+            "paste the **bot token** here",
+            "claude mcp",
+            "Restart Claude",
+            "CLAUDE_PLUGIN_ROOT",
+        ):
+            self.assertNotIn(forbidden, command_body, forbidden)
+        self.assertIn("the user creates every secret-bearing file locally", command_body)
+        self.assertIn("mode `600`", command_body)
+        self.assertIn("/plugins reload", command_body)
+        self.assertIn("/plugins mcp enable pact-harness pact-telegram", command_body)
+
     def test_agent_invocations_use_namespaced_skill_form(self) -> None:
         orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()
         self.assertIn('Skill("pact-harness:bootstrap")', orchestrator)

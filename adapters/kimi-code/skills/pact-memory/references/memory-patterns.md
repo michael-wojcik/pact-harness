@@ -33,7 +33,7 @@ Save context after completing each PACT phase to preserve learnings.
 ### After Prepare Phase
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Completed research phase for the API gateway authentication system on the feature/api-auth branch. The project requires securing 15+ microservices that communicate both internally and with external third-party clients. Current architecture has no centralized auth - each service handles its own validation, leading to inconsistent security policies and duplicated code. Stakeholders require SSO capability for enterprise customers and API key support for developer integrations. Evaluated three main approaches: OAuth2 with dedicated auth server, JWT tokens with shared secret, and a hybrid approach. Reviewed documentation for Auth0, Keycloak, and custom implementations.",
     "goal": "Determine the optimal authentication strategy for the API gateway that balances security requirements, implementation complexity, and support for both internal services and external third-party integrations.",
     "lessons_learned": [
@@ -61,7 +61,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 ### After Architect Phase
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Designing authentication microservice architecture",
     "goal": "Create scalable auth service with token management",
     "active_tasks": [
@@ -91,7 +91,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 ### After Code Phase
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Implemented JWT authentication with refresh tokens",
     "goal": "Complete auth service implementation",
     "lessons_learned": [
@@ -116,7 +116,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 ### After Test Phase
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Completed authentication service testing",
     "goal": "Ensure auth service reliability and security",
     "lessons_learned": [
@@ -139,7 +139,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 When hitting a blocker, save context for future reference.
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Blocked on sqlite-lembed installation on M1 Mac",
     "goal": "Enable local embeddings for memory skill",
     "lessons_learned": [
@@ -168,7 +168,7 @@ Query for relevant context before beginning work.
 import json, os, subprocess
 # CLI is a list so the command is one argument per element. Python does not
 # expand ${...}. Read the variable, do not write its name.
-SKILL_DIR = os.environ["CLAUDE_SKILL_DIR"]
+SKILL_DIR = os.environ["KIMI_PLUGIN_ROOT"] + "/skills/pact-memory"
 CLI = ["python3", os.path.join(SKILL_DIR, "scripts", "cli.py")]
 # Starting work on authentication
 raw = subprocess.run(
@@ -202,7 +202,7 @@ Use memories as a decision log across the project.
 import json, os, subprocess
 # CLI is a list so the command is one argument per element. Python does not
 # expand ${...}. Read the variable, do not write its name.
-SKILL_DIR = os.environ["CLAUDE_SKILL_DIR"]
+SKILL_DIR = os.environ["KIMI_PLUGIN_ROOT"] + "/skills/pact-memory"
 CLI = ["python3", os.path.join(SKILL_DIR, "scripts", "cli.py")]
 # Search for past decisions on a topic
 raw = subprocess.run(
@@ -229,7 +229,7 @@ Build up knowledge about system components.
 import json, os, subprocess
 # CLI is a list so the command is one argument per element. Python does not
 # expand ${...}. Read the variable, do not write its name.
-SKILL_DIR = os.environ["CLAUDE_SKILL_DIR"]
+SKILL_DIR = os.environ["KIMI_PLUGIN_ROOT"] + "/skills/pact-memory"
 CLI = ["python3", os.path.join(SKILL_DIR, "scripts", "cli.py")]
 # Search for memories mentioning a component
 raw = subprocess.run(
@@ -261,7 +261,7 @@ for name, info in entity_notes.items():
 Save comprehensive session summary before ending.
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Wrapping up a 4-hour session on the feature/jwt-auth branch implementing the JWT authentication system with refresh token support. Started the session by reviewing the architecture docs from the previous phase, then implemented the core TokenManager class and RateLimiter middleware. Hit a blocker mid-session when Redis connection pooling caused memory leaks under load testing - resolved by switching from the default connection handling of redis-py to explicit pool management with max_connections=50. The implementation now passes all unit tests (47 tests) and integration tests (12 tests). Deferred chaos testing based on discussion with tech lead who wants to review the core implementation first. PR #234 is ready for review with all CI checks passing.",
     "goal": "Complete the JWT authentication implementation with refresh token rotation, including rate limiting middleware, ready for code review and stakeholder demo scheduled for tomorrow.",
     "active_tasks": [
@@ -304,7 +304,7 @@ items — no read-merge-write-back required.
 # Append new lessons and a new entity to memory abc123.
 # The existing lessons_learned and entities are preserved; duplicates (by
 # content hash) are silently deduplicated, so this call is idempotent.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update abc123 '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" update abc123 '{
     "lessons_learned": [
         "Redis cluster mode requires different connection handling",
         "Sentinel provides better HA than standalone Redis"
@@ -325,7 +325,7 @@ from a list), pass `--replace`:
 ```bash
 # Replace the entire lessons_learned column with exactly this one item.
 # Any existing lessons are discarded.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update abc123 '{"lessons_learned": ["Only lesson that matters"]}' --replace
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" update abc123 '{"lessons_learned": ["Only lesson that matters"]}' --replace
 ```
 
 > ⚠️ Previously, partial list updates silently clobbered the entire column.
@@ -339,13 +339,13 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update abc123 '{"lessons_learned": 
 
 ```bash
 # BAD - no actionable information, future you learns nothing
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Working on auth",
     "lessons_learned": ["Things were hard"]
 }'
 
 # GOOD - comprehensive and actionable
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Debugging JWT token validation failures on the feature/auth-fixes branch. Users reported 401 errors after ~15 minutes of activity. Investigation revealed the issue was in the token refresh logic where concurrent requests could trigger multiple refresh attempts, causing token rotation conflicts. The auth system uses access tokens (15min TTL) with refresh tokens (7 day TTL, single-use with rotation).",
     "goal": "Identify and fix the root cause of intermittent 401 errors occurring after extended user sessions.",
     "lessons_learned": [
@@ -360,7 +360,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 
 ```bash
 # BAD - noise in the memory system, not worth persisting
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Fixed typo in variable name",
     "lessons_learned": ["Check spelling"]
 }'
@@ -378,14 +378,14 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 # BAD - decision without context is useless for future reference
 # The decision below gives no rationale and no alternatives.
 # Why? What alternatives? When does this apply?
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "decisions": [
         {"decision": "Use Redis"}
     ]
 }'
 
 # GOOD - decision with full context
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "decisions": [
         {
             "decision": "Use Redis for token blacklist instead of PostgreSQL",
@@ -405,12 +405,12 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 # BAD - hard to connect to related work, won't surface in graph search
 # The payload below names no entities.
 # Missing: which components? what files?
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Refactored the authentication service"
 }'
 
 # GOOD - entities enable graph-based retrieval
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
     "context": "Refactored the authentication service to extract token management into a dedicated TokenManager class. This improves testability and separates concerns between identity validation and token lifecycle management.",
     "entities": [
         {"name": "AuthService", "type": "service", "notes": "Now delegates token ops to TokenManager"},

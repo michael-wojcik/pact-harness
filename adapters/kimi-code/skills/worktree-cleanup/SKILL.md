@@ -117,7 +117,7 @@ BASE_PHYS=$(cd "$REPO_ROOT/.worktrees" 2>/dev/null && pwd -P)
 cd "$REPO_ROOT" && git worktree remove "$REPO_ROOT/.worktrees/$BRANCH"
 ```
 
-Note: Claude Code's `Bash` tool persists the working directory between calls. After this command, subsequent calls will run from `$REPO_ROOT`.
+Note: each Kimi Bash call starts a fresh shell; directory changes never persist between calls. Put `cd "$REPO_ROOT"` in every command that needs it rather than relying on the previous call's working directory.
 
 **If removal fails** (uncommitted changes):
 

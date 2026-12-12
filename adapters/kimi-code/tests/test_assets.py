@@ -123,6 +123,13 @@ class ManagedAssetsTest(unittest.TestCase):
             "still running in serial",
             "Do NOT wait for it here",
             "did NOT block on it",
+            "serially (default)",
+            "wakes to claim B",
+            "three-step acceptance-and-wake",
+            "agents self-manage their task status",
+            "Preparer completes, updates task to completed",
+            "resurrects its stale",
+            "resurrects stopped transcripts",
         )
         patterns = (
             r"(?i)(?:spawn|dispatch|invoke|delegate)[^\n]{0,140}(?:in parallel|concurrently|simultaneously|together|in a single response|in one response)",
@@ -157,6 +164,12 @@ class ManagedAssetsTest(unittest.TestCase):
             "inboxes/{your-name}.json",
             "Team config:",
             "raw `cat ... | jq .metadata.handoff`",
+            ".task.metadata.'.metadata",
+            "pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata)",
+            "read the task JSON",
+            "task's file",
+            "cat` piped to `jq",
+            "raw JSON read",
         )
         for path in behavioral_paths():
             text = path.read_text()
@@ -187,6 +200,14 @@ class ManagedAssetsTest(unittest.TestCase):
             "pact-plugin/",
             "plugins/…",
             "plugin.json[\"version\"]",
+            "CLAUDE_PLUGIN_ROOT",
+            "CLAUDE_SKILL_DIR",
+            "claude mcp",
+            "Restart Claude",
+            "CLAUDE_PROJECT_DIR/.claude",
+            "persists the working directory",
+            "cwd persists",
+            "working directory between calls",
         )
         for path in behavioral_paths():
             text = path.read_text()

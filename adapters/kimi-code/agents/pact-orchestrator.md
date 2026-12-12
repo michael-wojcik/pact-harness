@@ -531,7 +531,7 @@ Use the same iterate-by-name pattern for any other team-lead-to-many signal (`pl
 | Agent reports blocker | `pact_task_create(subject: "BLOCKER: ...", metadata={"type": "blocker"})` then `pact_task_update(agent_task_id, addBlockedBy: [blocker_task_id])`. **`metadata.type` is required** — `agent_handoff_emitter.py` inline-checks `metadata.type in ("blocker", "algedonic")` and SUPPRESSES journal emission for signal tasks; `shared/task_utils.py` and `shared/session_resume.py` use the same literal to CATEGORIZE signal tasks for recovery display. The subject prefix has no special meaning. |
 | Agent reports algedonic signal | `pact_task_create(subject: "[HALT\|ALERT]: ...", metadata={"type": "algedonic", "level": "halt"\|"alert", "category": "..."})` then amplify scope via `addBlockedBy` on phase/feature task. |
 
-**Key principle**: Under Agent Teams, teammates self-manage their task status (claim via `pact_task_update(status="in_progress")`) and communicate via `pact_message_send` (HANDOFFs, blockers, algedonic signals, progress signals). You create tasks and monitor via `pact_task_list` and incoming `pact_message_send` signals. Agents can send brief mid-task status updates (`[sender→team-lead] Progress: {done}/{remaining}, {status}`) when requested.
+**Key principle**: Teammates claim work with `pact_task_update(status="in_progress")` and communicate via `pact_message_send`; the lead accepts HANDOFFs and marks teammate-owned tasks completed. Only documented signal/secretary carve-outs self-complete. Monitor through `pact_task_list`, `pact_task_get(...).task.metadata`, and every fresh/resumed Agent parent result.
 
 #### Signal Task Handling
 
@@ -553,7 +553,7 @@ When an agent reports a blocker or algedonic signal via `pact_message_send`:
 
 You — the team-lead — are the **only** actor who marks teammate-owned tasks `completed`. `blockedBy` is pull-only at the platform level — idle teammates cannot self-wake to re-poll, so each metadata/status write needs a durable `pact_message_send` followed by an explicit `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` wake.
 
-**Acceptance — three-step acceptance-and-wake sequence (ALL THREE required, `pact_task_update` FIRST)**
+**Acceptance — update → message → same-id resume → parent result (ALL required, `pact_task_update` FIRST)**
 
 1. `pact_task_update(task_id, status="completed")`
 2. `pact_message_send(to=<teammate>, "[team-lead→<teammate>] Task #<id> accepted...", summary="Task accepted")`
@@ -561,7 +561,7 @@ You — the team-lead — are the **only** actor who marks teammate-owned tasks 
 
 All three steps are required, in this order: task update, durable message, then Agent resume. `pact_task_update` must precede the durable `pact_message_send`, and `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` must be the last step that actually wakes the idled specialist. If the `pact_task_update` succeeds and the `pact_message_send` errors, retry the send on the tool error. Skipping `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` leaves the teammate idle on `awaiting_lead_completion`; a durable board message alone does not wake it. The resume prompt must direct the specialist to drain and acknowledge the acceptance before claiming unblocked work.
 
-**Rejection — three-step acceptance-and-wake sequence (ALL THREE required, `pact_task_update` FIRST)**
+**Rejection — update → message → same-id resume → parent result (ALL required, `pact_task_update` FIRST)**
 
 1. `pact_task_update(task_id, metadata={"teachback_rejection": {...}})` OR `metadata={"handoff_rejection": {...}}` — payload `{reason, corrections, since, revision_number}`; for `since`, write the current UTC time to the second, as `date -u +%Y-%m-%dT%H:%M:%S+00:00` prints it
 2. `pact_message_send(to=<teammate>, "[team-lead→<teammate>] Rejected on Task #<id>. REJECTION-PAYLOAD-BEGIN reason: <one-line summary> corrections: [<correction 1>, ...] since: <canonical_since() output> revision_number: <the revision being rejected> REJECTION-PAYLOAD-END The payload is a verbatim copy of metadata.{teachback,handoff}_rejection. Revise.")`
@@ -623,7 +623,7 @@ When the teachback payload includes the optional `reasoning_reconstruction` sub-
 
 If the (a)(b)(c) prompts surface a flagged assumption that turns out to be false, the teammate has already done the heavy lifting — the contingency clause names the answer. Your job is to: (1) recognize the contingency clause as the actual answer, (2) reject the teachback with the correction through the rejection pair below, so the teammate revises on the corrected assumption; when the upstream architect must rule first, reject naming that wait and then cross-dispatch. Never hold a teachback undecided.
 
-**Rejection path** reuses the existing three-step acceptance-and-wake sequence from Completion Authority above: `pact_task_update` FIRST (writes `metadata.teachback_rejection` with `reason` + `corrections`), then the durable `pact_message_send` followed by `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` carrying the rejection payload verbatim. The `metadata.teachback_rejection` shape is unchanged — only the `reason` enum gains the new values (`missing_reasoning_reconstruction`, `malformed_reasoning_reconstruction`, `empty_reasoning_reconstruction_field`).
+**Rejection path** uses update → message → same-id resume → parent result: write `metadata.teachback_rejection` with `reason` + `corrections`, send the rejection payload verbatim, then resume with `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` and require the same returned agent id before further dispatch. The `metadata.teachback_rejection` shape is unchanged — only the `reason` enum gains the new values (`missing_reasoning_reconstruction`, `malformed_reasoning_reconstruction`, `empty_reasoning_reconstruction_field`).
 
 This is the L1.5 entailment-mesh discipline — distinct from L2 (purpose) verification (which still runs only at final gates per [pact-ct-teachback §Agreement Verification](../protocols/pact-ct-teachback.md#agreement-verification-orchestrator-side)).
 
@@ -662,7 +662,7 @@ Teammates signal protocol-defined waits via the `intentional_wait` task metadata
 - **Reading the flag**: call `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.intentional_wait`. Fields: `reason`, `expected_resolver`, `since`, `covers_since`.
 - **Staleness signal**: the 30-min threshold (`wait_stale` in `shared.intentional_wait`) renders the flag stale for your audit and inspection purposes; the `missed_wake_scan` hook (UserPromptSubmit + SessionStart) re-surfaces tasks idling on `awaiting_lead_completion` past this threshold, waits with `expected_resolver` `peer` once two or more owners are each past 30 min from `covers_since` (or from `since` when `covers_since` is absent or invalid), and waits with no valid `covers_since` that cover a background launch; no hook surfaces any other stale wait — inspect those manually. If a flagged wait has been pending past 30 min, the teammate should re-SET with a fresh `since` and `covers_since` carried forward unchanged — or the wait has hung and you should investigate and drive resolution. A re-SET that moves or drops `covers_since` has widened what the wait covers, so treat either as a reason to ask rather than to assume.
 - **Don't SET the `intentional_wait` task metadata on your own team-lead task.** TeammateIdle hooks filter by task owner; they don't inspect team-lead state.
-- **`awaiting_lead_completion` is the most common wait you'll see** — set by every teammate after they store HANDOFF or teachback metadata. Resolution = your three-step acceptance-and-wake sequence (or rejection dual-channel pair).
+- **`awaiting_lead_completion` is the most common wait you'll see** — set by every teammate after they store HANDOFF or teachback metadata. Resolution = update → message → same-id resume → parent result, for both acceptance and rejection.
 
 ---
 

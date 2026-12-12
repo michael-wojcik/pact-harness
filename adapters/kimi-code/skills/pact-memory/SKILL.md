@@ -140,11 +140,11 @@ the modules in that package carry writing SQL.
 
 ## Quick Start
 
-All commands use the CLI entry point via `${CLAUDE_SKILL_DIR}`:
+All commands use the CLI entry point via `{plugin_root}/skills/pact-memory`:
 
 ```bash
 # Save a memory
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{
   "context": "Implementing user authentication",
   "goal": "Add JWT refresh token support",
   "lessons_learned": [
@@ -170,29 +170,29 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{
 # "never" in that table are read-only and are rejected if you send them.
 
 # Search memories
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" search "rate limiting tokens" --limit 30
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" search "rate limiting tokens" --limit 30
 
 # Search with graph-enhanced boosting for current file
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" search "auth tokens" --current-file src/auth/refresh.ts
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" search "auth tokens" --current-file src/auth/refresh.ts
 
 # List recent memories
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" list --limit 10
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" list --limit 10
 
 # Get a specific memory by full ID or unique prefix (>= 7 chars, case-insensitive)
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" get <memory_id_or_prefix>
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" get <memory_id_or_prefix>
 
 # Update an existing memory by full ID or unique prefix (scalar fields replace;
 # list fields merge additively). Ambiguous prefix is refused.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update <memory_id_or_prefix> '{"goal": "Updated goal"}'
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" update <memory_id_or_prefix> '{"goal": "Updated goal"}'
 
 # Delete a memory by full ID or unique prefix. Ambiguous prefix is refused.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" delete <memory_id_or_prefix>
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" delete <memory_id_or_prefix>
 
 # Check system status
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" status
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" status
 
 # Initialize/verify the memory system
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" setup
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" setup
 ```
 
 All commands output JSON to stdout: `{"ok": true, "result": ...}`.
@@ -200,7 +200,7 @@ Errors output JSON to stderr: `{"ok": false, "error": "...", "message": "..."}`.
 
 For large JSON payloads (to avoid shell escaping issues), use `--stdin`:
 ```bash
-echo '{"context": "...", "goal": "..."}' | python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save --stdin
+echo '{"context": "...", "goal": "..."}' | python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save --stdin
 ```
 
 A bare `-` in place of the JSON argument is a stdin sentinel (Unix convention):
@@ -580,32 +580,32 @@ This prevents partial-list updates from silently clobbering the entire column.
 
 ```bash
 # Save a memory
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '{"context": "Bug fix", "lessons_learned": ["Check null values first"]}'
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '{"context": "Bug fix", "lessons_learned": ["Check null values first"]}'
 
 # Search memories
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" search "authentication"
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" search "authentication"
 
 # Search with file context for graph-enhanced results
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" search "auth patterns" --current-file src/auth/service.py
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" search "auth patterns" --current-file src/auth/service.py
 
 # List recent memories
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" list --limit 5
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" list --limit 5
 
 # Update an existing memory — additive list merge (default)
 # This APPENDS "New lesson" to the existing lessons_learned list; any
 # existing lessons are preserved. Scalar fields like "goal" still replace.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update abc123 \
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" update abc123 \
   '{"goal": "Updated goal", "lessons_learned": ["New lesson"]}'
 
 # Update with wholesale list replacement (--replace)
 # Use this ONLY when you intentionally want to remove items from a list.
 # After this call, lessons_learned contains exactly ["Only lesson that matters"]
 # and nothing else.
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" update abc123 \
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" update abc123 \
   '{"lessons_learned": ["Only lesson that matters"]}' --replace
 
 # Delete a memory
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" delete abc123
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" delete abc123
 ```
 
 ## Search Capabilities
@@ -653,7 +653,7 @@ distributions and only `pysqlite3` publishes artifacts for macOS on arm64.
 hand:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" setup
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" setup
 ```
 
 If any of the three is missing, semantic search is unavailable and search
@@ -663,10 +663,10 @@ falls back to keyword mode. `status` reports which mode is active.
 
 ```bash
 # Initialize the memory system (creates directories, database schema)
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" setup
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" setup
 
 # Check system status (memory count, capabilities, db path)
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" status
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" status
 ```
 
 ## Storage
@@ -684,7 +684,7 @@ When invoked via `/pact-memory <command> "<args>"`:
 
 ### Save Command
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" save '<json>'
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" save '<json>'
 ```
 
 **IMPORTANT**: The argument is just a hint. You MUST construct a comprehensive memory object with ALL relevant fields. Never just save the raw string. Think of each memory as a detailed journal entry that your future self (or another agent) needs to fully understand what happened, why it mattered, and what was learned.
@@ -744,7 +744,7 @@ GOOD (comprehensive):
 
 ### Search Command
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" search "<query>"
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" search "<query>"
 ```
 Returns semantically similar memories. Use natural language queries.
 Default limit: 20 (matches `list`). A ranked retriever always fills its
@@ -754,13 +754,13 @@ lower it (e.g. 5) to save context on broad scans.
 
 ### List Command
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" list --limit 10
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" list --limit 10
 ```
 Shows recent memories (default: 20).
 
 ### Sync Command
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" sync
+python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" sync
 ```
 The Working Memory section of CLAUDE.md is a derived view of the store. `sync` replaces it with this project's newest 3 memories, each under its own date; to change what the section shows, `update` or `delete` the record, then run `sync` again. A `sync_status` of `empty` means either that no project identity resolved or that the resolved project has no memories; the file was not touched. A resolved project with no memories whose section's every entry names, by its Memory ID, a row of a bucket this read hides for this checkout (the old folder-name bucket when unproven or excluded, a case variant or ambiguous match of it, a submodule's suppressed name, an earlier canonical id of this repository, or the folder's own bucket that a folder-name user setting hides) has the section rewritten with none, and `sync_status` is `wrote`. When such a project's section holds entries that do not all name hidden rows, the section is left as it is and `sync_status` is `kept`. Check the envelope's `project_id` against the project you expected: `null` means no project identity resolved.
 

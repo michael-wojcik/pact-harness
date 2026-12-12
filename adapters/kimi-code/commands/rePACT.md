@@ -238,7 +238,7 @@ Each specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{scope-prefixed-name}: TEACHBACK for {sub-task}"`, owner = specialist.
 - **Task B** — primary work. `subject = "{scope-prefixed-name}: implement {sub-task}"`, owner = specialist, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call. The specialist claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the three-step acceptance-and-wake sequence: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=specialist, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the specialist wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call. The specialist claims A, submits teachback metadata, and ends its Agent turn on `awaiting_lead_completion`. Consume that parent result, then accept in order: `pact_task_update(A, status="completed")`, `pact_message_send(to=specialist, ...)`, and `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` without `subagent_type`. Wait for the resume's parent result and require the same agent id; the specialist drains and acknowledges acceptance before claiming B. See [Teachback Review](../protocols/pact-completion-authority.md#teachback-review).
 
 Nested PACT cycles' inner-cycle dispatches follow the same A+B shape recursively. The `Agent()` `prompt` does NOT change shape.
 

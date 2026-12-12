@@ -1,6 +1,5 @@
 ---
 description: Set up Telegram notifications for PACT
-argument-hint:
 ---
 
 ## Kimi Code execution contract
@@ -9,151 +8,103 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 # pact-telegram Setup
 
-Walk the user through configuring the pact-telegram bridge. This is an interactive setup -- use `AskUserQuestion` at each step and Bash for automation.
+Configure the bridge without exposing credentials to the agent, tool transcript, shell command text, process arguments, or command output.
 
-**Security**: NEVER echo, log, or display bot tokens or API keys in any tool output. Store values in variables only. All curl commands must use `-s` (silent mode).
+**Security boundary**: the user creates every secret-bearing file locally. Agents never read, write, print, source, or validate the contents of those files. Agents use only their paths. Bot tokens must never be pasted into the conversation or into an agent-executed command.
 
----
+## Step 1: Check existing configuration
 
-## Step 1: Check Existing Configuration
-
-Check if `~/.claude/pact-telegram/.env` (matches a default-root pin in code — do not migrate) already exists:
+Do not read the configuration contents. Check only its presence and permissions:
 
 ```bash
-test -f ~/.claude/pact-telegram/.env && echo "EXISTS" || echo "MISSING"  # matches a default-root pin in code — do not migrate
+CONFIG_DIR="$HOME/.claude/pact-telegram"
+if [ -f "$CONFIG_DIR/.env" ]; then
+  echo "EXISTS"
+else
+  echo "MISSING"
+fi
+stat -f '%Lp' "$CONFIG_DIR/.env" "$CONFIG_DIR/getUpdates.conf" "$CONFIG_DIR/sendMessage.conf"
 ```
 
-- If **EXISTS**: Tell the user "pact-telegram is already configured." Use `AskUserQuestion` to ask: "Would you like to (A) reconfigure from scratch, (B) test the existing setup, or (C) cancel?"
-  - A: Continue to Step 2 (will overwrite existing config)
-  - B: Skip to Step 9 (send test notification)
-  - C: Stop -- tell user setup cancelled
-- If **MISSING**: Continue to Step 2.
+Expected mode for every file is `600`. If a file is missing or has a broader mode, ask the user to create it or run `chmod 600` locally before continuing. If **EXISTS**, ask whether to reconfigure, test, or cancel with `AskUserQuestion`.
 
-## Step 2: Create a Telegram Bot
+## Step 2: Create the bot and protect its token
 
-1. Tell the user: "Open Telegram and message **@BotFather**. Send `/newbot`, follow the prompts to name your bot, then paste the **bot token** here. It looks like `123456789:ABCdefGHIjklMNOpqrsTUVwxyz_0123456`."
-2. Use `AskUserQuestion` to collect the bot token.
-3. Store the token -- do NOT echo or log it.
+1. Ask the user to open Telegram and message **@BotFather**, then run `/newbot` and follow the prompts.
+2. Tell the user to keep the resulting token to themselves. Do not ask them to paste it into chat.
+3. Ask the user to create `$HOME/.claude/pact-telegram/.env` locally with these values, then run `chmod 600` on it:
 
-## Step 3: Validate Token Format
-
-Validate the token matches the pattern `\d+:[A-Za-z0-9_-]{35}`:
-
-```bash
-echo "$TOKEN" | grep -qE '^\d+:[A-Za-z0-9_-]{35}$'
-```
-
-- If **valid**: Continue to Step 4.
-- If **invalid**: Tell the user the format looks wrong and ask them to paste it again (`AskUserQuestion`). Retry up to 2 more times, then give up with an error message.
-
-## Step 4: Detect Chat ID
-
-1. Tell the user: "Now send `/start` (or any message) to your new bot in Telegram. I will detect your chat ID automatically."
-2. Use `AskUserQuestion` to confirm the user has sent the message.
-3. Call the Telegram getUpdates API:
-   ```bash
-   curl -s "https://api.telegram.org/bot${TOKEN}/getUpdates"
-   ```
-4. Parse the JSON response to extract `result[0].message.chat.id`.
-5. If no updates found, ask the user to send another message and retry (up to 3 attempts with a 3-second wait between each).
-6. Once detected, show the chat ID and ask the user to confirm: "Detected chat ID: **{chat_id}**. Is this correct?" (`AskUserQuestion`)
-
-## Step 5: Optional Voice Transcription
-
-1. Tell the user: "**Optional**: To enable voice note transcription, paste your OpenAI API key. This uses the Whisper API (~$0.006/min). Leave blank to skip."
-2. Use `AskUserQuestion` to collect the key (or empty to skip).
-3. If provided, validate it starts with `sk-`. If invalid format, warn and offer to re-enter or skip.
-4. Store the key if provided -- do NOT echo or log it.
-
-## Step 6: Write Configuration
-
-Create the config file with secure permissions:
-
-1. Create directory:
-   ```bash
-   mkdir -p ~/.claude/pact-telegram  # matches a default-root pin in code — do not migrate
-   ```
-
-2. Write `~/.claude/pact-telegram/.env` (matches a default-root pin in code — do not migrate) with the collected values:
-   ```
-   TELEGRAM_BOT_TOKEN=<token from step 2>
-   TELEGRAM_CHAT_ID=<chat_id from step 4>
-   OPENAI_API_KEY=<key from step 5, or omit this line entirely if skipped>
+   ```text
+   TELEGRAM_BOT_TOKEN=<their token>
+   TELEGRAM_CHAT_ID=<their chat id, known after Step 4>
    PACT_TELEGRAM_MODE=passive
    ```
 
-3. Set permissions:
-   ```bash
-   chmod 600 ~/.claude/pact-telegram/.env  # matches a default-root pin in code — do not migrate
+4. Ask the user to create two more mode-600 files locally. These files carry the token in Telegram's required URL, so the agent must never read them:
+
+   `getUpdates.conf`:
+   ```text
+   url = "https://api.telegram.org/bot<their token>/getUpdates"
    ```
 
-4. Verify the file is NOT inside a git repository:
-   ```bash
-   git -C ~/.claude/pact-telegram rev-parse 2>/dev/null  # matches a default-root pin in code — do not migrate
+   `sendMessage.conf`:
+   ```text
+   url = "https://api.telegram.org/bot<their token>/sendMessage"
+   data = "chat_id=<their chat id>"
+   data = "text=pact-telegram setup complete! You will receive session notifications here."
+   data = "parse_mode=Markdown"
    ```
-   If exit code is 0 (inside a git repo), warn: "Your pact-telegram config directory is inside a git repository. Credentials could be accidentally committed. Consider moving it or adding it to .gitignore."
 
-## Step 7: Install Python Dependencies
+The user performs all token insertion and format validation locally. The agent only checks file presence and permissions.
 
-Install the MCP server dependencies:
+## Step 3: Confirm the protected files
 
 ```bash
-python3 -c "
-import sys; sys.path.insert(0, '${CLAUDE_PLUGIN_ROOT}')
-from telegram.deps import check_dependencies, install_dependencies
-missing = check_dependencies()
-if not missing:
-    print('All dependencies already installed.')
-    sys.exit(0)
-print(f'Installing missing packages: {missing}')
-ok, msg = install_dependencies(quiet=True)
-print(msg)
-sys.exit(0 if ok else 1)
-"
+CONFIG_DIR="$HOME/.claude/pact-telegram"
+test -r "$CONFIG_DIR/.env" && test -r "$CONFIG_DIR/getUpdates.conf" && test -r "$CONFIG_DIR/sendMessage.conf"
+stat -f '%Lp' "$CONFIG_DIR/.env" "$CONFIG_DIR/getUpdates.conf" "$CONFIG_DIR/sendMessage.conf"
 ```
 
-- If installation fails, show the error and suggest manual installation: `pip install mcp httpx`
+Stop unless every file exists with mode `600`. Do not run `cat`, `source`, `printenv`, or any validation that prints these files or their values.
 
-## Step 8: Enable MCP Server
+## Step 4: Detect the chat ID
 
-1. First, check if the user has an old user-scope MCP registration from a previous setup:
+1. Ask the user to send `/start` or any message to the bot in Telegram, then wait for their confirmation.
+2. Execute curl with the protected config path. No token appears in this command or in its process arguments:
+
    ```bash
-   claude mcp list 2>/dev/null | grep -q "pact-telegram" && echo "OLD_REGISTRATION" || echo "CLEAN"
+   CONFIG_DIR="$HOME/.claude/pact-telegram"
+   RESPONSE="${TMPDIR:-/tmp}/pact-telegram-getUpdates.json"
+   curl -s --config "$CONFIG_DIR/getUpdates.conf" --output "$RESPONSE"
+   python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("API_OK" if p.get("ok") else "API_ERROR"); results=p.get("result",[]); print("CHAT_ID="+str(results[-1]["message"]["chat"]["id"]) if results else "NO_UPDATES")' "$RESPONSE"
    ```
-   If **OLD_REGISTRATION**: Tell the user: "You have an old pact-telegram MCP registration from a previous setup. Remove it to avoid running duplicate servers:" and run `claude mcp remove pact-telegram`.
 
-2. Tell the user: "The pact-telegram MCP server is bundled with the PACT plugin. To enable it, run `/plugin`, find **PACT** in the Installed list, expand it, and toggle **pact-telegram MCP** on. You can toggle it off anytime from the same view."
+3. If the output is `NO_UPDATES`, ask the user to send another message and retry once. If it is `API_ERROR`, report only that status and ask the user to check the token and network locally. Never print the raw response or config files.
+4. The user records the printed chat ID in both protected config files locally and runs `chmod 600` on them again.
 
-3. Use `AskUserQuestion` to confirm the user has enabled the MCP server before proceeding.
+## Step 5: Enable the managed MCP server
 
-## Step 9: Send Test Notification
+Use Kimi's managed plugin controls:
 
-Verify the setup works by sending a test message:
+1. Run `/plugins mcp list` and inspect the `pact-harness` entry. If `pact-telegram` is already enabled, leave it enabled. If it is present but disabled, run `/plugins mcp enable pact-harness pact-telegram`.
+2. If `pact-telegram` is not declared, stop and report that the managed plugin does not expose that MCP server. Do not register it through another host's CLI or edit `mcp.json` by hand.
+3. Run `/plugins reload` or start a fresh Kimi session so the managed configuration takes effect. Confirm `telegram_notify`, `telegram_ask`, `telegram_check_replies`, and `telegram_status` are available.
+
+## Step 6: Send a test notification
 
 ```bash
-curl -s -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
-  -H "Content-Type: application/json" \
-  -d '{"chat_id": "${CHAT_ID}", "text": "pact-telegram setup complete! You will receive session notifications here.", "parse_mode": "Markdown"}'
+CONFIG_DIR="$HOME/.claude/pact-telegram"
+RESPONSE="${TMPDIR:-/tmp}/pact-telegram-sendMessage.json"
+curl -s --config "$CONFIG_DIR/sendMessage.conf" --output "$RESPONSE"
+python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("MESSAGE_SENT" if p.get("ok") else "MESSAGE_FAILED")' "$RESPONSE"
 ```
 
-1. Check the API response for `"ok": true`.
-2. Ask the user: "Did you receive the test message in Telegram?" (`AskUserQuestion`)
-3. If **yes**: Continue to Step 10.
-4. If **no**: Troubleshoot -- check token, chat ID, internet connectivity. Offer to retry or reconfigure.
+Ask the user to confirm receipt in Telegram. On `MESSAGE_FAILED`, report only that status and offer to retry or reconfigure. Delete the response files after parsing; keep the mode-600 protected configs.
 
-## Step 10: Finalize
+## Completion
 
-Tell the user:
-
-> **Setup complete!** The pact-telegram MCP server is enabled and ready to use.
->
-> - **Passive mode** (default): You will receive a Telegram notification when a Claude Code session ends, summarizing what was accomplished.
-> - **Active mode**: The orchestrator can send you questions via Telegram and wait for your reply. Enable by changing `PACT_TELEGRAM_MODE=active` in `~/.claude/pact-telegram/.env` (matches a default-root pin in code — do not migrate).
-> - **MCP tools**: The tools `telegram_notify`, `telegram_ask`, `telegram_check_replies`, and `telegram_status` are available to agents.
-> - **Multi-session support**: Each message includes the project name so you can tell which Claude Code instance sent it. When replying to questions, use swipe-reply (mobile) or click-reply (desktop) to route your answer to the correct session.
-> - **Toggle**: You can enable/disable the MCP server anytime via `/plugin` → PACT → pact-telegram MCP.
->
-> **Restart Claude Code now** to activate the pact-telegram MCP server.
-
-Configuration file: `~/.claude/pact-telegram/.env` (matches a default-root pin in code — do not migrate)
-To reconfigure later: `/PACT:telegram-setup`
+- **Passive mode** (default): the user receives a notification when a Kimi session ends.
+- **Active mode**: the orchestrator can send questions through Telegram. The user changes `PACT_TELEGRAM_MODE=active` in `.env` locally.
+- **Toggle**: use `/plugins mcp disable pact-harness pact-telegram` or the matching enable command, then `/plugins reload` or a fresh session.
+- Configuration remains in `$HOME/.claude/pact-telegram/` with mode `600`. Agents use only those paths.
+- To reconfigure later, invoke `Skill("pact-harness:telegram-setup")`.

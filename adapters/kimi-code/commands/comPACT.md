@@ -196,7 +196,7 @@ Every specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{specialist}: TEACHBACK for {sub-task}"`, owner = teammate. Description: teachback expectations + dispatch context.
 - **Task B** — primary work. `subject = "{specialist}: {sub-task}"`, owner = teammate, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the three-step acceptance-and-wake sequence: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the teammate wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, and ends its Agent turn on `awaiting_lead_completion`. Consume that parent result, then accept in order: `pact_task_update(A, status="completed")`, `pact_message_send(to=teammate, ...)`, and `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` without `subagent_type`. Wait for the resume's parent result and require the same agent id; the teammate drains and acknowledges acceptance before claiming B. See [Teachback Review](../protocols/pact-completion-authority.md#teachback-review).
 
 **Dispatch sequence (replaces single-task dispatch)**:
 

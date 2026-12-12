@@ -148,7 +148,7 @@ Report to the user:
 Until bootstrap runs:
 
 - **FORBID new dispatches** — no pact_task_create-and-assign, no specialist spawns.
-- **RESPAWN-BEFORE-SEND**: messaging ANY pre-refresh teammate name resurrects its stale transcript and re-adds the member — bootstrap must respawn a fresh process under that name first. This includes the secretary.
+- **FRESH-BEFORE-SEND**: bootstrap must reactivate each required member with `pact_member_add` and make a fresh `Agent(description=..., prompt=..., subagent_type=...)` call before new work. Board messages do not resurrect stopped transcripts. This includes the secretary.
 - **Expect and IGNORE stragglers**: messages a teammate generated BEFORE its stop can deliver minutes later during standby. A straggler is NOT evidence the teammate survived; do not reply and do not re-engage — any reply triggers the resume-on-send hazard above.
 - `/clear` is tolerated but non-canonical (no compact summary is written; the bootstrap gate re-engages either way); `/compact` is the canonical path.
 

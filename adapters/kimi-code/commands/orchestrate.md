@@ -44,7 +44,7 @@ d. `pact_task_update`: agent tasks owner = "{agent-name}"
 e. `pact_task_update`: next phase addBlockedBy = [agent IDs]
 f. Spawn teammates with the canonical dispatch form (shown at each specific phase below)
 g. Monitor via `pact_message_send` (completion summaries) and `pact_task_list` until agents complete
-h. `pact_task_update`: phase status = "completed" (agents self-manage their task status)
+h. `pact_task_update`: phase status = "completed" (the lead accepts each HANDOFF and completes teammate-owned tasks; only documented signal/secretary carve-outs self-complete)
 ```
 
 The canonical `Agent()` dispatch form, referenced by every phase below:
@@ -64,7 +64,7 @@ Every specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{role}: TEACHBACK for {feature}"`, owner = teammate. Description: teachback expectations + dispatch context.
 - **Task B** — primary work. `subject = "{role}: {mission}"`, owner = teammate, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review the TEACHBACK, then accept via the three-step acceptance-and-wake sequence: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. The teammate wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, and ends its Agent turn on `awaiting_lead_completion`. Consume that parent result and review the TEACHBACK, then accept in order: `pact_task_update(A, status="completed")`, `pact_message_send(to=teammate, ...)`, and `Agent(description=..., prompt=..., resume=<persisted-agent-id>)` without `subagent_type`. Wait for the resume's parent result and require the same agent id; the teammate drains and acknowledges acceptance before claiming B. See [Teachback Review](../protocols/pact-completion-authority.md#teachback-review).
 
 **Dispatch sequence (replaces single-task dispatch)**:
 
