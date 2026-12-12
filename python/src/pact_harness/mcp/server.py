@@ -5,9 +5,8 @@ per request, and no attempt to be clever about batching: a malformed line is
 answered with a parse error and the loop continues. An MCP client that sends one
 bad message should not take the server down with it.
 
-The server is also deliberately narrow. It implements initialize, ping,
-tools/list and tools/call, because those are what an advisory platform needs.
-Anything else is a method-not-found error rather than a guessed behaviour.
+The server implements initialize, ping, tools/list and tools/call. Anything
+else is a method-not-found error rather than a guessed behaviour.
 """
 
 from __future__ import annotations
@@ -77,8 +76,8 @@ class McpServer:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": SERVER_NAME, "version": __version__},
                     "instructions": (
-                        "PACT is advisory on this platform: the tools report what PACT "
-                        "thinks, and nothing here can veto a tool call."
+                        "PACT gate verdicts are advisory on this platform. The pact_team, "
+                        "pact_task, and pact_message tools durably mutate the isolated PACT board."
                     ),
                 },
             )
@@ -98,7 +97,16 @@ class McpServer:
             arguments = params.get("arguments")
             if arguments is not None and not isinstance(arguments, Mapping):
                 return _error(request_id, -32602, "Invalid params: arguments must be an object")
-            return _result(request_id, call_tool(name, arguments, self.options))
+            try:
+                result = call_tool(name, arguments, self.options)
+            except Exception as exc:  # noqa: BLE001 -- one tool call cannot end the stdio session
+                failure = {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(failure, sort_keys=True)}],
+                    "structuredContent": failure,
+                    "isError": True,
+                }
+            return _result(request_id, result)
         if not is_request:
             # A notification the server does not implement is ignored, as the
             # protocol requires: there is no id to answer.
