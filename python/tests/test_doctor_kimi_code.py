@@ -195,6 +195,63 @@ def test_missing_pinned_python_cannot_fall_back_to_ambient_python(tmp_path: Path
     assert any("configured Python" in error for error in payload["errors"])
 
 
+def test_cli_probe_allows_slow_success_within_a_firm_overall_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    calls = []
+
+    def slow_run(argv, **kwargs):
+        time.sleep(0.02)
+        calls.append((argv, kwargs["timeout"]))
+        if argv[1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="2.10.0\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="config ok\n", stderr="")
+
+    monkeypatch.setattr(kimi_code.subprocess, "run", slow_run)
+    result = kimi_code._probe_cli(
+        tmp_path / "kimi",
+        tmp_path / "state",
+        {"KIMI_CLI": "/fake/kimi"},
+    )
+    assert result["version"] == "2.10.0"
+    assert result["config_ok"] is True
+    assert "error" not in result
+    assert calls == [
+        (["/fake/kimi", "--version"], 45.0),
+        (["/fake/kimi", "doctor", "config"], 45.0),
+    ]
+    assert sum(timeout for _, timeout in calls) <= kimi_code.KIMI_HOST_PROBE_DEADLINE_S
+    assert kimi_code.KIMI_HOST_PROBE_DEADLINE_S == 90.0
+
+
+def test_cli_probe_reports_persistent_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    calls = []
+
+    def timeout_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="2.10.0\n", stderr="")
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(kimi_code.subprocess, "run", timeout_run)
+    result = kimi_code._probe_cli(
+        tmp_path / "kimi",
+        tmp_path / "state",
+        {"KIMI_CLI": "/fake/kimi"},
+    )
+    assert result["config_ok"] is False
+    assert "timed out after 45.0 seconds" in result["error"]
+    assert calls == [["/fake/kimi", "--version"], ["/fake/kimi", "doctor", "config"]]
+
+
 def test_warm_health_requires_a_valid_ok_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class Completed:
         returncode = 0

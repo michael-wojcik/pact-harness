@@ -41,6 +41,9 @@ OWNERSHIP_SCHEMA = 1
 MODES = frozenset({"shadow", "enforce"})
 SUPPORTED_CLI = "2.10.0"
 SUPPORTED_DESKTOP = "1.7.0"
+KIMI_VERSION_PROBE_TIMEOUT_S = 45.0
+KIMI_CONFIG_PROBE_TIMEOUT_S = 45.0
+KIMI_HOST_PROBE_DEADLINE_S = KIMI_VERSION_PROBE_TIMEOUT_S + KIMI_CONFIG_PROBE_TIMEOUT_S
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_ASSET_BYTES = 32 * 1024 * 1024
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -1236,6 +1239,7 @@ def _probe_cli(
     state: Path,
     env: Mapping[str, str],
 ) -> dict[str, Any]:
+    """Probe sequentially within 90s; loaded supported CLIs have taken 28s."""
     override = (env.get("KIMI_CLI") or "").strip()
     executable = override or shutil.which("kimi")
     if not executable:
@@ -1259,7 +1263,7 @@ def _probe_cli(
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=10,
+            timeout=KIMI_VERSION_PROBE_TIMEOUT_S,
             check=False,
             env=child_env,
         )
@@ -1268,7 +1272,7 @@ def _probe_cli(
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=15,
+            timeout=KIMI_CONFIG_PROBE_TIMEOUT_S,
             check=False,
             env=child_env,
             cwd=kimi,
