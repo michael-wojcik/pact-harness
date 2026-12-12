@@ -1626,3 +1626,82 @@ def test_max_numeric_id_remains_addressable_and_auto_exhaustion_is_atomic(board:
     )
     after = json.loads(board.state_file().read_text(encoding="utf-8"))
     assert after == before
+
+
+def test_real_m4_exact_8mib_framed_drain_ack_and_resend(board: BoardHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pact_harness.mcp.board import HOST_DRAIN_MAX_BYTES, _message_identity, _serialized_size
+
+    coder = board.member()
+    monkeypatch.setattr("pact_harness.mcp.board._now", lambda: "2026-12-12T09:00:00+00:00")
+    for _index in range(33):
+        _ok(
+            call_tool(
+                "pact_message_send",
+                {**board.lead, "to": "coder", "message": "bulk", "payload": {"pad": "x" * 250000}},
+                board.options,
+            )
+        )
+    base = _ok(call_tool("pact_message_list", coder, board.options))
+    team = _ok(call_tool("pact_team_get", board.lead, board.options))["team"]
+    coder_id = next(member["id"] for member in team["members"] if member["name"] == "coder")
+    sequence = 34
+    record = {
+        "id": _message_identity(team["id"], sequence),
+        "sequence": sequence,
+        "from": "team-lead",
+        "from_id": team["lead"]["id"],
+        "to": "coder",
+        "to_id": coder_id,
+        "message": "boundary",
+        "text": "boundary",
+        "summary": None,
+        "task_id": None,
+        "payload": {"pad": ""},
+        "timestamp": "2026-12-12T09:00:00+00:00",
+        "type": "message",
+        "acknowledged_at": None,
+    }
+    augmented = {
+        **base,
+        "messages": [*base["messages"], record],
+        "count": base["count"] + 1,
+        "unread": base["unread"] + 1,
+        "team": team["name"],
+        "recipient": "coder",
+        "profile": "pact-backend-coder",
+        "member_name": "coder",
+    }
+    padding = HOST_DRAIN_MAX_BYTES - 1 - _serialized_size(augmented)
+    assert 0 < padding < 256 * 1024
+    _ok(
+        call_tool(
+            "pact_message_send",
+            {**board.lead, "to": "coder", "message": "boundary", "payload": {"pad": "x" * padding}},
+            board.options,
+        )
+    )
+    exact = _ok(call_tool("pact_message_list", coder, board.options))
+    exact.update({"team": "pact-demo", "recipient": "coder", "profile": "pact-backend-coder", "member_name": "coder"})
+    assert _serialized_size(exact) == HOST_DRAIN_MAX_BYTES - 1
+    _error(
+        call_tool("pact_message_send", {**board.lead, "to": "coder", "message": "overflow"}, board.options),
+        "inbox_limit",
+    )
+    drained = _m4_drain_ack(board)
+    assert len(drained["messages"]) == 34
+    _ok(call_tool("pact_message_send", {**board.lead, "to": "coder", "message": "framing recovered"}, board.options))
+    recovered = _m4_drain_ack(board)
+    assert [message["text"] for message in recovered["messages"]] == ["framing recovered"]
+
+
+def test_deleted_high_work_does_not_constrain_low_replacement(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("gate", teachback=True)
+    board.create_task("high-work", metadata={"variety": {"total": 16}}, blocked_by=["gate"])
+    board.update(board.lead, "high-work", status="deleted")
+    board.create_task("low-work", metadata={"variety": {"total": 6}}, blocked_by=["gate"])
+    submitted = board.update(coder, "gate", metadata={"teachback_submit": _teachback()})
+    assert submitted["task"]["metadata"]["teachback_submit"]["understanding"] == "Understand initial"
+    board.update(board.lead, "gate", status="completed")
+    started = board.update(coder, "low-work", status="in_progress")
+    assert started["task"]["status"] == "in_progress"

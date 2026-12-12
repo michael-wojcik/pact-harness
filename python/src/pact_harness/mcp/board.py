@@ -856,7 +856,7 @@ class Board:
     def _assert_teachback_review_current(self, team: Mapping[str, Any], gate: Mapping[str, Any]) -> None:
         for work_id in gate["blocks"]:
             work = team["tasks"][work_id]
-            if _is_teachback_subject(work["subject"]):
+            if work["status"] == "deleted" or _is_teachback_subject(work["subject"]):
                 continue
             if work.get("owner") != gate.get("owner") or gate["id"] not in work["blockedBy"]:
                 raise BoardError("teachback_wiring", "every linked Task B must retain matching owners and two-sided wiring")
@@ -1041,7 +1041,9 @@ class Board:
         work_tasks = [
             team["tasks"][blocked_id]
             for blocked_id in task.get("blocks", [])
-            if blocked_id in team["tasks"] and not _is_teachback_subject(team["tasks"][blocked_id]["subject"])
+            if blocked_id in team["tasks"]
+            and team["tasks"][blocked_id]["status"] != "deleted"
+            and not _is_teachback_subject(team["tasks"][blocked_id]["subject"])
         ]
         candidates = [*(work_task["metadata"] for work_task in work_tasks), task["metadata"]]
         totals = [self._metadata_variety_total(metadata) for metadata in candidates]
@@ -1531,8 +1533,8 @@ class Board:
             "profile": recipient["agent_type"],
             "member_name": recipient["name"],
         })
-        if _serialized_size(result) > HOST_DRAIN_MAX_BYTES:
-            raise BoardError("inbox_limit", "serialized unread inbox exceeds the 8 MiB host drain limit")
+        if _serialized_size(result) > HOST_DRAIN_MAX_BYTES - 1:
+            raise BoardError("inbox_limit", "serialized unread inbox exceeds the framed 8 MiB host drain limit")
 
     def send_message(
         self,
