@@ -24,6 +24,11 @@ COMMANDS = {
 }
 
 
+def bare_invocation_pattern(names: set[str]) -> str:
+    alternatives = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    return rf"`/(?:{alternatives})(?:\s+[^`\n]*)?`" + rf"|(?i:invokes?|run|use|via|select)\s+/(?:{alternatives})(?![\w/-])"
+
+
 def frontmatter_and_body(text: str) -> tuple[dict[str, str], str]:
     if not text.startswith("---\n"):
         raise AssertionError("missing frontmatter")
@@ -108,6 +113,39 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
             text = path.read_text()
             self.assertNotRegex(text, managed_slash, path)
             self.assertNotRegex(text, legacy_namespace, path)
+
+    def test_no_bare_command_or_skill_invocations_survive(self) -> None:
+        ordinary_skills = {path.parent.name for path in (PLUGIN_ROOT / "skills").glob("*/SKILL.md")}
+        command_pattern = bare_invocation_pattern(COMMANDS)
+        skill_pattern = bare_invocation_pattern(ordinary_skills)
+        for variant, pattern in (
+            ("`/rePACT`", command_pattern),
+            ("User invokes /rePACT explicitly", command_pattern),
+            ("use /wrap-up", command_pattern),
+            ("`/pact-memory <command> \"<args>\"`", skill_pattern),
+            ("When invoked via /pact-memory <command>", skill_pattern),
+        ):
+            self.assertRegex(variant, pattern, variant)
+        for allowed in (
+            'Skill("pact-harness:rePACT")',
+            'Skill("pact-harness:pact-memory")',
+            'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" status',
+            'Read "{plugin_root}/commands/rePACT.md"',
+            '{"notes": "exposes /login, /refresh, /validate endpoints"}',
+            "Run /compact now, then Skill('pact-harness:bootstrap')",
+        ):
+            self.assertNotRegex(allowed, command_pattern, allowed)
+            self.assertNotRegex(allowed, skill_pattern, allowed)
+        paths = [path for directory in ("agents", "commands", "skills", "protocols") for path in (PLUGIN_ROOT / directory).rglob("*.md")]
+        for path in paths:
+            text = path.read_text()
+            self.assertNotRegex(text, command_pattern, path)
+            self.assertNotRegex(text, skill_pattern, path)
+        for filename in ("protocols/pact-scope-detection.md", "protocols/pact-protocols.md"):
+            text = (PLUGIN_ROOT / filename).read_text()
+            self.assertIn('Skill("pact-harness:rePACT")` with the sub-task description', text, filename)
+        memory = (PLUGIN_ROOT / "skills" / "pact-memory" / "SKILL.md").read_text()
+        self.assertIn('Skill("pact-harness:pact-memory")` with `<command> "<args>"` as its argument', memory)
 
     def test_agent_workflow_and_worktree_invocations_use_skill_form(self) -> None:
         required = {

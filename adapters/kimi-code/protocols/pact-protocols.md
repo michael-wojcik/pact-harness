@@ -1632,7 +1632,7 @@ A score of 0 means counter-signals outweighed detection signals, not that no sig
 
 | Tier | Trigger | Behavior |
 |------|---------|----------|
-| **Manual** | User invokes `/rePACT` explicitly | Always available — bypasses detection entirely |
+| **Manual** | User invokes `Skill("pact-harness:rePACT")` with the sub-task description | Always available — bypasses detection entirely |
 | **Confirmed** (default) | Score >= threshold | Orchestrator proposes decomposition via S5 decision framing; user confirms, rejects, or adjusts boundaries |
 | **Autonomous** | ALL strong signals fire (Distinct domain boundaries + Non-overlapping work areas) AND no counter-signals AND autonomous mode enabled | Orchestrator auto-decomposes without user confirmation |
 
@@ -1655,7 +1655,7 @@ When autonomous mode is not enabled — the injected **PACT Runtime Config** blo
 
 - **Ongoing sub-scope execution** does not re-evaluate detection (no recursive detection within sub-scopes). Scoped sub-scopes cannot themselves trigger scope detection -- this bypass rule is the primary architectural mechanism; the 1-level nesting limit (see [S1 Autonomy & Recursion](pact-s1-autonomy.md#s1-autonomy--recursion)) serves as the safety net.
 - **comPACT** bypasses scope detection entirely — it dispatches specialists directly without phase chaining
-- **Manual `/rePACT`** bypasses detection — user has already decided to decompose
+- **Manual `Skill("pact-harness:rePACT")` with the sub-task description** bypasses detection — user has already decided to decompose
 
 ### Evaluation Response
 

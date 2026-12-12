@@ -680,7 +680,7 @@ A read verb never initializes an existing store. In a derived location the first
 
 ## Command Line Usage
 
-When invoked via `/pact-memory <command> "<args>"`:
+When invoked via `Skill("pact-harness:pact-memory")` with `<command> "<args>"` as its argument:
 
 ### Save Command
 ```bash
