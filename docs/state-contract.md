@@ -13,6 +13,7 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 | teams + roster | `PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`) | PACT_HOME | redirect + Claude-shaped roster mirror | `docs/platforms/dsh.md` roster section; bootstrap-marker regression |
 | tasks | `PACT_HOME/tasks/{team}/{id}.json` | PACT_HOME | redirect + write-through mirror | `docs/platforms/dsh.md:118-126`; `test_task_mirror_emit`, `test_task_gate_vocabulary` |
 | session tracking | `PACT_HOME/pact-memory/session-tracking/` | PACT_HOME | redirect (`track_files.py:50`, accessor B1) | vendor `config.py` docstring: the tracker reads `CLAUDE_CONFIG_DIR` |
+| filler + acceptance-wait state | `PACT_HOME/pact-filler-state/` | PACT_HOME | `CLAUDE_CONFIG_DIR=PACT_HOME` redirect; per-session counters and watcher locks | vendor `wait_filler_gate.py:61,129`; `acceptance_stall_gate.py:1504,1863`; `pact_wait.py:250`; `session_end.py:1367-1402` |
 | memory DB data | `PACT_HOME/memory/memory.db` | PACT_HOME | compat symlink at the pinned path (G-12) | P3 design section 4; W5 lane leg |
 | memory DB pinned path | `~/.claude/pact-memory/memory.db` | VENDOR-HARDCODED | **compat #1**: symlink to the canonical store (D1=C) | vendor `config.py:154-186`; `pact memory status` reports this path |
 | project memory | `<project>/.claude/CLAUDE.md` | PROJECT | **compat #2**: declared; lanes pin `CLAUDE_PROJECT_DIR` + scratch cwd | vendor `claude_md_manager.py`; G-38 witness (design 3.4) |
@@ -26,6 +27,8 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 | protocols link | `PACT_HOME/protocols/pact-plugin` (+ the Claude-shaped `claude-compat/home/.claude/protocols/pact-plugin`) — symlinks to the plugin tree | PACT_HOME | install links; the targets are read-only assets (asset links) | state-contract lane audit (discovered by W3) |
 | bridge activation + worker socket | `PACT_HOME/pact-harness/` (`dsh-activation.json`, worker socket) | PACT_HOME | written by the bridge at activation; the socket is transient | `cli.py` doctor reads dsh-activation.json; state-contract lane audit |
 | wake ledger | `PACT_HOME/pact-harness/wake-ledger-<team>.jsonl` | PACT_HOME | written by the bridge (append-only, best-effort) on send/consumption; per-team file; doctor surfaces unconfirmed/stale entries — visibility, not delivery proof | `pact doctor` `wake_ledger`; lifecycle lane `wake-ledger-dispatch-consumed` |
+| Kimi PACT board | `PACT_HOME/kimi-code/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`) | PACT_HOME | domain-separated SHA-256 of the canonical project dir; locked atomic writes through dir_fd/O_NOFOLLOW | `test_kimi_code_board.py` dual-project/stdio/symlink/mode/sentinel witnesses (M10) |
+| Kimi canonical HANDOFF journal | `PACT_HOME/kimi-code/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl` | PACT_HOME | state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW; event_id dedup recovers pending_journal after crashes | `test_kimi_code_board.py` vendored schema/harvest revision and crash/dedup recovery witnesses (M10) |
 | xdg config root | `PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox) | PACT_HOME | the sandbox pins XDG_CONFIG_HOME/XDG_CACHE_HOME under PACT_HOME; production keeps the user's XDG roots | state-contract lane (design 2.3 env); S4 aligned the auditor allowance |
 | DSH profile (host config) | `$DSH_HOME/profiles/{profile}` | HOST | `DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link) | `install/dsh.py:123-128,338` |
 
@@ -38,6 +41,7 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 (e) A symlink resolving into the read-only checkout (the plugin tree the bridge links in) is an asset link, not durable state; the lane allows one only when its `PACT_HOME` top-level component is `agents`, `protocols` or `dsh`, or when it sits under `claude-compat/home/.claude/protocols/`. A checkout-targeting symlink anywhere else is an ESCAPE.
 (f) A dangling symlink under the declared cache class is allowed (it writes nothing); a symlinked `teams` or `tasks` component is refused outright as `SYMLINKED_TEAM`.
 (g) The canonical memory path must not be a symlink and must resolve inside PACT_HOME, and the pinned compat target must resolve inside PACT_HOME (S2).
+(h) Kimi board journals are explicit-path harvest inputs isolated by canonical project and session hashes; they do not use basename-based `pact-sessions` reconstruction. Their canonical events remain queued in the board's `state.json.pending_journal` until append and crash-dedup recovery complete.
 
 ## Where the contract is enforced
 
@@ -52,5 +56,5 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 ## Audit rules the lane applies
 
 - Allowed outside PACT_HOME: the project memory file (compat #2, including the writer's `.lock` beside it) and the lane's `$WORK/artifacts/**` (not scanned; outside the observed roots).
-- Allowed inside PACT_HOME, exactly the lane's allowlist: `pact-sessions`, `teams`, `tasks`, `memory`, `logs`, `cache`, `venv`, `projects`, `config`, `agents`, `pact-memory`, `protocols`, `dsh`, `pact-harness`; under `claude-compat/home/.claude/` only the three home compat classes.
+- Allowed inside PACT_HOME, exactly the lane's allowlist: `pact-sessions`, `teams`, `tasks`, `memory`, `logs`, `cache`, `venv`, `projects`, `config`, `agents`, `pact-memory`, `pact-filler-state`, `protocols`, `dsh`, `pact-harness`, `kimi-code`; under `claude-compat/home/.claude/` only the three home compat classes.
 - A symlink whose target is the read-only checkout is an asset link only in the declared install locations (`agents/`, `protocols/`, `dsh/`, and the Claude-shaped `claude-compat/home/.claude/protocols/`); a checkout-targeting symlink anywhere else is an ESCAPE. A dangling symlink under the declared cache class is allowed; a symlinked `teams`/`tasks` component is refused outright.

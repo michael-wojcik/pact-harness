@@ -38,6 +38,7 @@ from .paths import (
     plugin_dir,
     plugin_source,
     resolve_backlog_dir,
+    resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
@@ -1229,6 +1230,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+    kimi_code_payload: dict[str, Any] | None = None
+    if adapter == "kimi-code":
+        from .install.kimi_code import doctor_kimi_code
+
+        kimi_code_payload = doctor_kimi_code(
+            kimi_home=resolve_kimi_code_home(),
+            state_root=state.path,
+            env=os.environ,
+        )
+        errors.extend(kimi_code_payload["errors"])
+        warnings.extend(kimi_code_payload["warnings"])
+        notes.extend(kimi_code_payload["notes"])
 
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
@@ -1661,8 +1674,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
-        "activation": activation_payload,
+        "activation": (
+            kimi_code_payload.get("activation")
+            if kimi_code_payload is not None
+            else activation_payload
+        ),
         "activation_error": activation_error,
+        "kimi_code": kimi_code_payload,
         "transport": {"cold": True, "warm": warm_supported()},
         "errors": errors,
         "warnings": warnings,
@@ -1877,6 +1895,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
             else:
                 print("activation   : none recorded for this adapter")
+        if kimi_code_payload is not None:
+            activation = kimi_code_payload.get("activation", {})
+            coverage = kimi_code_payload.get("coverage", {})
+            tools = kimi_code_payload.get("tool_claims", {})
+            print(
+                "kimi install : "
+                f"{kimi_code_payload.get('plugin_root')} "
+                f"(mode {kimi_code_payload.get('mode', 'unknown')}, "
+                f"active {activation.get('enabled', False) if isinstance(activation, dict) else False})"
+            )
+            if isinstance(coverage, dict):
+                print(
+                    "kimi hooks   : "
+                    f"{coverage.get('registrations', 0)} registrations on "
+                    f"{len(coverage.get('events', []))} events"
+                )
+            if isinstance(tools, dict) and tools:
+                print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
+            for limitation in kimi_code_payload.get("host_limitations", []):
+                print(f"host limit   : {limitation}")
         if bundles_payload is not None:
             print(
                 "bundles      : "
@@ -1983,6 +2021,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
         return _cmd_install_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_install_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -2033,6 +2073,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
         return _cmd_uninstall_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_uninstall_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -2897,6 +2939,69 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, install_kimi_code
+
+    mode = args.mode
+    if mode is not None and mode not in {"shadow", "enforce"}:
+        print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        result = install_kimi_code(
+            source=Path(args.adapter_root) if getattr(args, "adapter_root", None) else None,
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+            mode=mode,
+            python=getattr(args, "python", None),
+            main_agent=(
+                "" if getattr(args, "main_agent", None) == "none"
+                else getattr(args, "main_agent", None)
+            ),
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"installed kimi-code in {result.mode} mode")
+        print(f"Kimi home   : {result.kimi_home}")
+        print(f"state root  : {result.state_root}")
+        print(f"plugin root : {result.plugin_root}")
+        print(f"MCP config  : {result.mcp_config}")
+        print(f"Python      : {result.python}")
+        print(f"main agent  : {result.main_agent or 'host default'}")
+        print(f"assets      : {result.installed} tracked")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
+def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, uninstall_kimi_code
+
+    try:
+        result = uninstall_kimi_code(
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
+        print(f"plugin root : {result.plugin_root}")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
 def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     """Report or refuse a Claude Code install."""
     from .runtime.registry import HookRegistry
@@ -3222,8 +3327,17 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=_cmd_doctor)
 
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
-    install.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to install into")
+    install.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to install into")
     install.add_argument("--target", default=".", help="project directory for generic installs")
+    install.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
+    install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
+    install.add_argument("--python", metavar="PATH", help="Python 3.12 interpreter for installed hooks")
+    install.add_argument(
+        "--main-agent",
+        choices=["pact-orchestrator", "none"],
+        help="Kimi main agent explicitly launched by the user; omitted preserves the prior setting",
+    )
     install.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic installs")
     install.add_argument(
         "--no-skills",
@@ -3239,7 +3353,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
-            "reinstall); claude-code: native (default) or bridged"
+            "reinstall); claude-code: native (default) or bridged; "
+            "kimi-code: shadow for a new install, preserved on reinstall, or enforce"
         ),
     )
     install.add_argument(
@@ -3281,8 +3396,10 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=_cmd_install)
 
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
-    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to uninstall from")
+    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to uninstall from")
     uninstall.add_argument("--target", default=".", help="project directory for generic uninstalls")
+    uninstall.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    uninstall.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
     uninstall.add_argument("--plugin-root", metavar="DIR", help="upstream tree whose links are removed")
     uninstall.add_argument("--profile", default="pact", help="DSH profile to update")

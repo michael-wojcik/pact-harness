@@ -10,10 +10,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from pact_harness.adapters.kimi_code import (
+    NATIVE_EVENT_KINDS as KIMI_NATIVE_EVENT_KINDS,
+)
+from pact_harness.adapters.kimi_code import SUPPORTED_KINDS as KIMI_SUPPORTED_KINDS
 from pact_harness.contract import EVENT_KINDS
+from pact_harness.runtime.manifest import MANIFEST_BY_KIND
 from spec_only_host import NATIVE_EVENT_KINDS, SpecOnlyAdapter
 
-from abi_fixtures import build_frame
+from abi_fixtures import KIMI_NATIVE_HOOKS, build_frame
 
 ABI_DOCUMENT = Path(__file__).resolve().parents[3] / "docs" / "architecture" / "abi.md"
 BACKTICK = chr(96)
@@ -49,3 +54,21 @@ def test_compact_pre_has_a_native_mapping() -> None:
         build_frame("context.compacting", payload={"compact_summary": "summary"})
     )
     assert event.kind == "compact.pre"
+
+
+def test_kimi_kind_map_covers_exactly_the_empirically_supported_kinds() -> None:
+    assert KIMI_SUPPORTED_KINDS == EVENT_KINDS - {"agent.idle"}
+    assert set(KIMI_NATIVE_EVENT_KINDS.values()) | {"agent.spawn.pre"} == KIMI_SUPPORTED_KINDS
+    assert len(KIMI_NATIVE_EVENT_KINDS) == len(set(KIMI_NATIVE_EVENT_KINDS))
+
+
+def test_kimi_fixture_hook_names_match_the_native_and_manifest_maps() -> None:
+    for kind, native_hook in KIMI_NATIVE_HOOKS.items():
+        if kind == "agent.spawn.pre":
+            assert native_hook == MANIFEST_BY_KIND[kind] == "PreToolUse"
+        elif kind == "task.completed":
+            assert native_hook == "TurnStarted"
+            assert MANIFEST_BY_KIND[kind] == "TaskCompleted"
+        else:
+            assert KIMI_NATIVE_EVENT_KINDS[native_hook] == kind
+            assert MANIFEST_BY_KIND[kind] == native_hook

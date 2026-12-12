@@ -1,12 +1,7 @@
-"""The tools the MCP adapter exposes.
+"""MCP gate, journal, memory, status, and executable PACT board tools.
 
-Three tools, each answering a question the model can already ask itself and
-would answer worse: what does PACT think about the next tool call, what does it
-think about an event, and what is actually installed.
-
-Every result is advisory. A platform that reaches PACT through this server has
-no interception point, so the tool text says "advisory" rather than implying a
-refusal the platform cannot enforce.
+Gate verdicts remain advisory on platforms without an interception point. Board
+calls durably mutate only the canonical project/session/team named by each call.
 """
 
 from __future__ import annotations
@@ -27,6 +22,7 @@ from ..paths import find_harness_root, resolve_plugin_root, resolve_state_root
 from ..journal import CliJournalBackend, JournalBackend
 from ..memory import CliMemoryBackend, MemoryBackend
 from ..vendor import VendorError, load_pin
+from .board_tools import BOARD_TOOL_DEFINITIONS, BOARD_TOOL_NAMES, call_board_tool
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -166,6 +162,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    *BOARD_TOOL_DEFINITIONS,
 ]
 
 
@@ -313,6 +310,8 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, options: ToolOptio
     """Run one MCP tool, returning an MCP tool result."""
     resolved = options or ToolOptions()
     args = arguments if isinstance(arguments, Mapping) else {}
+    if name in BOARD_TOOL_NAMES:
+        return call_board_tool(name, args, resolved)
     try:
         if name == "pact_status":
             return _text(json.dumps(_status(resolved), indent=2, sort_keys=True))

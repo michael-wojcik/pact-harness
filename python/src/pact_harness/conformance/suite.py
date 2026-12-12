@@ -170,6 +170,8 @@ def collect_corpus_runs(
     project.mkdir()
     state = state_root if state_root is not None else scratch / "state"
     state.mkdir(parents=True, exist_ok=True)
+    home = scratch / "home"
+    home.mkdir()
     # The host's own CLAUDE_* and PACT_* variables must not leak into a
     # conformance run: they would make the result depend on the machine.
     base_env = {
@@ -177,6 +179,18 @@ def collect_corpus_runs(
         for key, value in os.environ.items()
         if not key.startswith("CLAUDE_") and not key.startswith("PACT_")
     }
+    base_env.update(
+        {
+            "HOME": str(home),
+            "KIMI_CODE_HOME": str(scratch / "kimi-code-home"),
+            "XDG_CACHE_HOME": str(scratch / "cache"),
+            "XDG_CONFIG_HOME": str(scratch / "config"),
+            "XDG_DATA_HOME": str(scratch / "data"),
+            "XDG_STATE_HOME": str(scratch / "local-state"),
+            "HF_HOME": str(scratch / "huggingface"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
     context = AdapterContext(
         plugin_root=plugin_root,
         state_root=state,

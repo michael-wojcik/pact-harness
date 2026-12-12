@@ -1,7 +1,7 @@
-"""W-ABI-3: three DSH-specificity reintroductions must FAIL.
+"""W-ABI-3: platform-specificity reintroductions must FAIL.
 
-Each control is the same suite assertion with one DSH dependency put back. The
-test requires the failure AND its reason, so a control cannot pass by accident.
+Each control restores a DSH or Kimi dependency and requires the failure and its
+reason, so a control cannot pass by accident.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
 from pact_harness.engine import EngineConfig, evaluate
 from pact_harness.contract import EventV1
 from pact_harness.errors import ContractError
@@ -111,3 +112,31 @@ def test_control_c_a_dsh_only_event_key_is_rejected() -> None:
     }
     with pytest.raises(ContractError, match="dsh_session_id"):
         EventV1.from_dict(payload)
+
+
+def test_control_d_a_kimi_only_event_key_is_rejected() -> None:
+    payload = {
+        "v": 1,
+        "id": "evt-1",
+        "kind": "session.start",
+        "at": "2026-12-03T00:00:00Z",
+        "adapter": "kimi-code",
+        "session": {"id": "sess-1", "cwd": "/tmp/project"},
+        "kimi_code_home": "/tmp/kimi",
+    }
+    with pytest.raises(ContractError, match="kimi_code_home"):
+        EventV1.from_dict(payload)
+
+
+def test_control_e_config_home_does_not_make_a_native_frame_host_normalized(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("KIMI_CODE_HOME", "/tmp/kimi")
+    with pytest.raises(ContractError):
+        KimiCodeAdapter().normalize(
+            {
+                "hook_event_name": "SessionStart",
+                "session_id": "sess-1",
+                "cwd": "/tmp/project",
+            }
+        )
