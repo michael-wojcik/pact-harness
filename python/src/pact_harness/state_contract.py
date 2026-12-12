@@ -203,6 +203,13 @@ CONTRACT: tuple[ContractRow, ...] = (
         evidence="`test_kimi_code_board.py` dual-project/stdio/symlink/mode/sentinel witnesses (M10)",
     ),
     ContractRow(
+        path="Kimi canonical HANDOFF journal",
+        resolved_under="`PACT_HOME/kimi-code/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl`",
+        owner=PACT_HOME,
+        mechanism="state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW; event_id dedup recovers pending_journal after crashes",
+        evidence="`test_kimi_code_board.py` vendored schema/harvest revision and crash/dedup recovery witnesses (M10)",
+    ),
+    ContractRow(
         path="xdg config root",
         resolved_under="`PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox)",
         owner=PACT_HOME,
@@ -407,6 +414,9 @@ def resolve_row(
         "bridge activation + worker socket": lambda: (state / "pact-harness",),
         "wake ledger": lambda: (state / "pact-harness",),
         "Kimi PACT board": lambda: (state / "kimi-code" / "board" / "projects",),
+        "Kimi canonical HANDOFF journal": lambda: (
+            state / "kimi-code" / "board" / "projects",
+        ),
         "xdg config root": lambda: (state / "config",),
         "DSH profile (host config)": lambda: (dsh_home / "profiles",),
     }

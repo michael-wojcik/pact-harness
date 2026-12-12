@@ -48,7 +48,7 @@ def test_doc_and_code_rows_match() -> None:
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
     names = [row.path for row in state_contract.CONTRACT]
-    assert len(names) == len(set(names)) == 22
+    assert len(names) == len(set(names)) == 23
     for row in state_contract.CONTRACT:
         assert row.owner in state_contract.OWNERS, row.path
 
@@ -179,6 +179,18 @@ def test_payload_carries_the_design_keys(tmp_path: Path) -> None:
     assert payload["contract_artifact"] == "docs/state-contract.md"
     assert len(payload["state_contract"]) == len(state_contract.CONTRACT)
     assert set(payload["compat_writes"]) == set(state_contract.COMPAT_WRITES)
+
+
+def test_kimi_board_and_journal_resolve_under_the_same_project_root(tmp_path: Path) -> None:
+    projects = tmp_path / "state" / "kimi-code" / "board" / "projects"
+    for row_id in ("Kimi PACT board", "Kimi canonical HANDOFF journal"):
+        assert state_contract.resolve_row(
+            row_id,
+            state_root=tmp_path / "state",
+            env={},
+            home=tmp_path / "home",
+            cwd=tmp_path / "project",
+        ) == (projects,)
 
 
 def test_doctor_flags_a_missing_memory_compat_symlink(tmp_path: Path) -> None:
@@ -398,5 +410,5 @@ def test_doctor_reports_the_contract_payload(
     payload = json.loads(capsys.readouterr().out)
     assert "compat_root" in payload
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
-    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 22
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 23
     assert payload["contract_artifact"] == "docs/state-contract.md"

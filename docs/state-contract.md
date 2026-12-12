@@ -28,6 +28,7 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 | bridge activation + worker socket | `PACT_HOME/pact-harness/` (`dsh-activation.json`, worker socket) | PACT_HOME | written by the bridge at activation; the socket is transient | `cli.py` doctor reads dsh-activation.json; state-contract lane audit |
 | wake ledger | `PACT_HOME/pact-harness/wake-ledger-<team>.jsonl` | PACT_HOME | written by the bridge (append-only, best-effort) on send/consumption; per-team file; doctor surfaces unconfirmed/stale entries — visibility, not delivery proof | `pact doctor` `wake_ledger`; lifecycle lane `wake-ledger-dispatch-consumed` |
 | Kimi PACT board | `PACT_HOME/kimi-code/board/projects/<sha256(canonical_project_dir)>/` (`state.json`, `state.lock`, transient `.state.*.tmp`) | PACT_HOME | canonical-project keyed, locked atomic writes through dir_fd/O_NOFOLLOW | `test_kimi_code_board.py` dual-project/stdio/symlink/mode/sentinel witnesses (M10) |
+| Kimi canonical HANDOFF journal | `PACT_HOME/kimi-code/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl` | PACT_HOME | state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW; event_id dedup recovers pending_journal after crashes | `test_kimi_code_board.py` vendored schema/harvest revision and crash/dedup recovery witnesses (M10) |
 | xdg config root | `PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox) | PACT_HOME | the sandbox pins XDG_CONFIG_HOME/XDG_CACHE_HOME under PACT_HOME; production keeps the user's XDG roots | state-contract lane (design 2.3 env); S4 aligned the auditor allowance |
 | DSH profile (host config) | `$DSH_HOME/profiles/{profile}` | HOST | `DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link) | `install/dsh.py:123-128,338` |
 
@@ -40,6 +41,7 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 (e) A symlink resolving into the read-only checkout (the plugin tree the bridge links in) is an asset link, not durable state; the lane allows one only when its `PACT_HOME` top-level component is `agents`, `protocols` or `dsh`, or when it sits under `claude-compat/home/.claude/protocols/`. A checkout-targeting symlink anywhere else is an ESCAPE.
 (f) A dangling symlink under the declared cache class is allowed (it writes nothing); a symlinked `teams` or `tasks` component is refused outright as `SYMLINKED_TEAM`.
 (g) The canonical memory path must not be a symlink and must resolve inside PACT_HOME, and the pinned compat target must resolve inside PACT_HOME (S2).
+(h) Kimi board journals are explicit-path harvest inputs isolated by canonical project and session hashes; they do not use basename-based `pact-sessions` reconstruction. Their canonical events remain queued in the board's `state.json.pending_journal` until append and crash-dedup recovery complete.
 
 ## Where the contract is enforced
 

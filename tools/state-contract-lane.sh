@@ -512,12 +512,13 @@ selftest() {
   printf "ok\n" > "$state/claude-compat/home/.claude/pact-memory/memory.db"
   printf "ok\n" > "$project/.claude/CLAUDE.md"
   # Seed each declared state class whose allowlist entry must be exercised.
-  mkdir -p "$state/pact-memory/session-tracking" "$state/pact-filler-state" "$state/protocols" "$state/config/xdg" "$state/kimi-code/board/projects/project-hash"
+  mkdir -p "$state/pact-memory/session-tracking" "$state/pact-filler-state" "$state/protocols" "$state/config/xdg" "$state/kimi-code/board/projects/project-hash/sessions/session-a-0123456789ab"
   printf "ok\n" > "$state/pact-memory/session-tracking/tracked.json"
   printf "ok\n" > "$state/pact-filler-state/session.json"
   printf "ok\n" > "$state/protocols/asset.md"
   printf "{}\n" > "$state/kimi-code/board/projects/project-hash/state.json"
   : > "$state/kimi-code/board/projects/project-hash/state.lock"
+  printf '{"v":1,"type":"task_created","ts":"2026-01-01T00:00:00Z","event_id":"event-1","session_id":"session-a","task_id":"1","team":"pact-demo","subject":"Task"}\n' > "$state/kimi-code/board/projects/project-hash/sessions/session-a-0123456789ab/session-journal.jsonl"
   printf "ok\n" > "$state/config/xdg/settings.json"
   # S1: the two install-created asset links (the vendor's Claude-shaped protocol
   # link and the DSH profile's adapter link) are allowed in their locations.
@@ -715,14 +716,17 @@ compat_writes = data.get("compat_writes") or {}
 if set(compat_writes) != {"memory-db", "project-memory", "backlog", "agent-memory"}:
     problems.append("compat writes differ from the four declared classes: %r" % sorted(compat_writes))
 rows = data.get("state_contract") or []
-if len(rows) != 22:
-    problems.append("state_contract has %d rows, expected 22" % len(rows))
+if len(rows) != 23:
+    problems.append("state_contract has %d rows, expected 23" % len(rows))
 filler = [row for row in rows if row.get("path") == "filler + acceptance-wait state"]
 if len(filler) != 1 or filler[0].get("owner") != "PACT_HOME":
     problems.append("filler state is missing or not PACT_HOME-owned: %r" % filler)
 board = [row for row in rows if row.get("path") == "Kimi PACT board"]
 if len(board) != 1 or board[0].get("owner") != "PACT_HOME":
     problems.append("Kimi board state is missing or not PACT_HOME-owned: %r" % board)
+journal = [row for row in rows if row.get("path") == "Kimi canonical HANDOFF journal"]
+if len(journal) != 1 or journal[0].get("owner") != "PACT_HOME":
+    problems.append("Kimi canonical journal is missing or not PACT_HOME-owned: %r" % journal)
 if problems:
     print("; ".join(problems))
     raise SystemExit(1)
