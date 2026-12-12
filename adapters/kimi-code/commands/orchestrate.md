@@ -121,7 +121,7 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 **Carve-outs** — single-task dispatch still applies for:
 
-- **Auditor signal-tasks** (`metadata.completion_type="signal"`): no TEACHBACK, no Task B; self-completes tasks.
+- **Auditor signal-tasks** (`metadata.completion_type="signal"`): no TEACHBACK and no Task B, but no self-completion exemption. The auditor submits `audit_summary` and the lead consumes the audit parent Agent result, verifies it, then accepts with update → message → same-id resume → parent result.
 - **Secretary** (`member.agentType="pact-secretary"`): no TEACHBACK (single-task dispatch); self-completes its session briefing + memory-save tasks.
 - **imPACT force-termination**: stop an active native background task id with `TaskStop` when present, then lead-set `metadata.terminated=true` and `pact_member_remove` after the terminal Agent result. See [imPACT.md](imPACT.md).
 
@@ -616,7 +616,7 @@ When detection fires (score >= threshold), follow the evaluation response protoc
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: [task description, where to find PREPARE outputs (e.g., "Read `docs/preparation/{feature}.md`"), plan sections (if any), plan reference]
      - MISSION: [design mission]
-     - INSTRUCTIONS: "Preparer task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for research decisions and context; `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata."
+     - INSTRUCTIONS: "Preparer task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for research decisions and context; `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`"
      - GUIDELINES: Do not read phase output files yourself or paste their content into the task description. If PREPARE was skipped: pass the plan's Preparation Phase section instead.
 3. `pact_task_update(A_id, owner="architect", addBlocks=[B_id])`
 4. `pact_task_update(B_id, owner="architect", addBlockedBy=[A_id])`
@@ -769,7 +769,7 @@ JSON
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: Where to find ARCHITECT outputs (e.g., "Read `docs/architecture/{feature}.md`"), plan sections (if any), plan reference. (NOTE: Do not read the phase output files yourself or paste their content into the task description.)
      - MISSION: [implementation mission]
-     - INSTRUCTIONS: "Architect task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for design decisions; `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata." If multiple coders are dispatched serially, include peer names: "Your peers on this phase: {other-coder-names}."
+     - INSTRUCTIONS: "Architect task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for design decisions; `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`" If multiple coders are dispatched serially, include peer names: "Your peers on this phase: {other-coder-names}."
      - GUIDELINES:
        - If ARCHITECT was skipped: pass the plan's Architecture Phase section instead.
        - If PREPARE/ARCHITECT were skipped, include: "PREPARE and/or ARCHITECT were skipped based on existing context. Minor decisions (naming, local structure) are yours to make. For moderate decisions (interface shape, error patterns), decide and implement but flag the decision with your rationale in the HANDOFF so it can be validated. Major decisions affecting other components are blockers—don't implement, escalate."

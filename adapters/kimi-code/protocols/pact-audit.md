@@ -134,9 +134,9 @@ If no reference exists for a concern, the auditor logs it as YELLOW (convention 
 The auditor uses signal-based completion rather than standard HANDOFF:
 
 1. Task is created with `metadata: {"completion_type": "signal"}`
-2. Auditor stores final signal as `metadata.audit_summary` via `pact_task_update`
-3. Auditor marks task completed
-4. Completion gate accepts `audit_summary` as the completion artifact; the team-lead confirms its presence through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.audit_summary`.
+2. Auditor stores the final signal as `metadata.audit_summary`, notifies the lead, and ends its Agent turn on `awaiting_lead_completion`
+3. Lead consumes the audit parent Agent result, drains and acknowledges the verdict, then verifies `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.audit_summary`
+4. Lead accepts with update → message → same-id resume → parent result and marks the audit task completed; the auditor drains and acknowledges acceptance on resume
 
 **audit_summary format**:
 ```json
@@ -152,9 +152,9 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 
 #### Lead-side handling of the audit verdict
 
-The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a serial auditor can be waiting on a wake it never received.
+The audit parent Agent result is **required before TEST**. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. A dispatched audit with no parent result is incomplete.
 
-Treat absence as a prompt to act, not to conclude. Before dispatching TEST, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
+Treat absence as a prompt to act, not to conclude. Before dispatching TEST, consume the audit parent Agent result and confirm `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.audit_summary` is present. If it is absent, send the committed SHA and resume the auditor's persisted id, or dispatch a fresh post-artifact audit and wait for its result. Accept the audit with update → message → same-id resume → parent result before TEST.
 
 The team-lead retains the authority to override an auditor verdict (a `pact_task_update` that rewrites `audit_summary`), and that override is made safe rather than blocked. When a lead `pact_task_update` overwrites an auditor-authored verdict, the lifecycle gate preserves the auditor's original to `metadata.audit_summary_authored`, routes the lead's value to `metadata.lead_close_note`, and emits an `audit_summary_overwrite` advisory (severity-escalated when the override lowers the verdict, e.g. RED→GREEN). The verdict is therefore never silently lost; a consumer reading the authoritative auditor signal should prefer `metadata.audit_summary_authored` when present. This front-line discipline (never overwrite on inferred silence) reduces how often the gate fires — the gate is the durable backstop, not a substitute for the discipline.
 

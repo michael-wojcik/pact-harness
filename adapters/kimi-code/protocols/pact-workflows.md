@@ -22,7 +22,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 | Workflow | Teammate completion authority | Lead completion authority |
 |---|---|---|
 | `/PACT:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
-| `/PACT:comPACT` | None for normal specialists; auditor self-completes signal-tasks | All teammate-owned tasks; the parent comPACT task |
+| `/PACT:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
 | `/PACT:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
 | `/PACT:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
 | `/PACT:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |

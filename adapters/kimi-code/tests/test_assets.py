@@ -170,6 +170,8 @@ class ManagedAssetsTest(unittest.TestCase):
             "task's file",
             "cat` piped to `jq",
             "raw JSON read",
+            ".task.metadata.\n",
+            ".task.metadata.\"",
         )
         for path in behavioral_paths():
             text = path.read_text()
@@ -178,6 +180,7 @@ class ManagedAssetsTest(unittest.TestCase):
             if "pact_task_get(" in text:
                 self.assertIn(canonical, text, path)
             self.assertNotRegex(text, r"(?i)(?:read|cat|grep)[^\n]{0,120}(?:tasks/|task-store|task store)[^\n]{0,80}\.json", path)
+            self.assertNotRegex(text, r"\.task\.metadata\.\s*(?:\n|$)", path)
         for required in (
             "agents/pact-orchestrator.md",
             "skills/pact-agent-teams/SKILL.md",
@@ -225,6 +228,33 @@ class ManagedAssetsTest(unittest.TestCase):
             text = (PLUGIN_ROOT / filename).read_text()
             for phrase in phrases:
                 self.assertIn(phrase, text, f"{filename}: {phrase}")
+
+    def test_audit_result_requires_lead_acceptance_and_parent_result(self) -> None:
+        for filename in (
+            "agents/pact-auditor.md",
+            "agents/pact-orchestrator.md",
+            "commands/orchestrate.md",
+            "commands/comPACT.md",
+            "protocols/pact-audit.md",
+            "protocols/pact-completion-authority.md",
+            "protocols/pact-workflows.md",
+            "protocols/pact-protocols.md",
+        ):
+            text = (PLUGIN_ROOT / filename).read_text()
+            self.assertIn("audit_summary", text, filename)
+            self.assertIn("parent Agent result", text, filename)
+            for forbidden in (
+                "Self-complete anyway",
+                "auditors self-complete",
+                "auditor self-completes",
+                "auditor marks task completed",
+                "they self-complete as documented practice",
+                "never hold the workflow waiting for its verdict",
+            ):
+                self.assertNotIn(forbidden, text, f"{filename}: {forbidden}")
+        audit = (PLUGIN_ROOT / "protocols" / "pact-audit.md").read_text()
+        self.assertIn("required before TEST", audit)
+        self.assertIn("update → message → same-id resume → parent result", audit)
 
     def test_real_schemas_helpers_and_wake_choreography(self) -> None:
         self.assertTrue((PLUGIN_ROOT / "scripts" / "review_scratch.py").is_file())

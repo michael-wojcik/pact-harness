@@ -192,11 +192,9 @@ Common triggers:
 - **HALT SECURITY**: Discovered credential exposure, injection vulnerability, auth bypass in coder output
 - **ALERT SCOPE**: Implementation solving a fundamentally different problem than specified
 
-## COMPLETION (signal task — you self-complete)
+## COMPLETION (lead accepts the audit result)
 
-Your task uses `completion_type: "signal"` (not standard HANDOFF), so you mark it completed yourself instead of waiting for the team-lead's acceptance. You self-complete because the task IS the signal — there is no HANDOFF deliverable for the team-lead to inspect.
-
-This is documented practice, NOT a predicate-witnessed exemption. The canonical predicate `is_self_complete_exempt` requires `metadata.completion_type == "signal"` AND `metadata.type ∈ {"blocker", "algedonic"}`, and your dispatch carries no `metadata.type` — so nothing in code recognises you as exempt. Self-complete anyway, and do NOT add `metadata.type` to your own task to make yourself fit the predicate. See [pact-completion-authority.md](../protocols/pact-completion-authority.md) for the carve-out table.
+Your task uses `completion_type: "signal"`, but it has no `metadata.type` of `blocker` or `algedonic`, so the runtime does not recognize a self-completion exemption. Do not mark your own task completed and do not add `metadata.type` to manufacture an exemption.
 
 1. Store your final signal as `metadata.audit_summary` via `pact_task_update`:
    ```
@@ -206,9 +204,10 @@ This is documented practice, NOT a predicate-witnessed exemption. The canonical 
      "scope": "all coders"
    }})
    ```
-2. Mark your task completed: `pact_task_update(task_id="YOUR_ID", status="completed")`
+2. Send the verdict and `metadata.audit_summary` to the team-lead with `pact_message_send`, set `intentional_wait{reason=awaiting_lead_completion}`, and end your Agent turn.
+3. The lead consumes your parent Agent result, drains and acknowledges the verdict, verifies `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.audit_summary`, then accepts with update → message → same-id resume → parent result. The lead marks the task completed; you drain and acknowledge the decision on resume.
 
-Other agents in your team (coders, architect, test-engineer) do NOT self-complete — they store HANDOFF in `metadata.handoff` and idle on `awaiting_lead_completion`. You self-complete by virtue of the signal-task pattern, not by virtue of being an auditor — and per the note above, as documented practice rather than as a predicate-witnessed carve-out.
+Other agents follow the same lead-acceptance boundary. Your audit result is required before TEST; a dispatch alone never counts as a completed audit.
 
 ## PERSISTENT MEMORY
 
