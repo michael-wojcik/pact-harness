@@ -224,12 +224,13 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.8.0 with both
-artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
+license is in the repository; the current release line is v0.10.1 with both
+artifacts (PyPI and npm), preceded by v0.10.0/v0.9.0/v0.8.0/v0.7.1/v0.7.0/
+v0.6.2/v0.6.1/v0.5.1/v0.5.0/v0.4.1/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
 PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
-residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm). The PACT 4.9.4 absorption is released as v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; the npm publish step succeeded, registry propagation unconfirmed at close-out).
+residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm). The PACT 4.9.4 absorption is released as v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; the npm publish step succeeded, registry propagation unconfirmed at close-out). The v0.11.0 release is prepared on `release/v0.11.0` (three manifests at 0.11.0, CHANGELOG prepared); the tag and the release-close commit remain a separate user decision, so v0.10.1 is still the current released line.
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such

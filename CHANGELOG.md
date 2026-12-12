@@ -1,26 +1,42 @@
 # Changelog
 
-## Unreleased — G-69 / G-68 arc (PRs #44, #42, #45)
+## v0.11.0 — prepared (not tagged; PR pending)
 
+Prepared on `release/v0.11.0`; the tag and the release-close commit are a separate user decision.
+Minor release: two new doctor rows, the warm-worker identity contract, the journal adoption write
+and the run-measured skip audit.
+
+- **Warm worker tree identity (PR #43).** A host that spanned an upstream pin bump kept one warm
+  worker: it had imported the old `hooks/shared` modules and the engine caches the registry per
+  tree, so the new gates reached stale helpers and older gates failed open until a restart. The
+  worker is now bound to the plugin-tree identity (digest over `<plugin root>/hooks/**` plus the
+  pin): a changed tree answers `stale-tree`, the bridge refuses and respawns, evaluations are
+  serialised so a concurrent call is never lost, a SIGKILLed worker is detected from `signalCode`,
+  and `pact doctor` reports a live stale worker. Only provably pre-dispatch failures are retried —
+  a post-dispatch transport error is surfaced instead of risking a duplicated hook run — and SIGTERM
+  during a request unwinds the server so the identity record and socket are always removed. Limits
+  and the doctor's coverage are documented in `docs/platforms/dsh.md` (Warm worker and plugin-tree
+  identity), and the v0.10.1 line records the verified registry state.
 - **G-69 — adopted session_start synthesis + scope declaration (PR #44, merged `3ebc029`).** On adoption, a lead session whose journal's last lifecycle event is a close gains one synthesized `session_start` (`source=adopted`, `synthesized=true`) through the vendored CLI; G-51 now keys end-repair on an OPEN interval with a per-interval O_EXCL marker, so the repaired interval can be closed again and count-less markers from earlier releases cannot keep it open. The journal-lifecycle rules' scope is declared — complete-anchor-stream assumption, doctor informational, `--strict-journal` not for the live store — and the recorded pre-adoption work (45 findings) stays unverifiable rather than repaired.
 - **G-68 — skip census + run audit (PR #42, merged `ce67e906`).** The AST census now resolves import aliases, `pytest.param(marks=...)` and aliased `@mark.xfail` against a frozen exact-set inventory (96 at authoring; 102 after #43/#44 add skip sites), and a session-finish audit (`logreport` + `collectreport` + `sessionfinish`) compares the run's own skips and xfails with the counted registry — subset-safe, with declared reason-prefix allowances, a loud load failure and one visible truncation point — so a converted site reds by nodeid.
 - **Doctor GitHub readiness (PR #45, merged `eebf022`).** `pact doctor` prints a read-only `github readiness` warning-class row (`ready` / `unauthenticated` / `unreachable` / `unavailable`) so an unverifiable ref is distinguishable from a broken network or auth; it probes only through a short-timeout `gh` subprocess (auth plus one independently corroborated reachability probe), never an HTTP client, and a bare 401/403 is not treated as GitHub evidence. G-58 remains OPEN and gated.
+- **Dated-records closure (PR #53, merged `b7f24c0`).** Append-only 2026-12-11 closure notes were
+  added to the roadmap v0.10.0 session-log row and `docs/review/p8-integration-review.md`; the
+  dated prose is unchanged and the notes cite G-68 (PR #42, `ce67e906`), G-69 (PR #44,
+  `3ebc029`) and the docs closure (PR #46, `f01bbb1`). The forge pointers name both the
+  register's G-58 row and the changelog entry; G-58 remains OPEN (gated).
+- **Forge read-only readiness consumer (PR #54, merged `c38cfa8`).** `pact doctor` gains a
+  `forge_readiness` row for the DSH adapter, doctor-only: the bridge resolves repository identity
+  fs-only, calls the host's `ctx.forge.readiness` once per lead activation, and writes one atomic
+  sanitized record at `{stateRoot}/pact-harness/forge-readiness.json`. Absent is never green, a
+  record older than 24 h is `stale`, and unauthenticated/unavailable/unknown/stale are exactly one
+  warning each; there is no model-facing tool, no gate/hook/bridge decision reads the record, and
+  G-58 stays gated (W7 live reachability remains unfaked evidence).
+- **Evidence.** Python 1091 passed + 1 skipped (1092 collected, re-measured), node 283/283,
+  `pact doctor --require-tier T0` exit 0, upstream verify on the pinned v4.9.4 tree 0 errors;
+  manifests 0.11.0 across `python/pyproject.toml`, `adapters/dsh/package.json` and
+  `python/src/pact_harness/__init__.py`.
 
-## Unreleased — warm worker tree identity (PR #43)
-
-A host that spanned an upstream pin bump kept one warm worker: it had imported
-the old `hooks/shared` modules and the engine caches the registry per tree, so
-the new gates reached stale helpers and older gates failed open until a restart.
-The worker is now bound to the plugin-tree identity (digest over
-`<plugin root>/hooks/**` plus the pin): a changed tree answers `stale-tree`,
-the bridge refuses and respawns, evaluations are serialised so a concurrent
-call is never lost, a SIGKILLed worker is detected from `signalCode`, and
-`pact doctor` reports a live stale worker. Only provably pre-dispatch failures
-are retried - a post-dispatch transport error is surfaced instead of risking a
-duplicated hook run - and SIGTERM during a request unwinds the server so the
-identity record and socket are always removed. The v0.10.1 npm line above now
-records the verified registry state. Limits and the doctor's coverage are
-documented in `docs/platforms/dsh.md` (Warm worker and plugin-tree identity).
 
 ## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release, PyPI and npm verified — the npm registry serves 0.10.1 as latest)
 
@@ -274,8 +290,6 @@ its named witness, or as a declaration with reproducible evidence.
   trusted publishing (OIDC); no registry token is stored. This is the path npm
   points at while it restricts 2FA-bypass tokens (account changes August 2026,
   direct publishing January 2027).
-
-## Unreleased
 
 ## v0.6.1 — 2026-12-03
 
