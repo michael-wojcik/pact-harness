@@ -20,7 +20,7 @@ def read(timeout=300):
     update=value.get('params',{}).get('update',{})
     if update.get('sessionUpdate')=='agent_message_chunk':
         text=update.get('content',{}).get('text','')
-        if text.startswith(('M13_ABORT_BOARD_ERROR','M4_LITERAL_BOOTSTRAP_DIRECTIVE_MISSING')):
+        if text.startswith(('M13_ABORT_BOARD_ERROR','M4_LITERAL_BOOTSTRAP_DIRECTIVE_MISSING','M4_LITERAL_SESSION_CONTEXT_MISSING')):
             globals()['ABORT']=text
     return value
 def wait_id(ident,timeout=300):

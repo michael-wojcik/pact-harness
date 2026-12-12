@@ -14,7 +14,7 @@ TEAM = 'session-' + TAG
 ROLES = ['architect', 'backend-coder', 'test-engineer', 'security-engineer']
 TYPES = {r: 'pact-' + r for r in ROLES}
 FILES = TARGET['files']
-CTX = {'actors': {}, 'agents': {}, 'inbox': {}}
+CTX = {'actors': {}, 'agents': {}, 'inbox': {}, 'session_id': SESSION, 'team': TEAM}
 STATES = {}
 LOCK = threading.Lock()
 LOG = None
@@ -67,7 +67,7 @@ def ingest(body):
                 if 'M4_COLD_REVIEW' in prompt: CTX['agents']['cold'] = match.group(1)
 
 def actor(role): return CTX['actors'].get(role, {'role': 'lead' if role == 'team-lead' else 'teammate', 'name': role, 'token': 'PENDING'})
-def context(role): return {'project_dir': PROJECT, 'session_id': SESSION, 'team': TEAM, 'actor': actor(role)}
+def context(role): return {'project_dir': PROJECT, 'session_id': CTX['session_id'], 'team': CTX['team'], 'actor': actor(role)}
 def call(name, args): return {'tool': name, 'args': args}
 def mcp(short, role, **args): return call('mcp__pact__pact_' + short, {**context(role), **args})
 def final(content): return {'text': content}
@@ -87,7 +87,7 @@ def main_action(step):
         + PYTHON + ' -m pact_harness install kimi-code '
         '--mode enforce --main-agent pact-orchestrator > ' + ROOT + '/artifacts/install-enforce-mid-session.txt'
     )
-    actions = [call('Skill', {'skill': CTX['literal_skill']}), call('Skill', {'skill': 'pact-harness:orchestrate'}), call('Skill', {'skill': 'pact-harness:comPACT'}), scratch(), call('mcp__pact__pact_team_create', {'project_dir': PROJECT, 'session_id': SESSION, 'team': TEAM, 'lead_name': 'team-lead'}), mcp('member_add', 'team-lead', name='secretary', agent_type='pact-secretary'), mcp('task_create', 'team-lead', task_id='secretary-briefing', subject='secretary: deliver session briefing', description='Deliver the PACT session briefing and self-complete this discrete deliverable; standing HANDOFF duties continue.', owner='secretary'), call('Agent', {'subagent_type': 'pact-secretary', 'description': 'Spawn session secretary', 'prompt': 'PACT_BOARD_MEMBER=secretary\n\nYOUR PACT ROLE: teammate (secretary). Join ' + TEAM + '; lead team-lead. Invoke team registration, deliver the session briefing, and self-complete secretary-briefing.'}), call('Bash', {'command': install, 'timeout': 120}), call('Skill', {'skill': 'pact-harness:peer-review'})]
+    actions = [call('Skill', {'skill': CTX['literal_skill']}), call('Skill', {'skill': 'pact-harness:orchestrate'}), call('Skill', {'skill': 'pact-harness:comPACT'}), scratch(), call('mcp__pact__pact_team_create', {'project_dir': PROJECT, 'session_id': CTX['session_id'], 'team': CTX['team'], 'lead_name': 'team-lead'}), mcp('member_add', 'team-lead', name='secretary', agent_type='pact-secretary'), mcp('task_create', 'team-lead', task_id='secretary-briefing', subject='secretary: deliver session briefing', description='Deliver the PACT session briefing and self-complete this discrete deliverable; standing HANDOFF duties continue.', owner='secretary'), call('Agent', {'subagent_type': 'pact-secretary', 'description': 'Spawn session secretary', 'prompt': 'PACT_BOARD_MEMBER=secretary\n\nYOUR PACT ROLE: teammate (secretary). Join ' + CTX['team'] + '; lead team-lead. Invoke team registration, deliver the session briefing, and self-complete secretary-briefing.'}), call('Bash', {'command': install, 'timeout': 120}), call('Skill', {'skill': 'pact-harness:peer-review'})]
     for role in ROLES:
         a, b = role + '-a', role + '-b'
         actions += [scratch(role), mcp('member_add', 'team-lead', name=role, agent_type=TYPES[role]),
@@ -177,11 +177,17 @@ def choose(body):
         step = STATES.get(key, 0); STATES[key] = step + 1; SEQ += 1
     if key == 'main' and step == 0:
         directives = re.findall(r'Invoke Skill\("([^"]+)"\)', all_text)
+        session_ids = list(dict.fromkeys(re.findall(r'Running session id: `([^`]+)`', all_text)))
+        teams = list(dict.fromkeys(re.findall(r'Your team is `([^`]+)`', all_text)))
         CTX['literal_skill'] = directives[-1] if directives else None
+        CTX['session_id'] = session_ids[0] if len(session_ids) == 1 else None
+        CTX['team'] = teams[0] if len(teams) == 1 else None
     action = (secretary_action(step) if role == 'secretary' else warm_action(role, step)) if role else (cold_action(step) if key == 'cold' else main_action(step))
     if key == 'main' and step == 0 and not CTX['literal_skill']:
         action = final('M4_LITERAL_BOOTSTRAP_DIRECTIVE_MISSING')
-    with open(LOG, 'a') as f: f.write(json.dumps({'n': SEQ, 'key': key, 'step': step, 'action': action, 'agents': CTX['agents'], 'actors': sorted(CTX['actors']), 'literal_skill': CTX.get('literal_skill')}) + '\n')
+    elif key == 'main' and step == 0 and not (CTX['session_id'] and CTX['team']):
+        action = final('M4_LITERAL_SESSION_CONTEXT_MISSING')
+    with open(LOG, 'a') as f: f.write(json.dumps({'n': SEQ, 'key': key, 'step': step, 'action': action, 'agents': CTX['agents'], 'actors': sorted(CTX['actors']), 'literal_skill': CTX.get('literal_skill'), 'session_id': CTX.get('session_id'), 'team': CTX.get('team')}) + '\n')
     return action
 
 class Handler(BaseHTTPRequestHandler):
