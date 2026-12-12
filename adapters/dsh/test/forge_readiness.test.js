@@ -437,6 +437,17 @@ test('the bridge and Python resolve one state root from the same environment', (
   );
   assert.throws(() => normalizeConfig({ stateRoot: 123 }, {}), TypeError);
 
+  // A '..' segment folds lexically in JS but the OS resolves symlinks first, so
+  // the bridge refuses rather than writing a record the doctor would not read.
+  assert.throws(
+    () => resolveStateRoot({ env: { PACT_HOME: '~/../x' }, home }),
+    /\.\./,
+  );
+  assert.throws(
+    () => normalizeConfig({ stateRoot: '/tmp/a/../b' }, {}),
+    /\.\./,
+  );
+
   // F3b: an explicit config.stateRoot has no Python twin. The witness above
   // covers env-derived resolution only; a deployment using the config override
   // must give the doctor the same PACT_HOME, or the doctor reads elsewhere.
