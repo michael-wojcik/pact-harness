@@ -14,8 +14,10 @@ the files they point at stay true.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
@@ -23,6 +25,7 @@ import pytest
 
 from pact_harness import paths
 from pact_harness.adapters.registry import get_adapter
+from pact_harness.runtime.registry import HookRegistry
 from pact_harness.vendor import load_pin
 
 
@@ -51,6 +54,178 @@ def _page(relative: str) -> str:
 def _plain(text: str) -> str:
     """Normalise for a claim that must not depend on backtick styling."""
     return _normalise(text).replace("`", "")
+
+
+def _raw_native_agent_calls(path: Path) -> list[dict[str, str | None]]:
+    calls: dict[str, dict] = {}
+    order: list[str] = []
+    results: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        value = json.loads(line)
+        update = value.get("params", {}).get("update", {})
+        kind = update.get("sessionUpdate")
+        call_id = update.get("toolCallId")
+        if kind == "tool_call" and update.get("title") == "Agent":
+            calls[call_id] = json.loads(update["content"][0]["content"]["text"])
+            order.append(call_id)
+        elif kind == "tool_call_update" and call_id in calls:
+            if isinstance(update.get("rawInput"), dict):
+                calls[call_id].update(update["rawInput"])
+            raw = update.get("rawOutput")
+            if update.get("status") == "completed" and isinstance(raw, str):
+                match = re.search(r"^agent_id:\s*(agent-[0-9]+)", raw, re.MULTILINE)
+                if match:
+                    results[call_id] = match.group(1)
+    assert set(order) == set(results), (path, order, results)
+    return [
+        {
+            "description": calls[call_id]["description"],
+            "resume": calls[call_id].get("resume"),
+            "agentId": results[call_id],
+        }
+        for call_id in order
+    ]
+
+
+def _assert_kimi_parity_inventory(root: Path) -> None:
+    matrix = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-parity-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    upstream = matrix["upstream"]
+    assert matrix["adapter"] == "kimi-code"
+    assert matrix["tier"] == get_adapter("kimi-code").capabilities.tier.value
+    pin = load_pin(root)
+    assert upstream["version"] == pin.pact_version
+    assert upstream["commit"] == pin.commit
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+    registry = HookRegistry.from_plugin_root(plugin)
+    assert upstream["events"] == len(registry.events) == len(matrix["events"]) == 13
+    assert upstream["registrations"] == len(registry.registrations) == len(matrix["registrations"]) == 35
+    assert upstream["registeredModules"] == len(registry.modules()) == len(matrix["modules"]) == 29
+    assert upstream["asyncRegistrations"] == sum(
+        registration.async_ for registration in registry.registrations
+    ) == sum(row["async"] for row in matrix["registrations"]) == 4
+    actual_registrations = Counter(
+        (item.event, item.hook, item.matcher, item.async_)
+        for item in registry.registrations
+    )
+    matrix_registrations = Counter(
+        (row["event"], row["hook"], row["matcher"], row["async"])
+        for row in matrix["registrations"]
+    )
+    assert matrix_registrations == actual_registrations
+    assert {row["module"] for row in matrix["modules"]} == set(registry.modules())
+    host = root / "adapters" / "kimi-code"
+    assert (host / "hooks" / "hooks.json").is_file()
+    for module in (
+        [row["module"] for row in matrix["modules"]]
+        + [row["module"] for row in matrix["unregisteredModules"]]
+    ):
+        assert (host / "hooks" / f"{module}.py").is_file(), module
+    event_counts = Counter(item.event for item in registry.registrations)
+    assert {row["event"]: row["registrations"] for row in matrix["events"]} == dict(event_counts)
+
+    for kind, count, pattern in (
+        ("agents", 13, "agents/*.md"),
+        ("commands", 14, "commands/*.md"),
+        ("skills", 21, "skills/*/SKILL.md"),
+        ("protocols", 22, "protocols/*.md"),
+    ):
+        assert upstream[kind] == len(matrix[kind]) == count
+        disk = {path.parent.name if kind == "skills" else path.stem for path in host.glob(pattern)}
+        assert {row["name"] for row in matrix[kind]} == disk
+    behavioral = [
+        *host.glob("agents/*.md"),
+        *host.glob("commands/*.md"),
+        *host.glob("protocols/*.md"),
+        *host.glob("skills/*/SKILL.md"),
+    ]
+    assert len(behavioral) == 70
+    forbidden = (
+        "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "SendMessage", "taskId",
+        "TeamCreate", "TeamDelete", "two-call", "provisioned automatically",
+        "platform-provisioned", "platform pre-creates", "platform provisions",
+        "Agent resume does not work",
+    )
+    for path in behavioral:
+        text = path.read_text(encoding="utf-8")
+        assert "## Kimi Code execution contract" in text, path
+        for phrase in forbidden:
+            assert phrase not in text, (path, phrase)
+    orchestrator = (host / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    bootstrap = (host / "commands" / "bootstrap.md").read_text(encoding="utf-8")
+    peer_review = (host / "commands" / "peer-review.md").read_text(encoding="utf-8")
+    assert "pact_team_create" in bootstrap
+    assert "Durable board messages do not natively wake an idled Agent" in peer_review
+    assert 'Agent(description="Cold re-check"' in peer_review
+    assert "serially" in peer_review and "general-purpose" not in peer_review
+    assert "Agent(description=..., prompt=..., resume=" in orchestrator
+    for tool in (
+        "pact_team_create", "pact_member_add", "pact_task_create", "pact_task_update",
+        "pact_message_send", "pact_message_list", "pact_message_ack",
+    ):
+        assert tool in orchestrator, tool
+    policies = matrix["policies"]
+    for section in (
+        "events", "registrations", "modules", "agents", "commands", "skills",
+        "protocols", "workflows", "state", "mcp", "security",
+    ):
+        for row in matrix[section]:
+            policy = policies[row["policy"]]
+            assert policy["disposition"] != "blocked-dependency", row
+            assert policy["mitigation"].strip(), row
+            for witness in policy["witnesses"]:
+                assert (root / witness).is_file(), (section, witness)
+    assert matrix["openActionableGaps"] == []
+    assert all(not row["status"].startswith("pending-") for row in matrix["workflows"])
+    assets = matrix["adapterAssets"]
+    assert assets["reviewedMarkdown"] == assets["reviewedMarkdownProvenance"]["integratedTree"] == 134
+    assert assets["reviewedMarkdownProvenance"]["m14SourceTree"] == 129
+    expected_routes = {"bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"}
+    assert set(assets["commandRoutes"]) == expected_routes
+    receipt_document = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-workflow-receipts.json").read_text(encoding="utf-8")
+    )
+    assert "fresh native Agents" in receipt_document["crossSessionAgentReplayBoundary"]["disposition"]
+    receipts = receipt_document["receipts"]
+    by_workflow = {receipt["workflow"]: receipt for receipt in receipts}
+    assert {"rePACT", "imPACT", "plan-mode", "pause", "refresh", "wrap-up"} <= by_workflow.keys()
+    for workflow, receipt in by_workflow.items():
+        assert receipt["returncode"] == 0, workflow
+        assert receipt["promptStop"] == "end_turn", workflow
+        assert receipt["postToolUseFailures"] == 0, workflow
+        assert receipt["leftoverWorkers"] == [], workflow
+        assert receipt["cleanCloseResponses"] >= 1, workflow
+        assert receipt["providerStderrEmpty"] and receipt["driverStderrEmpty"], workflow
+        assert f"pact-harness:{workflow}" in receipt["skillInvocations"], workflow
+        assert receipt["nativeAgentCalls"], workflow
+        assert receipt["mcpCalls"] > 0, workflow
+        assert len(receipt["sha256"]["provider"]) == 64, workflow
+        acp_path = Path(receipt["root"]) / "artifacts" / "acp-workflow.jsonl"
+        assert acp_path.is_file(), (workflow, acp_path)
+        assert hashlib.sha256(acp_path.read_bytes()).hexdigest() == receipt["sha256"]["acp"], workflow
+        assert receipt["nativeAgentCalls"] == _raw_native_agent_calls(acp_path), workflow
+    assert by_workflow["pause"]["resumeStop"] == "end_turn"
+    assert by_workflow["pause"]["cleanCloseResponses"] == 2
+    assert by_workflow["pause"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["resumeStop"] == "end_turn"
+    assert by_workflow["refresh"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["hookCounts"].get("PreCompact", 0) >= 1
+    assert by_workflow["refresh"]["hookCounts"].get("PostCompact", 0) >= 1
+    assert by_workflow["plan-mode"]["planArtifact"]["bytes"] > 0
+    assert "artifact_paths" in by_workflow["plan-mode"]["journalEventTypes"]
+    assert "session_paused" in by_workflow["pause"]["journalEventTypes"]
+    assert "session_refreshed" in by_workflow["refresh"]["journalEventTypes"]
+    assert "session_end" in by_workflow["wrap-up"]["journalEventTypes"]
+    assert by_workflow["wrap-up"]["cleanup"] == {"worktreeAbsent": True, "branchAbsent": True, "prState": "NONE"}
+    readme = _page("README.md")
+    assert "29 registered modules, 4 async" in _normalise(readme)
+    assert "docs/platforms/kimi-code.md" in readme
 
 
 #: Pin versions whose absorption has a release line, keyed by the release tag.
@@ -260,3 +435,4 @@ def test_removing_a_claim_makes_the_check_red() -> None:
     claim = "**not committed and not enabled**"
     assert _missing(text, [claim]) == []
     assert _missing(text.replace(_normalise(claim), ""), [claim]) == [claim]
+    _assert_kimi_parity_inventory(harness_root())

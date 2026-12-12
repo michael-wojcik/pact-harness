@@ -1,0 +1,376 @@
+{
+  "schemaVersion": 1,
+  "adapter": "kimi-code",
+  "tier": "T2",
+  "adapterAssets": {
+    "flatCommandSkills": 14,
+    "coreBehavioralMarkdown": 84,
+    "reviewedMarkdown": 134,
+    "reviewedMarkdownProvenance": {"m14SourceTree": 129, "integratedTree": 134},
+    "commandRoutes": ["bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"]
+  },
+  "upstream": {
+    "version": "4.9.4",
+    "commit": "25030f89b95bc7575e80eb5fa68b39c1e29017db",
+    "events": 13,
+    "registrations": 35,
+    "registeredModules": 29,
+    "asyncRegistrations": 4,
+    "agents": 13,
+    "commands": 14,
+    "skills": 21,
+    "protocols": 22,
+    "journalEventTypes": 38,
+    "topLevelHookPythonModules": 33
+  },
+  "host": {
+    "cliVersion": "2.10.0",
+    "desktopVersion": "1.7.0",
+    "embeddedCoreVersion": "2.10.0",
+    "cliSha256": "79689722e5d41b23d05fec4b566133e83f3a5a33a768a6c26ef0ee0459304391",
+    "desktopPayloadStatus": "update-sensitive isolated dogfood required",
+    "printLifecycle": "ordinary successful print mode may omit Stop and SessionEnd",
+    "requiredLifecycle": "ACP or Desktop",
+    "requiredMainAgent": "pact-orchestrator with PACT_KIMI_MAIN_AGENT=pact-orchestrator",
+    "requiredScheduling": "exactly one specialist; no AgentSwarm, nesting, overlap or background PACT specialists"
+  },
+  "policies": {
+    "native": {
+      "disposition": "run",
+      "mitigation": "Normalize the real native payload once, preserve raw evidence and execute matching vendored registrations in manifest order.",
+      "witnesses": ["adapters/kimi-code/tests/test_events.py", "python/tests/test_kimi_code_adapter.py"]
+    },
+    "synchronous-async": {
+      "disposition": "replace",
+      "mitigation": "Kimi has no per-hook async field. Execute the upstream async observer synchronously within the bounded shim and do not claim detached delivery or async stdout.",
+      "witnesses": ["adapters/kimi-code/kimi.plugin.json", "adapters/kimi-code/tests/test_assets.py"]
+    },
+    "serial-identity": {
+      "disposition": "adapt",
+      "mitigation": "Bind one pending/active Agent call by normalized call ID, type and prompt digest. Preserve last_finished across the next serial dispatch so late A frames cannot reactivate A or mutate B; third/later specialists and same-session resume retain deterministic identity. After ACP close/session-resume, use fresh member-bound Agents because same-ID child resume can replay the prior result without executing the new prompt. Refuse overlap, nesting, unmatched or ambiguous frames; unknown roles inherit no privilege.",
+      "witnesses": ["adapters/kimi-code/tests/test_identity.py", "adapters/kimi-code/fixtures/parallel-subagents.jsonl", "adapters/kimi-code/fixtures/literal-acp/driver.py"]
+    },
+    "deferred-stop": {
+      "disposition": "adapt",
+      "mitigation": "SubagentStop is observation-only. Persist its refusal and consume it at the next PreToolUse, UserPromptSubmit or non-continuation Stop.",
+      "witnesses": ["adapters/kimi-code/tests/test_render.py", "adapters/kimi-code/tests/test_identity.py"]
+    },
+    "acp-lifecycle": {
+      "disposition": "adapt",
+      "mitigation": "Use ACP/Desktop for Stop and SessionEnd. Print mode has an explicitly incomplete lifecycle and no cleanup parity claim.",
+      "witnesses": ["adapters/kimi-code/fixtures/acp-lifecycle.jsonl", "adapters/kimi-code/tests/test_events.py", "adapters/kimi-code/fixtures/literal-acp/driver.py"]
+    },
+    "bridged-task": {
+      "disposition": "replace",
+      "mitigation": "Accept only validated TurnStarted background-task XML with agreeing category/type/source/id. This is advisory host completion, never a PACT board transition.",
+      "witnesses": ["adapters/kimi-code/tests/test_events.py", "adapters/kimi-code/fixtures/background-task.jsonl"]
+    },
+    "board-required": {
+      "disposition": "replace-with-authoritative-projection",
+      "mitigation": "Use authoritative M10 MCP teams/tasks/messages plus M15's containment-safe projection into vendored team/task JSON for gates, harvest and recovery. Do not substitute native tasks, Tower or mocked doctor tool names. Run serial fresh-Agent/result/resume workflows with explicit teams and M4 context wake/drain integration.",
+      "witnesses": ["python/tests/test_kimi_code_board.py", "python/tests/test_kimi_code_legacy_projection.py", "python/tests/test_mcp.py", "adapters/kimi-code/tests/test_board.py"]
+    },
+    "idle-replacement": {
+      "disposition": "replace",
+      "mitigation": "Disable teammate_idle rather than spoof TeammateIdle. Reconcile through SubagentStop/Stop and recipient-scoped MCP message list/ack.",
+      "witnesses": ["adapters/kimi-code/tests/test_assets.py", "adapters/kimi-code/tests/test_board.py", "python/tests/test_kimi_code_board.py"]
+    },
+    "observation-only": {
+      "disposition": "adapt",
+      "mitigation": "Run the observer and emit bounded systemMessage. A post-event refusal cannot undo the native mutation; in enforce mode persist PostToolUse/PostToolUseFailure deny/block/cancel reasons until a later denial succeeds and enforce predicates in the MCP transaction or next blockable event.",
+      "witnesses": ["adapters/kimi-code/tests/test_render.py"]
+    },
+    "compact-observation": {
+      "disposition": "adapt",
+      "mitigation": "Preserve trigger/token evidence. custom_instructions is unsupported; use journal/board recovery instead of claiming compact instruction injection.",
+      "witnesses": ["adapters/kimi-code/tests/test_events.py", "adapters/kimi-code/tests/test_render.py"]
+    },
+    "gate-certified": {
+      "disposition": "enforce-only-with-witness",
+      "mitigation": "Shadow by default. Promote only when direct Claude/Kimi vendored verdict parity, native rendering and failure direction are witnessed; host launch/timeout still fails open.",
+      "witnesses": ["python/tests/test_gate_matrix.py", "adapters/kimi-code/tests/test_bridge.py", "python/tests/test_kimi_code_conformance.py"]
+    },
+    "inert-upstream": {
+      "disposition": "shadow-disabled-claim",
+      "mitigation": "Preserve registration evidence but do not advertise enforcement. Doctor/pin inspection is the operational stale-pin check until upstream supplies a positive denial witness.",
+      "witnesses": ["docs/conformance/kimi-code-gate-matrix.json", "python/tests/test_gate_matrix.py"]
+    },
+    "advisory-upstream": {
+      "disposition": "shadow",
+      "mitigation": "Run the upstream observer with identical frame semantics. Keep its fail-open/advisory direction explicit and move hard predicates to the MCP board where applicable.",
+      "witnesses": ["python/tests/test_kimi_code_adapter.py", "docs/conformance/kimi-code-gate-matrix.json"]
+    },
+    "command-skill": {
+      "disposition": "adapt",
+      "mitigation": "Use the 14 self-contained flat command-as-Skill assets and invoke Skill(skill=\"pact-harness:<name>\") when ACP/headless slash expansion is unavailable. All ten core workflow routes have real isolated ACP enforce receipts without bootstrap denial. Re-probe interactive TUI expansion after updates.",
+      "witnesses": ["adapters/kimi-code/tests/test_command_assets.py", "adapters/kimi-code/tests/test_assets.py", "adapters/kimi-code/SYSTEM.md"]
+    },
+    "external-prerequisite": {
+      "disposition": "guidance-only",
+      "mitigation": "Package instructions without claiming execution. Install and live-probe external n8n-mcp, browser automation or Telegram dependencies separately; otherwise use the documented fallback.",
+      "witnesses": ["adapters/kimi-code/tests/test_assets.py", "docs/platforms/kimi-code.md"]
+    },
+    "asset-copy": {
+      "disposition": "run",
+      "mitigation": "Install real owned copies, preserve user modifications and invoke explicit Skill bodies. Asset presence alone is not workflow evidence.",
+      "witnesses": ["adapters/kimi-code/tests/test_assets.py", "adapters/kimi-code/tests/test_command_assets.py", "python/tests/test_install_kimi_code.py"]
+    },
+    "state-contract": {
+      "disposition": "adapt",
+      "mitigation": "Align PACT_HOME/CLAUDE_CONFIG_DIR, keep KIMI_CODE_HOME distinct, declare every store and prove dual-project isolation, containment and no host-home writes.",
+      "witnesses": ["python/tests/test_state_contract.py", "python/tests/test_paths.py", "python/tests/test_install_kimi_code.py", "python/tests/test_kimi_code_legacy_projection.py"]
+    },
+    "os-buffer-durability": {
+      "disposition": "honest-limit",
+      "mitigation": "Retain append/flock/private-file behavior and claim OS-buffer durability only. Register emitted types, surface malformed lines and never infer clean absence.",
+      "witnesses": ["python/tests/test_session_journal_invariants.py", "python/tests/test_journal.py"]
+    },
+    "selective-uninstall": {
+      "disposition": "replace",
+      "mitigation": "Use the ownership manifest and staged rollback. Remove only unchanged adapter-owned assets/activation, preserve user assets/config and retain durable PACT state.",
+      "witnesses": ["python/tests/test_install_kimi_code.py", "python/tests/test_doctor_kimi_code.py"]
+    }
+  },
+  "events": [
+    {"event":"UserPromptSubmit","registrations":4,"route":"native UserPromptSubmit","policy":"native"},
+    {"event":"SessionStart","registrations":2,"route":"native SessionStart","policy":"native"},
+    {"event":"PreCompact","registrations":1,"route":"native PreCompact","policy":"compact-observation"},
+    {"event":"PostCompact","registrations":1,"route":"native PostCompact","policy":"compact-observation"},
+    {"event":"PreToolUse","registrations":11,"route":"native PreToolUse; Agent normalized to agent.spawn.pre","policy":"gate-certified"},
+    {"event":"SubagentStop","registrations":1,"route":"native SubagentStop","policy":"deferred-stop"},
+    {"event":"Stop","registrations":1,"route":"native Stop on ACP/Desktop","policy":"acp-lifecycle"},
+    {"event":"SubagentStart","registrations":2,"route":"native SubagentStart after single-active binding","policy":"serial-identity"},
+    {"event":"SessionEnd","registrations":1,"route":"native SessionEnd on ACP close","policy":"acp-lifecycle"},
+    {"event":"TaskCompleted","registrations":1,"route":"validated TurnStarted task.completed XML","policy":"bridged-task"},
+    {"event":"TeammateIdle","registrations":1,"route":"no native event; MCP reconciliation replacement","policy":"idle-replacement"},
+    {"event":"PostToolUse","registrations":7,"route":"native PostToolUse","policy":"observation-only"},
+    {"event":"PostToolUseFailure","registrations":2,"route":"native PostToolUseFailure error object","policy":"observation-only"}
+  ],
+  "registrations": [
+    {"event":"UserPromptSubmit","hook":"bootstrap_marker_writer","matcher":null,"async":false,"policy":"native"},
+    {"event":"UserPromptSubmit","hook":"bootstrap_prompt_gate","matcher":null,"async":false,"policy":"native"},
+    {"event":"UserPromptSubmit","hook":"missed_wake_scan","matcher":null,"async":false,"policy":"board-required"},
+    {"event":"UserPromptSubmit","hook":"pin_marker_writer","matcher":null,"async":true,"policy":"synchronous-async"},
+    {"event":"SessionStart","hook":"session_init","matcher":null,"async":false,"policy":"native"},
+    {"event":"SessionStart","hook":"missed_wake_scan","matcher":null,"async":false,"policy":"board-required"},
+    {"event":"PreCompact","hook":"precompact_state_reminder","matcher":null,"async":false,"policy":"compact-observation"},
+    {"event":"PostCompact","hook":"postcompact_archive","matcher":null,"async":false,"policy":"compact-observation"},
+    {"event":"PreToolUse","hook":"acceptance_stall_launcher","matcher":"^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"bootstrap_gate","matcher":null,"async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"git_commit_check","matcher":"Bash","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"merge_guard_pre","matcher":"Bash","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"wait_filler_gate","matcher":"Bash","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"dispatch_gate","matcher":"Agent","async":false,"policy":"serial-identity"},
+    {"event":"PreToolUse","hook":"worktree_guard","matcher":"Edit|Write","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"pin_staleness_gate","matcher":"Edit|Write","async":false,"policy":"inert-upstream"},
+    {"event":"PreToolUse","hook":"pin_caps_gate","matcher":"Edit|Write","async":false,"policy":"gate-certified"},
+    {"event":"PreToolUse","hook":"handoff_ordering_gate","matcher":"TaskUpdate","async":false,"policy":"board-required"},
+    {"event":"PreToolUse","hook":"task_claim_gate","matcher":"Edit|Write|Bash","async":false,"policy":"advisory-upstream"},
+    {"event":"SubagentStop","hook":"validate_handoff","matcher":null,"async":false,"policy":"deferred-stop"},
+    {"event":"Stop","hook":"stop_background_gate","matcher":null,"async":false,"policy":"acp-lifecycle"},
+    {"event":"SubagentStart","hook":"peer_inject","matcher":null,"async":false,"policy":"serial-identity"},
+    {"event":"SubagentStart","hook":"roster_writer","matcher":null,"async":false,"policy":"serial-identity"},
+    {"event":"SessionEnd","hook":"session_end","matcher":null,"async":true,"policy":"acp-lifecycle"},
+    {"event":"TaskCompleted","hook":"agent_handoff_emitter","matcher":null,"async":false,"policy":"bridged-task"},
+    {"event":"TeammateIdle","hook":"teammate_idle","matcher":null,"async":false,"policy":"idle-replacement"},
+    {"event":"PostToolUse","hook":"track_files","matcher":"Edit|Write|Bash","async":false,"policy":"observation-only"},
+    {"event":"PostToolUse","hook":"file_tracker","matcher":"Edit|Write","async":true,"policy":"synchronous-async"},
+    {"event":"PostToolUse","hook":"merge_guard_post","matcher":"AskUserQuestion|Bash","async":false,"policy":"observation-only"},
+    {"event":"PostToolUse","hook":"task_lifecycle_gate","matcher":"TaskCreate|TaskUpdate","async":false,"policy":"board-required"},
+    {"event":"PostToolUse","hook":"bootstrap_marker_writer","matcher":"Agent","async":false,"policy":"serial-identity"},
+    {"event":"PostToolUse","hook":"roster_writer","matcher":"Agent","async":false,"policy":"serial-identity"},
+    {"event":"PostToolUse","hook":"pin_marker_writer","matcher":"Skill","async":true,"policy":"synchronous-async"},
+    {"event":"PostToolUseFailure","hook":"track_files","matcher":"Bash","async":false,"policy":"observation-only"},
+    {"event":"PostToolUseFailure","hook":"merge_guard_post","matcher":"Bash","async":false,"policy":"observation-only"}
+  ],
+  "modules": [
+    {"module":"acceptance_stall_launcher","behavior":"launch indirect acceptance stall gate; deny counted non-resolution calls 3–4 and end the turn from 5","policy":"gate-certified"},
+    {"module":"agent_handoff_emitter","behavior":"emit/dedup HANDOFF journal records on validated completion","policy":"board-required"},
+    {"module":"bootstrap_gate","behavior":"refuse writes/dispatch before valid bootstrap marker","policy":"gate-certified"},
+    {"module":"bootstrap_marker_writer","behavior":"write content-bound bootstrap marker after canonical secretary completion","policy":"board-required"},
+    {"module":"bootstrap_prompt_gate","behavior":"inject bootstrap ritual until marker exists","policy":"native"},
+    {"module":"dispatch_gate","behavior":"validate named team/task/teachback dispatch and journal decision","policy":"serial-identity"},
+    {"module":"file_tracker","behavior":"track files and detect cross-agent conflicts asynchronously upstream","policy":"synchronous-async"},
+    {"module":"git_commit_check","behavior":"scan staged secrets/credentials/direct API calls with declared fail-open residuals","policy":"gate-certified"},
+    {"module":"handoff_ordering_gate","behavior":"check teachback/HANDOFF ordering and dispatch variety","policy":"board-required"},
+    {"module":"merge_guard_post","behavior":"retire/track merge approvals after Bash or question result","policy":"observation-only"},
+    {"module":"merge_guard_pre","behavior":"deny unapproved irreversible git/network operations within honest-mistake scope","policy":"gate-certified"},
+    {"module":"missed_wake_scan","behavior":"resurface stale intentional waits","policy":"board-required"},
+    {"module":"peer_inject","behavior":"inject actual team peer context once per context window","policy":"serial-identity"},
+    {"module":"pin_caps_gate","behavior":"advise/deny pin count/size/override violations with fail-open residual","policy":"gate-certified"},
+    {"module":"pin_marker_writer","behavior":"record pin/prune Skill markers asynchronously upstream","policy":"synchronous-async"},
+    {"module":"pin_staleness_gate","behavior":"registered stale-pin gate whose writer ordering makes it inert upstream","policy":"inert-upstream"},
+    {"module":"postcompact_archive","behavior":"stage compacted session summaries for attribution","policy":"compact-observation"},
+    {"module":"precompact_state_reminder","behavior":"emit state-preservation custom instructions upstream","policy":"compact-observation"},
+    {"module":"roster_writer","behavior":"bind and confirm subagent roster identity across timing races","policy":"serial-identity"},
+    {"module":"session_end","behavior":"journal end and reap eligible state asynchronously upstream","policy":"acp-lifecycle"},
+    {"module":"session_init","behavior":"initialize state, symlinks, substitutions, memory and recovery context","policy":"native"},
+    {"module":"stop_background_gate","behavior":"block once for unacknowledged background jobs without loops","policy":"acp-lifecycle"},
+    {"module":"task_claim_gate","behavior":"nudge or narrowly auto-claim eligible task ownership","policy":"advisory-upstream"},
+    {"module":"task_lifecycle_gate","behavior":"advise on task wiring, schemas, completion and revision anomalies","policy":"board-required"},
+    {"module":"teammate_idle","behavior":"hold fresh lead-completion waits up to 10s, suggest shutdown at 3 and stop at 5 completed idles upstream; never a decision","policy":"idle-replacement"},
+    {"module":"track_files","behavior":"track Bash mutations and failures for conflict evidence","policy":"observation-only"},
+    {"module":"validate_handoff","behavior":"refuse invalid specialist HANDOFF at SubagentStop upstream","policy":"deferred-stop"},
+    {"module":"wait_filler_gate","behavior":"deny bare filler Bash calls during intentional waits","policy":"gate-certified"},
+    {"module":"worktree_guard","behavior":"guard Edit/Write containment with upstream sibling-prefix/resolution residuals","policy":"gate-certified"}
+  ],
+  "unregisteredModules": [
+    {"module":"acceptance_stall_gate","disposition":"invoked by acceptance_stall_launcher; no extra registration"},
+    {"module":"pact_wait","disposition":"lead-launched watcher CLI polling every 5s with deadline ≤24h; exits 0 fired/3 expired/4 terminal/5 duplicate; use bounded MCP wake/drain when invoked"},
+    {"module":"pin_caps","disposition":"helper of pin caps/prune surfaces; no independent registration"},
+    {"module":"staleness","disposition":"helper for pin freshness; no independent registration"}
+  ],
+  "agents": [
+    {"name":"pact-orchestrator","policy":"asset-copy","requirement":"explicit main agent plus PACT_KIMI_MAIN_AGENT; no implementation edits"},
+    {"name":"pact-preparer","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-architect","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-backend-coder","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-frontend-coder","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-database-engineer","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-devops-engineer","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-n8n","policy":"external-prerequisite","requirement":"serial specialist and external n8n-mcp"},
+    {"name":"pact-test-engineer","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-security-engineer","policy":"board-required","requirement":"serial specialist"},
+    {"name":"pact-qa-engineer","policy":"external-prerequisite","requirement":"serial specialist and external browser/Playwright MCP"},
+    {"name":"pact-auditor","policy":"board-required","requirement":"fresh serial reviewer; preserve byDefault permission mode"},
+    {"name":"pact-secretary","policy":"board-required","requirement":"one canonical secretary member; serial lifecycle and MCP memory"}
+  ],
+  "commands": [
+    {"name":"bootstrap","policy":"board-required","route":"command-skill"},
+    {"name":"orchestrate","policy":"board-required","route":"command-skill"},
+    {"name":"comPACT","policy":"board-required","route":"command-skill"},
+    {"name":"rePACT","policy":"board-required","route":"command-skill"},
+    {"name":"imPACT","policy":"board-required","route":"command-skill"},
+    {"name":"peer-review","policy":"board-required","route":"command-skill"},
+    {"name":"plan-mode","policy":"board-required","route":"command-skill"},
+    {"name":"wrap-up","policy":"board-required","route":"command-skill"},
+    {"name":"pause","policy":"board-required","route":"command-skill"},
+    {"name":"refresh","policy":"board-required","route":"command-skill"},
+    {"name":"next","policy":"command-skill","route":"explicit Skill fallback; home-pinned backlog semantics"},
+    {"name":"pin-memory","policy":"command-skill","route":"explicit Skill fallback; Edit-only and commit-visible pin"},
+    {"name":"telegram-setup","policy":"external-prerequisite","route":"documentation and optional user-configured Telegram only"},
+    {"name":"prune-memory","policy":"command-skill","route":"explicit Skill fallback; ARCHIVED read-back before deletion"}
+  ],
+  "skills": [
+    {"name":"pact-agent-teams","policy":"board-required"},
+    {"name":"pact-architecture-patterns","policy":"asset-copy"},
+    {"name":"pact-coding-standards","policy":"asset-copy"},
+    {"name":"pact-handoff-harvest","policy":"board-required"},
+    {"name":"pact-memory","policy":"asset-copy"},
+    {"name":"pact-prepare-research","policy":"asset-copy"},
+    {"name":"pact-security-patterns","policy":"asset-copy"},
+    {"name":"pact-teachback","policy":"board-required"},
+    {"name":"pact-team-registration","policy":"board-required"},
+    {"name":"pact-testing-strategies","policy":"asset-copy"},
+    {"name":"request-more-context","policy":"asset-copy"},
+    {"name":"telegram-guide","policy":"external-prerequisite"},
+    {"name":"worktree-setup","policy":"asset-copy"},
+    {"name":"worktree-cleanup","policy":"asset-copy"},
+    {"name":"n8n-workflow-patterns","policy":"external-prerequisite"},
+    {"name":"n8n-validation-expert","policy":"external-prerequisite"},
+    {"name":"n8n-node-configuration","policy":"external-prerequisite"},
+    {"name":"n8n-mcp-tools-expert","policy":"external-prerequisite"},
+    {"name":"n8n-expression-syntax","policy":"external-prerequisite"},
+    {"name":"n8n-code-python","policy":"external-prerequisite"},
+    {"name":"n8n-code-javascript","policy":"external-prerequisite"}
+  ],
+  "protocols": [
+    {"name":"algedonic","policy":"asset-copy"},
+    {"name":"pact-agent-stall","policy":"board-required"},
+    {"name":"pact-audit","policy":"asset-copy"},
+    {"name":"pact-communication-charter","policy":"board-required"},
+    {"name":"pact-completeness","policy":"asset-copy"},
+    {"name":"pact-completion-authority","policy":"board-required"},
+    {"name":"pact-ct-teachback","policy":"board-required"},
+    {"name":"pact-phase-transitions","policy":"board-required"},
+    {"name":"pact-protocols","policy":"asset-copy"},
+    {"name":"pact-s1-autonomy","policy":"asset-copy"},
+    {"name":"pact-s2-coordination","policy":"board-required"},
+    {"name":"pact-s4-checkpoints","policy":"board-required"},
+    {"name":"pact-s4-environment","policy":"asset-copy"},
+    {"name":"pact-s4-tension","policy":"asset-copy"},
+    {"name":"pact-s5-policy","policy":"asset-copy"},
+    {"name":"pact-scope-contract","policy":"asset-copy"},
+    {"name":"pact-scope-detection","policy":"asset-copy"},
+    {"name":"pact-scope-phases","policy":"board-required"},
+    {"name":"pact-state-recovery","policy":"state-contract"},
+    {"name":"pact-task-hierarchy","policy":"board-required"},
+    {"name":"pact-variety","policy":"asset-copy"},
+    {"name":"pact-workflows","policy":"board-required"}
+  ],
+  "workflowRouting": {
+    "4-6":"comPACT",
+    "7-10":"orchestrate",
+    "11-14":"plan-mode then orchestrate",
+    "15-16":"research spike",
+    "prepareLock":"novelty and uncertainty >=3",
+    "architectLock":"scope and risk >=3; total >=10 locks both",
+    "skipRules":"CODE never skips; TEST requires all four criteria; other skips need complete plan or concrete analysis",
+    "pauseRecovery":"look back three sessions; claims expire after 14 days",
+    "refreshRecovery":"downgrade claims stale beyond 48 hours"
+  },
+  "workflows": [
+    {"workflow":"bootstrap and secretary ritual","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"create canonical team/secretary through MCP and write marker only after witnessed completion"},
+    {"workflow":"orchestrate PREPARE-ARCHITECT-CODE-TEST","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"serial specialists; preserve phases, artifacts, scoped/full tests and independent audit"},
+    {"workflow":"comPACT","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"serial independent specialists with teachback/HANDOFF and one full-suite boundary"},
+    {"workflow":"rePACT","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"one-level scope-contract decomposition without nested Agent delegation"},
+    {"workflow":"imPACT","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"diagnose board/journal evidence, create retry tasks and escalate at three cycles"},
+    {"workflow":"plan-mode","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"serial planning consultants, synthesized plan and native user approval; no host plan-tool integration claim"},
+    {"workflow":"peer-review","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"at least three fresh serial warm reviewers plus fresh anonymous diff-only taskless read-only cold reviewer; all finding dispositions and same-round re-check"},
+    {"workflow":"pause and resume","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/consolidate/pin before stop; preserve tasks/worktree and consume pause claim once; after ACP close/session-resume reactivate members and use fresh Agents because same-ID child resume can replay the prior result"},
+    {"workflow":"refresh and compact","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/read-only consolidation then real ACP/Desktop compact and bootstrap; no print-lifecycle claim"},
+    {"workflow":"wrap-up and worktree cleanup","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/harvest before any cleanup; preserve OPEN/CLOSED/UNKNOWN and require explicit merge/delete approval"},
+    {"workflow":"backlog next","policy":"state-contract","status":"routed","mitigation":"home-pinned user-intent records, literal witnessed transcription and no deletion"},
+    {"workflow":"pin and prune memory","policy":"advisory-upstream","status":"routed-with-upstream-limits","mitigation":"cap 12 pins/1500 chars per body, override rationale ≤120, stale threshold 2; cap failure remains visible; only ARCHIVED read-back permits deletion; ARCHIVED_DELETE_UNSAFE/NOT_ARCHIVED/UNEVALUABLE never auto-delete and unevaluable requires acknowledgement"}
+  ],
+  "state": [
+    {"surface":"PACT_HOME and CLAUDE_CONFIG_DIR","policy":"state-contract","claim":"aligned deliberate PACT root"},
+    {"surface":"KIMI_CODE_HOME","policy":"state-contract","claim":"distinct host configuration root; never an active-host or lead marker"},
+    {"surface":"teams/tasks/messages","policy":"board-required","claim":"authoritative M10 canonical project/session/team/role state with atomic contained writes and M15 exact vendored projection: teams/<team>/config.json and tasks/<team>/<task_id>.json match canonical state, accepted_by/at, HANDOFF/rejection/revision/cycles and live roster"},
+    {"surface":"session journal","policy":"os-buffer-durability","claim":"append/flock/private files and OS buffers only; no fsync/exactly-once claim; normal/filler retention 30d, paused/refreshed 180d, watcher locks 1d; preserve current/unharvested HANDOFFs and platform session-* teams"},
+    {"surface":"memory DB and vectors","policy":"state-contract","claim":"canonical scoped identity; 32hex IDs with prefixes >=7 project-scoped and full IDs project-blind; first read-shaped use may write and semantic setup may download dependencies"},
+    {"surface":"backlog","policy":"state-contract","claim":"deliberate user intent rather than board mirror; home compatibility declared"},
+    {"surface":"identity binder","policy":"serial-identity","claim":"hashed private session files with bounded identity/board locks, durable deferred refusal, flock, O_NOFOLLOW, dir_fd and atomic replacement"},
+    {"surface":"pause/refresh/recovery/harvest","policy":"board-required","claim":"real journal/board evidence, consumed claims and realignment; malformed evidence is never clean absence"}
+  ],
+  "mcp": [
+    {"surface":"pact_event/pact_gate/pact_status","policy":"native","claim":"stdio evaluation/status; advisory when called by the model"},
+    {"surface":"pact_journal_append/pact_journal_read","policy":"os-buffer-durability","claim":"harness journal access with declared durability"},
+    {"surface":"pact_memory_save/pact_memory_search/pact_memory_status","policy":"state-contract","claim":"memory access with explicit mutation/dependency limits"},
+    {"surface":"pact_team_create/pact_team_get","policy":"board-required","claim":"canonical team creation/read with one-time lead token and host-supported team-lead inbox identity; arbitrary custom lead_name is refused"},
+    {"surface":"pact_member_add/pact_member_remove","policy":"board-required","claim":"lead-only membership and per-member one-time token lifecycle; pre-spawn members are prospective, while joined_at is bounded to sequence after latest member_added and authenticated teammate-owner live transitions, with removed members excluded"},
+    {"surface":"pact_task_create/pact_task_update/pact_task_list/pact_task_get","policy":"board-required","claim":"pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata semantics; A/B wiring, ownership, foreign-dependency denial, exactly one owner-matched revision-current accepted Task A before Task B (declared carve-outs and rename-stable identity), canonical five-field teachback (+reconstruction at variety 11+), six-field HANDOFF, rejection/revision/META-BLOCK invariants, high-variety precedence, lead-only completion/dispute, accepted/deleted immutability, intentional waits and exact raw/projection audit evidence"},
+    {"surface":"pact_message_send/pact_message_list/pact_message_ack","policy":"board-required","claim":"member_name-specific recipient messages and wake/drain without spoofed TeammateIdle; unique-match omission only, duplicate errors, payload {}, monotonic sequence, 8MiB exact newline framing and 256KiB aggregate recovery; native Agent resume is required to wake a persisted specialist"},
+    {"surface":"native tasks and Tower","policy":"idle-replacement","claim":"separate products; never relabel as PACT board state"},
+    {"surface":"n8n-mcp and browser/Playwright","policy":"external-prerequisite","claim":"unbundled and guidance-only until installed and probed"},
+    {"surface":"Telegram telegram_notify/telegram_ask/telegram_check_replies/telegram_status","policy":"external-prerequisite","claim":"optional external configuration/dependencies; no bundled parity claim; only telegram_status is fully functional unconfigured"}
+  ],
+  "security": [
+    {"surface":"host launch/timeout fail-open","policy":"gate-certified","claim":"explicit in-shim deny only; manual native approval for high assurance"},
+    {"surface":"bootstrap fingerprint and same-user identity","policy":"serial-identity","claim":"coordination only, never authentication or MAC"},
+    {"surface":"merge guard","policy":"gate-certified","claim":"honest-mistake prevention; exact operation/target/command token with 15-minute TTL and at most two same-context uses; successful merge retires immediately; obfuscation/httpie/general destroyers outside sandbox claim"},
+    {"surface":"commit scan","policy":"gate-certified","claim":"witnessed denials only; enumeration/content/runtime fail-open residual declared"},
+    {"surface":"worktree containment","policy":"gate-certified","claim":"upstream sibling-prefix/resolution holes not certified; adapter-owned containment uses dir_fd/O_NOFOLLOW"},
+    {"surface":"lifecycle authority","policy":"board-required","claim":"MCP predicates and durable disputes replace reliance on advisory post writes/persona text"},
+    {"surface":"pin caps/prune","policy":"advisory-upstream","claim":"cap can fail open; archive outcome and read-back own deletion safety"},
+    {"surface":"state race and roots","policy":"state-contract","claim":"trusted-anchor adapter writes and declared stores; upstream race remains documented"},
+    {"surface":"dependencies/network","policy":"external-prerequisite","claim":"optional lazy pip/model installs require explicit approval or fallback"},
+    {"surface":"secret redaction and irreversible approval","policy":"gate-certified","claim":"bounded sanitized reasons, journal/Telegram redaction and native user approval"}
+  ],
+  "uninstall": {
+    "policy":"selective-uninstall",
+    "ownershipManifest":"$PACT_HOME/pact-harness/kimi-code-install.json",
+    "preserves":["user config","other plugins and hooks","user MCP entries","user-modified assets","durable PACT journal/memory/board state"],
+    "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
+  },
+  "integratedEvidence": {
+    "M4": "df6d2ca independent review clean: 80 host tests with 51 subtests against final M10, durable refusals, literal bootstrap and real ACP lifecycle receipts",
+    "M10": "909dda0 independent review clean: focused 61, M4 80, M8 26 and full 1187 passed/1 skipped with exact 8MiB framing, deleted-work replacement and real team-lead drain/ack",
+    "M14": "cead5b30 independent review clean: 14 self-contained command skills and 84 core behavioral files; the M14 source review scanned 129 Markdown files and the integrated tree contains 134, with 102 host/asset, 72 board/projection/MCP, 132 warm and 145 adapter tests",
+    "M15": "c00e564 independent review clean: 61 focused, 95 host and 39 state/conformance tests plus 9/9 and 34/34 state lanes; authoritative containment-safe projection preserves joined_at, revision metadata and exact canonical/MCP equality",
+    "M16": "e911322 independent review clean: 85 adapter tests with 145 subtests; last_finished survives the next serial dispatch, late A frames cannot reactivate A or mutate B, and repeated ACP lifecycles pass",
+    "M12-INTEGRATION": "26bd337: M12 preserves mcp T0 by restricting matrices to dsh and kimi-code, with strict captures, cold shadow/enforce and no leftover workers; supported-adapter independent review clean",
+    "M9-ACP": "docs/conformance/kimi-code-workflow-receipts.json: six fresh enforce-from-start ACP receipts cover rePACT, imPACT, plan-mode, pause/resume, refresh/compact and wrap-up/cleanup through actual M14 wrappers, serial native Agents and MCP with clean close and zero leftover workers"
+  },
+  "openActionableGaps": []
+}
