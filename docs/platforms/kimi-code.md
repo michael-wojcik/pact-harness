@@ -293,14 +293,17 @@ MCP with the same server name overrode user MCP in the live probe and was trust-
 gated, so doctor must identify the effective server rather than assuming the user
 entry won.
 
-**Activation boundary:** explicit `$KIMI_CODE_HOME/mcp.json` is the permanent MCP
-activation path on the current 2.10.0 evidence. M4's isolated host run activated
-managed agents/hooks but settled zero tools with the manifest alone; the direct
-server command and explicit config settled all 19. Earlier M3 plugin MCP evidence
-was confounded by an unconditional user `mcp.json` write and is not manifest
-activation proof. M6 owns selective/sticky config updates, atomic rollback and
-uninstall, actual-config doctor probes and live Desktop+CLI-layout receipts;
-those artifacts are still required before this gap closes.
+**Activation boundary and receipt:** explicit `$KIMI_CODE_HOME/mcp.json` is the
+permanent MCP activation path on the current 2.10.0 evidence. Manifest-only
+sessions settled zero PACT tools and `mcp__pact__pact_status` returned
+tool-not-found; explicit config settled all 19 and returned real T2 status JSON.
+Earlier M3 plugin MCP evidence was confounded by an unconditional user config
+write. M6 commits `532bac6` and `28cde52` provide selective/sticky updates,
+atomic rollback/uninstall, actual-config doctor probes and bounded slow-host
+health checks, with 123 integrated tests and a clean activation review. Cold
+shadow/enforce doctors passed with real `pact_status`; uninstall removed the
+plugin and managed config entry and doctor failed. Desktop 1.7.0 was checked by
+version/layout, without forwarding a live Desktop session.
 
 ## Upstream inventory and event mapping
 

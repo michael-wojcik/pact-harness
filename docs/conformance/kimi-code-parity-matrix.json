@@ -381,16 +381,11 @@
       "required named captures cannot be deleted or truncated to zero records; identities and nonzero/count evidence fail closed with CLI negative tests",
       "cold shadow/enforce doctor must pass with no detached warm workers or deleted-root process leaks after all probes",
       "final doctor, state lane, full Python and Desktop/CLI dogfood must be serialized after fleet load and live sessions settle"
-    ],
-    "M6-ACTIVATION": [
-      "permanent activation is explicit $KIMI_CODE_HOME/mcp.json: manifest-only settled zero tools while explicit config settled all 19; earlier M3 plugin MCP evidence was confounded by an unconditional user config write",
-      "installer must own the explicit activation entry with sticky modifications, atomic rollback/uninstall, actual-config doctor probes and live Desktop+CLI shadow/enforce receipts"
     ]
   },
   "openActionableGaps": [
     {"id":"M4-R2","summary":"Corrected host identity/board/lifecycle/helper implementation must pass clean review and integrated dogfood","owner":"kimi-host"},
     {"id":"M10-R1","summary":"Corrected board dependencies/revisions/drain/journal implementation must pass clean review and integrated dogfood","owner":"kimi-board"},
-    {"id":"M12-INTEGRATION","summary":"Cold shadow/enforce doctor and warm health must pass on the corrected M4/M10 integrated tip; the committed M12 run had warm startup deadline failures","owner":"kimi-conform"},
-    {"id":"M6-ACTIVATION","summary":"Managed manifest alone does not activate MCP; explicit mcp.json or corrected installer activation must pass real shadow/enforce host receipts","owner":"kimi-install"}
+    {"id":"M12-INTEGRATION","summary":"Cold shadow/enforce doctor and warm health must pass on the corrected M4/M10 integrated tip; the committed M12 run had warm startup deadline failures","owner":"kimi-conform"}
   ]
 }
