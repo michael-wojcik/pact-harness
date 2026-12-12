@@ -1,0 +1,352 @@
+"""Hermetic reversible-install tests for the Kimi managed plugin."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from pact_harness.install import kimi_code
+
+
+def make_source(root: Path) -> Path:
+    source = root / "source"
+    (source / "hooks").mkdir(parents=True)
+    (source / "agents").mkdir()
+    (source / "skills" / "pact-test").mkdir(parents=True)
+    (source / "pact_kimi").mkdir()
+    manifest = {
+        "name": "pact-harness",
+        "version": "1.0.0",
+        "skills": "./skills/",
+        "agents": "./agents/",
+        "hooks": [
+            {
+                "event": "PreToolUse",
+                "matcher": "Bash",
+                "command": "python3 -P -S ./hooks/pact_kimi_hook.py",
+                "timeout": 5,
+            },
+            {
+                "event": "Stop",
+                "command": "python3 -P -S ./hooks/pact_kimi_hook.py",
+                "timeout": 5,
+            },
+        ],
+        "mcpServers": {
+            "pact": {
+                "command": "python3",
+                "args": ["-P", "-S", "-m", "pact_harness", "mcp", "serve", "--adapter", "kimi-code"],
+            }
+        },
+    }
+    (source / "kimi.plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "hooks" / "pact_kimi_hook.py").write_text(
+        "import json, sys\n"
+        "if '--health' in sys.argv:\n"
+        "    print(json.dumps({'status': 'ok', 'transport': 'warm', 'worker': {'type': 'ping', 'status': 'ok', 'digest': 'test', 'pin': {}}}))\n",
+        encoding="utf-8",
+    )
+    (source / "agents" / "pact-orchestrator.md").write_text("original agent\n", encoding="utf-8")
+    (source / "skills" / "pact-test" / "SKILL.md").write_text("original skill\n", encoding="utf-8")
+    (source / "pact_kimi" / "__init__.py").write_text("", encoding="utf-8")
+    (source / "tests").mkdir()
+    (source / "tests" / "not_installed.txt").write_text("test only", encoding="utf-8")
+    return source
+
+
+def roots(tmp_path: Path) -> tuple[Path, Path]:
+    return tmp_path / "kimi", tmp_path / "state"
+
+
+def environment(tmp_path: Path) -> dict[str, str]:
+    pact_plugin = tmp_path / "vendor"
+    (pact_plugin / "hooks").mkdir(parents=True, exist_ok=True)
+    (pact_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "PACT_PYTHON": sys.executable,
+        "PACT_PLUGIN_ROOT": str(pact_plugin),
+        "KIMI_CODE_SESSION_ID": "stale-session",
+        "KIMI_CODE_WORKSPACE_ID": "stale-workspace",
+        "SECRET_TOKEN": "do-not-inherit",
+    }
+
+
+def install(tmp_path: Path, source: Path, mode: str = "shadow"):
+    kimi, state = roots(tmp_path)
+    return kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=kimi,
+        state_root=state,
+        mode=mode,
+        env=environment(tmp_path),
+    )
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    kimi.mkdir(parents=True)
+    config = kimi / "config.toml"
+    config.write_text("default_permission_mode = 'manual'\n", encoding="utf-8")
+    mcp = kimi / "mcp.json"
+    mcp.write_text('{"mcpServers":{"user":{"command":"user-server"}}}\n', encoding="utf-8")
+    plugins = kimi / "plugins"
+    plugins.mkdir()
+    (plugins / "installed.json").write_text(
+        json.dumps({"version": 1, "plugins": [{"id": "other", "root": "/other", "enabled": True}]}),
+        encoding="utf-8",
+    )
+    source_before = {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()}
+
+    result = install(tmp_path, source)
+
+    assert result.mode == "shadow"
+    assert result.plugin_root == kimi / "plugins" / "managed" / "pact-harness"
+    assert result.manifest_path.is_file()
+    assert config.read_text(encoding="utf-8") == "default_permission_mode = 'manual'\n"
+    assert mcp.read_text(encoding="utf-8") == '{"mcpServers":{"user":{"command":"user-server"}}}\n'
+    activation = read_json(kimi / "plugins" / "installed.json")
+    assert activation["plugins"][0]["id"] == "other"
+    own = next(entry for entry in activation["plugins"] if entry["id"] == "pact-harness")
+    assert own["enabled"] is True
+    assert own["root"] == str(result.plugin_root)
+    assert not (result.plugin_root / "tests").exists()
+    assert {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()} == source_before
+    manifest = read_json(result.plugin_root / "kimi.plugin.json")
+    for hook in manifest["hooks"]:
+        command = hook["command"]
+        assert command.startswith("/usr/bin/env -i ")
+        assert f"PACT_HOME={state}" in command
+        assert f"CLAUDE_CONFIG_DIR={state}" in command
+        assert "PACT_KIMI_MODE=shadow" in command
+        assert "KIMI_CODE_SESSION_ID" not in command
+        assert "KIMI_CODE_WORKSPACE_ID" not in command
+        assert "SECRET_TOKEN" not in command
+        assert "-P" in command and "-S" in command
+    pact = manifest["mcpServers"]["pact"]
+    assert pact["command"] == sys.executable
+    assert pact["env"]["PACT_HOME"] == str(state)
+    assert pact["env"]["KIMI_CODE_HOME"] == str(kimi)
+    assert pact["env"]["PACT_KIMI_MODE"] == "shadow"
+    assert pact["args"][:2] == ["-P", "-S"]
+
+
+def test_existing_state_root_is_secured_for_the_warm_worker(tmp_path: Path) -> None:
+    import stat
+
+    source = make_source(tmp_path)
+    _, state = roots(tmp_path)
+    state.mkdir(parents=True, mode=0o755)
+    state.chmod(0o755)
+    result = install(tmp_path, source)
+    assert stat.S_IMODE(result.state_root.stat().st_mode) == 0o700
+
+
+def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source)
+    modified = first.plugin_root / "agents" / "pact-orchestrator.md"
+    modified.write_text("user customized agent\n", encoding="utf-8")
+    extra = first.plugin_root / "skills" / "user-skill" / "SKILL.md"
+    extra.parent.mkdir()
+    extra.write_text("user skill\n", encoding="utf-8")
+    user_hook = first.plugin_root / "hooks" / "user_hook.py"
+    user_hook.write_text("# user hook\n", encoding="utf-8")
+    (source / "skills" / "pact-test" / "SKILL.md").write_text("new upstream skill\n", encoding="utf-8")
+    (source / "agents" / "pact-orchestrator.md").write_text("new upstream agent\n", encoding="utf-8")
+    activation_path = first.kimi_home / "plugins" / "installed.json"
+    activation = read_json(activation_path)
+    activation["plugins"].append({"id": "added-later", "root": "/later", "enabled": False})
+    activation_path.write_text(json.dumps(activation), encoding="utf-8")
+
+    second = install(tmp_path, source, mode="enforce")
+
+    assert second.mode == "enforce"
+    assert "agents/pact-orchestrator.md" in second.preserved
+    assert modified.read_text(encoding="utf-8") == "user customized agent\n"
+    assert (second.plugin_root / "skills" / "pact-test" / "SKILL.md").read_text(encoding="utf-8") == "new upstream skill\n"
+    assert extra.read_text(encoding="utf-8") == "user skill\n"
+    assert user_hook.read_text(encoding="utf-8") == "# user hook\n"
+    assert {entry["id"] for entry in read_json(activation_path)["plugins"]} == {"pact-harness", "added-later"}
+    assert "PACT_KIMI_MODE=enforce" in read_json(second.plugin_root / "kimi.plugin.json")["hooks"][0]["command"]
+
+    removed = kimi_code.uninstall_kimi_code(
+        kimi_home=second.kimi_home,
+        state_root=second.state_root,
+        env=environment(tmp_path),
+    )
+
+    assert modified.read_text(encoding="utf-8") == "user customized agent\n"
+    assert extra.read_text(encoding="utf-8") == "user skill\n"
+    assert user_hook.read_text(encoding="utf-8") == "# user hook\n"
+    assert not (second.plugin_root / "skills" / "pact-test" / "SKILL.md").exists()
+    assert not (second.plugin_root / "kimi.plugin.json").exists()
+    assert "agents/pact-orchestrator.md" in removed.preserved
+    assert read_json(activation_path)["plugins"] == [{"id": "added-later", "root": "/later", "enabled": False}]
+    assert not second.manifest_path.exists()
+
+
+def test_plain_reinstall_preserves_enforce_mode(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source, mode="enforce")
+    second = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=first.kimi_home,
+        state_root=first.state_root,
+        env=environment(tmp_path),
+    )
+    assert second.mode == "enforce"
+    assert read_json(second.manifest_path)["mode"] == "enforce"
+
+
+def test_uninstall_removes_an_unmodified_tree_and_is_safe_when_already_absent(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    removed = kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
+    assert removed.removed > 0
+    assert not result.plugin_root.exists()
+    assert read_json(result.kimi_home / "plugins" / "installed.json")["plugins"] == []
+    again = kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
+    assert again.removed == 0
+
+
+def test_foreign_plugin_target_is_refused_without_overwrite(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    foreign = kimi / "plugins" / "managed" / "pact-harness"
+    foreign.mkdir(parents=True)
+    marker = foreign / "user.txt"
+    marker.write_text("foreign", encoding="utf-8")
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="foreign"):
+        install(tmp_path, source)
+    assert marker.read_text(encoding="utf-8") == "foreign"
+    assert not (state / "pact-harness" / kimi_code.OWNERSHIP_NAME).exists()
+
+
+def test_symlinked_managed_ancestor_and_source_asset_are_refused(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (kimi / "plugins").mkdir(parents=True)
+    (kimi / "plugins" / "managed").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(kimi_code.KimiCodeInstallError):
+        install(tmp_path, source)
+    assert list(outside.iterdir()) == []
+
+    (kimi / "plugins" / "managed").unlink()
+    (source / "agents" / "escape").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="symlink"):
+        install(tmp_path, source)
+    assert not (kimi / "plugins" / "managed" / "pact-harness").exists()
+
+
+def test_symlinked_installed_file_is_never_followed_on_reinstall(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside", encoding="utf-8")
+    target = result.plugin_root / "agents" / "pact-orchestrator.md"
+    target.unlink()
+    target.symlink_to(outside)
+    activation_before = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="symlink"):
+        install(tmp_path, source)
+    assert outside.read_text(encoding="utf-8") == "outside"
+    assert target.is_symlink()
+    assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == activation_before
+
+
+def test_interrupted_reinstall_rolls_back_files_activation_and_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    original_manifest = result.manifest_path.read_bytes()
+    original_activation = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    original_agent = (result.plugin_root / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    (source / "agents" / "pact-orchestrator.md").write_text("new version\n", encoding="utf-8")
+    real_write = kimi_code._write_bytes
+
+    def fail_ownership(root_fd, relative, data, *, mode=0o600):
+        if relative.endswith(kimi_code.OWNERSHIP_NAME):
+            raise kimi_code.KimiCodeInstallError("simulated interruption")
+        return real_write(root_fd, relative, data, mode=mode)
+
+    monkeypatch.setattr(kimi_code, "_write_bytes", fail_ownership)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="simulated interruption"):
+        install(tmp_path, source, mode="enforce")
+    monkeypatch.setattr(kimi_code, "_write_bytes", real_write)
+    assert result.manifest_path.read_bytes() == original_manifest
+    assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == original_activation
+    assert (result.plugin_root / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8") == original_agent
+
+
+def test_interrupted_uninstall_restores_the_complete_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    before = {path.relative_to(result.plugin_root): path.read_bytes() for path in result.plugin_root.rglob("*") if path.is_file()}
+    activation_before = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    real_unlink = kimi_code._unlink
+
+    def fail_manifest(root_fd, relative):
+        if relative.endswith(kimi_code.OWNERSHIP_NAME):
+            raise kimi_code.KimiCodeInstallError("simulated uninstall interruption")
+        return real_unlink(root_fd, relative)
+
+    monkeypatch.setattr(kimi_code, "_unlink", fail_manifest)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="simulated uninstall interruption"):
+        kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
+    assert result.manifest_path.is_file()
+    assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == activation_before
+    after = {path.relative_to(result.plugin_root): path.read_bytes() for path in result.plugin_root.rglob("*") if path.is_file()}
+    assert after == before
+
+
+def test_dual_projects_have_independent_roots_modes_and_manifests(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    one_root = tmp_path / "one"
+    two_root = tmp_path / "two"
+    one_source = make_source(one_root)
+    two_source = make_source(two_root)
+    one = install(one_root, one_source, mode="shadow")
+    two = install(two_root, two_source, mode="enforce")
+    assert one.plugin_root != two.plugin_root
+    assert one.manifest_path != two.manifest_path
+    assert read_json(one.manifest_path)["mode"] == "shadow"
+    assert read_json(two.manifest_path)["mode"] == "enforce"
+    (two.plugin_root / "agents" / "pact-orchestrator.md").write_text("two only", encoding="utf-8")
+    assert (one.plugin_root / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8") == "original agent\n"
+    assert source.is_dir()
+
+
+def test_nested_or_equal_state_roots_are_refused(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi = tmp_path / "kimi"
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="distinct"):
+        kimi_code.install_kimi_code(source=source, kimi_home=kimi, state_root=kimi, env=environment(tmp_path))
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="distinct"):
+        kimi_code.install_kimi_code(source=source, kimi_home=kimi, state_root=kimi / "state", env=environment(tmp_path))
+
+
+def test_invalid_mode_is_rejected_before_install(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="mode"):
+        install(tmp_path, source, mode="off")
+
+
+def test_scrubbed_environment_drops_secrets_and_host_identity(tmp_path: Path) -> None:
+    env = kimi_code.scrubbed_environment({"PACT_HOME": str(tmp_path / "state")}, base_env=environment(tmp_path))
+    assert env["PACT_HOME"] == str(tmp_path / "state")
+    assert "SECRET_TOKEN" not in env
+    assert "KIMI_CODE_SESSION_ID" not in env
+    assert "KIMI_CODE_WORKSPACE_ID" not in env
+    assert env["PYTHONNOUSERSITE"] == "1"
