@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
+from . import board_journal
+
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_STATE_BYTES = 32 * 1024 * 1024
@@ -44,6 +46,22 @@ HANDOFF_REQUIRED_FIELDS = (
     "integration",
     "open_questions",
 )
+TEACHBACK_SUBJECT_PATTERN = re.compile(r"^[a-z0-9-]+: TEACHBACK\b")
+SPECIALIST_AGENT_TYPES = frozenset({
+    "pact-preparer",
+    "pact-architect",
+    "pact-backend-coder",
+    "pact-frontend-coder",
+    "pact-database-engineer",
+    "pact-devops-engineer",
+    "pact-n8n",
+    "pact-test-engineer",
+    "pact-security-engineer",
+    "pact-qa-engineer",
+    "pact-auditor",
+    "pact-secretary",
+})
+TEACHBACK_EXEMPT_AGENT_TYPES = frozenset({"pact-secretary"})
 
 
 class BoardError(ValueError):
@@ -92,6 +110,10 @@ def _session_id(value: str) -> str:
     return value
 
 
+def _is_teachback_subject(value: Any) -> bool:
+    return isinstance(value, str) and TEACHBACK_SUBJECT_PATTERN.match(value) is not None
+
+
 def _token_hash(identity: str, token: str) -> str:
     return _digest("pact-board-token", identity, token)
 
@@ -129,8 +151,8 @@ def _message_identity(team_id: str, sequence: int) -> str:
     return "msg_" + _digest("pact-kimi-board-message", team_id, str(sequence))[:24]
 
 
-def _hook_binding_key(session_id: str, profile: str) -> str:
-    return _digest("pact-kimi-board-hook", session_id, profile)
+def _hook_binding_key(session_id: str, profile: str, member_name: str) -> str:
+    return _digest("pact-kimi-board-hook", session_id, profile, member_name)
 
 
 def _empty_state(canonical_path: str, project_id: str) -> dict[str, Any]:
@@ -140,6 +162,7 @@ def _empty_state(canonical_path: str, project_id: str) -> dict[str, Any]:
         "revision": 0,
         "teams": {},
         "hook_bindings": {},
+        "pending_journal": [],
     }
 
 
@@ -149,6 +172,106 @@ def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
     return value
 
 
+def _require_text(value: Any, label: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        raise BoardError("malformed_state", f"{label} must be a non-empty string")
+    return value
+
+
+def _require_integer(value: Any, label: str, *, minimum: int = 0) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise BoardError("malformed_state", f"{label} must be an integer >= {minimum}")
+    return value
+
+
+def _require_boolean(value: Any, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise BoardError("malformed_state", f"{label} must be boolean")
+    return value
+
+
+def _require_string_list(value: Any, label: str) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise BoardError("malformed_state", f"{label} must be an array of non-empty strings")
+    return value
+
+
+def _validate_actor_record(value: Any, label: str) -> None:
+    actor = _require_mapping(value, label)
+    for field in ("id", "name", "role", "agent_type", "token_hash"):
+        _require_text(actor.get(field), f"{label}.{field}")
+    if actor["role"] not in {"lead", "teammate"}:
+        raise BoardError("malformed_state", f"{label}.role is invalid")
+    _require_boolean(actor.get("active"), f"{label}.active")
+
+
+def _validate_task_record(task_id: str, value: Any) -> None:
+    task = _require_mapping(value, f"task {task_id}")
+    if task.get("id") != task_id:
+        raise BoardError("malformed_state", f"task {task_id} identity does not match its key")
+    for field in ("subject", "description", "created_at", "updated_at", "created_by"):
+        _require_text(task.get(field), f"task {task_id}.{field}")
+    if task.get("status") not in {"pending", "in_progress", "completed", "deleted"}:
+        raise BoardError("malformed_state", f"task {task_id}.status is invalid")
+    if task.get("owner") is not None:
+        _require_text(task["owner"], f"task {task_id}.owner")
+    metadata = _require_mapping(task.get("metadata"), f"task {task_id}.metadata")
+    if "revision_number" in metadata:
+        _require_integer(metadata["revision_number"], f"task {task_id}.metadata.revision_number", minimum=1)
+    for rejection_key in ("teachback_rejection", "handoff_rejection"):
+        if rejection_key in metadata:
+            rejection = _require_mapping(metadata[rejection_key], f"task {task_id}.{rejection_key}")
+            _require_integer(
+                rejection.get("revision_number"),
+                f"task {task_id}.{rejection_key}.revision_number",
+                minimum=1,
+            )
+    _require_string_list(task.get("blockedBy"), f"task {task_id}.blockedBy")
+    _require_string_list(task.get("blocks"), f"task {task_id}.blocks")
+    if task.get("accepted_by") is not None:
+        _require_text(task["accepted_by"], f"task {task_id}.accepted_by")
+    if task.get("accepted_at") is not None:
+        _require_text(task["accepted_at"], f"task {task_id}.accepted_at")
+    _require_integer(task.get("rejection_cycles"), f"task {task_id}.rejection_cycles")
+    _require_integer(task.get("update_sequence"), f"task {task_id}.update_sequence")
+
+
+def _validate_message_record(message_id: str, value: Any) -> None:
+    message = _require_mapping(value, f"message {message_id}")
+    if message.get("id") != message_id:
+        raise BoardError("malformed_state", f"message {message_id} identity does not match its key")
+    for field in ("from", "from_id", "to", "to_id", "text", "timestamp", "type"):
+        _require_text(message.get(field), f"message {message_id}.{field}")
+    _require_text(message.get("message"), f"message {message_id}.message", allow_empty=True)
+    if message.get("summary") is not None and not isinstance(message["summary"], str):
+        raise BoardError("malformed_state", f"message {message_id}.summary must be a string or null")
+    if message.get("task_id") is not None:
+        _require_text(message["task_id"], f"message {message_id}.task_id")
+    _require_mapping(message.get("payload"), f"message {message_id}.payload")
+    if message.get("acknowledged_at") is not None:
+        _require_text(message["acknowledged_at"], f"message {message_id}.acknowledged_at")
+    _require_integer(message.get("sequence"), f"message {message_id}.sequence", minimum=1)
+
+
+def _validate_pending_journal(value: Any) -> None:
+    if not isinstance(value, list):
+        raise BoardError("malformed_state", "pending_journal must be an array")
+    for index, event_value in enumerate(value):
+        event = _require_mapping(event_value, f"pending_journal[{index}]")
+        _require_integer(event.get("v"), f"pending_journal[{index}].v", minimum=1)
+        for field in ("type", "ts", "event_id", "session_id"):
+            _require_text(event.get(field), f"pending_journal[{index}].{field}")
+        if event["type"] == "task_created":
+            for field in ("task_id", "team", "subject"):
+                _require_text(event.get(field), f"pending_journal[{index}].{field}")
+        elif event["type"] == "agent_handoff":
+            for field in ("agent", "task_id", "task_subject", "team"):
+                _require_text(event.get(field), f"pending_journal[{index}].{field}")
+            _require_mapping(event.get("handoff"), f"pending_journal[{index}].handoff")
+        else:
+            raise BoardError("malformed_state", f"pending_journal[{index}].type is unsupported")
+
+
 def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[str, Any]:
     root = _require_mapping(state, "board state")
     if root.get("v") != STATE_VERSION:
@@ -156,26 +279,81 @@ def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[st
     project = _require_mapping(root.get("project"), "project")
     if project.get("id") != project_id or project.get("canonical_path") != canonical_path:
         raise BoardError("project_mismatch", "board state belongs to a different canonical project")
-    if not isinstance(root.get("revision"), int) or isinstance(root.get("revision"), bool):
-        raise BoardError("malformed_state", "board revision must be an integer")
+    _require_integer(root.get("revision"), "board revision")
     teams = _require_mapping(root.get("teams"), "teams")
-    _require_mapping(root.get("hook_bindings"), "hook_bindings")
+    bindings = _require_mapping(root.get("hook_bindings"), "hook_bindings")
+    pending = root.setdefault("pending_journal", [])
+    _validate_pending_journal(pending)
     for team_id, team_value in teams.items():
         team = _require_mapping(team_value, f"team {team_id}")
         if team.get("id") != team_id:
             raise BoardError("malformed_state", "team identity does not match its storage key")
         for field in ("name", "session_id", "created_at"):
-            if not isinstance(team.get(field), str):
-                raise BoardError("malformed_state", f"team field {field} must be a string")
-        _require_mapping(team.get("lead"), "team lead")
-        for field in ("members", "tasks", "messages", "used_task_ids"):
-            if not isinstance(team.get(field), dict):
-                raise BoardError("malformed_state", f"team field {field} must be an object")
-        if not isinstance(team.get("events"), list):
-            raise BoardError("malformed_state", "team events must be an array")
+            _require_text(team.get(field), f"team {team_id}.{field}")
+        _validate_actor_record(team.get("lead"), f"team {team_id}.lead")
+        members = _require_mapping(team.get("members"), f"team {team_id}.members")
+        for member_id, member in members.items():
+            _validate_actor_record(member, f"member {member_id}")
+            if member["id"] != member_id:
+                raise BoardError("malformed_state", f"member {member_id} identity does not match its key")
+        tasks = _require_mapping(team.get("tasks"), f"team {team_id}.tasks")
+        for task_id, task in tasks.items():
+            _validate_task_record(task_id, task)
+            for dependency in (*task["blockedBy"], *task["blocks"]):
+                if dependency not in tasks:
+                    raise BoardError("malformed_state", f"task {task_id} has an unresolved dependency")
+        messages = _require_mapping(team.get("messages"), f"team {team_id}.messages")
+        for sequence, (message_id, message_value) in enumerate(messages.items(), start=1):
+            message = _require_mapping(message_value, f"message {message_id}")
+            message.setdefault("sequence", sequence)
+            if message.get("payload") is None:
+                message["payload"] = {}
+            _validate_message_record(message_id, message)
+        used = _require_mapping(team.get("used_task_ids"), f"team {team_id}.used_task_ids")
+        for task_id, tombstone_value in used.items():
+            tombstone = _require_mapping(tombstone_value, f"task tombstone {task_id}")
+            _require_text(tombstone.get("created_at"), f"task tombstone {task_id}.created_at")
+            _require_text(tombstone.get("created_by"), f"task tombstone {task_id}.created_by")
+        events = team.get("events")
+        if not isinstance(events, list):
+            raise BoardError("malformed_state", f"team {team_id}.events must be an array")
+        for index, event_value in enumerate(events):
+            event = _require_mapping(event_value, f"team {team_id}.events[{index}]")
+            _require_integer(event.get("sequence"), "event.sequence", minimum=1)
+            _require_text(event.get("type"), "event.type")
+            _require_text(event.get("at"), "event.at")
+            event_actor = _require_mapping(event.get("actor"), "event.actor")
+            for field in ("id", "name", "role"):
+                _require_text(event_actor.get(field), f"event.actor.{field}")
         for numeric in ("next_task_sequence", "next_message_sequence", "next_event_sequence"):
-            if not isinstance(team.get(numeric), int) or isinstance(team.get(numeric), bool):
-                raise BoardError("malformed_state", f"team field {numeric} must be an integer")
+            _require_integer(team.get(numeric), f"team {team_id}.{numeric}", minimum=1)
+        max_message = max((message["sequence"] for message in messages.values()), default=0)
+        if team["next_message_sequence"] <= max_message:
+            raise BoardError("malformed_state", f"team {team_id} message sequence is not monotonic")
+        max_event = max((event["sequence"] for event in events), default=0)
+        if team["next_event_sequence"] <= max_event:
+            raise BoardError("malformed_state", f"team {team_id} event sequence is not monotonic")
+    rebound: dict[str, Any] = {}
+    for old_key, binding_value in bindings.items():
+        binding = dict(_require_mapping(binding_value, f"hook binding {old_key}"))
+        team = teams.get(binding.get("team_id"))
+        if team is None:
+            raise BoardError("malformed_state", "hook binding names an unknown team")
+        actor_id = binding.get("actor_id")
+        actor = team["lead"] if team["lead"]["id"] == actor_id else team["members"].get(actor_id)
+        if actor is None:
+            raise BoardError("malformed_state", "hook binding names an unknown actor")
+        _require_text(binding.get("token"), f"hook binding {old_key}.token")
+        binding.update({
+            "session_id": team["session_id"],
+            "profile": actor["agent_type"],
+            "member_name": actor["name"],
+        })
+        key = _hook_binding_key(binding["session_id"], binding["profile"], binding["member_name"])
+        if key in rebound:
+            raise BoardError("malformed_state", "duplicate canonical hook binding")
+        rebound[key] = binding
+    root["hook_bindings"] = rebound
     return dict(root)
 
 
@@ -313,9 +491,17 @@ class Board:
                         if not (create and exc.code == "state_not_found"):
                             raise
                         state = _empty_state(canonical_path, project_id)
+                    if state["pending_journal"]:
+                        board_journal.flush_pending(directory_fd, state)
+                        state["pending_journal"] = []
+                        _write_state(directory_fd, state)
                     result = operation(state)
                     if write:
                         state["revision"] += 1
+                        _write_state(directory_fd, state)
+                    if state["pending_journal"]:
+                        board_journal.flush_pending(directory_fd, state)
+                        state["pending_journal"] = []
                         _write_state(directory_fd, state)
                     return result
                 finally:
@@ -390,6 +576,7 @@ class Board:
 
     def _record_submission(
         self,
+        state: dict[str, Any],
         team: dict[str, Any],
         task: Mapping[str, Any],
         actor: Mapping[str, Any],
@@ -410,6 +597,9 @@ class Board:
                 key: copy.deepcopy(task["metadata"][key]),
             },
         )
+        if kind == "handoff" and task.get("owner") and not _is_teachback_subject(task["subject"]) and not self._is_signal(task):
+            event_id = f"{team['id']}:{team['next_event_sequence'] - 1}"
+            state["pending_journal"].append(board_journal.agent_handoff_event(team, task, event_id))
 
     def _public_actor(self, actor: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -473,7 +663,7 @@ class Board:
                 "next_message_sequence": 1,
                 "next_event_sequence": 1,
             }
-            binding_key = _hook_binding_key(session, "pact-orchestrator")
+            binding_key = _hook_binding_key(session, "pact-orchestrator", normalized_lead)
             existing_binding = state["hook_bindings"].get(binding_key)
             if existing_binding is not None:
                 raise BoardError("session_team_conflict", "this session/profile is already bound to a team")
@@ -481,6 +671,9 @@ class Board:
                 "team_id": team_id,
                 "actor_id": lead_id,
                 "token": token,
+                "session_id": session,
+                "profile": "pact-orchestrator",
+                "member_name": normalized_lead,
             }
             state["teams"][team_id] = record
             self._record(record, "team_created", lead)
@@ -531,11 +724,18 @@ class Board:
                 "token_hash": _token_hash(member_id, token),
                 "active": True,
             }
+            binding_key = _hook_binding_key(team["session_id"], normalized_type, normalized)
+            existing_binding = state["hook_bindings"].get(binding_key)
+            if existing_binding is not None and existing_binding.get("actor_id") != member_id:
+                raise BoardError("session_team_conflict", "this session/profile/member is already bound")
             team["members"][member_id] = member
-            state["hook_bindings"][_hook_binding_key(team["session_id"], normalized_type)] = {
+            state["hook_bindings"][binding_key] = {
                 "team_id": team["id"],
                 "actor_id": member_id,
                 "token": token,
+                "session_id": team["session_id"],
+                "profile": normalized_type,
+                "member_name": normalized,
             }
             self._record(team, "member_added", actor, detail={"member_id": member_id})
             return {"team_id": team["id"], "actor": self._public_actor(member), "token": token}
@@ -560,7 +760,7 @@ class Board:
             if member is None:
                 raise BoardError("actor_not_found", "active teammate does not exist")
             member["active"] = False
-            binding_key = _hook_binding_key(team["session_id"], member["agent_type"])
+            binding_key = _hook_binding_key(team["session_id"], member["agent_type"], normalized)
             binding = state["hook_bindings"].get(binding_key)
             if binding is not None and binding.get("actor_id") == member["id"]:
                 del state["hook_bindings"][binding_key]
@@ -601,6 +801,65 @@ class Board:
             return True
         return task["status"] == "completed" and "completion_disputed" not in task["metadata"]
 
+    def _requires_teachback(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> bool:
+        owner = self._owner(team, task.get("owner"))
+        return bool(
+            owner is not None
+            and owner["role"] == "teammate"
+            and owner["agent_type"] in SPECIALIST_AGENT_TYPES
+            and owner["agent_type"] not in TEACHBACK_EXEMPT_AGENT_TYPES
+            and not self._is_signal(task)
+            and not _is_teachback_subject(task["subject"])
+        )
+
+    def _submission_current(self, metadata: Mapping[str, Any], key: str) -> bool:
+        if key not in metadata:
+            return False
+        revision = metadata.get("revision_number", 1)
+        rejection_key = "teachback_rejection" if key == "teachback_submit" else "handoff_rejection"
+        rejection = metadata.get(rejection_key)
+        if isinstance(rejection, Mapping):
+            rejected_revision = rejection.get("revision_number", 1)
+            if not isinstance(rejected_revision, int) or isinstance(rejected_revision, bool):
+                return False
+            if not isinstance(revision, int) or isinstance(revision, bool) or revision <= rejected_revision:
+                return False
+        return True
+
+    def _teachback_pair(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> Mapping[str, Any]:
+        gates = [
+            team["tasks"][blocker]
+            for blocker in task["blockedBy"]
+            if blocker in team["tasks"] and _is_teachback_subject(team["tasks"][blocker]["subject"])
+        ]
+        if len(gates) != 1:
+            raise BoardError("teachback_required", "specialist work requires exactly one teachback Task A")
+        gate = gates[0]
+        if gate.get("owner") != task.get("owner") or task["id"] not in gate["blocks"]:
+            raise BoardError("teachback_wiring", "Task A and Task B must have matching owners and two-sided wiring")
+        return gate
+
+    def _accepted_teachback(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> bool:
+        if not self._requires_teachback(team, task):
+            return True
+        try:
+            gate = self._teachback_pair(team, task)
+        except BoardError:
+            return False
+        return bool(
+            gate["status"] == "completed"
+            and gate.get("accepted_by") == team["lead"]["id"]
+            and "completion_disputed" not in gate["metadata"]
+            and self._submission_current(gate["metadata"], "teachback_submit")
+        )
+
+    def _assert_work_allowed(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> None:
+        if not self._requires_teachback(team, task):
+            return
+        gate = self._teachback_pair(team, task)
+        if not self._accepted_teachback(team, task):
+            raise BoardError("teachback_not_accepted", f"Task A {gate['id']} must be accepted with a current teachback")
+
     def _open_blockers(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> list[str]:
         return [
             blocker
@@ -614,7 +873,10 @@ class Board:
         result["blocked"] = bool(open_blockers)
         result["openBlockedBy"] = open_blockers
         result["claimable"] = (
-            task["status"] == "pending" and not open_blockers and not result.get("deleted", False)
+            task["status"] == "pending"
+            and not open_blockers
+            and self._accepted_teachback(team, task)
+            and not result.get("deleted", False)
         )
         result["accepted"] = task.get("accepted_by") is not None and not result["metadata"].get(
             "completion_disputed"
@@ -659,11 +921,18 @@ class Board:
             team, actor = self._authenticated_team(state, context)
             if actor["role"] != "lead":
                 raise BoardError("lead_only", "only the team lead can create tasks")
-            identifier = requested_id or str(team["next_task_sequence"])
+            if requested_id is None:
+                sequence = team["next_task_sequence"]
+                while str(sequence) in team["used_task_ids"]:
+                    sequence += 1
+                identifier = str(sequence)
+                team["next_task_sequence"] = sequence + 1
+            else:
+                identifier = requested_id
+                if identifier.isascii() and identifier.isdecimal():
+                    team["next_task_sequence"] = max(team["next_task_sequence"], int(identifier) + 1)
             if identifier in team["used_task_ids"]:
                 raise BoardError("task_id_reused", "task IDs are never reused, including after deletion")
-            if requested_id is None:
-                team["next_task_sequence"] += 1
             owner_record = self._owner(team, owner)
             if owner is not None and owner_record is None:
                 raise BoardError("owner_not_found", "task owner must be an active team member")
@@ -701,30 +970,37 @@ class Board:
                     team["tasks"][blocked]["blockedBy"].append(identifier)
             self._validate_dependencies(team)
             self._record(team, "task_created", actor, task_id=identifier)
-            self._record_submission(team, task, actor, "teachback")
-            self._record_submission(team, task, actor, "handoff")
+            event_id = f"{team['id']}:{team['next_event_sequence'] - 1}"
+            state["pending_journal"].append(board_journal.task_created_event(team, task, event_id))
+            self._record_submission(state, team, task, actor, "teachback")
+            self._record_submission(state, team, task, actor, "handoff")
             return {"task": self._task_view(team, task)}
 
         return self._transaction(context["project_dir"], create, write=True)
 
     def _variety_total(self, task: Mapping[str, Any], team: Mapping[str, Any]) -> int | None:
-        candidates = [task["metadata"]]
-        for blocked_id in task.get("blocks", []):
-            blocked = team["tasks"].get(blocked_id)
-            if blocked is not None:
-                candidates.append(blocked["metadata"])
+        work_tasks = [
+            team["tasks"][blocked_id]
+            for blocked_id in task.get("blocks", [])
+            if blocked_id in team["tasks"] and not _is_teachback_subject(team["tasks"][blocked_id]["subject"])
+        ]
+        candidates = [*(work_task["metadata"] for work_task in work_tasks), task["metadata"]]
         for metadata in candidates:
             variety = metadata.get("variety")
-            if isinstance(variety, Mapping):
-                total = variety.get("total", variety.get("score"))
-                if isinstance(total, int) and not isinstance(total, bool) and 4 <= total <= 16:
-                    return total
-                dimensions = [variety.get(key) for key in ("novelty", "scope", "uncertainty", "risk")]
-                if all(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 4 for value in dimensions):
-                    return sum(dimensions)
-            total = metadata.get("variety_score")
+            if not isinstance(variety, Mapping):
+                variety = {}
+            total = variety.get("total")
             if isinstance(total, int) and not isinstance(total, bool) and 4 <= total <= 16:
                 return total
+            score = variety.get("score")
+            if isinstance(score, int) and not isinstance(score, bool) and 4 <= score <= 16:
+                return score
+            sibling = metadata.get("variety_score")
+            if isinstance(sibling, int) and not isinstance(sibling, bool) and 4 <= sibling <= 16:
+                return sibling
+            dimensions = [variety.get(key) for key in ("novelty", "scope", "uncertainty", "risk")]
+            if all(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 4 for value in dimensions):
+                return sum(dimensions)
         return None
 
     def _validate_teachback(self, value: Any, task: Mapping[str, Any], team: Mapping[str, Any]) -> None:
@@ -842,22 +1118,43 @@ class Board:
             ):
                 self._validate_rejection(kind, metadata[rejection_key], task, actor)
         if previous is not None:
+            old_revision = previous["metadata"].get("revision_number", 1)
+            submissions_changed = False
             for submission_key in ("teachback_submit", "handoff"):
-                if submission_key not in metadata:
-                    continue
                 old_value = previous["metadata"].get(submission_key)
-                new_value = metadata[submission_key]
+                new_value = metadata.get(submission_key)
+                if new_value != old_value:
+                    submissions_changed = True
                 if old_value is not None and new_value != old_value:
-                    old_revision = previous["metadata"].get("revision_number", 1)
                     if revision != old_revision + 1:
                         raise BoardError(
                             "revision_required",
                             f"rewriting {submission_key} requires revision_number {old_revision + 1}",
                         )
+            if revision != old_revision and not submissions_changed:
+                raise BoardError(
+                    "revision_content_required",
+                    "revision_number can increase only with a changed teachback or HANDOFF",
+                )
         if status == "completed" and actor["role"] == "lead" and task.get("owner") != actor["name"]:
             if not self._is_signal(task):
-                if "teachback_submit" not in metadata and "handoff" not in metadata:
-                    raise BoardError("handoff_required", "lead acceptance requires a teachback or HANDOFF submission")
+                if _is_teachback_subject(task["subject"]):
+                    if not self._submission_current(metadata, "teachback_submit"):
+                        raise BoardError(
+                            "revision_required",
+                            "lead acceptance requires a teachback revision above any rejection",
+                        )
+                else:
+                    if not self._submission_current(metadata, "handoff"):
+                        raise BoardError(
+                            "revision_required",
+                            "lead acceptance requires a HANDOFF revision above any rejection",
+                        )
+                    if not self._accepted_teachback(team, task):
+                        raise BoardError(
+                            "teachback_not_accepted",
+                            "specialist HANDOFF acceptance requires an accepted, correctly wired Task A",
+                        )
 
     def _completion_exempt(self, team: Mapping[str, Any], task: Mapping[str, Any], actor: Mapping[str, Any]) -> bool:
         if task.get("owner") != actor["name"]:
@@ -878,6 +1175,8 @@ class Board:
         subject: str | None,
         description: str | None,
         status: str | None,
+        add_blocked_by: list[str] | None,
+        add_blocks: list[str] | None,
     ) -> None:
         if actor["role"] == "lead" or task.get("owner") == actor["name"]:
             return
@@ -887,10 +1186,18 @@ class Board:
             and metadata is None
             and subject is None
             and description is None
+            and not add_blocked_by
+            and not add_blocks
         )
         if dispute_only:
             return
-        if task.get("owner") is None and owner == actor["name"] and metadata is None:
+        if (
+            task.get("owner") is None
+            and owner == actor["name"]
+            and metadata is None
+            and not add_blocked_by
+            and not add_blocks
+        ):
             return
         raise BoardError("not_task_owner", "a teammate can update only an owned task or claim an unowned task")
 
@@ -921,6 +1228,8 @@ class Board:
                 subject=subject,
                 description=description,
                 status=status,
+                add_blocked_by=add_blocked_by,
+                add_blocks=add_blocks,
             )
             if subject is not None:
                 if not subject.strip():
@@ -938,6 +1247,11 @@ class Board:
                     raise BoardError("owner_not_found", "task owner must be an active team member")
                 task["owner"] = owner
             if metadata is not None:
+                rejection_keys = {"teachback_rejection", "handoff_rejection"}
+                if actor["role"] != "lead" and rejection_keys.intersection(metadata):
+                    raise BoardError("lead_only", "teammates cannot write or erase lead rejection records")
+                if any(metadata.get(key, "missing") is None for key in rejection_keys):
+                    raise BoardError("rejection_immutable", "lead rejection records cannot be erased")
                 for key, value in metadata.items():
                     if value is None:
                         task["metadata"].pop(key, None)
@@ -971,6 +1285,7 @@ class Board:
                     blockers = self._open_blockers(team, task)
                     if blockers:
                         raise BoardError("task_blocked", f"task is blocked by: {', '.join(blockers)}")
+                    self._assert_work_allowed(team, task)
                     task["status"] = status
                 elif status == "completed":
                     if actor["role"] == "lead" or self._completion_exempt(team, task, actor):
@@ -999,7 +1314,17 @@ class Board:
                 if key in task["metadata"] and (
                     key not in previous["metadata"] or task["metadata"][key] != previous["metadata"][key]
                 ):
-                    task["rejection_cycles"] += 1
+                    previous_rejection = previous["metadata"].get(key)
+                    previous_rejected_revision = (
+                        previous_rejection.get("revision_number", 0)
+                        if isinstance(previous_rejection, Mapping)
+                        else 0
+                    )
+                    current_revision = task["metadata"].get("revision_number", 1)
+                    if not isinstance(previous_rejected_revision, int) or isinstance(previous_rejected_revision, bool):
+                        raise BoardError("malformed_state", "stored rejection revision must be an integer")
+                    if current_revision > previous_rejected_revision:
+                        task["rejection_cycles"] += 1
                     task["status"] = "in_progress"
                     task["accepted_by"] = None
                     task["accepted_at"] = None
@@ -1017,7 +1342,7 @@ class Board:
             )
             for kind, key in (("teachback", "teachback_submit"), ("handoff", "handoff")):
                 if key in task["metadata"] and task["metadata"][key] != previous["metadata"].get(key):
-                    self._record_submission(team, task, actor, kind)
+                    self._record_submission(state, team, task, actor, kind)
             result = {
                 "task": self._task_view(team, task),
                 "disputed": "completion_disputed" in task["metadata"],
@@ -1039,8 +1364,12 @@ class Board:
         def read(state: dict[str, Any]) -> dict[str, Any]:
             team, _actor = self._authenticated_team(state, context)
             task = self._task(team, task_id)
+            journal_dir = board_journal.session_directory(
+                self.state_root, state["project"]["id"], team["session_id"]
+            )
             return {
                 "task": self._task_view(team, task),
+                "journal_path": str(journal_dir / "session-journal.jsonl"),
                 "evidence": [
                     copy.deepcopy(event) for event in team["events"] if event.get("task_id") == task_id
                 ],
@@ -1105,6 +1434,7 @@ class Board:
             identifier = _message_identity(team["id"], sequence)
             record = {
                 "id": identifier,
+                "sequence": sequence,
                 "from": actor["name"],
                 "from_id": actor["id"],
                 "to": recipient["name"],
@@ -1113,7 +1443,7 @@ class Board:
                 "text": message,
                 "summary": summary,
                 "task_id": task_id,
-                "payload": copy.deepcopy(dict(payload)) if payload is not None else None,
+                "payload": copy.deepcopy(dict(payload)) if payload is not None else {},
                 "timestamp": _now(),
                 "type": "message",
                 "acknowledged_at": None,
@@ -1145,7 +1475,7 @@ class Board:
                 if message["to_id"] == actor["id"]
                 and (not unread_only or message["acknowledged_at"] is None)
             ]
-            messages.sort(key=lambda message: (message["timestamp"], message["id"]))
+            messages.sort(key=lambda message: message["sequence"])
             selected = [self._message_view(message) for message in messages[:limit]]
             return {
                 "messages": selected,
@@ -1185,15 +1515,33 @@ class Board:
 
 
 def _session_context(
-    board: Board, project_dir: str, session_id: str, profile: str
+    board: Board,
+    project_dir: str,
+    session_id: str,
+    profile: str,
+    *,
+    member_name: str | None = None,
 ) -> dict[str, Any]:
     session = _session_id(session_id)
     normalized_profile = _agent_type(profile)
+    normalized_member = _slug(member_name, allow_lead=True) if member_name is not None else None
 
     def binding_context(state: dict[str, Any]) -> dict[str, Any]:
-        binding = state["hook_bindings"].get(_hook_binding_key(session, normalized_profile))
-        if binding is None:
-            raise BoardError("hook_binding_not_found", "no active board binding for this session/profile")
+        candidates = [
+            binding
+            for binding in state["hook_bindings"].values()
+            if binding["session_id"] == session and binding["profile"] == normalized_profile
+        ]
+        if normalized_member is not None:
+            candidates = [binding for binding in candidates if binding["member_name"] == normalized_member]
+        if not candidates:
+            raise BoardError("hook_binding_not_found", "no active board binding for this session/profile/member")
+        if len(candidates) > 1:
+            raise BoardError(
+                "hook_binding_ambiguous",
+                "multiple board members match this session/profile; member_name is required",
+            )
+        binding = candidates[0]
         team = state["teams"].get(binding["team_id"])
         if team is None or team["session_id"] != session:
             raise BoardError("malformed_state", "hook binding names an invalid team")
@@ -1223,15 +1571,17 @@ def drain_session(
     session_id: str,
     profile: str,
     *,
+    member_name: str | None = None,
     limit: int = 100,
 ) -> dict[str, Any]:
     """Read a native hook's bound inbox without exposing its credential to MCP."""
     board = Board(state_root)
-    context = _session_context(board, project_dir, session_id, profile)
+    context = _session_context(board, project_dir, session_id, profile, member_name=member_name)
     result = board.list_messages(context, unread_only=True, limit=limit)
     result["team"] = context["team"]
     result["recipient"] = context["actor"]["name"]
     result["profile"] = profile
+    result["member_name"] = context["actor"]["name"]
     return result
 
 
@@ -1241,8 +1591,10 @@ def acknowledge_session(
     session_id: str,
     profile: str,
     message_ids: list[str],
+    *,
+    member_name: str | None = None,
 ) -> dict[str, Any]:
     """Acknowledge hook-injected messages after the host emits their context."""
     board = Board(state_root)
-    context = _session_context(board, project_dir, session_id, profile)
+    context = _session_context(board, project_dir, session_id, profile, member_name=member_name)
     return board.acknowledge_messages(context, message_ids)

@@ -128,22 +128,39 @@ class BoardHarness:
         owner: str | None = "coder",
         metadata: dict[str, Any] | None = None,
         blocked_by: list[str] | None = None,
+        teachback: bool = False,
     ) -> dict[str, Any]:
+        subject = f"{owner}: TEACHBACK for {task_id}" if teachback else f"Task {task_id}"
         return _ok(
             call_tool(
                 "pact_task_create",
                 {
                     **self.lead,
                     "task_id": task_id,
-                    "subject": f"Task {task_id}",
+                    "subject": subject,
                     "description": f"Execute task {task_id}",
-                    "owner": owner,
+                    **({"owner": owner} if owner is not None else {}),
                     "metadata": metadata or {},
                     "blockedBy": blocked_by or [],
                 },
                 self.options,
             )
         )["task"]
+
+    def dispatch(
+        self,
+        context: dict[str, Any],
+        work_id: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        gate_id = f"{work_id}-gate"
+        owner = context["actor"]["name"]
+        self.create_task(gate_id, owner=owner, teachback=True)
+        work = self.create_task(work_id, owner=owner, metadata=metadata, blocked_by=[gate_id])
+        self.update(context, gate_id, status="in_progress", metadata={"teachback_submit": _teachback()})
+        self.update(self.lead, gate_id, status="completed")
+        return work
 
     def update(self, context: dict[str, Any], task_id: str, **changes: Any) -> dict[str, Any]:
         return _ok(
@@ -232,7 +249,7 @@ def test_team_member_identities_safe_slugs_and_role_tokens(board: BoardHarness) 
 
 def test_ab_teachback_rejection_revision_handoff_and_raw_evidence(board: BoardHarness) -> None:
     coder = board.member()
-    task_a = board.create_task("a")
+    task_a = board.create_task("a", teachback=True)
     task_b = board.create_task("b", blocked_by=["a"])
     wired_a = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "a"}, board.options))["task"]
     assert wired_a["blocks"] == ["b"]
@@ -303,7 +320,7 @@ def test_ab_teachback_rejection_revision_handoff_and_raw_evidence(board: BoardHa
 
 def test_nested_metadata_replaces_wholesale_and_null_clears(board: BoardHarness) -> None:
     coder = board.member()
-    board.create_task("a")
+    board.dispatch(coder, "a")
     board.update(coder, "a", status="in_progress", metadata={"progress": {"keep": 1, "drop": 2}})
     updated = board.update(coder, "a", metadata={"progress": {"keep": 3}})
     assert updated["task"]["metadata"]["progress"] == {"keep": 3}
@@ -314,7 +331,7 @@ def test_nested_metadata_replaces_wholesale_and_null_clears(board: BoardHarness)
 
 def test_high_variety_reconstruction_and_handoff_schemas(board: BoardHarness) -> None:
     coder = board.member()
-    board.create_task("a")
+    board.create_task("a", teachback=True)
     board.create_task("b", metadata={"variety": {"total": 11}}, blocked_by=["a"])
     _error(call_tool(
         "pact_task_update",
@@ -347,7 +364,7 @@ def test_completion_disputes_and_secretary_signal_carveouts(board: BoardHarness)
     assert disputed["task"]["metadata"]["completion_disputed"]["reason"] == "self_completion"
     _error(call_tool(
         "pact_task_update", {**board.lead, "task_id": "ordinary", "status": "completed"}, board.options
-    ), "handoff_required")
+    ), "revision_required")
     board.create_task("blocked", blocked_by=["ordinary"])
     assert _ok(call_tool("pact_task_get", {**board.lead, "task_id": "blocked"}, board.options))["task"]["blocked"] is True
 
@@ -367,7 +384,7 @@ def test_completion_disputes_and_secretary_signal_carveouts(board: BoardHarness)
 
 def test_three_rejection_cycles_signal_meta_block(board: BoardHarness) -> None:
     coder = board.member()
-    board.create_task("a")
+    board.create_task("a", teachback=True)
     board.update(coder, "a", status="in_progress", metadata={"teachback_submit": _teachback("0")})
     for cycle in range(1, 4):
         rejected = board.update(board.lead, "a", metadata={"teachback_rejection": _rejection(cycle)})
@@ -383,7 +400,7 @@ def test_three_rejection_cycles_signal_meta_block(board: BoardHarness) -> None:
 
 def test_handoff_revisions_emit_distinct_harvest_evidence(board: BoardHarness) -> None:
     coder = board.member()
-    board.create_task("work")
+    board.dispatch(coder, "work")
     board.update(coder, "work", status="in_progress", metadata={"handoff": _handoff("v1")})
     board.update(board.lead, "work", metadata={"handoff_rejection": _rejection(1)})
     board.update(
@@ -653,3 +670,452 @@ def test_real_stdio_mcp_initialize_list_create_and_task_call(tmp_path: Path) -> 
     state_files = list(state_root.glob("kimi-code/board/projects/*/state.json"))
     assert len(state_files) == 1
     assert stat.S_IMODE(state_files[0].stat().st_mode) == 0o600
+
+
+def test_foreign_dependency_mutations_are_not_authorized_by_dispute(board: BoardHarness) -> None:
+    coder = board.member()
+    other = board.member("other", "pact-qa-engineer")
+    board.create_task("foreign", owner="coder")
+    board.create_task("blocker", owner="coder")
+    for changes in (
+        {"addBlockedBy": ["blocker"]},
+        {"addBlocks": ["blocker"]},
+        {"status": "completed", "addBlockedBy": ["blocker"]},
+    ):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**other, "task_id": "foreign", **changes},
+                board.options,
+            ),
+            "not_task_owner",
+        )
+    foreign = _ok(call_tool("pact_task_get", {**coder, "task_id": "foreign"}, board.options))["task"]
+    assert foreign["blockedBy"] == []
+    assert foreign["blocks"] == []
+    assert foreign["status"] == "pending"
+
+
+def test_unpaired_and_miswired_specialist_work_cannot_start_but_carveouts_can(board: BoardHarness) -> None:
+    coder = board.member()
+    secretary = board.member("secretary", "pact-secretary")
+    board.create_task("unpaired")
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "unpaired", "status": "in_progress"},
+            board.options,
+        ),
+        "teachback_required",
+    )
+    board.create_task("gate", teachback=True)
+    board.create_task("work", blocked_by=["gate"])
+    state_file = board.state_file()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    team = next(iter(state["teams"].values()))
+    team["tasks"]["gate"]["blocks"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    board.update(coder, "gate", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "gate", status="completed")
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "work", "status": "in_progress"},
+            board.options,
+        ),
+        "teachback_wiring",
+    )
+    board.create_task("briefing", owner="secretary")
+    board.update(secretary, "briefing", status="in_progress")
+    board.create_task("signal", metadata={"completion_type": "signal", "type": "algedonic"})
+    board.update(coder, "signal", status="in_progress")
+
+
+def test_rejected_original_cannot_be_accepted_or_have_revision_inflated(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("gate", teachback=True)
+    board.update(coder, "gate", status="in_progress", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "gate", metadata={"teachback_rejection": _rejection(1)})
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**board.lead, "task_id": "gate", "status": "completed"},
+            board.options,
+        ),
+        "revision_required",
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "gate", "metadata": {"teachback_rejection": None}},
+            board.options,
+        ),
+        "lead_only",
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**board.lead, "task_id": "gate", "metadata": {"teachback_rejection": None}},
+            board.options,
+        ),
+        "rejection_immutable",
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "gate", "metadata": {"revision_number": 2}},
+            board.options,
+        ),
+        "revision_content_required",
+    )
+    task = _ok(call_tool("pact_task_get", {**coder, "task_id": "gate"}, board.options))["task"]
+    assert task["metadata"]["teachback_rejection"]["revision_number"] == 1
+    assert task["metadata"].get("revision_number", 1) == 1
+
+
+def test_rejection_edits_do_not_inflate_cycles(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("gate", teachback=True)
+    board.update(coder, "gate", status="in_progress", metadata={"teachback_submit": _teachback()})
+    for reason in ("first", "edited", "edited again"):
+        rejection = {**_rejection(1), "reason": reason}
+        result = board.update(board.lead, "gate", metadata={"teachback_rejection": rejection})
+    assert result["rejection_cycles"] == 1
+    assert result["meta_block"] is False
+    board.update(
+        coder,
+        "gate",
+        metadata={"teachback_submit": _teachback("revised"), "revision_number": 2},
+    )
+    second = board.update(board.lead, "gate", metadata={"teachback_rejection": _rejection(2)})
+    assert second["rejection_cycles"] == 2
+
+
+def test_variety_resolver_falls_through_in_canonical_precedence(board: BoardHarness) -> None:
+    coder = board.member()
+    variants = (
+        {"variety": {"total": "invalid", "score": 11}},
+        {"variety": {"total": "invalid", "score": "invalid"}, "variety_score": 11},
+        {"variety": {"novelty": 3, "scope": 3, "uncertainty": 3, "risk": 2}},
+    )
+    for index, metadata in enumerate(variants):
+        gate_id = f"gate-{index}"
+        work_id = f"work-{index}"
+        board.create_task(gate_id, teachback=True)
+        board.create_task(work_id, metadata=metadata, blocked_by=[gate_id])
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**coder, "task_id": gate_id, "metadata": {"teachback_submit": _teachback()}},
+                board.options,
+            ),
+            "missing_reasoning_reconstruction",
+        )
+    board.create_task("low-gate", teachback=True)
+    board.create_task(
+        "low-work",
+        metadata={"variety": {"total": "invalid", "score": 6}, "variety_score": 16},
+        blocked_by=["low-gate"],
+    )
+    board.update(coder, "low-gate", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "low-gate", status="completed")
+
+
+def test_variety_is_read_from_the_work_task_before_gate_metadata(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("gate", teachback=True, metadata={"variety": {"total": 6}})
+    board.create_task(
+        "work",
+        metadata={"variety": {"total": "invalid", "score": 11}},
+        blocked_by=["gate"],
+    )
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "gate", "metadata": {"teachback_submit": _teachback()}},
+            board.options,
+        ),
+        "missing_reasoning_reconstruction",
+    )
+
+
+def test_same_profile_members_have_distinct_protected_inboxes(board: BoardHarness) -> None:
+    coder = board.member("coder")
+    clone = board.member("clone")
+    for recipient in ("coder", "clone"):
+        _ok(
+            call_tool(
+                "pact_message_send",
+                {**board.lead, "to": recipient, "message": f"for {recipient}"},
+                board.options,
+            )
+        )
+    with pytest.raises(BoardError) as ambiguous:
+        drain_session(board.options.state_root, str(board.project), "session-a", "pact-backend-coder")
+    assert ambiguous.value.code == "hook_binding_ambiguous"
+    coder_drain = drain_session(
+        board.options.state_root,
+        str(board.project),
+        "session-a",
+        "pact-backend-coder",
+        member_name="coder",
+    )
+    assert [message["text"] for message in coder_drain["messages"]] == ["for coder"]
+    acknowledge_session(
+        board.options.state_root,
+        str(board.project),
+        "session-a",
+        "pact-backend-coder",
+        [message["id"] for message in coder_drain["messages"]],
+        member_name="coder",
+    )
+    clone_drain = drain_session(
+        board.options.state_root,
+        str(board.project),
+        "session-a",
+        "pact-backend-coder",
+        member_name="clone",
+    )
+    assert [message["text"] for message in clone_drain["messages"]] == ["for clone"]
+    assert _ok(call_tool("pact_message_list", coder, board.options))["messages"] == []
+    assert len(_ok(call_tool("pact_message_list", clone, board.options))["messages"]) == 1
+
+
+def test_real_m4_drain_accepts_plain_messages_and_duplicate_profiles(board: BoardHarness) -> None:
+    board.member("coder")
+    board.member("clone")
+    for recipient in ("coder", "clone"):
+        sent = _ok(
+            call_tool(
+                "pact_message_send",
+                {**board.lead, "to": recipient, "message": f"accept {recipient}"},
+                board.options,
+            )
+        )["message"]
+        assert sent["payload"] == {}
+    host_root = Path(
+        os.environ.get(
+            "PACT_KIMI_HOST_ROOT",
+            str(Path(__file__).resolve().parents[2] / "adapters" / "kimi-code"),
+        )
+    )
+    assert (host_root / "pact_kimi" / "board.py").is_file()
+    script = r'''
+import json, sys, time
+from types import SimpleNamespace
+from pact_kimi.board import acknowledge, context_documents, drain
+root, project, session = sys.argv[1:4]
+config = SimpleNamespace(state_root=root, python=sys.executable)
+native = {"cwd": project, "session_id": session}
+results = {}
+for member in ("coder", "clone"):
+    actor = {"role": "teammate", "type": "pact-backend-coder", "board_member": member}
+    messages = drain(config, native, actor, member_name=member, deadline=time.monotonic() + 10)
+    results[member] = messages
+    assert len(messages) == 1
+    assert messages[0]["payload"] == {}
+    assert messages[0]["text"] == f"accept {member}"
+    assert len(context_documents(messages)) == 1
+    acknowledge(config, native, actor, [messages[0]["id"]], member_name=member, deadline=time.monotonic() + 10)
+for member in ("coder", "clone"):
+    actor = {"role": "teammate", "type": "pact-backend-coder", "board_member": member}
+    assert drain(config, native, actor, member_name=member, deadline=time.monotonic() + 10) == []
+print(json.dumps(results))
+'''
+    env = dict(os.environ)
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = os.pathsep.join((source, str(host_root)))
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(board.options.state_root), str(board.project), "session-a"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    results = json.loads(completed.stdout)
+    assert results["coder"][0]["text"] == "accept coder"
+    assert results["clone"][0]["text"] == "accept clone"
+
+
+def test_nested_malformed_state_returns_structured_error_and_stdio_survives(board: BoardHarness) -> None:
+    from pact_harness.mcp.server import McpServer
+
+    state_file = board.state_file()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    team = next(iter(state["teams"].values()))
+    team["lead"] = {}
+    before = json.dumps(state, sort_keys=True)
+    state_file.write_text(before, encoding="utf-8")
+    server = McpServer(options=board.options)
+    responses = []
+    for request_id, method, params in (
+        (1, "tools/call", {"name": "pact_team_get", "arguments": board.lead}),
+        (2, "ping", None),
+    ):
+        payload = {"jsonrpc": "2.0", "id": request_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        responses.append(server.handle(payload))
+    assert responses[0]["result"]["isError"] is True
+    assert responses[0]["result"]["structuredContent"]["error"]["code"] == "malformed_state"
+    assert responses[1]["result"] == {}
+    assert state_file.read_text(encoding="utf-8") == before
+
+
+def test_inbox_sequence_is_monotonic_within_one_second(board: BoardHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    board.member("coder")
+    monkeypatch.setattr("pact_harness.mcp.board._now", lambda: "2026-12-12T04:00:00+00:00")
+    for index in range(6):
+        _ok(
+            call_tool(
+                "pact_message_send",
+                {**board.lead, "to": "coder", "message": str(index)},
+                board.options,
+            )
+        )
+    messages = drain_session(
+        board.options.state_root,
+        str(board.project),
+        "session-a",
+        "pact-backend-coder",
+        member_name="coder",
+    )["messages"]
+    assert [message["text"] for message in messages] == ["0", "1", "2", "3", "4", "5"]
+    assert [message["sequence"] for message in messages] == [1, 2, 3, 4, 5, 6]
+
+
+def test_vendored_journal_schema_and_harvest_discover_every_revision(board: BoardHarness) -> None:
+    from pact_harness import paths
+
+    coder = board.member()
+    board.dispatch(coder, "work")
+    board.update(coder, "work", status="in_progress", metadata={"handoff": _handoff("v1")})
+    board.update(board.lead, "work", metadata={"handoff_rejection": _rejection(1)})
+    board.update(coder, "work", metadata={"handoff": _handoff("v2"), "revision_number": 2})
+    board.update(board.lead, "work", status="completed")
+    task = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "work"}, board.options))
+    journal = Path(task["journal_path"])
+    lines = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    handoffs = [event for event in lines if event["type"] == "agent_handoff"]
+    assert [event["handoff"]["produced"] for event in handoffs] == ["Produced v1", "Produced v2"]
+    assert [event["revision_number"] for event in handoffs] == [1, 2]
+    env_override = os.environ.get("PACT_PLUGIN_ROOT")
+    plugin = paths.resolve_plugin_root(
+        env={"PACT_PLUGIN_ROOT": env_override} if env_override else {},
+        harness_root=paths.find_harness_root(),
+    )
+    assert plugin is not None and (plugin / "hooks" / "shared" / "session_journal.py").is_file()
+    script = r'''
+import json, sys
+from shared.handoff_merge import (
+    group_events,
+    latest_by_ts_then_journal_order,
+    positioned,
+    store_epochs,
+    undivided_contents,
+)
+from shared.session_journal import _validate_event_schema, read_events_from
+journal_dir = sys.argv[1]
+events = read_events_from(journal_dir)
+assert len(events) >= 4
+for event in events:
+    valid, reason = _validate_event_schema(event)
+    assert valid, (event, reason)
+handoffs = [event for event in events if event["type"] == "agent_handoff"]
+positioned_events = positioned(events)
+groups = group_events(handoffs, positioned_events, store_epochs(positioned_events))
+assert len(groups) == 1
+group = next(iter(groups.values()))
+assert undivided_contents(group) == 2
+latest = latest_by_ts_then_journal_order(group)
+assert latest["handoff"]["produced"] == "Produced v2"
+print(json.dumps({"events": len(events), "revisions": undivided_contents(group)}))
+'''
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(plugin / "hooks")
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(journal.parent)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["revisions"] == 2
+
+
+def test_numeric_auto_ids_skip_explicit_and_deleted_ids(board: BoardHarness) -> None:
+    board.member()
+    board.create_task("1", owner=None)
+
+    def auto_id() -> str:
+        return _ok(
+            call_tool(
+                "pact_task_create",
+                {**board.lead, "subject": "Automatic", "description": "Numeric allocation"},
+                board.options,
+            )
+        )["task"]["id"]
+
+    assert auto_id() == "2"
+    board.update(board.lead, "2", status="deleted")
+    assert auto_id() == "3"
+    board.create_task("10", owner=None)
+    assert auto_id() == "11"
+
+
+def test_pending_journal_recovers_without_loss_or_duplicate_events(
+    board: BoardHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coder = board.member()
+    board.dispatch(coder, "work")
+    board.update(coder, "work", status="in_progress", metadata={"handoff": _handoff("v1")})
+    journal = Path(
+        _ok(call_tool("pact_task_get", {**board.lead, "task_id": "work"}, board.options))["journal_path"]
+    )
+
+    def fail_flush(_directory_fd: int, _state: dict[str, Any]) -> None:
+        raise OSError("simulated crash before journal append")
+
+    monkeypatch.setattr("pact_harness.mcp.board.board_journal.flush_pending", fail_flush)
+    _error(
+        call_tool(
+            "pact_task_update",
+            {
+                **coder,
+                "task_id": "work",
+                "metadata": {"handoff": _handoff("v2"), "revision_number": 2},
+            },
+            board.options,
+        ),
+        "board_io_error",
+    )
+    assert [json.loads(line)["handoff"]["produced"] for line in journal.read_text().splitlines() if '"agent_handoff"' in line] == ["Produced v1"]
+    state_file = board.state_file()
+    pending = json.loads(state_file.read_text())["pending_journal"]
+    assert len(pending) == 1
+    assert pending[0]["handoff"]["produced"] == "Produced v2"
+
+    monkeypatch.undo()
+    _ok(call_tool("pact_task_get", {**board.lead, "task_id": "work"}, board.options))
+    events = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert [event["handoff"]["produced"] for event in events if event["type"] == "agent_handoff"] == [
+        "Produced v1",
+        "Produced v2",
+    ]
+    assert json.loads(state_file.read_text())["pending_journal"] == []
+
+    recovered = next(event for event in events if event["type"] == "agent_handoff" and event["revision_number"] == 2)
+    state = json.loads(state_file.read_text())
+    state["pending_journal"] = [recovered]
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    _ok(call_tool("pact_task_get", {**board.lead, "task_id": "work"}, board.options))
+    deduplicated = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert sum(
+        event["type"] == "agent_handoff" and event["event_id"] == recovered["event_id"]
+        for event in deduplicated
+    ) == 1
+    assert json.loads(state_file.read_text())["pending_journal"] == []

@@ -368,3 +368,5 @@ def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> di
         return _error(exc.code, exc.message)
     except (OSError, TypeError, ValueError) as exc:
         return _error("board_io_error", f"{type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 -- malformed state must not terminate stdio
+        return _error("board_internal_error", f"{type(exc).__name__}: {exc}")

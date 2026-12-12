@@ -97,7 +97,16 @@ class McpServer:
             arguments = params.get("arguments")
             if arguments is not None and not isinstance(arguments, Mapping):
                 return _error(request_id, -32602, "Invalid params: arguments must be an object")
-            return _result(request_id, call_tool(name, arguments, self.options))
+            try:
+                result = call_tool(name, arguments, self.options)
+            except Exception as exc:  # noqa: BLE001 -- one tool call cannot end the stdio session
+                failure = {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(failure, sort_keys=True)}],
+                    "structuredContent": failure,
+                    "isError": True,
+                }
+            return _result(request_id, result)
         if not is_request:
             # A notification the server does not implement is ignored, as the
             # protocol requires: there is no id to answer.
