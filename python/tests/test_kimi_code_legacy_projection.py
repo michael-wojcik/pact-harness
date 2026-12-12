@@ -274,7 +274,42 @@ board.create_task(
 )
 board.update_task(returned_context, "returned-work", status="in_progress")
 board.update_task(lead, "returned-work", status="pending")
+original = board.add_member(lead, "original", "pact-secretary")
+original_context = {
+    **lead,
+    "actor": {"role": "teammate", "name": "original", "token": original["token"]},
+}
+board.create_task(
+    lead,
+    task_id="original-next",
+    subject="original: later pending work",
+    description="Pending work retained by the original specialist",
+    owner="original",
+)
+board.create_task(
+    lead,
+    task_id="reassigned-work",
+    subject="original: reassigned work",
+    description="Started by original and reassigned to a pending receiver",
+    owner="original",
+)
+board.update_task(original_context, "reassigned-work", status="in_progress")
 board.add_member(lead, "coder", "pact-backend-coder")
+board.update_task(lead, "reassigned-work", owner="coder", owner_present=True)
+removed = board.add_member(lead, "removed", "pact-secretary")
+removed_context = {
+    **lead,
+    "actor": {"role": "teammate", "name": "removed", "token": removed["token"]},
+}
+board.create_task(
+    lead,
+    task_id="removed-work",
+    subject="removed: historical work",
+    description="A removed member's live history stays excluded",
+    owner="removed",
+)
+board.update_task(removed_context, "removed-work", status="in_progress")
+board.remove_member(lead, "removed")
 board.create_task(
     lead,
     task_id="first-work",
@@ -291,6 +326,8 @@ assert all("joined_at" not in member for member in team["members"].values())
 assert team["tasks"]["briefing"]["status"] == "in_progress"
 assert team["tasks"]["closed-work"]["status"] == "completed"
 assert team["tasks"]["returned-work"]["status"] == "pending"
+assert team["tasks"]["original-next"]["status"] == "pending"
+assert team["tasks"]["reassigned-work"]["owner"] == "coder"
 assert team["tasks"]["first-work"]["status"] == "pending"
 print(json.dumps({"lead": lead, "state_file": str(state_file)}))
 '''
@@ -317,19 +354,21 @@ print(json.dumps({"lead": lead, "state_file": str(state_file)}))
     assert [member["name"] for member in config["members"]] == [
         "team-lead",
         "closer",
+        "original",
         "returned",
         "secretary",
     ]
     repaired = json.loads(Path(base["state_file"]).read_text())
     team = next(iter(repaired["teams"].values()))
-    for name in ("secretary", "closer", "returned"):
+    for name in ("secretary", "closer", "original", "returned"):
         member = next(member for member in team["members"].values() if member["name"] == name)
         assert member["joined_at"]
-    coder = next(member for member in team["members"].values() if member["name"] == "coder")
-    assert "joined_at" not in coder
+    for name in ("coder", "removed"):
+        member = next(member for member in team["members"].values() if member["name"] == name)
+        assert "joined_at" not in member
 
     board = SimpleNamespace(root=tmp_path, project=project, options=options)
-    for name in ("secretary", "closer", "returned"):
+    for name in ("secretary", "closer", "original", "returned"):
         duplicate = _run_dispatch(board, name)
         assert duplicate.returncode == 2, duplicate.stderr + duplicate.stdout
         decision = json.loads(duplicate.stdout)["hookSpecificOutput"]

@@ -374,23 +374,14 @@ def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[st
 def _repair_joined_at(state: dict[str, Any]) -> bool:
     repaired = False
     for team in state["teams"].values():
-        tasks = team["tasks"]
         for member in team["members"].values():
             if not member.get("active", True) or member.get("joined_at"):
                 continue
-            owned_ids = {
-                task_id for task_id, task in tasks.items() if task.get("owner") == member["name"]
-            }
-            live_evidence = [
-                task["updated_at"]
-                for task in tasks.values()
-                if task.get("owner") == member["name"]
-                and task["status"] in {"in_progress", "completed"}
-            ]
+            live_evidence = []
             for event in team["events"]:
                 detail = event.get("detail")
                 if (
-                    event.get("task_id") in owned_ids
+                    event["actor"]["id"] == member["id"]
                     and event.get("type") in {"task_updated", "task_completed", "completion_disputed"}
                     and isinstance(detail, Mapping)
                     and detail.get("status") in {"in_progress", "completed"}
