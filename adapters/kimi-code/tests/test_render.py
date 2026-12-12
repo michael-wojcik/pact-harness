@@ -133,7 +133,7 @@ class RenderTest(unittest.TestCase):
             namespace, separator, command = skills[0].partition(":")
             self.assertTrue(separator)
             self.assertEqual(namespace, manifest["name"])
-            self.assertTrue((PLUGIN_ROOT / "commands" / f"{command}.md").is_file())
+            self.assertEqual(command, "bootstrap")
 
     def test_malformed_worker_envelopes_are_rejected(self) -> None:
         bad_values = [

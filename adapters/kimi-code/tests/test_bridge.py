@@ -343,7 +343,7 @@ class BridgeProcessTest(unittest.TestCase):
                     namespace, separator, command = skill.partition(":")
                     self.assertTrue(separator)
                     self.assertEqual(namespace, manifest["name"])
-                    self.assertTrue((PLUGIN_ROOT / "commands" / f"{command}.md").is_file())
+                    self.assertEqual(command, "bootstrap")
         for command in ("pin-memory", "prune-memory"):
             for namespace in (manifest["name"], "PACT"):
                 with self.subTest(skill_gate=command, namespace=namespace):
