@@ -10,47 +10,47 @@
   },
   "capabilities": {
     "event.session.start": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:70","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:71","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (real SessionStart capture normalized with source and raw evidence)"],
       "honestLimit":"CLI startup/resume capture is supported; isolated Desktop payload dogfood remains update-sensitive and lead role requires explicit main-agent configuration.","status":"claimed"
     },
     "event.session.end": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:71","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:72","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (ACP close SessionEnd capture normalized)"],
       "honestLimit":"ACP session/close supplies SessionEnd; ordinary successful print mode can omit it and isolated Desktop close requires a fresh receipt.","status":"claimed"
     },
     "event.prompt.submit": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:72","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:73","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_render.py (SessionStart/UserPromptSubmit additionalContext rendering)"],
       "honestLimit":"Native prompt content parts are flattened for vendored hooks and retained raw; only the verified prompt event receives context injection.","status":"claimed"
     },
     "event.tool.pre": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:73","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:74","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_gate_matrix.py (real vendored gate parity and native denial witnesses)","adapters/kimi-code/tests/test_bridge.py (real captured PreToolUse through the strict worker/render path)"],
       "honestLimit":"Only two vendored gates plus host-local dispatch are certified enforce; other gates remain shadow/blocked and host launch/timeout fails open.","status":"claimed"
     },
     "event.tool.post": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:74","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:75","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (optional tool_output preserved without fabrication)"],
       "honestLimit":"Post hooks are observational; updatedToolOutput is supported but refusal cannot undo an executed tool and async observers become synchronous.","status":"claimed"
     },
     "event.tool.fail": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:75","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:76","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (native failure error object retained without result/exit-code fabrication)"],
       "honestLimit":"Shell exit status can appear only in error.message; no numeric exit_code or tool_response is invented.","status":"claimed"
     },
     "event.agent.spawn.pre": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:76","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:77","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_kimi_code_adapter.py (normalized spawn call ID emitted as vendored tool_use_id without raw-ID leakage)","adapters/kimi-code/tests/test_identity.py (single-active Agent binding and ambiguity refusal)"],
       "honestLimit":"Derived from native PreToolUse Agent, not a distinct host event; exactly one specialist is supported and AgentSwarm/background/overlap are refused.","status":"claimed"
     },
     "event.agent.start": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:77","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:78","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_identity.py (SubagentStart bound to one pending Agent call)"],
       "honestLimit":"Parallel same-profile frames have no early stable agent ID; unmatched or ambiguous starts stay unknown/refused.","status":"claimed"
     },
     "event.agent.stop": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:78","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:79","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_render.py (SubagentStop refusal deferred to a blockable event)"],
       "honestLimit":"Native observation only; immediate vendored-style SubagentStop blocking is replaced by durable deferred enforcement.","status":"claimed"
     },
@@ -60,27 +60,27 @@
       "honestLimit":"TaskCompleted and TeammateIdle are rejected host event names; use SubagentStop/Stop and MCP message wake/drain instead.","status":"declared-unsupported"
     },
     "event.task.completed": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:79","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:80","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (validated TurnStarted background completion and spoof rejection)"],
       "honestLimit":"Advisory native background-task completion only; it is not a PACT board transition and Notification hook did not fire in the probe.","status":"claimed"
     },
     "event.compact.pre": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:80","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:81","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (manual PreCompact trigger/token capture)"],
       "honestLimit":"Observation only; vendored custom_instructions cannot be rendered and recovery uses journal/board state.","status":"claimed"
     },
     "event.compact.post": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:81","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:82","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (PostCompact capture with absent summary preserved)"],
       "honestLimit":"Observation only; no compact_summary is fabricated from estimated_token_count and isolated Desktop compact remains update-sensitive.","status":"claimed"
     },
     "event.turn.stop": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:82","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:83","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_render.py (Stop deny and stop_hook_active continuation suppression)"],
       "honestLimit":"Full Stop lifecycle requires ACP/Desktop; ordinary print mode can omit it and repeated continuation blocks are ignored by the host.","status":"claimed"
     },
     "control.tool.veto": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:83","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:84","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_gate_matrix.py (real force-push/staged-secret parity and enforced native denial)","adapters/kimi-code/tests/test_bridge.py (explicit deny on worker, parser and timeout failures)"],
       "honestLimit":"Capability proof covers explicit in-shim denial, not every gate or host launch/timeout failure; shadow never denies and native approval remains required for high assurance.","status":"claimed"
     },
@@ -95,7 +95,7 @@
       "honestLimit":"A veto prevents dispatch; native TaskStop controls host background tasks and is not cancellation of an in-flight PACT tool.","status":"declared-unsupported"
     },
     "control.turn.block": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:84","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:85","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_render.py (ACP Stop block and deferred SubagentStop refusal)"],
       "honestLimit":"Stop blocking requires ACP/Desktop and is suppressed on continuation; SubagentStop enforcement is deferred and print lifecycle is incomplete.","status":"claimed"
     },
@@ -110,7 +110,7 @@
       "honestLimit":"Use the Agent prompt, managed systemPrompt and later supported context; no vendored spawn-injection directive is claimed.","status":"declared-unsupported"
     },
     "ui.context.inject": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:85","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:86","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_render.py (additionalContext only on verified native events)"],
       "honestLimit":"Verified for SessionStart and UserPromptSubmit; other event kinds surface notices/state instead of pretending injection succeeded.","status":"claimed"
     },
@@ -135,7 +135,7 @@
       "honestLimit":"MCP pact_message_send/list/ack is the replacement; native tasks, Tower and plain text are not teammate messaging.","status":"declared-unsupported"
     },
     "native.skills": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:86","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:87","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_assets.py (21 real packaged skills and manifest discovery)"],
       "honestLimit":"Plugin sessionStart skill and inline Skill invocation were live-verified; n8n/QA skills remain guidance-only without external prerequisites.","status":"claimed"
     },
@@ -145,12 +145,12 @@
       "honestLimit":"ACP omitted the plugin command and headless slash text was unchanged; interactive TUI expansion is unverified, so explicit Skill fallback is required.","status":"declared-unsupported"
     },
     "native.subagents.named": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:87","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:88","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_identity.py (named custom specialist bound serially)"],
       "honestLimit":"Custom named agents are native, but PACT specialists must be serialized and nested/parallel/background delegation is unsupported.","status":"claimed"
     },
     "native.transcript": {
-      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:88","rung":"CP3","evidenceClass":"A",
+      "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:89","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_events.py (ACP Stop transcript_path preserved)"],
       "honestLimit":"Transcript path is present on captured Stop and late child stop shapes; it is not a stable early parallel-child identity channel.","status":"claimed"
     },
