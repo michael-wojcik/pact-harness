@@ -43,6 +43,38 @@ def test_other_adapters_default_to_dot_pact(tmp_path: Path) -> None:
         assert state.path == tmp_path / ".pact", adapter
 
 
+def test_kimi_state_uses_a_custom_kimi_home_sibling(tmp_path: Path) -> None:
+    kimi = tmp_path / "sandbox" / "kimi"
+    state = paths.resolve_state_root(
+        adapter="kimi-code",
+        env={"KIMI_CODE_HOME": str(kimi), "CLAUDE_CONFIG_DIR": str(tmp_path / "stale")},
+        home=tmp_path,
+    )
+    assert state.path == tmp_path / "sandbox" / ".pact"
+    assert state.source == "KIMI_CODE_HOME sibling"
+    assert state.path != kimi
+
+
+def test_kimi_pact_home_wins_and_claude_config_is_ignored(tmp_path: Path) -> None:
+    state = paths.resolve_state_root(
+        adapter="kimi-code",
+        env={
+            "PACT_HOME": str(tmp_path / "explicit"),
+            "KIMI_CODE_HOME": str(tmp_path / "kimi"),
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "stale"),
+        },
+        home=tmp_path,
+    )
+    assert state.path == tmp_path / "explicit"
+    assert state.source == "PACT_HOME"
+
+
+def test_kimi_code_home_expands_tilde_and_defaults_independently(tmp_path: Path) -> None:
+    assert paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": "~/kimi"}, home=tmp_path) == tmp_path / "kimi"
+    assert paths.resolve_kimi_code_home(env={}, home=tmp_path) == tmp_path / ".kimi-code"
+    assert paths.resolve_state_root(adapter="kimi-code", env={}, home=tmp_path).path == tmp_path / ".pact"
+
+
 def test_memory_dir_is_pinned_to_home_not_state_root(tmp_path: Path) -> None:
     # Upstream pins the database deliberately; the harness must not move it.
     state = paths.resolve_state_root(
@@ -107,6 +139,24 @@ def test_python_returns_nothing_when_none_qualify() -> None:
     # machine happens to have.
     assert seen and seen[0] == "python3"
     assert resolution.considered
+
+
+def test_python_probe_uses_a_scrubbed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("KIMI_CODE_SESSION_ID", "stale")
+    monkeypatch.setenv("SECRET_TOKEN", "do-not-inherit")
+    seen = {}
+
+    def run(*args, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(returncode=0, stdout="3.12.7\n")
+
+    monkeypatch.setattr(paths.subprocess, "run", run)
+    assert paths._probe("python3") == (3, 12, 7)
+    assert "KIMI_CODE_SESSION_ID" not in seen["env"]
+    assert "SECRET_TOKEN" not in seen["env"]
+    assert seen["env"]["PYTHONNOUSERSITE"] == "1"
 
 
 def test_runtime_flags_certification() -> None:

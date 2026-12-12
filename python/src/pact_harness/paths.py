@@ -168,6 +168,20 @@ class StateRoot:
         return {"path": str(self.path), "source": self.source}
 
 
+def resolve_kimi_code_home(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve Kimi's per-user data root independently of PACT state."""
+    environ = os.environ if env is None else env
+    resolved_home = Path.home() if home is None else home
+    override = (environ.get("KIMI_CODE_HOME") or "").strip()
+    if override:
+        return _expanded(override, resolved_home)
+    return resolved_home / ".kimi-code"
+
+
 def resolve_state_root(
     *,
     adapter: str | None,
@@ -177,15 +191,18 @@ def resolve_state_root(
     """Resolve the state root for one adapter.
 
     Precedence: PACT_HOME, then (Claude Code only) CLAUDE_CONFIG_DIR, then the
-    adapter default. Separate roots are the confirmed policy: Claude Code keeps
-    ~/.claude so its Agent Teams integration keeps working, and every other
-    adapter gets ~/.pact.
+    adapter default. Claude Code keeps ~/.claude for Agent Teams. Kimi ignores
+    Claude's override and uses a .pact sibling of a custom KIMI_CODE_HOME, so
+    relocating a sandbox cannot silently split or inherit host state.
     """
     environ = os.environ if env is None else env
     resolved_home = Path.home() if home is None else home
     override = (environ.get("PACT_HOME") or "").strip()
     if override:
         return StateRoot(path=_expanded(override, resolved_home), source="PACT_HOME")
+    if adapter == "kimi-code":
+        kimi_home = resolve_kimi_code_home(env=environ, home=resolved_home)
+        return StateRoot(path=kimi_home.parent / ".pact", source="KIMI_CODE_HOME sibling")
     if adapter == "claude-code":
         config_override = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
         if config_override:
@@ -291,6 +308,9 @@ class PythonRuntime:
 
 def _probe(executable: str) -> tuple[int, int, int] | None:
     """Ask one interpreter for its version, returning None when it cannot answer."""
+    allowed = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+    probe_env = {name: os.environ[name] for name in allowed if os.environ.get(name)}
+    probe_env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"})
     try:
         completed = subprocess.run(
             [executable, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
@@ -298,6 +318,7 @@ def _probe(executable: str) -> tuple[int, int, int] | None:
             text=True,
             timeout=10,
             check=False,
+            env=probe_env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
