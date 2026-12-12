@@ -5,9 +5,8 @@ per request, and no attempt to be clever about batching: a malformed line is
 answered with a parse error and the loop continues. An MCP client that sends one
 bad message should not take the server down with it.
 
-The server is also deliberately narrow. It implements initialize, ping,
-tools/list and tools/call, because those are what an advisory platform needs.
-Anything else is a method-not-found error rather than a guessed behaviour.
+The server implements initialize, ping, tools/list and tools/call. Anything
+else is a method-not-found error rather than a guessed behaviour.
 """
 
 from __future__ import annotations
@@ -77,8 +76,8 @@ class McpServer:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": SERVER_NAME, "version": __version__},
                     "instructions": (
-                        "PACT is advisory on this platform: the tools report what PACT "
-                        "thinks, and nothing here can veto a tool call."
+                        "PACT gate verdicts are advisory on this platform. The pact_team, "
+                        "pact_task, and pact_message tools durably mutate the isolated PACT board."
                     ),
                 },
             )
