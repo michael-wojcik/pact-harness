@@ -1,12 +1,12 @@
 """Capability-claim SSOT: one row per Capability, evidence-bound.
 
-`docs/conformance/claim-matrix.json` and its Kimi sibling are capability-claim
-records: for every member of the `Capability` enum they state what the evaluated
-adapter claims, the evidence rung (CP1-CP6), evidence class, witness paths,
-honest limit, and one of three statuses. They are counterparts of
-`conformance/catalog.py`, not second gate matrices: a row key may not name a
-gate or parity value, and the evaluator rejects unknown keys so drift fails
-loudly instead of silently.
+`docs/conformance/claim-matrix.json` is the capability-claim record: for every
+member of the `Capability` enum it states what the DSH adapter claims, the rung
+its evidence reaches (CP1-CP6), the evidence class, the witness paths that exist
+today, the honest limit of the claim, and one of three statuses. It is the
+counterpart of `conformance/catalog.py`, not a second gate matrix: a row key may
+not name a gate or a parity value, and the evaluator rejects unknown keys so a
+drifted duplicate fails loudly instead of silently.
 
 The module follows the same read -> evaluate -> summarize shape as the catalog:
 `read_claim_matrix` owns the unreadable-evidence error, `evaluate_claim_matrix`
@@ -152,22 +152,9 @@ def claim_matrix_path(harness_root: Path) -> Path:
     return Path(harness_root) / CLAIM_MATRIX_RELATIVE
 
 
-def witness_bindings_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
-    """The adapter's witness-identity sidecar inside one harness checkout."""
-    if adapter_id == "dsh":
-        return Path(harness_root) / WITNESS_BINDINGS_RELATIVE
-    return (
-        Path(harness_root)
-        / "docs"
-        / "conformance"
-        / f"{adapter_id}-witness-bindings.json"
-    )
-
-
-def unsupported_declaration_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
-    """The platform document that binds declared-unsupported capabilities."""
-    filename = "unsupported.md" if adapter_id == "dsh" else f"{adapter_id}.md"
-    return Path(harness_root) / "docs" / "platforms" / filename
+def witness_bindings_path(harness_root: Path) -> Path:
+    """The witness-identity sidecar path inside one harness checkout."""
+    return Path(harness_root) / WITNESS_BINDINGS_RELATIVE
 
 
 def read_claim_matrix(path: Path) -> Mapping[str, Any]:
@@ -194,7 +181,6 @@ def evaluate_claim_matrix(
     repo_root: Path,
     unsupported_doc: str,
     adapter_id: str,
-    witness_bindings_relative: Path = WITNESS_BINDINGS_RELATIVE,
 ) -> ClaimReport:
     """Validate the matrix's schema, completeness and evidence invariants.
 
@@ -303,13 +289,8 @@ def evaluate_claim_matrix(
             warnings=warnings,
         )
 
-    if witness_bindings_relative == WITNESS_BINDINGS_RELATIVE:
-        bindings = _read_witness_bindings(repo_root, failures)
-    else:
-        bindings = _read_witness_bindings(
-            repo_root, failures, witness_bindings_relative
-        )
-    _check_witness_bindings(rows, bindings, known, failures, witness_bindings_relative)
+    bindings = _read_witness_bindings(repo_root, failures)
+    _check_witness_bindings(rows, bindings, known, failures)
 
     summary = _summary(rows, profile)
     return ClaimReport(
@@ -557,9 +538,7 @@ def _witnesses(
 
 
 def _read_witness_bindings(
-    repo_root: Path,
-    failures: list[str],
-    relative: Path = WITNESS_BINDINGS_RELATIVE,
+    repo_root: Path, failures: list[str]
 ) -> Mapping[str, WitnessBinding] | None:
     """Read the committed v2 claim-identity sidecar through the containment gate.
 
@@ -572,6 +551,7 @@ def _read_witness_bindings(
     capability entry is reported by name, that binding is skipped, and the other
     entries are still checked.
     """
+    relative = WITNESS_BINDINGS_RELATIVE
     target = _contained_path(repo_root, str(relative))
     if target is None:
         failures.append(
@@ -674,7 +654,6 @@ def _check_witness_bindings(
     bindings: Mapping[str, WitnessBinding] | None,
     known: Collection[str],
     failures: list[str],
-    relative: Path = WITNESS_BINDINGS_RELATIVE,
 ) -> None:
     """G-54/G-60: bind every witnessed row's entries AND its level stamps.
 
@@ -721,7 +700,7 @@ def _check_witness_bindings(
         if row.witnesses and not bindings.get(row.capability):
             failures.append(
                 f"claim_matrix_bound_schema_invalid: {row.capability}.witnesses has no "
-                f"binding in {relative}"
+                f"binding in {WITNESS_BINDINGS_RELATIVE}"
             )
 
 
@@ -730,8 +709,6 @@ def _is_runnable_witness(entry: str) -> bool:
     path, _ = _split_witness(entry)
     normalized = path.replace("\\", "/")
     if normalized.startswith("python/tests/test_") and normalized.endswith(".py"):
-        return True
-    if normalized.startswith("adapters/kimi-code/tests/test_") and normalized.endswith(".py"):
         return True
     return normalized.startswith("adapters/dsh/test/") and normalized.endswith(".test.js")
 
@@ -857,6 +834,5 @@ __all__ = [
     "evaluate_claim_matrix",
     "read_claim_matrix",
     "summarize",
-    "unsupported_declaration_path",
     "witness_bindings_path",
 ]
