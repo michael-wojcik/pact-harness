@@ -92,6 +92,7 @@ class KimiUninstallResult:
     removed: int
     preserved: tuple[str, ...] = ()
     activation_removed: bool = False
+    notes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +103,7 @@ class KimiUninstallResult:
             "removed": self.removed,
             "preserved": list(self.preserved),
             "activation_removed": self.activation_removed,
+            "notes": list(self.notes),
         }
 
 
@@ -311,7 +313,11 @@ def _unlink(root_fd: int, relative: str) -> None:
         os.close(parent_fd)
 
 
-def _tree(root_fd: int) -> tuple[dict[str, os.stat_result], set[str]]:
+def _tree(
+    root_fd: int,
+    *,
+    source_discovery: bool = False,
+) -> tuple[dict[str, os.stat_result], set[str]]:
     files: dict[str, os.stat_result] = {}
     directories: set[str] = set()
 
@@ -322,7 +328,7 @@ def _tree(root_fd: int) -> tuple[dict[str, os.stat_result], set[str]]:
             raise KimiCodeInstallError(f"cannot enumerate install tree {prefix}: {exc}") from exc
         for entry in sorted(entries, key=lambda item: item.name):
             relative = prefix / entry.name
-            if entry.name in _EXCLUDED_SOURCE_DIRS and not prefix.parts:
+            if source_discovery and entry.name in _EXCLUDED_SOURCE_DIRS and not prefix.parts:
                 continue
             if entry.is_symlink():
                 raise KimiCodeInstallError(f"refusing symlink in managed tree: {relative}")
@@ -377,6 +383,16 @@ def _remove_tree(root_fd: int, relative: str) -> None:
         os.rmdir(name, dir_fd=parent_fd)
     finally:
         os.close(parent_fd)
+
+
+def _cleanup_backup(root_fd: int, relative: str, notes: list[str]) -> None:
+    try:
+        _remove_tree(root_fd, relative)
+    except (KimiCodeInstallError, OSError) as exc:
+        notes.append(
+            f"backup cleanup incomplete for {relative}: {exc}; "
+            "the committed installation was left in place"
+        )
 
 
 def _load_json(root_fd: int, relative: str, *, missing: Any = None) -> Any:
@@ -782,7 +798,7 @@ def install_kimi_code(
             )
         if target_fd is not None:
             had_target = True
-        source_files, _ = _tree(source_fd)
+        source_files, _ = _tree(source_fd, source_discovery=True)
         source_manifest = _load_json(source_fd, PLUGIN_MANIFEST)
         if not isinstance(source_manifest, Mapping):
             raise KimiCodeInstallError("kimi.plugin.json must contain an object")
@@ -896,9 +912,9 @@ def install_kimi_code(
         }
         ownership_write_attempted = True
         _write_bytes(state_fd, ownership_relative, _json_bytes(ownership))
-        if had_target:
-            _remove_tree(kimi_fd, f"{managed_relative}/{backup_name}")
         notes = ["restart Kimi Code or run /plugins reload to activate the managed plugin"]
+        if had_target:
+            _cleanup_backup(kimi_fd, f"{managed_relative}/{backup_name}", notes)
         if preserved:
             notes.append("user-modified plugin files were preserved; review them before relying on new behavior")
         return KimiInstallResult(
@@ -1041,8 +1057,9 @@ def uninstall_kimi_code(
         installed_document["plugins"] = [entry for entry in plugins if entry.get("id") != PLUGIN_ID]
         _write_bytes(kimi_fd, installed_relative, _json_bytes(installed_document))
         _unlink(state_fd, ownership_relative)
+        notes: list[str] = []
         if had_target:
-            _remove_tree(kimi_fd, f"{managed_relative}/{backup_name}")
+            _cleanup_backup(kimi_fd, f"{managed_relative}/{backup_name}", notes)
         return KimiUninstallResult(
             kimi_home=kimi,
             state_root=state,
@@ -1050,6 +1067,7 @@ def uninstall_kimi_code(
             removed=removed,
             preserved=tuple(sorted(preserved)),
             activation_removed=bool(records),
+            notes=tuple(notes),
         )
     except (KimiCodeInstallError, OSError, ValueError) as exc:
         try:

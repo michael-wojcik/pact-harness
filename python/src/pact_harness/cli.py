@@ -2685,6 +2685,8 @@ def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
         print(f"plugin root : {result.plugin_root}")
         for path in result.preserved:
             print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
     return EXIT_OK
 
 
