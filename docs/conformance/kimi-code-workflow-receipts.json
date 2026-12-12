@@ -492,12 +492,12 @@
         {
           "description": "Spawn secretary for pausePACT_PAUSE_RESUME\nDrain current board state and confirm preserved tasks.",
           "resume": null,
-          "agentId": "agent-0"
+          "agentId": "agent-2"
         },
         {
           "description": "Spawn backend-coder for pausePACT_PAUSE_RESUME\nDrain current board state and confirm preserved tasks.",
           "resume": null,
-          "agentId": "agent-1"
+          "agentId": "agent-3"
         },
         {
           "description": "Resume backend-coder for pauseDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
@@ -642,12 +642,12 @@
         {
           "description": "Spawn secretary for refreshPACT_REFRESH_RESUME\nRegister after real compact and confirm preserved active work.",
           "resume": null,
-          "agentId": "agent-0"
+          "agentId": "agent-2"
         },
         {
           "description": "Spawn backend-coder for refreshPACT_REFRESH_RESUME\nRegister after real compact and confirm preserved active work.",
           "resume": null,
-          "agentId": "agent-1"
+          "agentId": "agent-3"
         },
         {
           "description": "Resume backend-coder for refreshDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
@@ -826,4 +826,3 @@
     }
   ]
 }
-

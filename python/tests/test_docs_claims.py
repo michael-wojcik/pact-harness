@@ -14,6 +14,7 @@ the files they point at stay true.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -53,6 +54,39 @@ def _page(relative: str) -> str:
 def _plain(text: str) -> str:
     """Normalise for a claim that must not depend on backtick styling."""
     return _normalise(text).replace("`", "")
+
+
+def _raw_native_agent_calls(path: Path) -> list[dict[str, str | None]]:
+    calls: dict[str, dict] = {}
+    order: list[str] = []
+    results: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        value = json.loads(line)
+        update = value.get("params", {}).get("update", {})
+        kind = update.get("sessionUpdate")
+        call_id = update.get("toolCallId")
+        if kind == "tool_call" and update.get("title") == "Agent":
+            calls[call_id] = json.loads(update["content"][0]["content"]["text"])
+            order.append(call_id)
+        elif kind == "tool_call_update" and call_id in calls:
+            if isinstance(update.get("rawInput"), dict):
+                calls[call_id].update(update["rawInput"])
+            raw = update.get("rawOutput")
+            if update.get("status") == "completed" and isinstance(raw, str):
+                match = re.search(r"^agent_id:\s*(agent-[0-9]+)", raw, re.MULTILINE)
+                if match:
+                    results[call_id] = match.group(1)
+    assert set(order) == set(results), (path, order, results)
+    return [
+        {
+            "description": calls[call_id]["description"],
+            "resume": calls[call_id].get("resume"),
+            "agentId": results[call_id],
+        }
+        for call_id in order
+    ]
 
 
 def _assert_kimi_parity_inventory(root: Path) -> None:
@@ -172,6 +206,10 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
         assert receipt["nativeAgentCalls"], workflow
         assert receipt["mcpCalls"] > 0, workflow
         assert len(receipt["sha256"]["provider"]) == 64, workflow
+        acp_path = Path(receipt["root"]) / "artifacts" / "acp-workflow.jsonl"
+        assert acp_path.is_file(), (workflow, acp_path)
+        assert hashlib.sha256(acp_path.read_bytes()).hexdigest() == receipt["sha256"]["acp"], workflow
+        assert receipt["nativeAgentCalls"] == _raw_native_agent_calls(acp_path), workflow
     assert by_workflow["pause"]["resumeStop"] == "end_turn"
     assert by_workflow["pause"]["cleanCloseResponses"] == 2
     assert by_workflow["pause"]["resumeProviderActions"] > 0
