@@ -309,6 +309,38 @@ def test_identical_preexisting_mcp_entry_is_never_adopted_or_deleted(tmp_path: P
     assert read_json(mcp_path)["mcpServers"]["other"] == {"command": "keep-other"}
 
 
+def test_json_null_pact_entry_is_unowned_present_and_preserved(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    kimi.mkdir(parents=True)
+    mcp_path = kimi / "mcp.json"
+    foreign_bytes = (
+        b'{"mcpServers":{"pact":null,"other":{"command":"keep-other"}},'
+        b'"topLevel":"keep"}\n'
+    )
+    mcp_path.write_bytes(foreign_bytes)
+
+    for _ in range(2):
+        with pytest.raises(kimi_code.KimiCodeInstallError, match="unowned pact"):
+            install(tmp_path, source)
+        assert mcp_path.read_bytes() == foreign_bytes
+    removed = kimi_code.uninstall_kimi_code(kimi_home=kimi, state_root=state)
+    assert removed.removed == 0
+    assert mcp_path.read_bytes() == foreign_bytes
+
+    mcp_path.unlink()
+    installed = install(tmp_path, source)
+    mcp_path.write_bytes(foreign_bytes)
+    removed = kimi_code.uninstall_kimi_code(
+        kimi_home=installed.kimi_home,
+        state_root=installed.state_root,
+    )
+    assert "mcp.json:mcpServers.pact" in removed.preserved
+    assert mcp_path.read_bytes() == foreign_bytes
+    assert read_json(mcp_path)["topLevel"] == "keep"
+    assert read_json(mcp_path)["mcpServers"]["other"] == {"command": "keep-other"}
+
+
 def test_main_agent_is_explicit_preserved_and_clearable(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     kimi, state = roots(tmp_path)

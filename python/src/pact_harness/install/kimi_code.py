@@ -681,20 +681,21 @@ def _prepare_mcp_update(
     document, servers = _mcp_document(
         json.loads(old_bytes) if old_bytes is not None else None
     )
+    pact_present = "pact" in servers
     current = servers.get("pact")
-    if current is not None and not isinstance(current, dict):
-        raise KimiCodeInstallError("mcp.json pact entry must be an object")
     old_entry = old_ownership.get("mcpServer") if old_ownership is not None else None
     if old_entry is not None and not isinstance(old_entry, dict):
         raise KimiCodeInstallError("ownership manifest has an invalid MCP entry")
     modified = False
-    if current is not None:
+    if pact_present:
         if old_entry is None:
             raise KimiCodeInstallError(
                 "mcp.json already contains a foreign pact server (unowned pact entry); "
                 "move it to another name"
             )
-        if old_entry.get("modified") is True or _server_hash(current) != old_entry.get("sha256"):
+        if not isinstance(current, dict):
+            modified = True
+        elif old_entry.get("modified") is True or _server_hash(current) != old_entry.get("sha256"):
             modified = True
     selected = current if modified else dict(rendered_server)
     servers["pact"] = selected
@@ -1108,14 +1109,14 @@ def uninstall_kimi_code(
         mcp_document, mcp_servers = _mcp_document(
             json.loads(old_mcp_bytes) if old_mcp_bytes is not None else None
         )
+        pact_present = "pact" in mcp_servers
         current_mcp = mcp_servers.get("pact")
-        if current_mcp is not None and not isinstance(current_mcp, dict):
-            raise KimiCodeInstallError("mcp.json pact entry must be an object")
         mcp_entry = ownership.get("mcpServer")
         if mcp_entry is not None and not isinstance(mcp_entry, dict):
             raise KimiCodeInstallError("ownership manifest has an invalid MCP entry")
-        mcp_modified = current_mcp is not None and (
+        mcp_modified = pact_present and (
             mcp_entry is None
+            or not isinstance(current_mcp, dict)
             or mcp_entry.get("modified") is True
             or _server_hash(current_mcp) != mcp_entry.get("sha256")
         )
@@ -1169,7 +1170,7 @@ def uninstall_kimi_code(
         installed_document["plugins"] = [entry for entry in plugins if entry.get("id") != PLUGIN_ID]
         _write_bytes(kimi_fd, installed_relative, _json_bytes(installed_document))
         notes: list[str] = []
-        if current_mcp is not None and mcp_entry is not None and not mcp_modified:
+        if pact_present and mcp_entry is not None and not mcp_modified:
             mcp_servers.pop("pact", None)
             mcp_write_attempted = True
             if not mcp_servers and ownership.get("mcpJsonCreated") is True:
