@@ -319,11 +319,11 @@
   "state": [
     {"surface":"PACT_HOME and CLAUDE_CONFIG_DIR","policy":"state-contract","claim":"aligned deliberate PACT root"},
     {"surface":"KIMI_CODE_HOME","policy":"state-contract","claim":"distinct host configuration root; never an active-host or lead marker"},
-    {"surface":"teams/tasks/messages","policy":"board-required","claim":"M10 canonical project/session/team/role ownership with atomic contained writes"},
+    {"surface":"teams/tasks/messages","policy":"board-required","claim":"M10 canonical project/session/team/role ownership with atomic contained writes and per-project JSONL task_created/every-HANDOFF-revision evidence for vendored schema/harvest"},
     {"surface":"session journal","policy":"os-buffer-durability","claim":"append/flock/private files and OS buffers only; no fsync/exactly-once claim; normal/filler retention 30d, paused/refreshed 180d, watcher locks 1d; preserve current/unharvested HANDOFFs and platform session-* teams"},
     {"surface":"memory DB and vectors","policy":"state-contract","claim":"canonical scoped identity; 32hex IDs with prefixes >=7 project-scoped and full IDs project-blind; first read-shaped use may write and semantic setup may download dependencies"},
     {"surface":"backlog","policy":"state-contract","claim":"deliberate user intent rather than board mirror; home compatibility declared"},
-    {"surface":"identity binder","policy":"serial-identity","claim":"hashed private session files with flock, O_NOFOLLOW, dir_fd and atomic replacement"},
+    {"surface":"identity binder","policy":"serial-identity","claim":"hashed private session files with bounded identity/board locks, durable deferred refusal, flock, O_NOFOLLOW, dir_fd and atomic replacement"},
     {"surface":"pause/refresh/recovery/harvest","policy":"board-required","claim":"real journal/board evidence, consumed claims and realignment; malformed evidence is never clean absence"}
   ],
   "mcp": [
@@ -332,8 +332,8 @@
     {"surface":"pact_memory_save/pact_memory_search/pact_memory_status","policy":"state-contract","claim":"memory access with explicit mutation/dependency limits"},
     {"surface":"pact_team_create/pact_team_get","policy":"board-required","claim":"canonical team creation/read with one-time lead token"},
     {"surface":"pact_member_add/pact_member_remove","policy":"board-required","claim":"lead-only membership and per-member one-time token lifecycle"},
-    {"surface":"pact_task_create/pact_task_update/pact_task_list/pact_task_get","policy":"board-required","claim":"A/B wiring, metadata, ownership, dependencies, canonical five-field teachback (+reasoning reconstruction at variety 11+), six-field HANDOFF, revision/META-BLOCK, completion/dispute, intentional-wait fields and raw audit evidence"},
-    {"surface":"pact_message_send/pact_message_list/pact_message_ack","policy":"board-required","claim":"recipient-scoped messages and wake/drain without spoofed TeammateIdle"},
+    {"surface":"pact_task_create/pact_task_update/pact_task_list/pact_task_get","policy":"board-required","claim":"A/B wiring, metadata, ownership, foreign-dependency denial, exactly one owner-matched revision-current accepted Task A before Task B (declared carve-outs), canonical five-field teachback (+reconstruction at variety 11+), six-field HANDOFF, rejection/revision/META-BLOCK invariants, canonical Task-B-first variety resolution, completion/dispute, intentional waits and raw audit evidence"},
+    {"surface":"pact_message_send/pact_message_list/pact_message_ack","policy":"board-required","claim":"member_name-specific recipient messages and wake/drain without spoofed TeammateIdle; unique-match omission only, duplicate errors, payload {}, monotonic sequence; native Agent resume is required to wake a persisted specialist"},
     {"surface":"native tasks and Tower","policy":"idle-replacement","claim":"separate products; never relabel as PACT board state"},
     {"surface":"n8n-mcp and browser/Playwright","policy":"external-prerequisite","claim":"unbundled and guidance-only until installed and probed"},
     {"surface":"Telegram telegram_notify/telegram_ask/telegram_check_replies/telegram_status","policy":"external-prerequisite","claim":"optional external configuration/dependencies; no bundled parity claim; only telegram_status is fully functional unconfigured"}
@@ -356,8 +356,24 @@
     "preserves":["user config","other plugins and hooks","user MCP entries","user-modified assets","durable PACT journal/memory/board state"],
     "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
   },
+  "pendingCorrectedTipRequirements": {
+    "M4-R2": [
+      "Unicode-safe strict output and durable deferred refusal under identity/board lock deadlines",
+      "native Agent task_id and required description schemas with explicit team provisioning",
+      "native Agent-resume wake: board message alone does not wake a persisted specialist",
+      "managed vendored helper availability with real teachback-to-work-to-HANDOFF and lifecycle/failure receipts"
+    ],
+    "M10-R1": [
+      "deny foreign dependency writes; Task B starts only with exactly one owner-matched two-sided lead-accepted revision-current Task A, apart from declared carve-outs",
+      "rejected originals cannot be accepted; revision-only bumps/rejection erasure fail and rejection edits do not inflate cycles",
+      "canonical variety resolution total->score->metadata.variety_score->dimensions reads Task B first",
+      "member_name-specific drain/ack; omission safe only for one match and duplicates error; payload defaults {} and sequence is monotonic",
+      "numeric auto IDs skip explicit/deleted IDs; malformed state returns structured errors without ending stdio",
+      "canonical per-project JSONL emits task_created and every HANDOFF revision with vendored schema/harvest validation and grouping"
+    ]
+  },
   "openActionableGaps": [
-    {"id":"M4-R2","summary":"Host and board integration must pass corrected-tip clean review and integrated dogfood","owner":"kimi-host"},
-    {"id":"M10-R1","summary":"Board implementation must pass corrected-tip clean review and integrated dogfood","owner":"kimi-board"}
+    {"id":"M4-R2","summary":"Corrected host identity/board/lifecycle/helper implementation must pass clean review and integrated dogfood","owner":"kimi-host"},
+    {"id":"M10-R1","summary":"Corrected board dependencies/revisions/drain/journal implementation must pass clean review and integrated dogfood","owner":"kimi-board"}
   ]
 }

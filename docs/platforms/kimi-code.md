@@ -247,7 +247,15 @@ prompt in enforce mode. This does not invent TeammateIdle.
 findings. The affected host/board/workflow rows are reopened pending corrected-tip
 clean reviews and integrated dogfood; the receipts below do not close those rows
 by themselves. M12's production doctor evidence is independent and does not
-supersede M4/M10 findings.
+supersede M4/M10 findings. Corrected-tip requirements include revision-current
+Task A acceptance before Task B, canonical Task-B-first variety resolution,
+member-specific drain/ack with unique-match omission and monotonic sequence,
+native Agent-resume wake (board inbox alone does not wake), bounded identity/board
+locks, Unicode-safe strict output, durable deferred refusal, required Agent
+description/team provisioning, managed helper availability, foreign-dependency
+denial, and canonical task_created/all-HANDOFF-revision JSONL harvest. Interim
+M10 evidence is 44 focused tests green; final corrected SHAs and clean reviews
+remain required.
 
 **Board and lifecycle receipts:** M10 KIMIBOARD passed 31 focused board/MCP tests
 and M9 independently reran its 17 board-only tests. M4's real isolated dogfood

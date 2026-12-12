@@ -127,7 +127,7 @@
     "native.task.board": {
       "declaredBy":"docs/platforms/kimi-code.md (Unsupported capability declarations)","rung":"CP1","evidenceClass":"A",
       "witnesses":["python/tests/test_docs_unsupported.py (Kimi non-claim and MCP replacement binding)","docs/platforms/kimi-code.md (native tasks/Tower are different surfaces)"],
-      "honestLimit":"No native Claude-style PACT board; M10 MCP supplies replacement semantics with real stdio/isolation/lifecycle receipts, while native tasks/Tower remain separate.","status":"declared-unsupported"
+      "honestLimit":"No native Claude-style PACT board; M10 MCP replacement semantics await corrected-tip clean review, while native tasks/Tower remain separate and no native-board capability is inferred.","status":"declared-unsupported"
     },
     "native.messaging": {
       "declaredBy":"docs/platforms/kimi-code.md (Unsupported capability declarations)","rung":"CP1","evidenceClass":"A",
