@@ -381,3 +381,88 @@ def test_playbook_build_json_summary_carries_the_notes(
     ]
     assert payload["warnings"] == []
 
+
+def test_kimi_install_and_uninstall_cli_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_install_kimi_code import environment, make_source
+
+    source = make_source(tmp_path)
+    for name, value in environment(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    kimi = tmp_path / "cli-kimi"
+    state = tmp_path / "cli-state"
+    argv = [
+        "install",
+        "kimi-code",
+        "--adapter-root",
+        str(source),
+        "--kimi-home",
+        str(kimi),
+        "--state-root",
+        str(state),
+        "--mode",
+        "enforce",
+        "--main-agent",
+        "pact-orchestrator",
+        "--json",
+    ]
+    assert cli.main(argv) == 0
+    installed = json.loads(capsys.readouterr().out)
+    assert installed["mode"] == "enforce"
+    assert installed["main_agent"] == "pact-orchestrator"
+    assert installed["plugin_root"] == str(kimi / "plugins" / "managed" / "pact-harness")
+    assert (kimi / "plugins" / "installed.json").is_file()
+
+    assert cli.main(["uninstall", "kimi-code", "--kimi-home", str(kimi), "--state-root", str(state), "--json"]) == 0
+    removed = json.loads(capsys.readouterr().out)
+    assert removed["removed"] > 0
+    assert not Path(installed["plugin_root"]).exists()
+
+
+def test_kimi_install_cli_rejects_an_invalid_mode(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["install", "kimi-code", "--mode", "off"]) == cli.EXIT_USAGE
+    assert "shadow or enforce" in capsys.readouterr().err
+
+
+def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from types import SimpleNamespace
+    from test_install_kimi_code import environment, install, make_source
+
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    for name, value in environment(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KIMI_CODE_HOME", str(result.kimi_home))
+    monkeypatch.setenv("PACT_HOME", str(result.state_root))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+    monkeypatch.setattr(cli, "available_adapters", lambda: ("claude-code", "dsh", "kimi-code", "mcp"))
+    dsh_capabilities = cli.capabilities_for("dsh")
+    monkeypatch.setattr(cli, "capabilities_for", lambda adapter: dsh_capabilities)
+    monkeypatch.setattr(
+        cli,
+        "inspect_vendor",
+        lambda *args: SimpleNamespace(exists=True, problems=(), to_dict=lambda: {"at_pin": True}),
+    )
+    from pact_harness.install import kimi_code
+
+    real_doctor = kimi_code.doctor_kimi_code
+    monkeypatch.setattr(
+        kimi_code,
+        "doctor_kimi_code",
+        lambda **kwargs: real_doctor(**{**kwargs, "probe_host": False}),
+    )
+    assert cli.main(["doctor", "--adapter", "kimi-code", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["adapter"] == "kimi-code"
+    assert payload["adapter_implemented"] is True
+    assert payload["activation"]["enabled"] is True
+    assert payload["kimi_code"]["errors"] == []
+    assert payload["errors"] == []
+    assert payload["kimi_code"]["host_limitations"]
+
