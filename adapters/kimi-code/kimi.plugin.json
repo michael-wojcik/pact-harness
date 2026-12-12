@@ -1,0 +1,38 @@
+{
+  "name": "pact-harness",
+  "version": "0.1.0",
+  "description": "PACT orchestration, specialist gates, memory, and task workflows for Kimi Code",
+  "license": "MIT",
+  "skills": "./skills/",
+  "agents": "./agents/",
+  "commands": "./commands/",
+  "systemPromptPath": "./SYSTEM.md",
+  "sessionStart": {
+    "skill": "pact-agent-teams"
+  },
+  "hooks": [
+    {"event": "SessionStart", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "UserPromptSubmit", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "PreToolUse", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "PostToolUse", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "PostToolUseFailure", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "Stop", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "SessionEnd", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "SubagentStart", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "SubagentStop", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "PreCompact", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "PostCompact", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20},
+    {"event": "TurnStarted", "matcher": "task", "command": "python3 -P -S ./hooks/pact_kimi_hook.py", "timeout": 20}
+  ],
+  "mcpServers": {
+    "pact": {
+      "command": "python3",
+      "args": ["-P", "-S", "-m", "pact_harness", "mcp", "serve", "--adapter", "kimi-code"],
+      "env": {
+        "PACT_ADAPTER": "kimi-code",
+        "PACT_KIMI_MODE": "shadow"
+      },
+      "deferred": false
+    }
+  }
+}
