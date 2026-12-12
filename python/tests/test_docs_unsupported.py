@@ -19,6 +19,7 @@ exist, or a product-scope row loses its citation).
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -178,6 +179,18 @@ def test_required_surfaces_are_declared() -> None:
         assert any(required in surface for surface in surfaces), (
             f"required unsupported surface {required!r} is missing from the table"
         )
+    kimi_doc = (_repo_root() / "docs" / "platforms" / "kimi-code.md").read_text(
+        encoding="utf-8"
+    )
+    for phrase in (
+        "exactly one PACT specialist",
+        "print runs omitted main Stop",
+        "Skill(skill=\"pact-harness:<name>\")",
+        "M10 KIMIBOARD",
+        "fail open",
+        "OS-buffer",
+    ):
+        assert phrase in kimi_doc, phrase
 
 
 def test_capability_rows_bind_to_the_enum_and_to_adapter_claims() -> None:
@@ -186,6 +199,28 @@ def test_capability_rows_bind_to_the_enum_and_to_adapter_claims() -> None:
             continue
         capability = _capability(row["Declared where"])
         _assert_availability(capability, row["Availability"])
+
+    root = _repo_root()
+    matrix = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-claim-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    doc = (root / "docs" / "platforms" / "kimi-code.md").read_text(encoding="utf-8")
+    unsupported = matrix["capabilities"].items()
+    declared = _claims("kimi-code")
+    unsupported_count = 0
+    for name, row in unsupported:
+        capability = Capability(name)
+        if row["status"] == "claimed":
+            assert capability in declared
+            continue
+        assert row["status"] == "declared-unsupported"
+        assert capability not in declared
+        assert f"Capability.{capability.name}" in doc
+        assert row["honestLimit"].strip()
+        unsupported_count += 1
+    assert unsupported_count == 11
 
 
 def test_event_coverage_rows_bind_to_the_bridge_declaration() -> None:

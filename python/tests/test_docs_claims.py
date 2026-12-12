@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
@@ -23,6 +24,7 @@ import pytest
 
 from pact_harness import paths
 from pact_harness.adapters.registry import get_adapter
+from pact_harness.runtime.registry import HookRegistry
 from pact_harness.vendor import load_pin
 
 
@@ -51,6 +53,68 @@ def _page(relative: str) -> str:
 def _plain(text: str) -> str:
     """Normalise for a claim that must not depend on backtick styling."""
     return _normalise(text).replace("`", "")
+
+
+def _assert_kimi_parity_inventory(root: Path) -> None:
+    matrix = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-parity-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    upstream = matrix["upstream"]
+    assert matrix["adapter"] == "kimi-code"
+    assert matrix["tier"] == get_adapter("kimi-code").capabilities.tier.value
+    pin = load_pin(root)
+    assert upstream["version"] == pin.pact_version
+    assert upstream["commit"] == pin.commit
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+    registry = HookRegistry.from_plugin_root(plugin)
+    assert upstream["events"] == len(registry.events) == len(matrix["events"]) == 13
+    assert upstream["registrations"] == len(registry.registrations) == len(matrix["registrations"]) == 35
+    assert upstream["registeredModules"] == len(registry.modules()) == len(matrix["modules"]) == 29
+    assert upstream["asyncRegistrations"] == sum(
+        registration.async_ for registration in registry.registrations
+    ) == sum(row["async"] for row in matrix["registrations"]) == 4
+    actual_registrations = Counter(
+        (item.event, item.hook, item.matcher, item.async_)
+        for item in registry.registrations
+    )
+    matrix_registrations = Counter(
+        (row["event"], row["hook"], row["matcher"], row["async"])
+        for row in matrix["registrations"]
+    )
+    assert matrix_registrations == actual_registrations
+    assert {row["module"] for row in matrix["modules"]} == set(registry.modules())
+    event_counts = Counter(item.event for item in registry.registrations)
+    assert {row["event"]: row["registrations"] for row in matrix["events"]} == dict(event_counts)
+
+    host = root / "adapters" / "kimi-code"
+    for kind, count, pattern in (
+        ("agents", 13, "agents/*.md"),
+        ("commands", 14, "commands/*.md"),
+        ("skills", 21, "skills/*/SKILL.md"),
+        ("protocols", 22, "protocols/*.md"),
+    ):
+        assert upstream[kind] == len(matrix[kind]) == count
+        disk = {path.parent.name if kind == "skills" else path.stem for path in host.glob(pattern)}
+        assert {row["name"] for row in matrix[kind]} == disk
+    policies = matrix["policies"]
+    for section in (
+        "events", "registrations", "modules", "agents", "commands", "skills",
+        "protocols", "workflows", "state", "mcp", "security",
+    ):
+        for row in matrix[section]:
+            policy = policies[row["policy"]]
+            assert policy["disposition"] != "blocked-dependency", row
+            assert policy["mitigation"].strip(), row
+            for witness in policy["witnesses"]:
+                assert (root / witness).is_file(), (section, witness)
+    assert matrix["openActionableGaps"] == []
+    assert all(not row["status"].startswith("pending-") for row in matrix["workflows"])
+    readme = _page("README.md")
+    assert "29 registered modules, 4 async" in _normalise(readme)
+    assert "docs/platforms/kimi-code.md" in readme
 
 
 #: Pin versions whose absorption has a release line, keyed by the release tag.
@@ -260,3 +324,4 @@ def test_removing_a_claim_makes_the_check_red() -> None:
     claim = "**not committed and not enabled**"
     assert _missing(text, [claim]) == []
     assert _missing(text.replace(_normalise(claim), ""), [claim]) == [claim]
+    _assert_kimi_parity_inventory(harness_root())

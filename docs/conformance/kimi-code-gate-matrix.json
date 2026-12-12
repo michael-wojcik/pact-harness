@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "promotionPolicy": {
+    "id": "P1-P6",
+    "enforceRequires": "proven",
+    "rules": [
+      {"id":"P1","name":"emitter witness","requires":"the EventV1 kind is emitted by the real Kimi host normalization or by a declared host policy"},
+      {"id":"P2","name":"input parity","requires":"every vendored reads key is present with the same meaning in the Kimi-synthesized frame, without fabricating missing results or identity"},
+      {"id":"P3","name":"verdict parity","requires":"the same operation through direct Claude and Kimi frames yields the same vendored directive set in a committed real-hook witness"},
+      {"id":"P4","name":"control rendering","requires":"the real host shim renders the directive as native deny/exit 2, Stop block, deferral, notice or full rewrite as applicable"},
+      {"id":"P5","name":"fail direction","requires":"parser, identity, transport and worker failures explicitly deny in enforce mode before the shim deadline; host launch/timeout fail-open remains documented"},
+      {"id":"P6","name":"doctor visibility","requires":"mode, parity, witness and unsupported/host limitations remain visible to conformance review and doctor"}
+    ]
+  },
+  "rows": [
+    {
+      "gate":"merge_guard_pre","kind":"hook","hook":"merge_guard_pre","module":"hooks/merge_guard_pre.py","event":"PreToolUse","matcher":"Bash","control":"deny","reads":["command"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"enforce","parity":"proven",
+      "witness":[
+        "python/tests/test_gate_matrix.py (direct Claude/Kimi real vendored force-push verdict parity plus native deny/exit 2)",
+        "adapters/kimi-code/tests/test_bridge.py (enforced worker/malformed-response/timeout failures explicitly deny before host deadline)"
+      ],
+      "sideEffects":["consumes merge-token uses through per-use markers; exact operation/target/command/TTL semantics remain upstream"],
+      "promotion":{"eligible":true,"blockedBy":[]}
+    },
+    {
+      "gate":"git_commit_check","kind":"hook","hook":"git_commit_check","module":"hooks/git_commit_check.py","event":"PreToolUse","matcher":"Bash","control":"deny","reads":["command"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"enforce","parity":"proven",
+      "witness":[
+        "python/tests/test_gate_matrix.py (direct Claude/Kimi real vendored staged-secret verdict parity plus native deny/exit 2)",
+        "adapters/kimi-code/tests/test_bridge.py (enforced worker/malformed-response/timeout failures explicitly deny before host deadline)"
+      ],
+      "sideEffects":[],
+      "promotion":{"eligible":true,"blockedBy":[]}
+    },
+    {
+      "gate":"bootstrap_gate","kind":"hook","hook":"bootstrap_gate","module":"hooks/bootstrap_gate.py","event":"PreToolUse","matcher":null,"control":"deny","reads":["name","subagent_type"],
+      "emitter":[{"kind":"tool.pre","dshHook":"PreToolUse"},{"kind":"agent.spawn.pre","dshHook":"PreToolUse"}],"mode":"shadow","parity":"absent",
+      "witness":["adapters/kimi-code/tests/test_render.py (generic deny/shadow rendering only; no bootstrap marker verdict witness)"],
+      "sideEffects":[],
+      "promotion":{"eligible":false,"blockedBy":["P2/P3: no direct Claude/Kimi bootstrap verdict witness","M10/M4: canonical team and secretary completion are prerequisites","false-positive risk; promote last"]}
+    },
+    {
+      "gate":"wait_filler_gate","kind":"hook","hook":"wait_filler_gate","module":"hooks/wait_filler_gate.py","event":"PreToolUse","matcher":"Bash","control":"deny","reads":["command"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"absent",
+      "witness":["adapters/kimi-code/tests/test_render.py (generic deny/shadow rendering only)"],
+      "sideEffects":["per-session pact-filler-state bookkeeping"],
+      "promotion":{"eligible":false,"blockedBy":["P3: no direct Claude/Kimi filler verdict witness","M10: intentional-wait state must be available through the executable board"]}
+    },
+    {
+      "gate":"dispatch_gate","kind":"hook","hook":"dispatch_gate","module":"hooks/dispatch_gate.py","event":"PreToolUse","matcher":"Agent","control":"deny","reads":["subagent_type","name","prompt","team_name"],
+      "emitter":{"kind":"agent.spawn.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"blocked",
+      "witness":["adapters/kimi-code/tests/test_identity.py (single-active binding and ambiguous-role refusal, not vendored dispatch verdict parity)"],
+      "sideEffects":["session journal and roster intent records on admitted named spawn"],
+      "promotion":{"eligible":false,"blockedBy":["M10: real team/A-B task surface is required","P3: no direct Claude/Kimi dispatch verdict witness","PACT_KIMI_MAIN_AGENT and serial specialists are mandatory"]}
+    },
+    {
+      "gate":"worktree_guard","kind":"hook","hook":"worktree_guard","module":"hooks/worktree_guard.py","event":"PreToolUse","matcher":"Edit|Write","control":"deny","reads":["file_path"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"blocked",
+      "witness":["adapters/kimi-code/tests/test_bridge.py (adapter state-root containment, not upstream sibling-prefix parity)"],
+      "sideEffects":[],
+      "promotion":{"eligible":false,"blockedBy":["upstream sibling-prefix and resolution-failure holes are disarmed claims","PACT_WORKTREE_PATH delivery and direct verdict witness absent","Bash/out-of-tree mutation is outside this gate"]}
+    },
+    {
+      "gate":"pin_staleness_gate","kind":"hook","hook":"pin_staleness_gate","module":"hooks/pin_staleness_gate.py","event":"PreToolUse","matcher":"Edit|Write","control":"deny","reads":["file_path","content","old_string","new_string","replace_all"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"blocked",
+      "witness":["docs/conformance/kimi-code-parity-matrix.json (explicit inert-upstream disposition)"],
+      "sideEffects":[],
+      "promotion":{"eligible":false,"blockedBy":["upstream writer ordering makes the gate inert","no positive stale-pin denial may be claimed until an upstream fix and witness"]}
+    },
+    {
+      "gate":"pin_caps_gate","kind":"hook","hook":"pin_caps_gate","module":"hooks/pin_caps_gate.py","event":"PreToolUse","matcher":"Edit|Write","control":"deny","reads":["file_path","content","old_string","new_string","replace_all"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"absent",
+      "witness":["adapters/kimi-code/tests/test_render.py (generic deny/shadow rendering only)"],
+      "sideEffects":["failure_log entry on exception; upstream gate can fail open"],
+      "promotion":{"eligible":false,"blockedBy":["P3: no direct Claude/Kimi cap and failure-injection witness","archive-before-delete is command/telemetry rather than this gate"]}
+    },
+    {
+      "gate":"task_claim_gate","kind":"hook","hook":"task_claim_gate","module":"hooks/task_claim_gate.py","event":"PreToolUse","matcher":"Edit|Write|Bash","control":"none","reads":[],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"absent",
+      "witness":["python/tests/test_kimi_code_adapter.py (frame synthesis only)"],
+      "sideEffects":["may write task claim bookkeeping; upstream auto-claim topology is not Kimi identity evidence"],
+      "promotion":{"eligible":false,"blockedBy":["control none is not promotable","M10 owns deterministic claim semantics"]}
+    },
+    {
+      "gate":"handoff_ordering_gate","kind":"hook","hook":"handoff_ordering_gate","module":"hooks/handoff_ordering_gate.py","event":"PreToolUse","matcher":"TaskUpdate","control":"deny","reads":["status","metadata","taskId","owner"],
+      "emitter":{"kind":"tool.pre","dshHook":"PreToolUse"},"mode":"shadow","parity":"blocked",
+      "witness":["docs/conformance/kimi-code-parity-matrix.json (MCP replacement disposition)"],
+      "sideEffects":[],
+      "promotion":{"eligible":false,"blockedBy":["MCP board tool names are not spoofed as canonical TaskUpdate","M10 transaction owns ordering/schema/acceptance predicates","P3 direct verdict parity is not applicable until an executable bridge witness exists"]}
+    },
+    {
+      "gate":"stop_background_gate","kind":"hook","hook":"stop_background_gate","module":"hooks/stop_background_gate.py","event":"Stop","matcher":null,"control":"block","reads":["background_tasks","session_crons","stop_hook_active"],
+      "emitter":{"kind":"turn.stop","dshHook":"Stop"},"mode":"shadow","parity":"absent",
+      "witness":["adapters/kimi-code/tests/test_render.py (native Stop block and repeat suppression only)"],
+      "sideEffects":[],
+      "promotion":{"eligible":false,"blockedBy":["native Stop does not supply vendored background_tasks/session_crons","ordinary print mode can omit Stop","P2/P3 direct verdict parity absent"]}
+    },
+    {
+      "gate":"validate_handoff","kind":"hook","hook":"validate_handoff","module":"hooks/validate_handoff.py","event":"SubagentStop","matcher":null,"control":"block","reads":["last_assistant_message","transcript","agent_type","stop_hook_active","background_tasks","session_crons"],
+      "emitter":{"kind":"agent.stop","dshHook":"SubagentStop"},"mode":"shadow","parity":"blocked",
+      "witness":["adapters/kimi-code/tests/test_render.py (observation-only refusal persisted for next blockable event)"],
+      "sideEffects":["session journal validation event and durable deferred refusal"],
+      "promotion":{"eligible":false,"blockedBy":["P4: no immediate SubagentStop block channel; deferred enforcement is the declared replacement","P3: no direct Claude/Kimi HANDOFF verdict witness","M10 owns metadata completion predicates"]}
+    },
+    {
+      "gate":"acceptance_stall_launcher","kind":"hook","hook":"acceptance_stall_launcher","module":"hooks/acceptance_stall_launcher.py","event":"PreToolUse","matcher":"^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$","control":"deny","reads":["command","task_id","taskId","status","metadata","shell_id","message","to","summary","owner","subject","description","activeForm","addBlocks","addBlockedBy","run_in_background"],
+      "emitter":[{"kind":"tool.pre","dshHook":"PreToolUse"},{"kind":"agent.spawn.pre","dshHook":"PreToolUse"}],"mode":"shadow","parity":"blocked",
+      "witness":["adapters/kimi-code/tests/test_events.py (only native Agent/Bash/Edit/Write-style frames; no universal matcher or verdict claim)"],
+      "sideEffects":["counts non-resolution lead calls in pact-filler-state and may stop the turn"],
+      "promotion":{"eligible":false,"blockedBy":["native scheduler/notification/task channels do not masquerade as Claude canonical tools","M10 acceptance/wake semantics are prerequisite","P2/P3 direct verdict parity absent"]}
+    },
+    {
+      "gate":"native_dispatch","kind":"policy","hook":null,"module":"adapters/kimi-code/pact_kimi/identity.py","event":["agent.spawn.pre","tool.pre"],"matcher":"dispatch channels","control":"deny","reads":["native","tool_call_id","subagent_type","prompt","run_in_background"],
+      "emitter":[{"kind":"agent.spawn.pre","dshHook":"PreToolUse"},{"kind":"tool.pre","dshHook":"PreToolUse"}],"mode":"enforce","parity":"proven",
+      "witness":["adapters/kimi-code/tests/test_identity.py (AgentSwarm, background, overlap, nesting, duplicate and unmatched identity refusal)","adapters/kimi-code/tests/test_render.py (local identity issue becomes native deny/exit 2)"],
+      "sideEffects":["private single-active session binding and deferred refusal state"],
+      "promotion":{"eligible":true,"blockedBy":[]}
+    }
+  ]
+}
