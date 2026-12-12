@@ -361,7 +361,10 @@
       "Unicode-safe strict output and durable deferred refusal under identity/board lock deadlines",
       "native Agent task_id and required description schemas with explicit team provisioning",
       "native Agent-resume wake: board message alone does not wake a persisted specialist",
-      "managed vendored helper availability with real teachback-to-work-to-HANDOFF and lifecycle/failure receipts"
+      "managed vendored helper availability with real teachback-to-work-to-HANDOFF and lifecycle/failure receipts",
+      "optional core directive fields validate only when present and every minimal constructor is covered in shadow/enforce",
+      "enforce PostToolUse/PostToolUseFailure deny/block/cancel reasons persist until successful later denial",
+      "all behavioral agents/commands/session-start skills/protocols use MCP task_id, explicit teams and Agent-resume wakes with every-file assertions"
     ],
     "M10-R1": [
       "deny foreign dependency writes; Task B starts only with exactly one owner-matched two-sided lead-accepted revision-current Task A, apart from declared carve-outs",
