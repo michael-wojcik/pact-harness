@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from support import fixture_payloads
+
+from pact_kimi.identity import IdentityError, IdentityStore
+
+
+class IdentityTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.root.chmod(0o700)
+        self.basic = fixture_payloads("basic.jsonl")
+        self.parallel = fixture_payloads("parallel-subagents.jsonl")
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def store(self) -> IdentityStore:
+        return IdentityStore(self.root)
+
+    def test_deterministic_single_specialist_lifecycle(self) -> None:
+        start = copy.deepcopy(self.basic[0])
+        start["profile"] = "pact-orchestrator"
+        spawn = copy.deepcopy(self.parallel[3])
+        start["session_id"] = spawn["session_id"]
+        start["cwd"] = spawn["cwd"]
+        child_start = copy.deepcopy(self.parallel[5])
+        child_stop = copy.deepcopy(self.parallel[17])
+        parent_post = copy.deepcopy(self.parallel[21])
+        child_tool = copy.deepcopy(self.basic[3])
+        child_tool["session_id"] = spawn["session_id"]
+        child_tool["cwd"] = spawn["cwd"]
+        child_tool["tool_call_id"] = "call_child"
+        child_turn_stop = copy.deepcopy(self.parallel[18])
+        with self.store() as store:
+            self.assertEqual(store.resolve(start).actor["role"], "lead")
+            self.assertIsNone(store.resolve(spawn).issue)
+            bound = store.resolve(child_start)
+            self.assertEqual(bound.actor["role"], "teammate")
+            self.assertEqual(bound.parent_call_id, "call_m3_1_1")
+            tool = store.resolve(child_tool)
+            self.assertEqual(tool.actor["type"], "explore")
+            self.assertEqual(tool.parent_call_id, "call_m3_1_1")
+            self.assertEqual(store.resolve(child_stop).actor["role"], "teammate")
+            self.assertEqual(store.resolve(child_turn_stop).actor["role"], "teammate")
+            self.assertEqual(store.resolve(parent_post).actor["role"], "lead")
+            self.assertEqual(store.resolve(child_tool).actor["role"], "lead")
+
+    def test_parallel_dispatch_never_infers_role(self) -> None:
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            first = store.resolve(self.parallel[3])
+            second = store.resolve(self.parallel[4])
+            self.assertIsNone(first.issue)
+            self.assertIn("parallel", second.issue)
+            started = store.resolve(self.parallel[5])
+            self.assertEqual(started.actor["role"], "unknown")
+            self.assertIsNotNone(started.issue)
+            tool = store.resolve(self.parallel[9])
+            self.assertEqual(tool.actor["role"], "unknown")
+            self.assertIsNotNone(tool.issue)
+
+    def test_unmatched_start_and_prompt_mismatch_are_refused(self) -> None:
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            unmatched = store.resolve(self.parallel[5])
+            self.assertEqual(unmatched.actor["role"], "unknown")
+            self.assertIsNotNone(unmatched.issue)
+        other_root = Path(self.temporary.name) / "other"
+        other_root.mkdir(mode=0o700)
+        with IdentityStore(other_root) as store:
+            store.resolve(self.parallel[0])
+            store.resolve(self.parallel[3])
+            mismatched = copy.deepcopy(self.parallel[5])
+            mismatched["prompt"] = "different prompt"
+            result = store.resolve(mismatched)
+            self.assertIsNotNone(result.issue)
+            self.assertEqual(result.actor["role"], "unknown")
+
+    def test_background_swarm_and_session_reset_cannot_bypass_serialization(self) -> None:
+        background = copy.deepcopy(self.parallel[3])
+        background["tool_input"]["run_in_background"] = True
+        swarm = copy.deepcopy(self.parallel[3])
+        swarm["tool_name"] = "AgentSwarm"
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            refused = store.resolve(background)
+            self.assertIn("background", refused.issue)
+            self.assertEqual(refused.actor["role"], "unknown")
+        other_root = Path(self.temporary.name) / "swarm-state"
+        other_root.mkdir(mode=0o700)
+        with IdentityStore(other_root) as store:
+            store.resolve(self.parallel[0])
+            self.assertIn("AgentSwarm", store.resolve(swarm).issue)
+        third_root = Path(self.temporary.name) / "reset-state"
+        third_root.mkdir(mode=0o700)
+        with IdentityStore(third_root) as store:
+            store.resolve(self.parallel[0])
+            store.resolve(self.parallel[3])
+            reset = store.resolve(self.parallel[0])
+            self.assertIn("overlaps", reset.issue)
+            self.assertEqual(reset.actor["role"], "unknown")
+
+    def test_plain_profile_is_not_promoted_to_lead(self) -> None:
+        with self.store() as store:
+            actor = store.resolve(self.basic[0]).actor
+            self.assertEqual(actor, {"role": "unknown"})
+
+    def test_real_orchestrator_launch_requires_explicit_lead_configuration(self) -> None:
+        captured = fixture_payloads("orchestrator-profile.jsonl")[0]
+        self.assertEqual(captured["profile"], "agent")
+        with self.store() as store:
+            self.assertEqual(store.resolve(captured).actor, {"role": "unknown"})
+        configured_root = Path(self.temporary.name) / "configured-lead"
+        configured_root.mkdir(mode=0o700)
+        with IdentityStore(configured_root, main_agent="pact-orchestrator") as store:
+            self.assertEqual(store.resolve(captured).actor["role"], "lead")
+
+    def test_deferred_refusal_is_durable_and_consumed_once(self) -> None:
+        with self.store() as store:
+            store.defer(self.basic[0], ["finish HANDOFF"])
+            self.assertEqual(store.deferred(self.basic[0]), ["finish HANDOFF"])
+        with self.store() as store:
+            self.assertEqual(store.deferred(self.basic[0]), ["finish HANDOFF"])
+            store.consume_deferred(self.basic[0])
+            self.assertEqual(store.deferred(self.basic[0]), [])
+
+    def test_state_root_and_ancestor_symlinks_are_refused(self) -> None:
+        outside = Path(self.temporary.name) / "outside"
+        outside.mkdir()
+        link = Path(self.temporary.name) / "linked-root"
+        link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((IdentityError, OSError)):
+            with IdentityStore(link):
+                pass
+        with self.store() as store:
+            store.resolve(self.basic[0])
+        sessions = self.root / "pact-harness" / "kimi-code" / "sessions"
+        backup = sessions.with_name("sessions-backup")
+        sessions.rename(backup)
+        sessions.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((IdentityError, OSError)):
+            with self.store() as store:
+                store.resolve(self.basic[0])
+
+    def test_state_file_symlink_and_malformed_state_are_refused(self) -> None:
+        with self.store() as store:
+            store.resolve(self.basic[0])
+        sessions = self.root / "pact-harness" / "kimi-code" / "sessions"
+        state_files = list(sessions.glob("*.json"))
+        self.assertEqual(len(state_files), 1)
+        state = state_files[0]
+        outside = Path(self.temporary.name) / "foreign.json"
+        outside.write_text("{}")
+        state.unlink()
+        state.symlink_to(outside)
+        with self.assertRaises((IdentityError, OSError)):
+            with self.store() as store:
+                store.resolve(self.basic[0])
+        state.unlink()
+        state.write_text("not json")
+        state.chmod(0o600)
+        with self.assertRaises(IdentityError):
+            with self.store() as store:
+                store.resolve(self.basic[0])
+
+    def test_group_accessible_state_is_refused(self) -> None:
+        self.root.chmod(0o755)
+        with self.assertRaises(IdentityError):
+            with self.store():
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()
