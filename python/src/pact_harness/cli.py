@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -993,9 +994,6 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         "message": None,
         "detail": None,
     }
-    if not path.is_file():
-        return payload
-
     def unreadable(reason: str) -> dict[str, Any]:
         payload.update(
             {
@@ -1007,13 +1005,28 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         )
         return payload
 
+    # Open the record ONCE, non-blocking, and type-check the HANDLE - never the
+    # path. An is_file() gate races an agent-writable path being swapped for a
+    # FIFO between the gate and the open; opening a FIFO for read would block
+    # the doctor forever. O_NONBLOCK makes a FIFO open return immediately, and
+    # fstat on the descriptor is the authoritative type decision.
     try:
-        # Open once and byte-cap the read: a stat-then-read let the file grow or
-        # be replaced between the check and the read (TOCTOU).
-        with path.open("rb") as handle:
-            raw = handle.read(FORGE_RECORD_MAX_BYTES + 1)
-        if len(raw) > FORGE_RECORD_MAX_BYTES:
-            return unreadable("record exceeds the 64 KiB read cap")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return payload
+    except OSError as exc:
+        return unreadable(f"record unreadable: {exc}")
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return unreadable("record is not a regular file")
+        raw = os.read(descriptor, FORGE_RECORD_MAX_BYTES + 1)
+    except OSError as exc:
+        return unreadable(f"record unreadable: {exc}")
+    finally:
+        os.close(descriptor)
+    if len(raw) > FORGE_RECORD_MAX_BYTES:
+        return unreadable("record exceeds the 64 KiB read cap")
+    try:
         loaded = json.loads(raw.decode("utf-8"))
     except RecursionError:
         # A deeply nested (but valid) record can hit the C parser's recursion

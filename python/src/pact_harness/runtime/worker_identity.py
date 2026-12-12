@@ -190,6 +190,36 @@ def identity_record_path(socket_path: Path) -> Path:
     return Path(str(socket_path) + ".identity.json")
 
 
+def _prune_dead_identity_records(socket_path: Path) -> None:
+    """Best-effort removal of identity records whose recorded pid is dead.
+
+    A SIGKILLed worker cannot run its own cleanup, so its record would otherwise
+    live forever. The next bridge write reaps dead-pid records; a live pid
+    (including a concurrently starting worker) is never touched. The doctor stays
+    read-only.
+    """
+    directory = socket_path.parent
+    current = identity_record_path(socket_path)
+    try:
+        candidates = list(directory.glob("*.sock.identity.json"))
+    except OSError:
+        return
+    for path in candidates:
+        if path == current:
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = record.get("pid") if isinstance(record, dict) else None
+        if _pid_alive(pid):
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+
+
 def write_identity_record(
     socket_path: Path,
     plugin_root: Path,
@@ -212,6 +242,8 @@ def write_identity_record(
     )
     path = identity_record_path(socket_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
+    _prune_dead_identity_records(socket_path)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, path)
