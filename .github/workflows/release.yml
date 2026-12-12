@@ -141,7 +141,7 @@ jobs:
           existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
           for file in dist/*; do
             name="$(basename "$file")"
-            if printf '%s\n' "$existing" | grep -qxF "$name"; then
+            if grep -qxF "$name" <<< "$existing"; then
               echo "$name is already attached; left in place"
             else
               gh release upload "$TAG" "$file"
