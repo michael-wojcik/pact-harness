@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -200,6 +202,142 @@ def test_real_vendored_dispatch_gate_enforce_from_start_then_live_roster(board: 
     decision = json.loads(duplicate.stdout)["hookSpecificOutput"]
     assert decision["permissionDecision"] == "deny"
     assert "already a live member" in decision["permissionDecisionReason"]
+
+
+def test_actual_base_m10_upgrade_repairs_live_roster_and_keeps_pending_prospective(
+    tmp_path: Path,
+) -> None:
+    base_revision = "a92460fb49c791c7687f01c728c0124e72f1e8b0"
+    repository = Path(__file__).resolve().parents[2]
+    archive = subprocess.run(
+        ["git", "archive", base_revision, "python/src/pact_harness"],
+        cwd=repository,
+        capture_output=True,
+        check=True,
+    ).stdout
+    base_source = tmp_path / "base-source"
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as package:
+        package.extractall(base_source, filter="data")
+    project = tmp_path / "project"
+    project.mkdir()
+    state_root = tmp_path / "pact-home"
+    script = r'''
+import json, sys
+from pathlib import Path
+from pact_harness.mcp.board import Board
+root, project = sys.argv[1:3]
+board = Board(Path(root))
+created = board.create_team(project, "session-a", "pact-demo")
+lead = {
+    "project_dir": project,
+    "session_id": "session-a",
+    "team": "pact-demo",
+    "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+}
+secretary = board.add_member(lead, "secretary", "pact-secretary")
+secretary_context = {
+    **lead,
+    "actor": {"role": "teammate", "name": "secretary", "token": secretary["token"]},
+}
+board.create_task(
+    lead,
+    task_id="briefing",
+    subject="secretary: deliver session briefing",
+    description="Base M10 running task",
+    owner="secretary",
+)
+board.update_task(secretary_context, "briefing", status="in_progress")
+closer = board.add_member(lead, "closer", "pact-secretary")
+closer_context = {
+    **lead,
+    "actor": {"role": "teammate", "name": "closer", "token": closer["token"]},
+}
+board.create_task(
+    lead,
+    task_id="closed-work",
+    subject="closer: completed work",
+    description="Completed M10 membership evidence",
+    owner="closer",
+)
+board.update_task(closer_context, "closed-work", status="completed")
+returned = board.add_member(lead, "returned", "pact-secretary")
+returned_context = {
+    **lead,
+    "actor": {"role": "teammate", "name": "returned", "token": returned["token"]},
+}
+board.create_task(
+    lead,
+    task_id="returned-work",
+    subject="returned: resumed work",
+    description="Membership retained only in event history",
+    owner="returned",
+)
+board.update_task(returned_context, "returned-work", status="in_progress")
+board.update_task(lead, "returned-work", status="pending")
+board.add_member(lead, "coder", "pact-backend-coder")
+board.create_task(
+    lead,
+    task_id="first-work",
+    subject="coder: first work",
+    description="Pending pre-spawn task",
+    owner="coder",
+)
+state_file = (
+    Path(root) / "kimi-code" / "board" / "projects" / created["project_id"] / "state.json"
+)
+state = json.loads(state_file.read_text())
+team = next(iter(state["teams"].values()))
+assert all("joined_at" not in member for member in team["members"].values())
+assert team["tasks"]["briefing"]["status"] == "in_progress"
+assert team["tasks"]["closed-work"]["status"] == "completed"
+assert team["tasks"]["returned-work"]["status"] == "pending"
+assert team["tasks"]["first-work"]["status"] == "pending"
+print(json.dumps({"lead": lead, "state_file": str(state_file)}))
+'''
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(base_source / "python" / "src"),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    created = subprocess.run(
+        [sys.executable, "-c", script, str(state_root), str(project)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert created.returncode == 0, created.stderr
+    base = json.loads(created.stdout)
+    lead = base["lead"]
+    options = ToolOptions(adapter_id="mcp", state_root=state_root)
+
+    _ok(call_tool("pact_team_get", lead, options))
+    config = json.loads((state_root / "teams" / "pact-demo" / "config.json").read_text())
+    assert [member["name"] for member in config["members"]] == [
+        "team-lead",
+        "closer",
+        "returned",
+        "secretary",
+    ]
+    repaired = json.loads(Path(base["state_file"]).read_text())
+    team = next(iter(repaired["teams"].values()))
+    for name in ("secretary", "closer", "returned"):
+        member = next(member for member in team["members"].values() if member["name"] == name)
+        assert member["joined_at"]
+    coder = next(member for member in team["members"].values() if member["name"] == "coder")
+    assert "joined_at" not in coder
+
+    board = SimpleNamespace(root=tmp_path, project=project, options=options)
+    for name in ("secretary", "closer", "returned"):
+        duplicate = _run_dispatch(board, name)
+        assert duplicate.returncode == 2, duplicate.stderr + duplicate.stdout
+        decision = json.loads(duplicate.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+        assert "already a live member" in decision["permissionDecisionReason"]
+    first_spawn = _run_dispatch(board, "coder")
+    assert first_spawn.returncode == 0, first_spawn.stderr + first_spawn.stdout
+    assert json.loads(first_spawn.stdout) == {"suppressOutput": True}
 
 
 def test_ab_lifecycle_revisions_and_vendored_wait_readers(board: BoardHarness) -> None:
