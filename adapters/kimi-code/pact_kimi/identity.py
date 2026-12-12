@@ -189,7 +189,6 @@ class IdentityStore:
         background = tool_input.get("run_in_background", False)
         if not isinstance(background, bool):
             raise IdentityError("Agent run_in_background must be a boolean")
-        state["last_finished"] = None
         state["pending"].append(candidate)
         if background:
             return self._ambiguous(
@@ -208,25 +207,45 @@ class IdentityStore:
     def _start_agent(self, state: dict[str, Any], native: Mapping[str, Any]) -> IdentityDecision:
         if state["ambiguous"]:
             return self._ambiguous(state, "specialist start is ambiguous after overlapping dispatch")
-        if state["active"] is not None or len(state["pending"]) != 1:
-            return self._ambiguous(state, "specialist start has no unique pending Agent call")
-        candidate = state["pending"][0]
         agent_name = string(native.get("agent_name"), "agent_name")
         prompt = string(native.get("prompt"), "prompt", allow_empty=True)
-        if candidate["agent_name"] != agent_name or not _prompt_matches(candidate["prompt_digest"], prompt):
+        active = state["active"]
+        candidate = active
+        if candidate is None and len(state["pending"]) == 1:
+            candidate = state["pending"][0]
+        finished = state.get("last_finished")
+        current_matches = candidate is not None and (
+            candidate["agent_name"] == agent_name
+            and _prompt_matches(candidate["prompt_digest"], prompt)
+        )
+        finished_matches = finished is not None and (
+            finished["agent_name"] == agent_name
+            and _prompt_matches(finished["prompt_digest"], prompt)
+        )
+        if finished_matches and not current_matches:
+            return self._specialist(finished)
+        if active is not None or len(state["pending"]) > 1 or candidate is None:
+            return self._ambiguous(state, "specialist start has no unique pending Agent call")
+        if not current_matches:
             return self._ambiguous(state, "specialist start does not match the pending Agent call")
         state["active"] = candidate
         state["pending"] = []
         return self._specialist(candidate)
 
     def _stop_agent(self, state: dict[str, Any], native: Mapping[str, Any]) -> IdentityDecision:
-        active = state["active"]
         if state["ambiguous"]:
             return self._ambiguous(state, "specialist stop has no single active binding")
+        active = state["active"]
+        if active is None and len(state["pending"]) == 1:
+            active = state["pending"][0]
+        finished = state.get("last_finished")
+        if (
+            finished is not None
+            and finished["agent_name"] == native.get("agent_name")
+            and (active is None or active["agent_name"] != native.get("agent_name"))
+        ):
+            return self._specialist(finished)
         if active is None:
-            finished = state.get("last_finished")
-            if finished is not None and finished["agent_name"] == native.get("agent_name"):
-                return self._specialist(finished)
             return self._ambiguous(state, "specialist stop has no single active binding")
         if active["stop_seen"] or active["agent_name"] != native.get("agent_name"):
             return self._ambiguous(state, "specialist stop does not match the active binding")
@@ -249,8 +268,11 @@ class IdentityStore:
         if binding is not None:
             agent_id = _agent_id_from_result(native.get("tool_output"))
             if agent_id is not None:
-                if binding.get("resume_id") not in {None, agent_id}:
-                    return self._ambiguous(state, "Agent resume result changed the persisted agent id")
+                if (
+                    binding.get("resume_id") not in {None, agent_id}
+                    or binding.get("agent_id") not in {None, agent_id}
+                ):
+                    return self._ambiguous(state, "Agent result changed the persisted agent id")
                 state["agents"][agent_id] = {
                     "agent_name": binding["agent_name"],
                     "board_member": binding.get("board_member"),
@@ -272,10 +294,10 @@ class IdentityStore:
         active = state["active"]
         if active is not None:
             return self._specialist(active)
-        if len(state["pending"]) == 1 and state["pending"][0].get("resume_id") is not None:
+        if len(state["pending"]) == 1:
             return self._specialist(state["pending"][0])
         if state["pending"]:
-            return self._ambiguous(state, "tool frame arrived before a unique specialist binding")
+            return self._ambiguous(state, "tool frame has multiple pending specialist bindings")
         return self._main(state)
 
     def _stop_turn(self, state: dict[str, Any], native: Mapping[str, Any]) -> IdentityDecision:
@@ -285,15 +307,27 @@ class IdentityStore:
         if is_main:
             return self._main(state)
         active = state["active"]
-        match = re.search(r"/agents/(agent-[^/]+)/", transcript) if is_child else None
-        if is_child and active is not None and not state["ambiguous"]:
-            if active.get("resume_id") is not None and (
-                match is None or match.group(1) != active["resume_id"]
-            ):
-                return self._ambiguous(state, "child Stop agent id contradicts the resume binding")
-            return self._specialist(active)
+        if active is None and len(state["pending"]) == 1:
+            active = state["pending"][0]
+        match = re.search(r"/agents/(agent-[A-Za-z0-9_-]{1,58})/", transcript) if is_child else None
+        agent_id = match.group(1) if match is not None else None
         finished = state.get("last_finished")
-        if is_child and finished is not None and match is not None and match.group(1) == finished["agent_id"]:
+        if is_child and not state["ambiguous"]:
+            expected_id = (
+                active.get("agent_id") or active.get("resume_id")
+                if active is not None
+                else None
+            )
+            if active is not None and expected_id == agent_id and agent_id is not None:
+                return self._specialist(active)
+            if finished is not None and agent_id == finished["agent_id"]:
+                return self._specialist(finished)
+            if active is not None and expected_id is None and agent_id is not None:
+                active["agent_id"] = agent_id
+                return self._specialist(active)
+            if active is not None:
+                return self._ambiguous(state, "child Stop agent id contradicts the specialist binding")
+        if is_child and finished is not None and agent_id == finished["agent_id"]:
             return self._specialist(finished)
         if is_child:
             return self._ambiguous(state, "child Stop has no active specialist binding")
@@ -532,11 +566,12 @@ def _validate_binding(value: Any) -> None:
         raise ValueError("identity binding is invalid")
     if any(not isinstance(value[key], str) or not value[key] for key in required - {"stop_seen"}):
         raise ValueError("identity binding strings are invalid")
-    if "resume_id" in value and (
-        not isinstance(value["resume_id"], str)
-        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["resume_id"])
-    ):
-        raise ValueError("identity resume id is invalid")
+    for key in ("resume_id", "agent_id"):
+        if key in value and (
+            not isinstance(value[key], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value[key])
+        ):
+            raise ValueError(f"identity {key.replace('_', ' ')} is invalid")
     if "board_member" in value and not _valid_board_member(value["board_member"]):
         raise ValueError("identity board member is invalid")
     if not isinstance(value["stop_seen"], bool):
