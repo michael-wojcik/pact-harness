@@ -814,7 +814,6 @@ class Board:
             and owner["role"] == "teammate"
             and owner["agent_type"] in SPECIALIST_AGENT_TYPES
             and owner["agent_type"] not in TEACHBACK_EXEMPT_AGENT_TYPES
-            and not self._is_signal(task)
             and not _is_teachback_subject(task["subject"])
         )
 
@@ -845,6 +844,29 @@ class Board:
             raise BoardError("teachback_wiring", "Task A and Task B must have matching owners and two-sided wiring")
         return gate
 
+    def _assert_teachback_review_current(self, team: Mapping[str, Any], gate: Mapping[str, Any]) -> None:
+        for work_id in gate["blocks"]:
+            work = team["tasks"][work_id]
+            if _is_teachback_subject(work["subject"]):
+                continue
+            if work.get("owner") != gate.get("owner") or gate["id"] not in work["blockedBy"]:
+                raise BoardError("teachback_wiring", "every linked Task B must retain matching owners and two-sided wiring")
+        total = self._variety_total(gate, team)
+        teachback = gate["metadata"].get("teachback_submit", {})
+        reconstruction = teachback.get("reasoning_reconstruction") if isinstance(teachback, Mapping) else None
+        if total is not None and total >= 11 and reconstruction is None:
+            raise BoardError(
+                "missing_reasoning_reconstruction",
+                "every currently linked high-variety Task B requires reasoning_reconstruction",
+            )
+
+    def _teachback_review_current(self, team: Mapping[str, Any], gate: Mapping[str, Any]) -> bool:
+        try:
+            self._assert_teachback_review_current(team, gate)
+        except BoardError:
+            return False
+        return True
+
     def _accepted_teachback(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> bool:
         if not self._requires_teachback(team, task):
             return True
@@ -857,6 +879,7 @@ class Board:
             and gate.get("accepted_by") == team["lead"]["id"]
             and "completion_disputed" not in gate["metadata"]
             and self._submission_current(gate["metadata"], "teachback_submit")
+            and self._teachback_review_current(team, gate)
         )
 
     def _assert_work_allowed(self, team: Mapping[str, Any], task: Mapping[str, Any]) -> None:
@@ -1154,6 +1177,7 @@ class Board:
                             "revision_required",
                             "lead acceptance requires a teachback revision above any rejection",
                         )
+                    self._assert_teachback_review_current(team, task)
                 else:
                     if not self._submission_current(metadata, "handoff"):
                         raise BoardError(
@@ -1167,10 +1191,10 @@ class Board:
                         )
 
     def _completion_exempt(self, team: Mapping[str, Any], task: Mapping[str, Any], actor: Mapping[str, Any]) -> bool:
-        if task.get("owner") != actor["name"]:
-            return False
         if self._is_signal(task):
             return True
+        if task.get("owner") != actor["name"]:
+            return False
         owner = self._owner(team, actor["name"])
         return owner is not None and owner["agent_type"] == "pact-secretary"
 
@@ -1241,9 +1265,14 @@ class Board:
                 add_blocked_by=add_blocked_by,
                 add_blocks=add_blocks,
             )
+            rejection_write = metadata is not None and any(
+                key in metadata for key in ("teachback_rejection", "handoff_rejection")
+            )
+            if previous["status"] == "deleted" and (status is not None or rejection_write):
+                raise BoardError("terminal_state", "deleted tasks cannot be reopened or rejected")
+            if status == "deleted" and rejection_write:
+                raise BoardError("terminal_state", "a task cannot be deleted and rejected in one update")
             if status is not None:
-                if previous["status"] == "deleted":
-                    raise BoardError("terminal_state", "deleted tasks cannot be reopened or completed")
                 if (
                     actor["role"] != "lead"
                     and previous["status"] == "completed"
@@ -1276,19 +1305,31 @@ class Board:
                     raise BoardError("rejection_immutable", "lead rejection records cannot be erased")
                 if actor["role"] != "lead" and "completion_disputed" in metadata:
                     raise BoardError("system_metadata", "completion_disputed is reserved for board completion authority")
+                if actor["role"] != "lead":
+                    for classification_key in ("completion_type", "type"):
+                        if classification_key in metadata and metadata[classification_key] != previous["metadata"].get(classification_key):
+                            raise BoardError("classification_immutable", "teammates cannot reclassify task completion semantics")
+                    if previous["status"] == "completed" and previous.get("accepted_by") is not None:
+                        for submission_key in ("teachback_submit", "handoff"):
+                            if submission_key in metadata and metadata[submission_key] != previous["metadata"].get(submission_key):
+                                raise BoardError("accepted_submission", "accepted submissions require renewed lead review before change")
                 for key, value in metadata.items():
                     if value is None:
                         task["metadata"].pop(key, None)
                     else:
                         task["metadata"][key] = copy.deepcopy(value)
             for blocker in add_blocked_by or []:
-                self._task(team, blocker)
+                linked_task = self._task(team, blocker)
+                if actor["role"] != "lead" and linked_task.get("owner") != task.get("owner"):
+                    raise BoardError("cross_owner_wiring", "cross-owner dependency wiring requires the team lead")
                 if blocker not in task["blockedBy"]:
                     task["blockedBy"].append(blocker)
                 if task_id not in team["tasks"][blocker]["blocks"]:
                     team["tasks"][blocker]["blocks"].append(task_id)
             for blocked in add_blocks or []:
-                self._task(team, blocked)
+                linked_task = self._task(team, blocked)
+                if actor["role"] != "lead" and linked_task.get("owner") != task.get("owner"):
+                    raise BoardError("cross_owner_wiring", "cross-owner dependency wiring requires the team lead")
                 if blocked not in task["blocks"]:
                     task["blocks"].append(blocked)
                 if task_id not in team["tasks"][blocked]["blockedBy"]:

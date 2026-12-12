@@ -728,7 +728,7 @@ def test_unpaired_and_miswired_specialist_work_cannot_start_but_carveouts_can(bo
     board.create_task("briefing", owner="secretary")
     board.update(secretary, "briefing", status="in_progress")
     board.create_task("signal", metadata={"completion_type": "signal", "type": "algedonic"})
-    board.update(coder, "signal", status="in_progress")
+    assert board.update(coder, "signal", status="completed")["task"]["accepted"] is True
 
 
 def test_rejected_original_cannot_be_accepted_or_have_revision_inflated(board: BoardHarness) -> None:
@@ -1303,3 +1303,171 @@ def test_deleted_and_lead_accepted_tasks_reject_teammate_status_overwrites(board
     dependent = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "dependent"}, board.options))["task"]
     assert accepted["accepted"] is True
     assert dependent["blocked"] is False
+
+
+def test_teammate_cannot_reclassify_work_as_signal_to_start_or_complete(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("ordinary")
+    for status in ("in_progress", "completed"):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {
+                    **coder,
+                    "task_id": "ordinary",
+                    "status": status,
+                    "metadata": {"completion_type": "signal", "type": "blocker"},
+                },
+                board.options,
+            ),
+            "classification_immutable",
+        )
+    task = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "ordinary"}, board.options))["task"]
+    assert task["status"] == "pending"
+    assert task["accepted"] is False
+    assert task["metadata"] == {}
+
+
+def test_accepted_submissions_cannot_be_replaced_or_removed_by_teammates(board: BoardHarness) -> None:
+    coder = board.member()
+    board.dispatch(coder, "work")
+    _error(
+        call_tool(
+            "pact_task_update",
+            {
+                **coder,
+                "task_id": "work-gate",
+                "metadata": {"teachback_submit": _teachback("unreviewed"), "revision_number": 2},
+            },
+            board.options,
+        ),
+        "accepted_submission",
+    )
+    board.update(coder, "work", status="in_progress", metadata={"handoff": _handoff("reviewed")})
+    board.update(board.lead, "work", status="completed")
+    board.create_task("dependent", blocked_by=["work"])
+    for metadata in (
+        {"handoff": None, "revision_number": 2},
+        {"handoff": _handoff("unreviewed"), "revision_number": 2},
+    ):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**coder, "task_id": "work", "metadata": metadata},
+                board.options,
+            ),
+            "accepted_submission",
+        )
+    work = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "work"}, board.options))["task"]
+    dependent = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "dependent"}, board.options))["task"]
+    assert work["metadata"]["handoff"]["produced"] == "Produced reviewed"
+    assert work["accepted"] is True
+    assert dependent["blocked"] is False
+
+
+def test_accepted_review_is_revalidated_for_mutation_and_late_high_siblings(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("mutate-gate", teachback=True)
+    board.create_task("mutate-work", metadata={"variety": {"total": 6}}, blocked_by=["mutate-gate"])
+    board.update(coder, "mutate-gate", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "mutate-gate", status="completed")
+    board.update(coder, "mutate-work", metadata={"variety": {"total": 16}})
+    for context, changes, expected in (
+        (coder, {"status": "in_progress"}, "teachback_not_accepted"),
+        (board.lead, {"status": "completed"}, "missing_reasoning_reconstruction"),
+    ):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**context, "task_id": "mutate-work" if context is coder else "mutate-gate", **changes},
+                board.options,
+            ),
+            expected,
+        )
+
+    board.create_task("late-gate", teachback=True)
+    board.create_task("late-low", metadata={"variety": {"total": 6}}, blocked_by=["late-gate"])
+    board.update(coder, "late-gate", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "late-gate", status="completed")
+    board.create_task("late-high", metadata={"variety": {"total": 16}}, blocked_by=["late-gate"])
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**coder, "task_id": "late-high", "status": "in_progress"},
+            board.options,
+        ),
+        "teachback_not_accepted",
+    )
+
+
+def test_cross_owner_dependency_mirrors_require_lead_in_both_directions(board: BoardHarness) -> None:
+    coder = board.member()
+    board.member("other", "pact-qa-engineer")
+    board.create_task("owned", owner="coder")
+    board.create_task("foreign", owner="other")
+    for field in ("addBlockedBy", "addBlocks"):
+        _error(
+            call_tool(
+                "pact_task_update",
+                {**coder, "task_id": "owned", field: ["foreign"]},
+                board.options,
+            ),
+            "cross_owner_wiring",
+        )
+    owned = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "owned"}, board.options))["task"]
+    foreign = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "foreign"}, board.options))["task"]
+    assert owned["blockedBy"] == [] and owned["blocks"] == []
+    assert foreign["blockedBy"] == [] and foreign["blocks"] == []
+    board.update(board.lead, "owned", addBlocks=["foreign"])
+    assert _ok(call_tool("pact_task_get", {**board.lead, "task_id": "foreign"}, board.options))["task"]["blockedBy"] == ["owned"]
+
+
+def test_deleted_tasks_reject_rejection_and_same_call_delete_reject(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("deleted")
+    board.update(coder, "deleted", metadata={"handoff": _handoff()})
+    board.update(board.lead, "deleted", status="deleted")
+    _error(
+        call_tool(
+            "pact_task_update",
+            {**board.lead, "task_id": "deleted", "metadata": {"handoff_rejection": _rejection(1)}},
+            board.options,
+        ),
+        "terminal_state",
+    )
+    assert _ok(call_tool("pact_task_get", {**board.lead, "task_id": "deleted"}, board.options))["task"]["status"] == "deleted"
+
+    board.create_task("same-call")
+    board.update(coder, "same-call", metadata={"handoff": _handoff()})
+    _error(
+        call_tool(
+            "pact_task_update",
+            {
+                **board.lead,
+                "task_id": "same-call",
+                "status": "deleted",
+                "metadata": {"handoff_rejection": _rejection(1)},
+            },
+            board.options,
+        ),
+        "terminal_state",
+    )
+    same_call = _ok(call_tool("pact_task_get", {**board.lead, "task_id": "same-call"}, board.options))["task"]
+    assert same_call["status"] == "pending"
+    assert same_call["rejection_cycles"] == 0
+
+
+def test_foreign_teammate_can_complete_lead_created_signal(board: BoardHarness) -> None:
+    board.member("coder")
+    other = board.member("other", "pact-qa-engineer")
+    board.create_task(
+        "signal",
+        owner="coder",
+        metadata={"completion_type": "signal", "type": "blocker"},
+    )
+    completed = board.update(other, "signal", status="completed")
+    assert completed["disputed"] is False
+    assert completed["task"]["accepted"] is True
+    team = _ok(call_tool("pact_team_get", board.lead, board.options))["team"]
+    other_id = next(member["id"] for member in team["members"] if member["name"] == "other")
+    assert completed["task"]["accepted_by"] == other_id
