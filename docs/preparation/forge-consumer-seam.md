@@ -63,6 +63,7 @@ No shell is spawned; the only process the readiness path starts is the provider'
   "service": { "mounted": true, "pluginVersion": "0.2.2-rc.5" },
   "repository": { "forge": "github", "host": "github.com", "owner": "michael-wojcik", "name": "pact-harness" },
   "repositorySource": "git-config",
+  "session": { "id": "sess-1a2b3c", "cwd": "/Users/mj/Sites/pact-harness" },
   "status": "ready",
   "message": null,
   "detail": null
@@ -71,6 +72,7 @@ No shell is spawned; the only process the readiness path starts is the provider'
 - `status` vocabulary: the provider's three states (`ready`, `unauthenticated`, `unavailable`) plus two **consumer-side** states: `not-applicable` (forge service not mounted, no git repository, or no provider serves the remote) and `unknown` (probe threw, or record invalid). Consumer-side states stay distinct from provider states: "the host has no forge bundle" must never read as "GitHub is down".
 - `detail` carries the reason for consumer-side states (`forge-service-absent`, `repository-unknown`, `no-provider-for-remote`, `probe-error`) and a bounded error string for `unknown`.
 - `message` is the provider's first-line text (`provider.ts:345-350`). It is untrusted text: bounded and stripped at display time (the G-62/G-66 pattern); the record must contain no token-shaped value (W5).
+- `session` records the activating session (`id`, `cwd`) and the doctor row appends it. The record is one global last-writer-wins file, so the row must say which session and checkout wrote it.
 - Write rules: atomic temp+rename, mode 0600, one writer (lead session activation); a failed write keeps the previous record rather than deleting it.
 
 ### 3.2 State and absence semantics the doctor must apply
@@ -141,11 +143,12 @@ Security C1–C6/W1–W7: those IDs are cited in `docs/plans/p7-post-p6-heads-pl
 ## 9. Honest limits
 
 - **Reachability is source + composition evidence (A).** No live `ctx.forge` introspection is possible from this subagent; W7 upgrades it. Until W7 exists, the seam is "viable in principle" exactly as the P6 record said (`docs/review/p6-forge-probe.md:67-72`).
-- The forge API is experimental at `0.2.2-rc.5`; the record pins the plugin version and the doctor must tolerate shape drift (unknown fields preserved, unknown states → `unknown`, never ready).
+- The forge API is experimental at `0.2.2-rc.5`; the record pins the plugin version. The doctor whitelists the fields it knows (repository `forge/host/owner/name`, service `mounted/pluginVersion`, session `id/cwd`) and drops unknown record fields; unknown states render `unknown`, never ready.
 - Readiness proves credentials, not per-repository permissions (unchanged from `p6-forge-probe.md:118-121`).
 - `watch.latest` is deliberately not consumed; no change-request status is claimed.
 - Freshness is bounded by session starts; long sessions show age, and the doctor must print it (the implemented row applies staleness to every state except an absent record).
 - An explicit plugin `config.stateRoot` has no Python twin: the state-root agreement claim covers env-derived resolution (PACT_HOME, `~`, the adapter default) only. A deployment that sets the config override must also give the doctor the same PACT_HOME, or the doctor resolves a different state root and reads no record.
+- A `..` segment in `PACT_HOME` or `config.stateRoot` is rejected by the bridge. JS path folding is lexical while the OS resolves symlinks before `..`; with a symlinked HOME the two sides can disagree on the target, so the bridge refuses to load rather than writing a record the doctor would not read. Python still resolves such paths; the rejection is bridge-side honesty, not a Python change.
 - The C1–C6/W1–W7 enumeration is not in-repo; security supplies it at review.
 
 ## Evidence index

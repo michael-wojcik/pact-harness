@@ -36,15 +36,27 @@ const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
  * state root. The witness asserts the env half only and does not claim more.
  * A null config value is absent (base f01bbb1 fell back to PACT_HOME; this must
  * keep doing so), while a supplied but empty/non-string value is rejected.
+ *
+ * A '..' segment is rejected outright. JS path.join folds it lexically while the
+ * OS resolves symlinks before '..', so with a symlinked HOME the bridge and the
+ * doctor (which opens the literal path) can disagree on the target. Refusing is
+ * the honest choice: the record is never written where the doctor will not read.
  */
 export function resolveStateRoot({ configStateRoot, env = process.env, home = os.homedir() } = {}) {
+  const hasParentSegment = (value) => String(value).split(/[\\/]+/).includes('..');
   if (configStateRoot !== undefined && configStateRoot !== null) {
     if (typeof configStateRoot !== 'string' || !configStateRoot.trim()) {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
     }
+    if (hasParentSegment(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain ".." segments');
+    }
     return configStateRoot;
   }
   const raw = typeof env.PACT_HOME === 'string' ? env.PACT_HOME.trim() : '';
+  if (hasParentSegment(raw)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain ".." segments');
+  }
   if (!raw) return path.join(String(home), '.pact');
   if (raw === '~') return String(home);
   if (raw.startsWith('~/')) {
