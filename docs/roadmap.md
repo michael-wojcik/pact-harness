@@ -151,9 +151,11 @@ carries a read-only `github readiness` row (`ready` / `unauthenticated` /
 injectable command path (`PACT_GH`), warning-class and doctor-only. It is the
 GitHub *availability* signal the doctor was missing — it answers "is GitHub/auth
 temporarily broken, or is the ref genuinely absent?" — and it is not the
-non-advisory forge consumer G-58 requires: the adapter still never consults
-forge and no bridge decision reads the row, so the gap remains OPEN (gated) on
-the same entry criteria.
+non-advisory forge consumer G-58 requires. That consumer now exists as the
+bridge-written forge readiness record read by the doctor row (PR #54): the
+BRIDGE calls `ctx.forge.readiness` read-only at lead activation, no bridge
+decision reads the record, and the live reachability witness (W7) is still
+pending, so the gap remains OPEN (gated) on the same entry criteria.
 
 Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization for the merge guard (v0.1.8); subagent role classification and child-mirror suppression (v0.1.8); request-service registration via ctx.inject; direct ToolDefinition for pact_agent; interpreter pinning; bootstrap ritual proven keyless and with a real model; v0.1.6-v0.1.9 releases; GUI proof in the desktop profile; lifecycle diagnosis of the memory chain.
 

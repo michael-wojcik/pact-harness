@@ -24,6 +24,10 @@ import * as lifecycle from './lib/lifecycle.js';
 import * as reconciliation from './lib/reconcile.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
+import {
+  recordForgeReadinessWhenReady,
+  resolveStateRoot,
+} from './lib/forge_readiness.js';
 import { HarnessWorker } from './lib/worker.js';
 
 export const name = 'pact-dsh';
@@ -101,12 +105,14 @@ export function normalizeConfig(config = {}, env = process.env) {
   if (typeof merged.teamTasks !== 'boolean') {
     throw new TypeError('pact-dsh: teamTasks must be a boolean');
   }
-  // The same default the Python side resolves: a DSH install keeps its state
-  // under ~/.pact, separate from Claude Code's ~/.claude. A record written to
-  // the temporary directory instead would be invisible to pact doctor. An
-  // explicitly empty value (PACT_HOME='') is rejected rather than silently
-  // becoming a CWD-relative write.
-  const stateRoot = config.stateRoot ?? env.PACT_HOME ?? path.join(os.homedir(), '.pact');
+  // Resolved by the shared twin of the Python truth: an explicit config value,
+  // then PACT_HOME (an empty value falls through, like resolve_state_root),
+  // then ~/.pact. The cross-language agreement witness lives beside the twin.
+  const stateRoot = resolveStateRoot({
+    configStateRoot: config.stateRoot,
+    env,
+    home: os.homedir(),
+  });
   if (typeof stateRoot !== 'string' || !stateRoot.trim()) {
     throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
   }
@@ -296,6 +302,8 @@ export function buildActivationExtras(ctx, settings = {}, options = {}) {
       sandboxPolicy: Boolean(safeService(ctx, 'sandboxPolicy')),
       pluginMarket: Boolean(safeService(ctx, 'pluginMarket')),
       pluginManager: Boolean(safeService(ctx, 'pluginManager')),
+      // Presence only: the readiness probe reads ctx.forge separately.
+      forge: Boolean(safeService(ctx, 'forge')),
     },
     vendorModes: vendorModeEnv(options.env ?? process.env),
     pluginRoot: settings.pluginRoot ?? null,
@@ -2022,6 +2030,31 @@ export function wire(ctx, settings, deps) {
       source: payload?.source,
     });
     const envelope = await ask(deps, settings, event);
+    // G-58: one doctor-visible forge readiness record per lead activation.
+    // Fire-and-forget, read-only, and never a decision input: no gate or hook
+    // reads this record, and no model-facing tool exposes it. It writes under
+    // the same state root the Python doctor resolves.
+    if (events.roleOf(ctx, payload?.agent) === 'lead') {
+      try {
+        // S7: only a session-reported cwd may be attributed. events.cwdOf()
+        // falls back to process.cwd(), which on a missing header would claim
+        // the host app's own checkout; an absent cwd degrades to
+        // repository-unknown in the probe instead.
+        const reportedCwd =
+          payload?.agent?.session?.header?.cwd ?? payload?.agent?.cwd ?? null;
+        recordForgeReadinessWhenReady({
+          ctx,
+          settings,
+          cwd: typeof reportedCwd === 'string' && reportedCwd.trim() ? reportedCwd : null,
+          sessionId: events.sessionIdOf(payload?.agent),
+          logger: deps.logger,
+        });
+      } catch (error) {
+        deps.logger?.warn?.(
+          'pact-dsh: forge readiness probe failed: ' + (error?.message ?? error),
+        );
+      }
+    }
     // G-34: the session.start evaluation above runs the SessionStart hook, which
     // persists pact-session-context.json (lead-gated). Only now can the
     // activation reconciliation dispatch per surviving task: the vendored

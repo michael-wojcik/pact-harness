@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1066  # re-measured on the final tree: origin/main's 1040 (with #42) plus this branch's 26 doctor-readiness witnesses
+P8_COLLECTED = 1092  # re-measured on the final tree: origin/main's 1040 (with #42) plus this branch's 26 doctor-readiness witnesses and the 26 forge-row witnesses
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
