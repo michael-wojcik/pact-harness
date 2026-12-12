@@ -11,6 +11,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import tempfile
 import tomllib
 import uuid
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from typing import Any, Mapping
 
 from ..errors import PactHarnessError
 from ..paths import (
+    MIN_PYTHON,
     find_harness_root,
     resolve_kimi_code_home,
     resolve_plugin_root,
@@ -62,6 +64,7 @@ class KimiInstallResult:
     manifest_path: Path
     python: str
     installed: int
+    main_agent: str | None = None
     preserved: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
 
@@ -75,6 +78,7 @@ class KimiInstallResult:
             "manifest_path": str(self.manifest_path),
             "python": self.python,
             "installed": self.installed,
+            "main_agent": self.main_agent,
             "preserved": list(self.preserved),
             "notes": list(self.notes),
         }
@@ -119,28 +123,89 @@ def _parts(relative: str | PurePosixPath) -> tuple[str, ...]:
     return pure.parts
 
 
-def _ensure_root(path: Path) -> int:
+def _root_anchor(target: Path) -> tuple[Path, tuple[str, ...]]:
+    candidates: list[tuple[int, Path, tuple[str, ...]]] = []
+    anchors = (Path.home(), Path.cwd(), Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp"))
+    for anchor in anchors:
+        try:
+            resolved = anchor.resolve(strict=True)
+        except OSError:
+            continue
+        if target == anchor or anchor in target.parents:
+            relative = target.relative_to(anchor).parts
+        elif target == resolved or resolved in target.parents:
+            relative = target.relative_to(resolved).parts
+        else:
+            continue
+        candidates.append((len(relative), resolved, relative))
+    if candidates:
+        _, anchor, relative = min(candidates, key=lambda item: item[0])
+        return anchor, relative
+    return Path("/"), target.relative_to("/").parts
+
+
+def _walk_root(
+    path: Path,
+    *,
+    create: bool,
+    missing_ok: bool,
+) -> tuple[int, Path]:
     target = _absolute(path)
-    if target.is_symlink():
-        raise KimiCodeInstallError(f"refusing symlinked install root: {target}")
+    anchor, parts = _root_anchor(target)
     try:
-        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(anchor, _DIR_FLAGS)
     except OSError as exc:
-        raise KimiCodeInstallError(f"cannot create install root {target}: {exc}") from exc
+        raise KimiCodeInstallError(f"cannot safely open trusted root {anchor}: {exc}") from exc
+    canonical = anchor
     try:
-        return os.open(target, _DIR_FLAGS)
+        for index, part in enumerate(parts):
+            try:
+                next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                if create:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                    next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                    os.close(fd)
+                    fd = next_fd
+                    canonical = canonical / part
+                    continue
+                elif missing_ok:
+                    canonical = canonical.joinpath(*parts[index:])
+                    os.close(fd)
+                    fd = -1
+                    break
+                else:
+                    raise
+            else:
+                os.close(fd)
+                fd = next_fd
+                canonical = canonical / part
+        return fd, canonical
     except OSError as exc:
-        raise KimiCodeInstallError(f"cannot safely open install root {target}: {exc}") from exc
+        if fd >= 0:
+            os.close(fd)
+        raise KimiCodeInstallError(f"unsafe or unreadable root {target}: {exc}") from exc
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        raise
+
+
+def _canonical_root(path: Path) -> Path:
+    fd, canonical = _walk_root(path, create=False, missing_ok=True)
+    if fd >= 0:
+        os.close(fd)
+    return canonical
+
+
+def _ensure_root(path: Path) -> int:
+    fd, _ = _walk_root(path, create=True, missing_ok=False)
+    return fd
 
 
 def _open_root(path: Path) -> int:
-    target = _absolute(path)
-    if target.is_symlink():
-        raise KimiCodeInstallError(f"refusing symlinked root: {target}")
-    try:
-        return os.open(target, _DIR_FLAGS)
-    except OSError as exc:
-        raise KimiCodeInstallError(f"cannot safely open {target}: {exc}") from exc
+    fd, _ = _walk_root(path, create=False, missing_ok=False)
+    return fd
 
 
 def _open_dir(root_fd: int, relative: str | PurePosixPath, *, create: bool = False) -> int:
@@ -356,12 +421,14 @@ def _resolve_roots(
     env: Mapping[str, str] | None,
 ) -> tuple[Path, Path]:
     environ = os.environ if env is None else env
-    kimi = _absolute(kimi_home) if kimi_home is not None else _absolute(resolve_kimi_code_home(env=environ))
-    state = (
-        _absolute(state_root)
+    kimi_input = kimi_home if kimi_home is not None else resolve_kimi_code_home(env=environ)
+    state_input = (
+        state_root
         if state_root is not None
-        else _absolute(resolve_state_root(adapter="kimi-code", env=environ).path)
+        else resolve_state_root(adapter="kimi-code", env=environ).path
     )
+    kimi = _canonical_root(kimi_input)
+    state = _canonical_root(state_input)
     if kimi == state or kimi in state.parents or state in kimi.parents:
         raise KimiCodeInstallError(
             f"KIMI_CODE_HOME and PACT_HOME must be distinct, non-nested roots: {kimi}, {state}"
@@ -391,6 +458,83 @@ def scrubbed_environment(
     return result
 
 
+def _env_i_python_version(executable: str) -> tuple[int, int, int]:
+    path = Path(executable)
+    if not path.is_absolute():
+        raise KimiCodeInstallError(f"installed Python must be an absolute path: {executable!r}")
+    try:
+        completed = subprocess.run(
+            [
+                "/usr/bin/env",
+                "-i",
+                executable,
+                "-P",
+                "-S",
+                "-c",
+                "import sys; print('%d.%d.%d' % sys.version_info[:3])",
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+            env={},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise KimiCodeInstallError(f"cannot execute installed Python {executable}: {exc}") from exc
+    parts = completed.stdout.strip().split(".")
+    if completed.returncode != 0 or len(parts) != 3 or not all(part.isdigit() for part in parts):
+        detail = " ".join(completed.stderr.split())[:240]
+        raise KimiCodeInstallError(
+            f"installed Python failed the env -i probe: {executable}: {detail or completed.returncode}"
+        )
+    version = (int(parts[0]), int(parts[1]), int(parts[2]))
+    if version < MIN_PYTHON:
+        raise KimiCodeInstallError(
+            f"installed Python {executable} is {'.'.join(parts)}, below 3.12"
+        )
+    return version
+
+
+def _canonical_python(executable: str, env: Mapping[str, str]) -> str:
+    candidate = executable
+    if not Path(candidate).is_absolute():
+        candidate = shutil.which(candidate, path=env.get("PATH")) or ""
+    if not candidate:
+        raise KimiCodeInstallError(f"Python executable not found: {executable!r}")
+    try:
+        completed = subprocess.run(
+            [
+                candidate,
+                "-c",
+                "import json,sys; print(json.dumps({'executable':sys.executable,'version':sys.version_info[:3]}))",
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+            env=scrubbed_environment(base_env=env),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise KimiCodeInstallError(f"cannot resolve Python {candidate}: {exc}") from exc
+    try:
+        receipt = json.loads(completed.stdout)
+        actual = Path(receipt["executable"])
+        version = tuple(receipt["version"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise KimiCodeInstallError(f"Python resolution returned invalid output: {candidate}") from exc
+    if completed.returncode != 0 or version < MIN_PYTHON or not actual.is_absolute():
+        raise KimiCodeInstallError(f"Python >= 3.12 with an absolute executable is required: {candidate}")
+    try:
+        resolved = actual.resolve(strict=True)
+    except OSError as exc:
+        raise KimiCodeInstallError(f"cannot canonicalize Python {actual}: {exc}") from exc
+    verified = str(resolved)
+    _env_i_python_version(verified)
+    return verified
+
+
 def _hook_environment(
     *,
     python: str,
@@ -399,9 +543,10 @@ def _hook_environment(
     pact_plugin_root: Path,
     pythonpath: Path,
     mode: str,
+    main_agent: str | None = None,
 ) -> dict[str, str]:
     socket_path = state_root / "pact-harness" / "kimi-code.sock"
-    return {
+    values = {
         "PACT_PYTHON": python,
         "PACT_HOME": str(state_root),
         "CLAUDE_CONFIG_DIR": str(state_root),
@@ -414,6 +559,9 @@ def _hook_environment(
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
     }
+    if main_agent is not None:
+        values["PACT_KIMI_MAIN_AGENT"] = main_agent
+    return values
 
 
 def _hook_command(command: str, environment: Mapping[str, str]) -> str:
@@ -474,7 +622,10 @@ def _render_plugin_manifest(
     existing_env = pact.get("env", {})
     if not isinstance(existing_env, Mapping):
         raise KimiCodeInstallError("the pact MCP server env must be an object")
-    pact["env"] = {**existing_env, **environment}
+    merged_env = dict(existing_env)
+    merged_env.pop("PACT_KIMI_MAIN_AGENT", None)
+    merged_env.update(environment)
+    pact["env"] = merged_env
     rendered_servers["pact"] = pact
     rendered["mcpServers"] = rendered_servers
     return rendered
@@ -510,7 +661,11 @@ def _read_ownership(state_fd: int) -> dict[str, Any] | None:
 
 
 def _validate_ownership_roots(ownership: Mapping[str, Any], kimi: Path, state: Path) -> None:
-    if ownership.get("kimiHome") != str(kimi) or ownership.get("stateRoot") != str(state):
+    recorded_kimi = ownership.get("kimiHome")
+    recorded_state = ownership.get("stateRoot")
+    if not isinstance(recorded_kimi, str) or not isinstance(recorded_state, str):
+        raise KimiCodeInstallError("ownership manifest has invalid Kimi/PACT roots")
+    if _canonical_root(Path(recorded_kimi)) != kimi or _canonical_root(Path(recorded_state)) != state:
         raise KimiCodeInstallError(
             "ownership manifest belongs to different Kimi/PACT roots; use its original environment"
         )
@@ -534,18 +689,21 @@ def install_kimi_code(
     state_root: Path | None = None,
     mode: str | None = None,
     python: str | None = None,
+    main_agent: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> KimiInstallResult:
     """Install or update the managed plugin, preserving user-modified assets."""
     if mode is not None and mode not in MODES:
         raise KimiCodeInstallError(f"mode must be one of {', '.join(sorted(MODES))}")
+    if main_agent not in {None, "", "pact-orchestrator"}:
+        raise KimiCodeInstallError("main_agent must be pact-orchestrator or an empty value")
     environ = dict(os.environ if env is None else env)
     if python:
         environ["PACT_PYTHON"] = python
     resolution = resolve_python(env=environ)
     if resolution.runtime is None:
         raise KimiCodeInstallError("Python >= 3.12 is required for the Kimi adapter")
-    runtime = resolution.runtime.executable
+    runtime = _canonical_python(resolution.runtime.executable, environ)
     source_root = _resolve_adapter_source(source)
     kimi, state = _resolve_roots(kimi_home, state_root, environ)
     pact_plugin = resolve_plugin_root(env=environ)
@@ -575,6 +733,8 @@ def install_kimi_code(
     old_ownership_bytes: bytes | None = None
     swapped = False
     had_target = False
+    installed_write_attempted = False
+    ownership_write_attempted = False
     try:
         old_ownership = _read_ownership(state_fd)
         if old_ownership is not None:
@@ -582,6 +742,13 @@ def install_kimi_code(
         if mode is None:
             previous_mode = old_ownership.get("mode") if old_ownership is not None else None
             mode = previous_mode if previous_mode in MODES else "shadow"
+        if main_agent is None:
+            previous_agent = old_ownership.get("mainAgent") if old_ownership is not None else None
+            main_agent = previous_agent if isinstance(previous_agent, str) else None
+        elif main_agent == "":
+            main_agent = None
+        if main_agent not in {None, "pact-orchestrator"}:
+            raise KimiCodeInstallError("installed main agent must be pact-orchestrator")
         environment = _hook_environment(
             python=runtime,
             kimi_home=kimi,
@@ -589,6 +756,7 @@ def install_kimi_code(
             pact_plugin_root=pact_plugin,
             pythonpath=pythonpath,
             mode=mode,
+            main_agent=main_agent,
         )
         try:
             old_installed_bytes = _read_bytes(kimi_fd, installed_relative, limit=MAX_JSON_BYTES)
@@ -650,7 +818,10 @@ def install_kimi_code(
                 if old_entry is None:
                     user_modified = current_hash != _sha(data)
                 else:
-                    user_modified = current_hash != old_entry.get("sha256")
+                    user_modified = (
+                        old_entry.get("modified") is True
+                        or current_hash != old_entry.get("sha256")
+                    )
             if user_modified:
                 preserved.append(relative)
                 new_entries[relative] = {
@@ -666,7 +837,7 @@ def install_kimi_code(
             if relative in source_bytes or relative not in current_files or target_fd is None:
                 continue
             current_hash = _sha(_read_bytes(target_fd, relative))
-            if current_hash == old_entry.get("sha256"):
+            if old_entry.get("modified") is not True and current_hash == old_entry.get("sha256"):
                 _unlink(staging_fd, relative)
             else:
                 preserved.append(relative)
@@ -703,6 +874,7 @@ def install_kimi_code(
         updated_plugins.append(record)
         installed_document["version"] = 1
         installed_document["plugins"] = updated_plugins
+        installed_write_attempted = True
         _write_bytes(kimi_fd, installed_relative, _json_bytes(installed_document))
         ownership = {
             "schemaVersion": OWNERSHIP_SCHEMA,
@@ -715,12 +887,14 @@ def install_kimi_code(
             "python": runtime,
             "pythonpath": str(pythonpath),
             "mode": mode,
+            "mainAgent": main_agent,
             "socket": environment["PACT_KIMI_SOCKET"],
             "source": str(source_root),
             "installedAt": old_ownership.get("installedAt", timestamp) if old_ownership else timestamp,
             "updatedAt": timestamp,
             "files": new_entries,
         }
+        ownership_write_attempted = True
         _write_bytes(state_fd, ownership_relative, _json_bytes(ownership))
         if had_target:
             _remove_tree(kimi_fd, f"{managed_relative}/{backup_name}")
@@ -735,6 +909,7 @@ def install_kimi_code(
             manifest_path=state / ownership_relative,
             python=runtime,
             installed=len(new_entries),
+            main_agent=main_agent,
             preserved=tuple(sorted(preserved)),
             notes=tuple(notes),
         )
@@ -748,14 +923,16 @@ def install_kimi_code(
                 if had_target:
                     os.rename(backup_name, PLUGIN_ID, src_dir_fd=managed_fd, dst_dir_fd=managed_fd)
                 _remove_tree(kimi_fd, f"{managed_relative}/{failed_name}")
-            if old_installed_bytes is not None:
-                _write_bytes(kimi_fd, installed_relative, old_installed_bytes)
-            else:
-                _unlink(kimi_fd, installed_relative)
-            if old_ownership_bytes is not None:
-                _write_bytes(state_fd, ownership_relative, old_ownership_bytes)
-            else:
-                _unlink(state_fd, ownership_relative)
+            if installed_write_attempted:
+                if old_installed_bytes is not None:
+                    _write_bytes(kimi_fd, installed_relative, old_installed_bytes)
+                else:
+                    _unlink(kimi_fd, installed_relative)
+            if ownership_write_attempted:
+                if old_ownership_bytes is not None:
+                    _write_bytes(state_fd, ownership_relative, old_ownership_bytes)
+                else:
+                    _unlink(state_fd, ownership_relative)
         except Exception as rollback_exc:
             raise KimiCodeInstallError(
                 f"install failed ({exc}); rollback also failed ({rollback_exc})"
@@ -1049,6 +1226,11 @@ def _warm_probe(ownership: Mapping[str, Any], plugin_root: Path, env: Mapping[st
             pact_plugin_root=Path(str(ownership["pactPluginRoot"])),
             pythonpath=Path(str(ownership["pythonpath"])),
             mode=str(ownership["mode"]),
+            main_agent=(
+                ownership["mainAgent"]
+                if isinstance(ownership.get("mainAgent"), str)
+                else None
+            ),
         )
     except (KeyError, TypeError) as exc:
         return {"ok": False, "error": f"warm health environment is incomplete: {exc}"}
@@ -1147,7 +1329,10 @@ def doctor_kimi_code(
         _validate_ownership_roots(ownership, kimi, state)
         if ownership.get("mode") not in MODES:
             _doctor_error(errors, "ownership manifest has an invalid mode")
-        plugin_root = Path(str(ownership.get("pluginRoot")))
+        recorded_plugin_root = ownership.get("pluginRoot")
+        if not isinstance(recorded_plugin_root, str):
+            raise KimiCodeInstallError("ownership manifest has no managed plugin root")
+        plugin_root = _canonical_root(Path(recorded_plugin_root))
         expected_root = kimi / "plugins" / "managed" / PLUGIN_ID
         if plugin_root != expected_root:
             _doctor_error(errors, f"managed plugin root drift: {plugin_root} != {expected_root}")
@@ -1168,10 +1353,16 @@ def doctor_kimi_code(
                     warnings.append(f"kimi_code: user-modified plugin file preserved: {relative}")
             _, plugins = _activation(_load_json(kimi_fd, "plugins/installed.json"))
             records = [entry for entry in plugins if entry.get("id") == PLUGIN_ID]
+            activation_root = records[0].get("root") if len(records) == 1 else None
+            canonical_activation_root = (
+                _canonical_root(Path(activation_root))
+                if isinstance(activation_root, str)
+                else None
+            )
             enabled = (
                 len(records) == 1
                 and records[0].get("enabled") is True
-                and records[0].get("root") == str(expected_root)
+                and canonical_activation_root == expected_root
             )
             payload["activation"] = {"enabled": enabled, "records": len(records)}
             if not enabled:
@@ -1198,6 +1389,10 @@ def doctor_kimi_code(
                 _doctor_error(errors, "managed plugin declares no hooks")
                 hooks = []
             mode = ownership.get("mode")
+            main_agent = ownership.get("mainAgent")
+            payload["main_agent"] = main_agent
+            if main_agent not in {None, "pact-orchestrator"}:
+                _doctor_error(errors, f"invalid configured main agent: {main_agent!r}")
             python = ownership.get("python")
             payload["python"] = {"executable": python, "configured": isinstance(python, str)}
             for index, hook in enumerate(hooks):
@@ -1207,12 +1402,30 @@ def doctor_kimi_code(
                     continue
                 if f"PACT_KIMI_MODE={mode}" not in command:
                     _doctor_error(errors, f"hook {index} mode does not match {mode}")
+                expected_agent = f"PACT_KIMI_MAIN_AGENT={main_agent}" if main_agent else None
+                if expected_agent is not None and expected_agent not in command:
+                    _doctor_error(errors, f"hook {index} main agent is drifted")
+                if expected_agent is None and "PACT_KIMI_MAIN_AGENT=" in command:
+                    _doctor_error(errors, f"hook {index} unexpectedly configures a main agent")
                 if f"PACT_HOME={state}" not in command or f"CLAUDE_CONFIG_DIR={state}" not in command:
                     _doctor_error(errors, f"hook {index} has split state roots")
                 if "/usr/bin/env -i" not in command:
                     _doctor_error(errors, f"hook {index} does not use a scrubbed environment")
                 try:
                     arguments = shlex.split(command)
+                    interpreter_index = 2
+                    while interpreter_index < len(arguments) and "=" in arguments[interpreter_index]:
+                        interpreter_index += 1
+                    hook_python = (
+                        arguments[interpreter_index]
+                        if interpreter_index < len(arguments)
+                        else ""
+                    )
+                    if hook_python != python or not Path(hook_python).is_absolute():
+                        _doctor_error(
+                            errors,
+                            f"hook {index} Python is bare or drifted: {hook_python!r}",
+                        )
                     script = next(item for item in arguments if item.endswith("pact_kimi_hook.py"))
                     expanded = script.replace("${KIMI_PLUGIN_ROOT}", str(plugin_root))
                     script_path = Path(expanded)
@@ -1225,27 +1438,35 @@ def doctor_kimi_code(
                     ast.parse(source, filename=str(script_path))
                 except (OSError, StopIteration, SyntaxError, ValueError) as exc:
                     _doctor_error(errors, f"hook {index} entrypoint is invalid: {exc}")
-            runtime = resolve_python(env={"PACT_PYTHON": str(python or "")})
-            configured_runtime = (
-                runtime.runtime
-                if runtime.runtime is not None and runtime.runtime.executable == python
-                else None
-            )
-            payload["python"] = (
-                configured_runtime.to_dict()
-                if configured_runtime is not None
-                else {"executable": python, "meets_floor": False}
-            )
-            if configured_runtime is None:
-                _doctor_error(errors, f"configured Python >= 3.12 is unavailable: {python}")
+            try:
+                version = _env_i_python_version(str(python or ""))
+            except KimiCodeInstallError as exc:
+                payload["python"] = {
+                    "executable": python,
+                    "absolute": isinstance(python, str) and Path(python).is_absolute(),
+                    "meets_floor": False,
+                }
+                _doctor_error(errors, f"configured Python {python}: {exc}")
+            else:
+                payload["python"] = {
+                    "executable": python,
+                    "absolute": True,
+                    "version": ".".join(str(part) for part in version),
+                    "meets_floor": True,
+                }
             servers = manifest.get("mcpServers")
             pact = servers.get("pact") if isinstance(servers, dict) else None
             if not isinstance(pact, dict):
                 _doctor_error(errors, "pact MCP server is missing")
             else:
+                pact_python = pact.get("command")
+                if pact_python != python or not isinstance(pact_python, str) or not Path(pact_python).is_absolute():
+                    _doctor_error(errors, f"pact MCP Python is bare or drifted: {pact_python!r}")
                 server_env = pact.get("env")
                 if not isinstance(server_env, dict) or server_env.get("PACT_HOME") != str(state) or server_env.get("CLAUDE_CONFIG_DIR") != str(state) or server_env.get("KIMI_CODE_HOME") != str(kimi) or server_env.get("PACT_KIMI_MODE") != mode:
                     _doctor_error(errors, "pact MCP environment is drifted or split")
+                if isinstance(server_env, dict) and server_env.get("PACT_KIMI_MAIN_AGENT") != main_agent:
+                    _doctor_error(errors, "pact MCP main agent is drifted")
                 if probe_host:
                     mcp = _mcp_probe(plugin_root, pact, environ)
                     payload["tool_claims"] = mcp
