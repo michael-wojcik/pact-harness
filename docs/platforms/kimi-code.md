@@ -75,12 +75,12 @@ production is 18 tests, host 104 and board 61, with cold shadow/enforce errors=[
 and zero leftover workers. Negative receipts cover deleted/truncated captures,
 live MCP drift, missing gate evidence and corrupt claims. Required named captures
 fail closed on identity/count mismatches, and doctor teardown validates managed
-PID/socket ownership. M12's final independent review is clean on `28563f8`, but full regression exposed
-a separate `mcp` conformance bug: doctor requests nonexistent mcp matrices and
-evaluates DSH claims as mcp. P6 remains open until corrected production preserves
-mcp T0 null matrices and full Python passes auto-detection, paths and state-contract
-doctor. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from this
-visibility alone.
+PID/socket ownership. M12's supported-adapter review is clean on `26bd337`. Production now restricts
+matrices to DSH and Kimi Code, preserving mcp T0 null matrices and passing
+auto-detection, paths and state-contract doctor. Its production suite passed 18
+tests, and M9's rerun passed the other 141 owned tests before this closure.
+Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from this visibility
+alone.
 
 Reinstall uses staged swaps and hash-selective preservation. A user-modified
 asset remains modified and produces a warning; unexpected modification of an

@@ -368,15 +368,7 @@
     "M14": "4551d16 plus follow-up native asset conversions: 14 self-contained command skills, 84 core behavioral files and 134 reviewed Markdown files with all four ACP workflow routes and cold same-id resume",
     "M15": "c00e564 plus 2c160a4: authoritative containment-safe projection into vendored team/task JSON with joined_at bounded to authenticated event.actor transitions, revision metadata and exact canonical/MCP equality",
     "M16": "e911322 plus e35c5d6: last_finished survives next serial dispatch, late A frames cannot reactivate A or mutate B, third/later specialists and cold same-id resume pass repeated ACP",
-    "M12-INTEGRATION": "26bd337: M12 preserves mcp T0 by restricting matrices to dsh and kimi-code, with strict captures, cold shadow/enforce and no leftover workers; full regression except base-owned paths/P8 drift"
+    "M12-INTEGRATION": "26bd337: M12 preserves mcp T0 by restricting matrices to dsh and kimi-code, with strict captures, cold shadow/enforce and no leftover workers; supported-adapter independent review clean"
   },
-  "pendingCorrectedTipRequirements": {
-    "M12-INTEGRATION": [
-      "keep mcp T0 null matrices and never infer mcp-gate-matrix.json or mcp-witness-bindings.json",
-      "M12 supported-adapter independent review and M9 full Python verification must finish with no non-base failures"
-    ]
-  },
-  "openActionableGaps": [
-    {"id":"M12-INTEGRATION","summary":"M12's supported-adapter independent review is running; M9 owned and full Python verification must finish with no non-base failures","owner":"kimi-conform / kimi-parity"}
-  ]
+  "openActionableGaps": []
 }
