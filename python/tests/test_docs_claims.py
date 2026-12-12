@@ -105,6 +105,37 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
         assert upstream[kind] == len(matrix[kind]) == count
         disk = {path.parent.name if kind == "skills" else path.stem for path in host.glob(pattern)}
         assert {row["name"] for row in matrix[kind]} == disk
+    behavioral = [
+        *host.glob("agents/*.md"),
+        *host.glob("commands/*.md"),
+        *host.glob("protocols/*.md"),
+        *host.glob("skills/*/SKILL.md"),
+    ]
+    assert len(behavioral) == 70
+    forbidden = (
+        "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "SendMessage", "taskId",
+        "TeamCreate", "TeamDelete", "two-call", "provisioned automatically",
+        "platform-provisioned", "platform pre-creates", "platform provisions",
+        "Agent resume does not work",
+    )
+    for path in behavioral:
+        text = path.read_text(encoding="utf-8")
+        assert "## Kimi Code execution contract" in text, path
+        for phrase in forbidden:
+            assert phrase not in text, (path, phrase)
+    orchestrator = (host / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    bootstrap = (host / "commands" / "bootstrap.md").read_text(encoding="utf-8")
+    peer_review = (host / "commands" / "peer-review.md").read_text(encoding="utf-8")
+    assert "pact_team_create" in bootstrap
+    assert "Durable board messages do not natively wake an idled Agent" in peer_review
+    assert 'Agent(description="Cold re-check"' in peer_review
+    assert "serially" in peer_review and "general-purpose" not in peer_review
+    assert "Agent(description=..., prompt=..., resume=" in orchestrator
+    for tool in (
+        "pact_team_create", "pact_member_add", "pact_task_create", "pact_task_update",
+        "pact_message_send", "pact_message_list", "pact_message_ack",
+    ):
+        assert tool in orchestrator, tool
     policies = matrix["policies"]
     for section in (
         "events", "registrations", "modules", "agents", "commands", "skills",
