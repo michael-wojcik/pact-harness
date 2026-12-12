@@ -313,6 +313,55 @@ test('session start injects into the agent', async () => {
   assert.match(injected[1].content[0].text, /DSH naming notes/);
 });
 
+test('lead activation writes the forge readiness record (G-58 wiring)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-cwd-'));
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(project, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:o/n.git\n',
+  );
+  const calls = [];
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: () => ({ forge: 'github', host: 'github.com', owner: 'o', name: 'n' }),
+    readiness: async (repository, signal) => {
+      calls.push({ repository, signal });
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    const agent = {
+      session: { id: 's', header: { cwd: project } },
+      name: 'lead',
+      inject: () => {},
+    };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+
+    const file = path.join(stateRoot, 'pact-harness', 'forge-readiness.json');
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(file), true, 'the lead activation must write the forge record');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(record.status, 'ready');
+    assert.equal(record.service.pluginVersion, '9.9.9');
+    assert.deepEqual(record.repository, {
+      forge: 'github',
+      host: 'github.com',
+      owner: 'o',
+      name: 'n',
+    });
+    assert.equal(calls.length, 1);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
 test('an off gate drops its session.start directive at the agent/created sink (A11)', async () => {
   const ctx = fakeCtx();
   const injected = [];
@@ -545,9 +594,15 @@ test('invalid configuration is rejected', () => {
   assert.throws(() => normalizeConfig({ mode: 'sometimes' }), TypeError);
   assert.throws(() => normalizeConfig({ enforceGates: 'merge_guard_pre' }), TypeError);
   assert.throws(() => normalizeConfig({ timeoutMs: 0 }), TypeError);
-  // An empty state root would make every mirror/store path CWD-relative.
+  // An empty CONFIGURED state root would make every mirror/store path
+  // CWD-relative, so it is rejected. An empty PACT_HOME is absent, not empty:
+  // the Python resolve_state_root ignores it, and the bridge resolves the same
+  // way (the cross-language agreement witness lives in forge_readiness.test.js).
   assert.throws(() => normalizeConfig({ stateRoot: '' }, {}), TypeError);
-  assert.throws(() => normalizeConfig({}, { PACT_HOME: '' }), TypeError);
+  assert.equal(
+    normalizeConfig({}, { PACT_HOME: '' }).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
   assert.throws(() => normalizeConfig({ stateRoot: '   ' }, {}), TypeError);
 });
 
@@ -1839,9 +1894,10 @@ test('the activation-record builder populates the four doctor-facing fields (B2)
     tools: true,
     sandboxPolicy: true,
     // C2 (P6-5): the two bundle services are probed, not assumed; this fake
-    // context does not mount them.
+    // context does not mount them. Forge is presence-only for the G-58 row.
     pluginMarket: false,
     pluginManager: false,
+    forge: false,
   });
   assert.deepEqual(extras.vendorModes, { PACT_DISPATCH_VARIETY_MODE: 'warn' });
 });
