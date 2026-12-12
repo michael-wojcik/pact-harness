@@ -13,6 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { buildForgeReadinessRecord } from '../lib/forge_readiness.js';
+import { normalizeConfig } from '../index.js';
 import {
   MESSAGE_BOUND,
   parseRemoteUrl,
@@ -49,10 +51,13 @@ function fakeForge({
   throwError = null,
 } = {}) {
   const calls = [];
+  const remoteCalls = [];
   return {
     calls,
+    remoteCalls,
     pluginVersion,
-    repositoryFromRemote() {
+    repositoryFromRemote(url) {
+      remoteCalls.push(url);
       return repository;
     },
     async readiness(repo, signal) {
@@ -97,6 +102,7 @@ test('W1: the bridge probes ctx.forge.readiness once and writes the record', asy
     ctx: ctxFor(forge),
     settings: { stateRoot },
     cwd,
+    sessionId: 'sess-w1',
     env: {},
     delayMs: 0,
   });
@@ -118,6 +124,8 @@ test('W1: the bridge probes ctx.forge.readiness once and writes the record', asy
   assert.equal(record.repositorySource, 'git-config');
   assert.match(record.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(record.message, 'authenticated');
+  assert.deepEqual(record.session, { id: 'sess-w1', cwd });
+  assert.deepEqual(forge.remoteCalls, ['git@github.com:michael-wojcik/pact-harness.git']);
 
   assert.equal(forge.calls.length, 1, 'one readiness call per activation');
   assert.ok(forge.calls[0].signal instanceof AbortSignal);
@@ -192,6 +200,31 @@ test('W2: repository identity is fs-only, worktree-aware, origin-first', (t) => 
   fs.writeFileSync(path.join(empty, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n');
   assert.equal(repositoryFromCwd(empty, { env: {} }), null);
 
+  // A bare repository is not the outer checkout's repo: do not walk past it.
+  const outer = gitRoot({ name: 'outer' });
+  const bare = path.join(outer, 'bare');
+  fs.mkdirSync(path.join(bare, 'objects'), { recursive: true });
+  fs.writeFileSync(path.join(bare, 'config'), '[core]\n\tbare = true\n');
+  fs.writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+  assert.equal(repositoryFromCwd(bare, { env: {} }), null);
+
+  // A legitimate worktree whose PATH contains a "modules" directory must still
+  // resolve; only the exact <parent>/.git/modules shape is a submodule.
+  const modulesMain = path.join(base, 'modules', 'repo');
+  fs.mkdirSync(path.join(modulesMain, '.git', 'worktrees', 'wt'), { recursive: true });
+  fs.writeFileSync(
+    path.join(modulesMain, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:m/r.git\n',
+  );
+  fs.writeFileSync(path.join(modulesMain, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+  const modulesWt = path.join(base, 'modules', 'wt');
+  fs.mkdirSync(modulesWt, { recursive: true });
+  fs.writeFileSync(
+    path.join(modulesWt, '.git'),
+    'gitdir: ' + path.join('..', 'repo', '.git', 'worktrees', 'wt') + '\n',
+  );
+  assert.equal(repositoryFromCwd(modulesWt, { env: {} }).remoteUrl, 'git@github.com:m/r.git');
+
   const submodule = path.join(base, 'submodule');
   fs.mkdirSync(submodule, { recursive: true });
   fs.writeFileSync(
@@ -202,15 +235,59 @@ test('W2: repository identity is fs-only, worktree-aware, origin-first', (t) => 
   assert.equal(repositoryFromCwd(simple, { env: { GIT_DIR: '/elsewhere' } }), null);
 });
 
-test('W2b: the identity path imports no process API', () => {
-  const source = fs.readFileSync(
-    path.join(import.meta.dirname, '..', 'lib', 'forge_readiness.js'),
-    'utf8',
-  );
+test('W2b: the identity path imports no process API and spawns nothing', () => {
+  const modulePath = path.join(import.meta.dirname, '..', 'lib', 'forge_readiness.js');
+  const source = fs.readFileSync(modulePath, 'utf8');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);
   assert.deepEqual(imports.sort(), ['node:fs', 'node:os', 'node:path']);
   assert.equal(source.includes('child_process'), false);
   assert.equal(parseRemoteUrl('[remote "origin"]\nurl = x\n'), 'x');
+
+  // Behavioural no-spawn: a preload patches every child_process entry point,
+  // then imports the resolver and runs it; any spawn attempt bumps the counter
+  // (and throws) instead of being visible only in the import list.
+  const root = scratch('forge-nospawn-');
+  const spyFile = path.join(root, 'spawn-count');
+  const spyPath = path.join(root, 'spy.cjs');
+  const childPath = path.join(root, 'child.cjs');
+  fs.writeFileSync(
+    spyPath,
+    [
+      "const cp = require('node:child_process');",
+      "const fs = require('node:fs');",
+      'const state = { spawned: 0 };',
+      "for (const key of ['spawn','exec','execFile','execSync','execFileSync','spawnSync','fork']) {",
+      "  if (typeof cp[key] === 'function') cp[key] = () => { state.spawned += 1; throw new Error('spawn attempt'); };",
+      '}',
+      "process.on('exit', () => { try { fs.writeFileSync(process.env.SPY_FILE, String(state.spawned)); } catch {} });",
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    childPath,
+    [
+      "const { pathToFileURL } = require('node:url');",
+      '(async () => {',
+      '  const { repositoryFromCwd } = await import(pathToFileURL(process.env.FORGE_MODULE).href);',
+      '  const result = repositoryFromCwd(process.env.FORGE_CWD, { env: {} });',
+      '  process.exit(result ? 0 : 3);',
+      '})();',
+    ].join('\n'),
+  );
+  try {
+    const fixture = gitRoot({ name: 'nospawn' });
+    execFileSync(process.execPath, ['--require', spyPath, childPath], {
+      env: {
+        ...process.env,
+        SPY_FILE: spyFile,
+        FORGE_MODULE: modulePath,
+        FORGE_CWD: fixture,
+      },
+      stdio: 'ignore',
+    });
+    assert.equal(fs.readFileSync(spyFile, 'utf8'), '0', 'the resolver spawned a process');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => {
@@ -224,7 +301,16 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   const hostile =
     '\u001b[31mred\u001b[0m\u001b]0;title\u0007 ' +
     'ghp_' + 'A'.repeat(30) + ' ' + 'x'.repeat(400);
-  const forge = fakeForge({ state: 'unauthenticated', message: hostile });
+  const forge = fakeForge({
+    state: 'unauthenticated',
+    message: hostile,
+    repository: {
+      forge: 'github',
+      host: 'github.com',
+      owner: '\u001b[31mowner\u0007',
+      name: 'pact-harness',
+    },
+  });
   await probeAndRecordForgeReadiness({ stateRoot, forge, cwd, env: {} });
 
   const file = recordPath(stateRoot);
@@ -232,10 +318,13 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   assert.equal(record.status, 'unauthenticated');
   assert.equal(record.message.includes('\u001b'), false);
   assert.equal(record.message.includes('\u0007'), false);
-  assert.ok(record.message.length <= MESSAGE_BOUND + ' [truncated]'.length);
+  assert.ok(record.message.length <= MESSAGE_BOUND, 'the TOTAL bound includes the suffix');
   assert.ok(record.message.includes('[redacted]'));
   assert.equal(/gh[pousr]_[A-Za-z0-9]{20,}/.test(record.message), false);
   assert.equal(JSON.stringify(record).includes('ghp_'), false);
+  assert.equal(record.repository.owner, 'owner');
+  assert.equal(JSON.stringify(record).includes('\u001b'), false);
+  assert.equal(JSON.stringify(record).includes('\u0007'), false);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
 
@@ -249,6 +338,48 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   const again = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(again.status, 'ready');
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+
+  // N1: a temp left by a crashed writer is cleaned when it is old, and a fresh
+  // write still leaves only the record.
+  const staleTemp = path.join(path.dirname(file), '.forge-readiness.crashed.tmp');
+  fs.writeFileSync(staleTemp, '{}');
+  const ancient = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  fs.utimesSync(staleTemp, ancient, ancient);
+  await probeAndRecordForgeReadiness({
+    stateRoot,
+    forge: fakeForge({ state: 'ready', message: 'ok' }),
+    cwd,
+    env: {},
+  });
+  assert.equal(fs.existsSync(staleTemp), false, 'a stale temp must be cleaned');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+
+  // B2: the bound slices by code point; a split surrogate pair would write a
+  // lone surrogate the Python doctor cannot print.
+  const emoji = String.fromCodePoint(0x1f600);
+  const boundedEmoji = sanitizeMessage('a'.repeat(10) + emoji + 'tail', 11);
+  assert.equal(boundedEmoji, 'a'.repeat(10) + emoji);
+  assert.equal(
+    Array.from(boundedEmoji).every((char) => {
+      const code = char.codePointAt(0);
+      return code < 0xd800 || code > 0xdfff;
+    }),
+    true,
+  );
+
+  // Every display sink is untrusted text at the write, not just message.
+  const hostileRecord = buildForgeReadinessRecord({
+    service: { pluginVersion: 'ver\u001b]0;x\u0007sion' },
+    repository: { forge: 'github', host: 'h', owner: '\u001b[31mowner\u0007', name: 'n' },
+    repositorySource: 'git-config',
+    status: 'unknown',
+    message: 'm',
+    detail: 'before\u001b]0;x\u0007after',
+  });
+  assert.equal(hostileRecord.repository.owner, 'owner');
+  assert.equal(hostileRecord.detail, 'beforeafter');
+  assert.equal(hostileRecord.service.pluginVersion, 'version');
+  assert.equal(JSON.stringify(hostileRecord).includes('\u001b'), false);
 });
 
 test('the bridge and Python resolve one state root from the same environment', (t) => {
@@ -266,18 +397,41 @@ test('the bridge and Python resolve one state root from the same environment', (
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
   ];
   const python = process.env.PACT_DSH_PYTHON || 'python3';
+  // F3a: a scrubbed child environment. Ambient PACT_HOME must not skew the
+  // comparison; only the case env plus the interpreter path is inherited.
+  const baseChildEnv = { PATH: process.env.PATH || '', PYTHONPATH: SRC, HOME: home };
+  const previousPactHome = process.env.PACT_HOME;
+  process.env.PACT_HOME = '/tmp/ambient-decoy-must-not-be-read';
   const script =
     "import json, sys\n" +
     'from pathlib import Path\n' +
     'from pact_harness.paths import resolve_state_root\n' +
     "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1]), home=Path(sys.argv[2])).path)";
-  for (const item of cases) {
-    const expected = execFileSync(python, ['-c', script, JSON.stringify(item.env), home], {
-      encoding: 'utf8',
-      env: { ...process.env, PYTHONPATH: SRC },
-    }).trim();
-    assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
+  try {
+    for (const item of cases) {
+      const expected = execFileSync(python, ['-c', script, JSON.stringify(item.env), home], {
+        encoding: 'utf8',
+        env: { ...baseChildEnv, ...item.env },
+      }).trim();
+      assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
+    }
+  } finally {
+    if (previousPactHome === undefined) delete process.env.PACT_HOME;
+    else process.env.PACT_HOME = previousPactHome;
   }
+
+  // F4: a null config value is absent, not an error; it falls back to PACT_HOME
+  // and then the adapter default (base f01bbb1 behaviour).
+  assert.equal(normalizeConfig({ stateRoot: null }, { PACT_HOME: custom }).stateRoot, custom);
+  assert.equal(
+    normalizeConfig({ stateRoot: null }, {}).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.throws(() => normalizeConfig({ stateRoot: 123 }, {}), TypeError);
+
+  // F3b: an explicit config.stateRoot has no Python twin. The witness above
+  // covers env-derived resolution only; a deployment using the config override
+  // must give the doctor the same PACT_HOME, or the doctor reads elsewhere.
 });
 
 test('W6: the record is written for the doctor and read by nothing else', () => {
@@ -312,11 +466,12 @@ test('W6: the record is written for the doctor and read by nothing else', () => 
   walk(path.join(bridgeRoot, 'lib'));
   assert.deepEqual(writers.sort(), [...allowed].sort());
 
-  const decisions = fs.readFileSync(path.join(bridgeRoot, 'lib', 'decisions.js'), 'utf8');
-  const worker = fs.readFileSync(path.join(bridgeRoot, 'lib', 'worker.js'), 'utf8');
-  const tools = fs.readFileSync(path.join(bridgeRoot, 'lib', 'tools.js'), 'utf8');
-  for (const text of [decisions, worker, tools]) {
-    assert.equal(text.includes('forge'), false, 'no decision, worker or tool reads forge');
+  // No OTHER module may even name forge: that covers a decision, a worker, a
+  // tool, and any future module that opens the record by another path.
+  for (const entry of fs.readdirSync(path.join(bridgeRoot, 'lib'))) {
+    if (!entry.endsWith('.js') || entry === 'forge_readiness.js') continue;
+    const text = fs.readFileSync(path.join(bridgeRoot, 'lib', entry), 'utf8');
+    assert.equal(/\bforge\b/i.test(text), false, 'only the writer may name forge: ' + entry);
   }
   assert.equal(
     fs.readFileSync(path.join(bridgeRoot, 'index.js'), 'utf8').includes('pact_forge_status'),
@@ -324,5 +479,8 @@ test('W6: the record is written for the doctor and read by nothing else', () => 
   );
 
   // The plain sanitizer keeps its bounded, control-free contract.
-  assert.equal(sanitizeMessage('a'.repeat(10), 5), 'aaaaa [truncated]');
+  assert.equal(sanitizeMessage('a'.repeat(10), 5), 'aaaaa');
+  const bounded = sanitizeMessage('x'.repeat(400));
+  assert.ok(bounded.length <= MESSAGE_BOUND);
+  assert.ok(bounded.endsWith(' [truncated]'));
 });

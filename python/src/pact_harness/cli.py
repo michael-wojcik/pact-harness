@@ -594,10 +594,11 @@ def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
 
 # --- GitHub readiness -------------------------------------------------------
 #
-# The doctor's one forge-adjacent signal, and the answer to "is this ref missing,
-# or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated: this is a
-# warning-class diagnostic, never a bridge decision and never a substitute for a
-# forge consumer -- the adapter still never consults forge. The probe is a
+# The doctor's GitHub availability signal, and the answer to "is this ref
+# missing, or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated:
+# this is a warning-class diagnostic, never a bridge decision and never a gate
+# input. It is not the forge consumer: the BRIDGE calls ctx.forge.readiness and
+# writes the forge readiness record this doctor reads separately; this row is a
 # short-timeout `gh` subprocess (no HTTP client, no dependency). At most two
 # calls: the auth probe, then one reachability/readiness probe (the branches are
 # mutually exclusive, so 2 x 5 s is the worst case). PACT_GH overrides the command
@@ -879,12 +880,94 @@ def _forge_age_text(seconds: int | None) -> str:
     return f"{seconds // 86400}d ago"
 
 
+#: A record larger than this is not read; the bridge's own record is tiny.
+FORGE_RECORD_MAX_BYTES = 64 * 1024
+#: A checkedAt more than this far in the future is untrusted clock data.
+FORGE_FUTURE_SKEW_SECONDS = 300
+#: The only record markers this doctor accepts.
+FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
+
+
+def _forge_scrub_surrogates(text: str) -> str:
+    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
+    )
+
+
+def _forge_display_text(raw: object, *, bound: int = 240) -> str:
+    """One sanitized, bounded display line of unparseable record text."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = sanitize_directive_text(raw, bound=bound)
+    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
+    # controls does not remove it, and printing it raises. Replace, never crash.
+    cleaned = _forge_scrub_surrogates(cleaned)
+    return " ".join(cleaned.split())
+
+
+def _forge_clean_repository(raw: object) -> dict[str, str] | None:
+    """Whitelist the four identity fields; every value is untrusted text."""
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key in ("forge", "host", "owner", "name"):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=120)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_clean_service(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, object] = {}
+    if isinstance(raw.get("mounted"), bool):
+        cleaned["mounted"] = raw["mounted"]
+    if isinstance(raw.get("pluginVersion"), str):
+        rendered = _forge_display_text(raw["pluginVersion"], bound=80)
+        if rendered:
+            cleaned["pluginVersion"] = rendered
+    return cleaned or None
+
+
+def _forge_clean_session(raw: object) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key, bound in (("id", 200), ("cwd", 400)):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=bound)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_attribution(session: Mapping[str, str] | None) -> str:
+    if not session:
+        return ""
+    id_text = session.get("id")
+    cwd_text = session.get("cwd")
+    if id_text and cwd_text:
+        return f"; session {id_text} @ {cwd_text}"
+    if id_text:
+        return f"; session {id_text}"
+    if cwd_text:
+        return f"; cwd {cwd_text}"
+    return ""
+
+
 def _forge_readiness(path: Path) -> dict[str, Any]:
     """Read the bridge's forge readiness record; never green on doubt.
 
-    The record is reported evidence, not authority: text is sanitized and
-    bounded, an absent record is its own 'not reported' state (never green),
-    and a corrupt, garbled or stale record can never render ready. Consumer-side
+    The record is untrusted text and reported evidence, not authority. Every
+    record-derived string is sanitized and bounded before it reaches a display
+    sink; an absent record is its own 'not reported' state (never green); a
+    record with foreign markers, a corrupt shape, a mounted-less provider
+    state, a future checkedAt or stale age can never render ready. Consumer-side
     states stay distinct from provider states, so "no forge bundle in this
     profile" never reads as "GitHub is down".
     """
@@ -898,6 +981,7 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         "stale": False,
         "service": None,
         "repository": None,
+        "session": None,
         "message": None,
         "detail": None,
     }
@@ -909,61 +993,86 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
             {
                 "status": "unknown",
                 "display": "unknown (record unreadable)",
-                "reason": reason,
+                "reason": _forge_display_text(reason),
                 "stale": False,
             }
         )
         return payload
 
     try:
+        if path.stat().st_size > FORGE_RECORD_MAX_BYTES:
+            return unreadable("record exceeds the 64 KiB read cap")
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return unreadable(f"record unreadable: {exc}")
     if not isinstance(loaded, dict):
         return unreadable("record is not a JSON object")
+    # S2: a syntactically valid foreign record is not a forge readiness record.
+    if (
+        loaded.get("kind") != FORGE_RECORD_MARKERS[0]
+        or loaded.get("schemaVersion") != FORGE_RECORD_MARKERS[1]
+        or loaded.get("source") != FORGE_RECORD_MARKERS[2]
+    ):
+        return unreadable("record markers are not forge-readiness/schemaVersion 1/dsh-bridge")
 
     record_status = loaded.get("status")
-    service = loaded.get("service") if isinstance(loaded.get("service"), dict) else None
-    repository = loaded.get("repository") if isinstance(loaded.get("repository"), dict) else None
-    detail = loaded.get("detail") if isinstance(loaded.get("detail"), str) else None
-    raw_message = loaded.get("message")
-    message_text = (
-        " ".join(sanitize_directive_text(raw_message, bound=240).split())
-        if isinstance(raw_message, str)
-        else ""
-    )
+    service = _forge_clean_service(loaded.get("service"))
+    repository = _forge_clean_repository(loaded.get("repository"))
+    session = _forge_clean_session(loaded.get("session"))
+    message_text = _forge_display_text(loaded.get("message"))
+    detail = _forge_display_text(loaded.get("detail")) or None
     host = repository.get("host") if repository else None
     owner = repository.get("owner") if repository else None
     name = repository.get("name") if repository else None
     has_repository = all(isinstance(value, str) and value for value in (host, owner, name))
+    attribution = _forge_attribution(session)
 
     checked_at = loaded.get("checkedAt")
     try:
         moment = datetime.fromisoformat(str(checked_at).replace("Z", "+00:00"))
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
-        age_seconds: int = max(0, int((datetime.now(timezone.utc) - moment).total_seconds()))
+        now = datetime.now(timezone.utc)
+        if (moment - now).total_seconds() > FORGE_FUTURE_SKEW_SECONDS:
+            return unreadable("record checkedAt is in the future")
+        age_seconds: int = max(0, int((now - moment).total_seconds()))
     except (TypeError, ValueError):
         return unreadable("record has no valid checkedAt")
+    normalized_checked = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     stale = age_seconds > FORGE_READINESS_FRESH_SECONDS
 
-    if not isinstance(record_status, str):
-        return unreadable("record has no status")
-    if record_status not in FORGE_READINESS_STATES:
-        return unreadable(f"unknown record status: {record_status}")
+    if not isinstance(record_status, str) or record_status not in FORGE_READINESS_STATES:
+        # Never echo the untrusted value: it would reach the warning line.
+        return unreadable("record status is not a recognized readiness state")
 
     payload.update(
         {
             "record_status": record_status,
-            "checkedAt": checked_at,
+            "checkedAt": normalized_checked,
             "ageSeconds": age_seconds,
             "stale": stale,
             "service": service,
             "repository": repository,
+            "session": session,
             "message": message_text or None,
             "detail": detail,
         }
     )
+
+    # Lead ruling: staleness applies to EVERY record state except absent. An
+    # old not-applicable or unknown record is not current evidence.
+    if stale:
+        payload.update(
+            {
+                "status": "stale",
+                "display": (
+                    f"stale (checked {_forge_age_text(age_seconds)}); "
+                    f"last state {record_status}{attribution}"
+                ),
+                "reason": f"record older than {FORGE_READINESS_FRESH_SECONDS // 3600}h",
+            }
+        )
+        return payload
 
     if record_status == "ready":
         if not (
@@ -972,43 +1081,33 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
             and has_repository
         ):
             return unreadable("ready record without a mounted service and repository")
-        if stale:
-            payload.update(
-                {
-                    "status": "stale",
-                    "display": f"stale (checked {_forge_age_text(age_seconds)}); last state ready",
-                    "reason": f"record older than {FORGE_READINESS_FRESH_SECONDS // 3600}h",
-                }
-            )
-            return payload
         payload.update(
             {
                 "status": "ready",
-                "display": f"ready ({host}/{owner}/{name}, checked {_forge_age_text(age_seconds)})",
+                "display": (
+                    f"ready ({host}/{owner}/{name}, checked "
+                    f"{_forge_age_text(age_seconds)}){attribution}"
+                ),
             }
         )
         return payload
 
     if record_status in ("unauthenticated", "unavailable"):
-        if stale:
-            payload.update(
-                {
-                    "status": "stale",
-                    "display": (
-                        f"stale (checked {_forge_age_text(age_seconds)}); "
-                        f"last state {record_status}"
-                    ),
-                    "reason": f"record older than {FORGE_READINESS_FRESH_SECONDS // 3600}h",
-                }
-            )
-            return payload
-        where = f" ({host}/{owner}/{name}, checked {_forge_age_text(age_seconds)})" if has_repository else f" (checked {_forge_age_text(age_seconds)})"
+        if not (isinstance(service, dict) and service.get("mounted") is True):
+            return unreadable(f"{record_status} record without a mounted service")
+        where = (
+            f" ({host}/{owner}/{name}, checked {_forge_age_text(age_seconds)})"
+            if has_repository
+            else f" (checked {_forge_age_text(age_seconds)})"
+        )
         suffix = f": {message_text}" if message_text else ""
         payload.update(
             {
                 "status": record_status,
-                "display": record_status + where + suffix,
-                "reason": f"the host's forge service reported {record_status}" + suffix,
+                "display": record_status + where + suffix + attribution,
+                "reason": (
+                    f"the host's forge service reported {record_status}" + suffix
+                ),
             }
         )
         return payload
@@ -1018,7 +1117,7 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         payload.update(
             {
                 "status": "not-applicable",
-                "display": f"not applicable ({reason})",
+                "display": f"not applicable ({reason}){attribution}",
                 "reason": reason,
             }
         )
@@ -1028,7 +1127,7 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
     payload.update(
         {
             "status": "unknown",
-            "display": f"unknown ({reason_text})",
+            "display": f"unknown ({reason_text}){attribution}",
             "reason": reason_text,
         }
     )

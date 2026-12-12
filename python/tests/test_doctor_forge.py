@@ -10,6 +10,9 @@ from provider states (a missing forge bundle is not "GitHub is down").
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -86,6 +89,26 @@ def forge_warnings(payload: dict) -> list[str]:
     return [
         warning for warning in payload["warnings"] if warning.startswith("forge readiness:")
     ]
+
+
+def run_text_doctor(state: Path) -> subprocess.CompletedProcess:
+    """A real text-mode doctor process: a bad record must not crash the print."""
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOME": str(state.parent / "home"),
+            "PACT_HOME": str(state),
+            "DSH_HOME": str(state.parent / "dsh"),
+            "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1]),
+        }
+    )
+    for marker in ("CLAUDE_CONFIG_DIR", "PACT_ADAPTER", "DSH_SESSION_ID", "PACT_GH"):
+        env.pop(marker, None)
+    return subprocess.run(
+        [sys.executable, "-m", "pact_harness", "doctor", "--adapter", "dsh"],
+        env=env,
+        capture_output=True,
+    )
 
 
 def test_a_ready_record_is_green_and_silent(
@@ -206,19 +229,39 @@ def test_a_garbled_ready_record_can_never_render_ready(
     assert len(forge_warnings(payload)) == 1
 
 
-def test_a_stale_record_is_never_ready_and_warns_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "status,extra",
+    [
+        ("ready", {}),
+        (
+            "not-applicable",
+            {
+                "service": {"mounted": False, "pluginVersion": None},
+                "repository": None,
+                "repositorySource": None,
+                "detail": "forge-service-absent",
+            },
+        ),
+        ("unknown", {"detail": "probe-error", "message": "boom"}),
+    ],
+)
+def test_staleness_applies_to_every_state_except_absent(
+    status: str,
+    extra: dict[str, object],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     state = isolate(tmp_path, monkeypatch)
     old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
-    write_record(state, record(checkedAt=old))
+    write_record(state, record(status=status, checkedAt=old, **extra))
 
     code, payload = run_doctor(capsys)
     forge = payload["forge_readiness"]
     assert code == 0
-    assert forge["status"] == "stale"
+    assert forge["status"] == "stale", (status, forge)
     assert forge["display"].startswith("stale (checked ")
-    assert "last state ready" in forge["display"]
+    assert f"last state {status}" in forge["display"]
     assert len(forge_warnings(payload)) == 1
     assert forge_warnings(payload)[0].startswith("forge readiness: stale -- ")
 
@@ -237,6 +280,168 @@ def test_hostile_message_text_is_sanitized_at_display_time(
     assert "\x07" not in forge["display"]
     assert forge["display"].count("\n") == 0
     assert len(forge["display"]) < 600
+
+
+def test_a_hostile_status_owner_and_detail_never_reach_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    control = chr(27)
+    bell = chr(7)
+    write_record(
+        state,
+        record(
+            status=control + "[31mready" + bell,
+            detail="before" + control + "]0;x" + bell + "after",
+            session={"id": control + "[31msess" + bell, "cwd": "/work/repo"},
+            repository={
+                "forge": "github",
+                "host": "github.com",
+                "owner": control + "[31mowner" + bell,
+                "name": "n",
+            },
+        ),
+    )
+
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    blob = json.dumps(forge) + json.dumps(payload["warnings"])
+    assert chr(27) not in blob
+    assert chr(7) not in blob
+
+    # od-clean: a real text doctor emits no ESC/BEL bytes at all.
+    process = run_text_doctor(state)
+    assert process.returncode == 0, process.stderr[-500:]
+    assert b"\x1b" not in process.stdout
+    assert b"\x07" not in process.stdout
+    assert b"Traceback" not in process.stderr
+
+
+def test_a_lone_surrogate_renders_instead_of_crashing_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    # json.dumps escapes the lone surrogate as \ud83d; json.loads restores it.
+    write_record(state, record(status="unauthenticated", message=chr(0xD83D)))
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    forge = payload["forge_readiness"]
+    assert forge["status"] == "unauthenticated"
+    for value in (forge["display"], forge["message"] or ""):
+        assert all(not (0xD800 <= ord(char) <= 0xDFFF) for char in value)
+
+    process = run_text_doctor(state)
+    assert process.returncode == 0, process.stderr[-500:]
+    assert b"Traceback" not in process.stderr
+    decoded = process.stdout.decode("utf-8")
+    assert "forge        :" in decoded
+
+
+def test_foreign_markers_render_unknown_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    write_record(state, record(kind="something-else"))
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    assert "ready (" not in forge["display"]
+    assert len(forge_warnings(payload)) == 1
+
+
+def test_a_provider_state_without_a_mounted_service_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    write_record(state, record(status="unauthenticated", service={"mounted": False}))
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    assert "mounted service" in forge["reason"]
+    assert len(forge_warnings(payload)) == 1
+
+
+def test_a_future_checked_at_is_untrusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    write_record(state, record(checkedAt=future))
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    assert "future" in forge["reason"]
+    assert forge_warnings(payload) == ["forge readiness: unknown -- " + forge["reason"]]
+
+
+def test_the_doctor_row_carries_session_attribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    write_record(state, record(session={"id": "sess-abc", "cwd": "/work/repo"}))
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["session"] == {"id": "sess-abc", "cwd": "/work/repo"}
+    assert forge["display"].endswith("; session sess-abc @ /work/repo")
+    assert forge_warnings(payload) == []
+
+
+def test_an_oversized_record_is_refused_without_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    huge = record()
+    huge["padding"] = "x" * (70 * 1024)
+    write_record(state, huge)
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    assert "read cap" in forge["reason"]
+    assert len(forge_warnings(payload)) == 1
+
+
+def test_hostile_detail_and_repository_are_sanitized_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    hostile_owner = chr(27) + "[31mowner" + chr(7)
+    hostile_detail = "before" + chr(27) + "]0;x" + chr(7) + "after"
+    write_record(
+        state,
+        record(
+            status="unauthenticated",
+            message="plain",
+            detail=hostile_detail,
+            repository={
+                "forge": "github",
+                "host": "github.com",
+                "owner": hostile_owner,
+                "name": "pact-harness",
+            },
+        ),
+    )
+
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    blob = json.dumps(forge)
+    assert chr(27) not in blob
+    assert chr(7) not in blob
+    assert forge["repository"]["owner"] == "owner"
+    assert forge["detail"] == "beforeafter"
+    assert "owner" in forge["display"]
+    warnings = forge_warnings(payload)
+    assert len(warnings) == 1
+    assert chr(27) not in warnings[0]
+    assert chr(7) not in warnings[0]
 
 
 def test_non_dsh_adapters_omit_the_forge_row(

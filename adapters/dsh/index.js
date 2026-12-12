@@ -2036,10 +2036,17 @@ export function wire(ctx, settings, deps) {
     // the same state root the Python doctor resolves.
     if (events.roleOf(ctx, payload?.agent) === 'lead') {
       try {
+        // S7: only a session-reported cwd may be attributed. events.cwdOf()
+        // falls back to process.cwd(), which on a missing header would claim
+        // the host app's own checkout; an absent cwd degrades to
+        // repository-unknown in the probe instead.
+        const reportedCwd =
+          payload?.agent?.session?.header?.cwd ?? payload?.agent?.cwd ?? null;
         recordForgeReadinessWhenReady({
           ctx,
           settings,
-          cwd: events.cwdOf(payload?.agent),
+          cwd: typeof reportedCwd === 'string' && reportedCwd.trim() ? reportedCwd : null,
+          sessionId: events.sessionIdOf(payload?.agent),
           logger: deps.logger,
         });
       } catch (error) {
