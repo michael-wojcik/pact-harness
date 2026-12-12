@@ -1,0 +1,426 @@
+"""Authoritative, containment-safe projection of board state for vendored hooks."""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import errno
+import fcntl
+import json
+import os
+import re
+import secrets
+import stat
+import unicodedata
+from pathlib import Path
+from typing import Any, Mapping
+
+from .board import BoardError
+
+FILE_MODE = 0o600
+DIR_MODE = 0o700
+MAX_LEGACY_BYTES = 32 * 1024 * 1024
+BINDING_VERSION = 1
+SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+CONFLICT_MESSAGE = (
+    "this legacy root is bound to another canonical project; pass an empty absolute "
+    "legacy_root for this project and set the vendored hooks' CLAUDE_CONFIG_DIR to it"
+)
+
+
+def _dir_flags() -> int:
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _file_flags(extra: int) -> int:
+    return extra | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _safe_component(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        raise BoardError("malformed_state", f"{label} is not a safe storage component")
+    normalized = unicodedata.normalize("NFKC", value)
+    if normalized != value or SAFE_COMPONENT.fullmatch(value) is None:
+        raise BoardError("malformed_state", f"{label} is not a safe storage component")
+    return value
+
+
+def _encoded(value: Any) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _joined_at(value: str) -> int:
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise BoardError("malformed_state", "legacy member joined_at must be ISO-8601") from exc
+    if parsed.tzinfo is None:
+        raise BoardError("malformed_state", "legacy member joined_at must be timezone-aware")
+    return int(parsed.timestamp() * 1000)
+
+
+def _team_config(state: Mapping[str, Any], team: Mapping[str, Any]) -> dict[str, Any]:
+    canonical_path = state["project"]["canonical_path"]
+    team_name = _safe_component(team["name"], "team name")
+    created_at = team["created_at"]
+    lead = team["lead"]
+    members = [
+        {
+            "agentId": f"{lead['name']}@{team_name}",
+            "name": lead["name"],
+            "agentType": lead["agent_type"],
+            "cwd": canonical_path,
+            "joinedAt": _joined_at(lead.get("joined_at") or created_at),
+            "backendType": "in-process",
+        }
+    ]
+    for member in sorted(team["members"].values(), key=lambda item: item["name"]):
+        if not member.get("active", True) or not member.get("joined_at"):
+            continue
+        name = _safe_component(member["name"], "member name")
+        members.append(
+            {
+                "agentId": f"{name}@{team_name}",
+                "name": name,
+                "agentType": member["agent_type"],
+                "cwd": canonical_path,
+                "joinedAt": _joined_at(member["joined_at"]),
+                "backendType": "in-process",
+            }
+        )
+    return {
+        "name": team_name,
+        "description": f"PACT board team for session {team['session_id']}",
+        "createdAt": created_at,
+        "leadAgentId": f"{lead['name']}@{team_name}",
+        "leadSessionId": team["session_id"],
+        "members": members,
+    }
+
+
+class LegacyTransaction:
+    def __init__(
+        self,
+        state_root: Path,
+        state: dict[str, Any],
+        requested_root: str | None = None,
+    ) -> None:
+        self.state_root = Path(state_root)
+        self.state = state
+        self.requested_root = requested_root
+        self.root: Path | None = None
+        self.root_open_path: Path | None = None
+        self.retained = False
+        self.root_fd = -1
+        self.control_fd = -1
+        self.lock_fd = -1
+        self.marker: dict[str, Any] | None = None
+        self.snapshots: dict[str, bytes | None] = {}
+        self.written: set[str] = set()
+        self.created_directories: set[str] = set()
+
+    def __enter__(self) -> LegacyTransaction:
+        try:
+            self.root = self._select_root()
+            try:
+                self.root_fd = os.open(str(self.root_open_path), _dir_flags())
+                self.control_fd = self._open_directory(("kimi-code",), create=True)
+                self.lock_fd = os.open(
+                    "legacy.lock",
+                    _file_flags(os.O_RDWR | os.O_CREAT),
+                    FILE_MODE,
+                    dir_fd=self.control_fd,
+                )
+            except OSError as exc:
+                raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
+            self._check_regular(self.lock_fd, "legacy.lock")
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+            self.marker = self._read_marker()
+            self._bind_marker()
+            return self
+        except BaseException:
+            self._close()
+            raise
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        try:
+            if exc_type is not None and not self.retained:
+                self._rollback()
+        finally:
+            self._close()
+        return False
+
+    def retain(self) -> None:
+        self.retained = True
+
+    def _close(self) -> None:
+        for descriptor in (self.lock_fd, self.control_fd, self.root_fd):
+            if descriptor >= 0:
+                os.close(descriptor)
+        self.lock_fd = self.control_fd = self.root_fd = -1
+
+    def _select_root(self) -> Path:
+        stored = self.state["project"].get("legacy_root")
+        selected = self.requested_root or stored or str(self.state_root)
+        if not isinstance(selected, str) or not selected:
+            raise BoardError("invalid_legacy_root", "legacy_root must be a non-empty absolute path")
+        path = Path(selected)
+        self.root_open_path = path
+        if not path.is_absolute():
+            raise BoardError("invalid_legacy_root", "legacy_root must be absolute")
+        if stored and self.requested_root:
+            stored_path = Path(stored)
+            if stored_path != path:
+                raise BoardError(
+                    "legacy_root_mismatch",
+                    "legacy_root is fixed at team creation and cannot be changed later",
+                )
+        try:
+            path.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+            canonical = path.resolve(strict=True)
+        except OSError as exc:
+            raise BoardError("unsafe_state", "legacy root must be an existing real directory") from exc
+        if not canonical.is_dir():
+            raise BoardError("unsafe_state", "legacy root must be a directory")
+        self.state["project"]["legacy_root"] = str(canonical)
+        return canonical
+
+    def _check_regular(self, descriptor: int, label: str) -> None:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise BoardError("unsafe_state", f"{label} must be a regular non-symlink file")
+
+    def _open_directory(self, parts: tuple[str, ...], *, create: bool) -> int:
+        descriptor = os.dup(self.root_fd)
+        walked: list[str] = []
+        try:
+            for part in parts:
+                _safe_component(part, "legacy directory")
+                walked.append(part)
+                if create:
+                    try:
+                        os.mkdir(part, DIR_MODE, dir_fd=descriptor)
+                        self.created_directories.add("/".join(walked))
+                    except FileExistsError:
+                        pass
+                try:
+                    next_descriptor = os.open(part, _dir_flags(), dir_fd=descriptor)
+                except FileNotFoundError:
+                    raise
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be a real non-symlink directory: {'/'.join(walked)}",
+                    ) from exc
+                info = os.fstat(next_descriptor)
+                if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                    os.close(next_descriptor)
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be a real 0700 directory: {'/'.join(walked)}",
+                    )
+                os.close(descriptor)
+                descriptor = next_descriptor
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
+
+    def _read_bytes(self, descriptor: int, name: str, *, missing_ok: bool = True) -> bytes | None:
+        try:
+            file_descriptor = os.open(name, _file_flags(os.O_RDONLY), dir_fd=descriptor)
+        except FileNotFoundError:
+            if missing_ok:
+                return None
+            raise
+        except OSError as exc:
+            raise BoardError("unsafe_state", f"{name} must be a regular non-symlink file") from exc
+        try:
+            self._check_regular(file_descriptor, name)
+            stream = os.fdopen(file_descriptor, "rb")
+        except BaseException:
+            os.close(file_descriptor)
+            raise
+        with stream:
+            data = stream.read(MAX_LEGACY_BYTES + 1)
+        if len(data) > MAX_LEGACY_BYTES:
+            raise BoardError("malformed_state", f"{name} exceeds the legacy size limit")
+        return data
+
+    def _read_marker(self) -> dict[str, Any] | None:
+        raw = self._read_bytes(self.control_fd, "legacy-project.json")
+        if raw is None:
+            return None
+        self.snapshots["kimi-code/legacy-project.json"] = raw
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
+        if not isinstance(value, dict):
+            raise BoardError("malformed_state", "legacy project binding must be an object")
+        return value
+
+    def _bind_marker(self) -> None:
+        project = self.state["project"]
+        assert self.root is not None
+        expected = {
+            "v": BINDING_VERSION,
+            "project_id": project["id"],
+            "canonical_path": project["canonical_path"],
+            "legacy_root": str(self.root),
+        }
+        if self.marker is None:
+            self._assert_unowned_root()
+            self.marker = expected
+            return
+        if self.marker != expected:
+            raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
+
+    def _assert_unowned_root(self) -> None:
+        for name in ("teams", "tasks"):
+            try:
+                descriptor = self._open_directory((name,), create=False)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    continue
+                raise
+            try:
+                if os.listdir(descriptor):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            finally:
+                os.close(descriptor)
+
+    def _validate_existing(self, relative: str, identity: tuple[str, str]) -> None:
+        parts = tuple(relative.split("/"))
+        descriptor = self._open_directory(parts[:-1], create=True)
+        try:
+            raw = self._read_bytes(descriptor, parts[-1])
+            self.snapshots[relative] = raw
+        finally:
+            os.close(descriptor)
+        if raw is None:
+            return
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
+        if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
+            raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
+
+    def _validate_task_population(self, team_name: str, tasks: Mapping[str, Any]) -> None:
+        descriptor = self._open_directory(("tasks", team_name), create=True)
+        try:
+            expected = {f"{_safe_component(task_id, 'task id')}.json" for task_id in tasks}
+            for name in os.listdir(descriptor):
+                if name.startswith(".") or not name.endswith(".json"):
+                    continue
+                if name not in expected:
+                    raise BoardError(
+                        "legacy_state_drift",
+                        f"unknown legacy task is preserved and blocks projection: tasks/{team_name}/{name}",
+                    )
+        finally:
+            os.close(descriptor)
+
+    def project(self) -> None:
+        plans: list[tuple[str, bytes, tuple[str, str]]] = []
+        owners: dict[str, str] = {}
+        assert self.root is not None and self.marker is not None
+        marker_relative = "kimi-code/legacy-project.json"
+        if marker_relative not in self.snapshots:
+            plans.append((marker_relative, _encoded(self.marker), ("project_id", self.marker["project_id"])))
+        for team in self.state["teams"].values():
+            team_name = _safe_component(team["name"], "team name")
+            config = _team_config(self.state, team)
+            config_relative = f"teams/{team_name}/config.json"
+            task_relatives = [
+                f"tasks/{team_name}/{_safe_component(task_id, 'task id')}.json"
+                for task_id in team["tasks"]
+            ]
+            for relative in (config_relative, *task_relatives):
+                if relative in owners:
+                    raise BoardError(
+                        "legacy_team_conflict",
+                        f"legacy team name is already bound to another session: {team_name}",
+                    )
+                owners[relative] = team["id"]
+            plans.append(
+                (
+                    config_relative,
+                    _encoded(config),
+                    ("leadSessionId", config["leadSessionId"]),
+                )
+            )
+            self._validate_task_population(team_name, team["tasks"])
+            for task_id, task in team["tasks"].items():
+                identifier = _safe_component(task_id, "task id")
+                plans.append(
+                    (
+                        f"tasks/{team_name}/{identifier}.json",
+                        _encoded(copy.deepcopy(task)),
+                        ("id", identifier),
+                    )
+                )
+        for relative, _data, identity in plans:
+            self._validate_existing(relative, identity)
+        for relative, data, _identity in plans:
+            self._atomic_write(relative, data)
+
+    def _atomic_write(self, relative: str, data: bytes) -> None:
+        parts = tuple(relative.split("/"))
+        descriptor = self._open_directory(parts[:-1], create=True)
+        temporary = f".{parts[-1]}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        try:
+            file_descriptor = os.open(
+                temporary,
+                _file_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL),
+                FILE_MODE,
+                dir_fd=descriptor,
+            )
+            try:
+                with os.fdopen(file_descriptor, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, parts[-1], src_dir_fd=descriptor, dst_dir_fd=descriptor)
+                os.fsync(descriptor)
+                self.written.add(relative)
+            except BaseException:
+                try:
+                    os.unlink(temporary, dir_fd=descriptor)
+                except OSError:
+                    pass
+                raise
+        finally:
+            os.close(descriptor)
+
+    def _rollback(self) -> None:
+        failures: list[str] = []
+        for relative in sorted(self.written, reverse=True):
+            previous = self.snapshots.get(relative)
+            try:
+                if previous is None:
+                    parts = tuple(relative.split("/"))
+                    descriptor = self._open_directory(parts[:-1], create=False)
+                    try:
+                        os.unlink(parts[-1], dir_fd=descriptor)
+                    finally:
+                        os.close(descriptor)
+                else:
+                    self._atomic_write(relative, previous)
+            except OSError:
+                failures.append(relative)
+        for relative in sorted(self.created_directories, key=lambda item: item.count("/"), reverse=True):
+            parts = tuple(relative.split("/"))
+            try:
+                descriptor = self._open_directory(parts[:-1], create=False) if parts[:-1] else os.dup(self.root_fd)
+                try:
+                    os.rmdir(parts[-1], dir_fd=descriptor)
+                finally:
+                    os.close(descriptor)
+            except OSError:
+                pass
+        if failures:
+            raise BoardError(
+                "legacy_rollback_failed",
+                f"legacy projection rollback failed for: {', '.join(failures)}",
+            )

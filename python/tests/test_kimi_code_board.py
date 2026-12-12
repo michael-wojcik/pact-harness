@@ -90,17 +90,14 @@ def _rejection(revision: int) -> dict[str, Any]:
 
 
 class BoardHarness:
-    def __init__(self, root: Path, project: Path) -> None:
+    def __init__(self, root: Path, project: Path, *, legacy_root: Path | None = None) -> None:
         self.root = root
         self.project = project
         self.options = ToolOptions(adapter_id="mcp", state_root=root / "pact-home")
-        self.created = _ok(
-            call_tool(
-                "pact_team_create",
-                {"project_dir": str(project), "session_id": "session-a", "team": "pact-demo"},
-                self.options,
-            )
-        )
+        create = {"project_dir": str(project), "session_id": "session-a", "team": "pact-demo"}
+        if legacy_root is not None:
+            create["legacy_root"] = str(legacy_root)
+        self.created = _ok(call_tool("pact_team_create", create, self.options))
         self.lead = self.context(self.created["actor"], self.created["token"])
 
     def context(self, actor: dict[str, Any], token: str) -> dict[str, Any]:
@@ -438,8 +435,20 @@ def test_dual_project_and_session_isolation(tmp_path: Path) -> None:
     project_a.mkdir(parents=True)
     project_b.mkdir(parents=True)
     first = BoardHarness(tmp_path, project_a)
-    second = BoardHarness(tmp_path, project_b)
+    _error(
+        call_tool(
+            "pact_team_create",
+            {"project_dir": str(project_b), "session_id": "session-a", "team": "pact-demo"},
+            ToolOptions(adapter_id="mcp", state_root=tmp_path / "pact-home"),
+        ),
+        "legacy_project_conflict",
+    )
+    second = BoardHarness(tmp_path, project_b, legacy_root=tmp_path / "legacy-b")
     assert first.created["project_id"] != second.created["project_id"]
+    assert (tmp_path / "legacy-b" / "teams" / "pact-demo" / "config.json").is_file()
+    assert not (tmp_path / "pact-home" / "teams" / "pact-demo" / "config.json").read_text() == (
+        tmp_path / "legacy-b" / "teams" / "pact-demo" / "config.json"
+    ).read_text()
     first.member()
     first.create_task("private")
     _error(call_tool("pact_task_get", {**second.lead, "task_id": "private"}, second.options), "task_not_found")
@@ -583,6 +592,11 @@ def test_concurrent_process_writers_lose_no_tasks_or_evidence(board: BoardHarnes
     assert len([event for event in team["events"] if event["type"] == "task_created"]) == workers * per_worker
     persisted = json.loads(board.state_file().read_text(encoding="utf-8"))
     assert persisted["revision"] == workers * per_worker + 1
+    legacy_dir = board.options.state_root / "tasks" / "pact-demo"
+    legacy_tasks = [json.loads(path.read_text()) for path in legacy_dir.glob("*.json")]
+    assert len(legacy_tasks) == workers * per_worker
+    assert {task["id"] for task in legacy_tasks} == {task["id"] for task in tasks}
+    assert list(legacy_dir.glob(".*.tmp")) == []
 
 
 def test_real_stdio_mcp_initialize_list_create_and_task_call(tmp_path: Path) -> None:

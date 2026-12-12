@@ -77,6 +77,15 @@ BOARD_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "maxLength": 64,
                     "description": "Host-supported lead identity; must be team-lead.",
                 },
+                "legacy_root": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": (
+                        "Optional empty absolute per-project root for vendored team/task files; "
+                        "must match the hooks' CLAUDE_CONFIG_DIR. Defaults to PACT_HOME."
+                    ),
+                },
             },
         },
     ),
@@ -311,6 +320,7 @@ def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> di
                 arguments["session_id"],
                 arguments["team"],
                 arguments.get("lead_name", "team-lead"),
+                arguments.get("legacy_root"),
             )
         elif name == "pact_team_get":
             payload = board.get_team(arguments, arguments.get("include_evidence", False))
