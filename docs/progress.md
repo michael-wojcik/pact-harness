@@ -224,8 +224,9 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.8.0 with both
-artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
+license is in the repository; the current release line is v0.10.1 with both
+artifacts (PyPI and npm), preceded by v0.9.0/v0.8.0/v0.7.1/v0.7.0/v0.6.2/v0.6.1/
+v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
 PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
