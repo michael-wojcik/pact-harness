@@ -133,3 +133,28 @@ No blocking finding remains open. Every closed gap carries a runnable witness th
 under mutation; every claim that overstated was corrected to the measured behaviour; the two classes
 that could not be closed on this slice are registered as open rows with evidence rather than argued
 away.
+
+---
+
+## Closure notes (appended 2026-12-11)
+
+The dated `OPEN` statements above are retained as the review's record. Current status:
+
+- **BLOCKING B2 / G-64 conversion limit — closed by G-68 (PR #42, merge `ce67e906`).** The
+  session-finish run audit (`pytest_runtest_logreport` + `pytest_collectreport` +
+  `pytest_sessionfinish`) compares the run's own skips and xfails with the counted registry, so a
+  converted site now reds by nodeid; the census also resolves import aliases,
+  `pytest.param(marks=...)` and aliased `@mark.xfail` against a frozen exact-set inventory. The
+  G-64 limit recorded above stays as the PR #39-state history.
+- **G-69 journal rule-set provenance — closed by PR #44 (merge `3ebc029`).** The live-store findings
+  were adjudicated expected host/vendor patterns (SessionEnd is **not** lead-only; 45 findings are
+  unverifiable rather than proven expected), the scope is declared in the `journal_lifecycle`
+  docstring and the claim matrix, and the bridge synthesizes the adopted `session_start`.
+- **G-68 census shape gaps — closed by the same PR #42** with the widened census and its per-shape
+  negative controls.
+- **Forge — not closed here.** This review carries no forge `OPEN` statement. The only forge `OPEN`
+  pointer is the `docs/roadmap.md` **G-58** row, which remains **OPEN (gated)** by design: the
+  doctor's `github readiness` row (PR #45, merge `eebf022`) is an availability signal, not a forge
+  consumer.
+- **Docs closure record:** PR #46 (merge `f01bbb1`) closed the current gap-register/CHANGELOG
+  surfaces; this dated section is appended without rewriting the prose above.
