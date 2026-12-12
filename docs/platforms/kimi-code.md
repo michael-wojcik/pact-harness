@@ -238,8 +238,10 @@ and open_questions. Rejections increment revisions and three or more cycles
 META-BLOCK. Intentional waits carry reason, expected_resolver, since and
 covers_since, with 30-minute stale reconciliation. M4 surfaces board
 messages through `drain_session(state_root, project_dir, session_id, profile,
-limit=100)`, injects each complete message verbatim as native additionalContext,
-and calls `acknowledge_session` only after successful context emission. A drain or
+member_name=<bound member>, limit=100)`, injects each complete message verbatim
+as native additionalContext, and calls `acknowledge_session` with that same member
+identity only after successful context emission. Omitting member_name is safe only
+when exactly one binding matches; duplicates are an error. A drain or
 render failure leaves messages unacknowledged for retry and denies a blockable
 prompt in enforce mode. This does not invent TeammateIdle.
 
