@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.11.1 — prepared (not tagged; PR pending)
+
+Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
+doctor/worker-record guard; the rest is test, CI and release-lane hardening. Prepared on
+`release/v0.11.1`; the tag and the release-close commit are a separate user decision.
+
+### Product
+
+- **Guarded record read + dead-worker-record reaper (PR #57, merged `30a97da`).** The doctor's record
+  read is handle-guarded, closing the FIFO/3.12 crash class, and the reaper removes dead worker
+  records; these are the only product surfaces this patch changes.
+
+### Test / CI / release-lane hardening
+
+- **Node 24 unification + hardened release lane (PR #56, merged `8e346af`).** The release lane, the PR
+  contract lane, `npm test` and `publish-npm.sh` all run Node 24 with the explicit `*.test.js` glob;
+  the tag gate now covers all three version surfaces (pyproject, adapter and `__init__.__version__`),
+  release notes come from the CHANGELOG section for the tag (colon and bare headings and `AnnAssign`
+  forms accepted, computed values fail closed), and the README and dated records were aligned.
+- **Actionlint SC2337 (PR #58, merged `fab8360`).** The release asset-upload loop uses a herestring
+  instead of `printf | grep -q`, removing the pipefail/SIGPIPE race; actionlint 1.7.12 is clean.
+- **Worker startup-timeout witness deflake (PR #59, merged `a0b9da1`).** The startup witnesses bind
+  to the stale branch and a bounded retry budget, with a ping-gated stale fixture, so the lane no
+  longer flakes.
+
+### Evidence
+
+- Python 1105 passed + 1 skipped (1106 collected, re-measured), node 283/283,
+  `pact doctor --require-tier T0` exit 0, upstream verify on the pinned v4.9.4 tree 0 errors;
+  manifests 0.11.1 across `python/pyproject.toml`, `adapters/dsh/package.json` and
+  `python/src/pact_harness/__init__.py`.
+
 ## Unreleased — unified native Kimi adapter closeout (PR #47)
 
 - **Integration restored and measured.** Rebased onto current main, restored the

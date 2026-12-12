@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
 Status: canonical planning document. Last updated 2026-12-12.
-Current release: v0.11.0 (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`).
+Current release: v0.11.0 (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`). v0.11.1 is prepared on `release/v0.11.1` (three manifests at 0.11.1; CHANGELOG prepared); the tag and the release-close commit are a separate user decision.
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
