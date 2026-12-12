@@ -144,7 +144,8 @@ Security C1–C6/W1–W7: those IDs are cited in `docs/plans/p7-post-p6-heads-pl
 - The forge API is experimental at `0.2.2-rc.5`; the record pins the plugin version and the doctor must tolerate shape drift (unknown fields preserved, unknown states → `unknown`, never ready).
 - Readiness proves credentials, not per-repository permissions (unchanged from `p6-forge-probe.md:118-121`).
 - `watch.latest` is deliberately not consumed; no change-request status is claimed.
-- Freshness is bounded by session starts; long sessions show age, and the doctor must print it.
+- Freshness is bounded by session starts; long sessions show age, and the doctor must print it (the implemented row applies staleness to every state except an absent record).
+- An explicit plugin `config.stateRoot` has no Python twin: the state-root agreement claim covers env-derived resolution (PACT_HOME, `~`, the adapter default) only. A deployment that sets the config override must also give the doctor the same PACT_HOME, or the doctor resolves a different state root and reads no record.
 - The C1–C6/W1–W7 enumeration is not in-repo; security supplies it at review.
 
 ## Evidence index

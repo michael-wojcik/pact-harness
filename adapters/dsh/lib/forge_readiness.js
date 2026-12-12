@@ -26,9 +26,19 @@ export const NOT_APPLICABLE_DELAY_MS = 500;
 
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
 
-/** The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh). */
+/**
+ * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
+ *
+ * The agreement with the Python truth covers ENV-DERIVED resolution: PACT_HOME
+ * (an empty value is absent), then ~/.pact, with '~' expanding against home.
+ * An explicit plugin config.stateRoot has no Python twin: a deployment that sets
+ * it must also give the doctor the same PACT_HOME or the doctor reads another
+ * state root. The witness asserts the env half only and does not claim more.
+ * A null config value is absent (base f01bbb1 fell back to PACT_HOME; this must
+ * keep doing so), while a supplied but empty/non-string value is rejected.
+ */
 export function resolveStateRoot({ configStateRoot, env = process.env, home = os.homedir() } = {}) {
-  if (configStateRoot !== undefined) {
+  if (configStateRoot !== undefined && configStateRoot !== null) {
     if (typeof configStateRoot !== 'string' || !configStateRoot.trim()) {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
     }
@@ -65,6 +75,18 @@ function isDirectory(file) {
   }
 }
 
+/**
+ * A bare repository has config/HEAD/objects at its root and no worktree. It must
+ * not be attributed to an outer checkout's .git by the upward walk.
+ */
+function isBareRepository(directory) {
+  const configText = readText(path.join(directory, 'config'));
+  if (configText === null) return false;
+  if (!isFile(path.join(directory, 'HEAD'))) return false;
+  if (!isDirectory(path.join(directory, 'objects'))) return false;
+  return /(^|\n)\s*bare\s*=\s*true\s*(\n|$)/i.test(configText);
+}
+
 /** The config path for the checkout containing cwd, worktree-aware, or null. */
 export function locateGitConfig(cwd, { env = process.env } = {}) {
   if ((env.GIT_DIR || '').trim() || (env.GIT_WORK_TREE || '').trim()) {
@@ -74,6 +96,7 @@ export function locateGitConfig(cwd, { env = process.env } = {}) {
   }
   let directory = path.resolve(String(cwd));
   for (;;) {
+    if (isBareRepository(directory)) return null;
     const dotGit = path.join(directory, '.git');
     if (isDirectory(dotGit)) {
       return path.join(dotGit, 'config');
@@ -85,9 +108,18 @@ export function locateGitConfig(cwd, { env = process.env } = {}) {
       if (!line) return null;
       const target = line.slice(line.indexOf(':') + 1).trim();
       const gitDir = path.resolve(directory, target);
-      // A submodule's gitdir points into the parent's modules tree; that is a
-      // declared degradation, not a repository identity for this consumer.
-      if (gitDir.split(path.sep).includes('modules')) return null;
+      // A submodule's gitdir points into <parent>/.git/modules/<name>; that
+      // is a declared degradation. Match that exact shape: a legitimate
+      // worktree whose PATH merely contains a "modules" directory (e.g.
+      // .../modules/repo/.git/worktrees/wt) must still resolve.
+      const components = gitDir.split(path.sep);
+      if (
+        components.some(
+          (part, index) => part === '.git' && components[index + 1] === 'modules',
+        )
+      ) {
+        return null;
+      }
       const commonFile = path.join(gitDir, 'commondir');
       const commonText = readText(commonFile);
       const common = commonText === null ? gitDir : path.resolve(gitDir, commonText.trim());
@@ -134,6 +166,9 @@ export function parseRemoteUrl(configText) {
 
 /** The remote URL and its source, or null when the cwd has no usable git remote. */
 export function repositoryFromCwd(cwd, { env = process.env } = {}) {
+  // An absent cwd is not the host process's cwd: attributing the app's own
+  // checkout to a session that did not report one would be a guess.
+  if (typeof cwd !== 'string' || !cwd.trim()) return null;
   const configPath = locateGitConfig(cwd, { env });
   if (configPath === null) return null;
   const remoteUrl = parseRemoteUrl(readText(configPath));
@@ -201,8 +236,14 @@ export function sanitizeMessage(text, bound = MESSAGE_BOUND) {
   const redacted = collapsed
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '[redacted]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted]');
-  if (redacted.length <= bound) return redacted;
-  return redacted.slice(0, bound) + ' [truncated]';
+  // Slice by CODE POINT, never UTF-16 unit: a head cut in the middle of an
+  // astral character would leave a lone surrogate that the Python doctor
+  // cannot print. The bound is the TOTAL, suffix included.
+  const codePoints = Array.from(redacted);
+  if (codePoints.length <= bound) return redacted;
+  const suffix = ' [truncated]';
+  if (bound <= suffix.length) return codePoints.slice(0, bound).join('');
+  return codePoints.slice(0, bound - suffix.length).join('') + suffix;
 }
 
 function pluginVersionOf(service) {
@@ -210,10 +251,45 @@ function pluginVersionOf(service) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+function sanitizeField(value) {
+  return typeof value === 'string' ? sanitizeMessage(value) : null;
+}
+
+/**
+ * Repository identity is displayed by the doctor, so it is untrusted text too:
+ * every string is stripped, redacted and bounded at the write. Non-string
+ * scalars are kept (a provider's future numeric field), unknown keys drop.
+ */
+function sanitizeSession(session) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return null;
+  const out = {};
+  for (const key of ['id', 'cwd']) {
+    const value = session[key];
+    if (typeof value === 'string') {
+      const cleaned = sanitizeMessage(value, 200);
+      if (cleaned) out[key] = cleaned;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function sanitizeRepository(repository) {
+  if (!repository || typeof repository !== 'object' || Array.isArray(repository)) return null;
+  const out = {};
+  for (const [key, value] of Object.entries(repository)) {
+    if (typeof value === 'string') out[key] = sanitizeMessage(value);
+    else if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export function buildForgeReadinessRecord({
   service = null,
   repository = null,
   repositorySource = null,
+  session = null,
   status,
   message = null,
   detail = null,
@@ -225,19 +301,47 @@ export function buildForgeReadinessRecord({
     kind: FORGE_RECORD_KIND,
     source: 'dsh-bridge',
     checkedAt: checked instanceof Date ? checked.toISOString() : new Date(checked).toISOString(),
-    service: { mounted: Boolean(service), pluginVersion: pluginVersionOf(service) },
-    repository: repository ?? null,
-    repositorySource: repositorySource ?? null,
+    service: {
+      mounted: Boolean(service),
+      pluginVersion: sanitizeField(pluginVersionOf(service)),
+    },
+    repository: sanitizeRepository(repository),
+    repositorySource: sanitizeField(repositorySource),
+    session: sanitizeSession(session),
     status,
-    message: sanitizeMessage(message),
-    detail: detail ?? null,
+    message: sanitizeField(message),
+    detail: sanitizeField(detail),
   };
+}
+
+/** Remove temporaries left by a crashed writer; only old ones, best effort. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
+function cleanupStaleTemporaries(directory) {
+  let names = [];
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith('.forge-readiness.') || !name.endsWith('.tmp')) continue;
+    const candidate = path.join(directory, name);
+    try {
+      if (Date.now() - fs.statSync(candidate).mtimeMs > STALE_TEMP_MS) {
+        fs.rmSync(candidate, { force: true });
+      }
+    } catch {
+      // best effort
+    }
+  }
 }
 
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
   const directory = path.join(String(stateRoot), 'pact-harness');
   fs.mkdirSync(directory, { recursive: true });
+  cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
   const temporary = path.join(
     directory,
@@ -301,6 +405,7 @@ export async function probeAndRecordForgeReadiness({
   stateRoot,
   forge,
   cwd,
+  sessionId = null,
   env = process.env,
   now = () => new Date(),
   timeoutMs = PROBE_TIMEOUT_MS,
@@ -312,6 +417,7 @@ export async function probeAndRecordForgeReadiness({
   if (!forge) {
     return write(
       buildForgeReadinessRecord({
+        session: { id: sessionId, cwd },
         status: 'not-applicable',
         detail: 'forge-service-absent',
         now,
@@ -322,6 +428,7 @@ export async function probeAndRecordForgeReadiness({
   if (!identity) {
     return write(
       buildForgeReadinessRecord({
+        session: { id: sessionId, cwd },
         service: forge,
         status: 'not-applicable',
         detail: 'repository-unknown',
@@ -335,6 +442,7 @@ export async function probeAndRecordForgeReadiness({
   } catch (error) {
     return write(
       buildForgeReadinessRecord({
+        session: { id: sessionId, cwd },
         service: forge,
         status: 'unknown',
         detail: 'probe-error',
@@ -346,6 +454,7 @@ export async function probeAndRecordForgeReadiness({
   if (!repository) {
     return write(
       buildForgeReadinessRecord({
+        session: { id: sessionId, cwd },
         service: forge,
         repository: null,
         repositorySource: identity.repositorySource,
@@ -358,6 +467,7 @@ export async function probeAndRecordForgeReadiness({
   const result = await probeReadiness(forge, repository, { timeoutMs });
   return write(
     buildForgeReadinessRecord({
+      session: { id: sessionId, cwd },
       service: forge,
       repository,
       repositorySource: identity.repositorySource,
@@ -377,6 +487,7 @@ export function recordForgeReadinessWhenReady({
   ctx,
   settings = {},
   cwd,
+  sessionId = null,
   env = process.env,
   logger = null,
   now = () => new Date(),
@@ -387,7 +498,7 @@ export function recordForgeReadinessWhenReady({
   const attempt = () => {
     const forge = serviceOf(ctx, 'forge');
     if (!forge) return false;
-    void probeAndRecordForgeReadiness({ stateRoot, forge, cwd, env, now }).catch((error) => {
+    void probeAndRecordForgeReadiness({ stateRoot, forge, cwd, sessionId, env, now }).catch((error) => {
       logger?.warn?.('pact-dsh: forge readiness probe failed: ' + (error?.message ?? error));
     });
     return true;
@@ -413,7 +524,7 @@ export function recordForgeReadinessWhenReady({
   const timer = setTimeout(() => {
     try {
       if (!mounted && !attempt()) {
-        void probeAndRecordForgeReadiness({ stateRoot, forge: null, cwd, env, now }).catch(
+        void probeAndRecordForgeReadiness({ stateRoot, forge: null, cwd, sessionId, env, now }).catch(
           (error) => {
             logger?.warn?.(
               'pact-dsh: forge readiness record failed: ' + (error?.message ?? error),

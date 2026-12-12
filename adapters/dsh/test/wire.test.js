@@ -362,6 +362,88 @@ test('lead activation writes the forge readiness record (G-58 wiring)', async ()
   }
 });
 
+test('a teammate activation writes no forge record (one-writer gate, G-58)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tm-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tm-cwd-'));
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(project, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:o/n.git\n',
+  );
+  const calls = [];
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: () => ({ forge: 'github', host: 'github.com', owner: 'o', name: 'n' }),
+    readiness: async (repository) => {
+      calls.push(repository);
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    const agent = {
+      session: { id: 's', header: { cwd: project } },
+      name: 'architect',
+      parentSessionId: 'parent-1',
+      inject: () => {},
+    };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+    // The probe is fire-and-forget, so give a wrong (teammate) writer time to
+    // appear before asserting the negative.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(
+      fs.existsSync(path.join(stateRoot, 'pact-harness', 'forge-readiness.json')),
+      false,
+      'a teammate activation must not write the lead-only forge record',
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('a lead activation with no reported cwd degrades to repository-unknown (S7)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-s7-'));
+  const remoteCalls = [];
+  let readinessCalls = 0;
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: (url) => {
+      remoteCalls.push(url);
+      return { forge: 'github', host: 'github.com', owner: 'o', name: 'n' };
+    },
+    readiness: async () => {
+      readinessCalls += 1;
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    // The app's own process.cwd() is a checkout, but the session reported no
+    // cwd; attributing the host's repo would be a guess (events.cwdOf falls
+    // back to process.cwd(), which this handler deliberately does not use).
+    const agent = { session: { id: 's', header: {} }, name: 'lead', inject: () => {} };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+
+    const file = path.join(stateRoot, 'pact-harness', 'forge-readiness.json');
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(file), true, 'the probe must still write a record');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(record.status, 'not-applicable');
+    assert.equal(record.detail, 'repository-unknown');
+    assert.deepEqual(remoteCalls, []);
+    assert.equal(readinessCalls, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('an off gate drops its session.start directive at the agent/created sink (A11)', async () => {
   const ctx = fakeCtx();
   const injected = [];
