@@ -127,6 +127,7 @@ class KimiCodeAdapter:
                 for key in ("subagent_type", "name", "prompt", "description", "run_in_background")
                 if key in event.payload
             }
+            frame["tool_use_id"] = event.payload.get("normalized_call_id")
         elif event.tool is not None:
             frame["tool_name"] = event.tool.canonical
             frame["tool_input"] = dict(event.tool.input)

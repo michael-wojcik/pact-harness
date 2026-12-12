@@ -198,10 +198,14 @@ def kimi_event(kind: str) -> EventV1:
     if tool is not None:
         native = "Bash" if kind == "tool.fail" else "Edit"
         tool = replace(tool, canonical=native, native=native)
+    payload = event.payload
+    if kind == "agent.spawn.pre":
+        payload = {**payload, "tool_call_id": "raw:spawn/1"}
     return replace(
         event,
         adapter="kimi-code",
         tool=tool,
+        payload=payload,
         raw={
             "hook_event_name": KIMI_NATIVE_HOOKS[kind],
             "session_id": "raw:kimi/session",
