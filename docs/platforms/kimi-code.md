@@ -288,13 +288,14 @@ MCP with the same server name overrode user MCP in the live probe and was trust-
 gated, so doctor must identify the effective server rather than assuming the user
 entry won.
 
-**Activation boundary:** M4's isolated host run activated managed agents/hooks but
-not manifest-only MCP. The direct server command and an explicit `mcp.json`
-registration exposed all 19 tools. Do not treat the plugin manifest alone as MCP
-activation evidence; the installer must implement or formally require the proven
-explicit registration path with selective ownership/uninstall and pass fresh
-Desktop+CLI shadow/enforce receipts. This activation gap remains open while M4
-uses the isolated explicit configuration for its full-flow dogfood.
+**Activation boundary:** explicit `$KIMI_CODE_HOME/mcp.json` is the permanent MCP
+activation path on the current 2.10.0 evidence. M4's isolated host run activated
+managed agents/hooks but settled zero tools with the manifest alone; the direct
+server command and explicit config settled all 19. Earlier M3 plugin MCP evidence
+was confounded by an unconditional user `mcp.json` write and is not manifest
+activation proof. M6 owns selective/sticky config updates, atomic rollback and
+uninstall, actual-config doctor probes and live Desktop+CLI-layout receipts;
+those artifacts are still required before this gap closes.
 
 ## Upstream inventory and event mapping
 

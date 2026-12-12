@@ -377,8 +377,8 @@
       "final doctor, state lane, full Python and Desktop/CLI dogfood must be serialized after fleet load and live sessions settle"
     ],
     "M6-ACTIVATION": [
-      "managed agents/hooks activate but manifest-only MCP does not; explicit mcp.json exposes all 19 tools and direct command works",
-      "installer must implement or formally require the proven explicit activation path with selective ownership/uninstall and live Desktop+CLI shadow/enforce receipts"
+      "permanent activation is explicit $KIMI_CODE_HOME/mcp.json: manifest-only settled zero tools while explicit config settled all 19; earlier M3 plugin MCP evidence was confounded by an unconditional user config write",
+      "installer must own the explicit activation entry with sticky modifications, atomic rollback/uninstall, actual-config doctor probes and live Desktop+CLI shadow/enforce receipts"
     ]
   },
   "openActionableGaps": [
