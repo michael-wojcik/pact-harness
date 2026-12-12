@@ -152,6 +152,30 @@ def test_malformed_ownership_entry_is_a_clean_error(tmp_path: Path) -> None:
     assert any("ownership" in error for error in payload["errors"])
 
 
+def test_bare_or_drifted_hook_and_mcp_python_commands_are_errors(tmp_path: Path) -> None:
+    import hashlib
+
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    manifest_path = result.plugin_root / "kimi.plugin.json"
+    manifest = read_json(manifest_path)
+    absolute_python = manifest["mcpServers"]["pact"]["command"]
+    manifest["mcpServers"]["pact"]["command"] = "python3"
+    for hook in manifest["hooks"]:
+        hook["command"] = hook["command"].replace(absolute_python, "python3")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    ownership = read_json(result.manifest_path)
+    ownership["files"]["kimi.plugin.json"]["sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    ownership["python"] = "python3"
+    result.manifest_path.write_text(json.dumps(ownership), encoding="utf-8")
+
+    payload = doctor(tmp_path)
+
+    assert any("absolute" in error for error in payload["errors"])
+    assert any("hook" in error and "Python" in error for error in payload["errors"])
+    assert any("MCP" in error and "Python" in error for error in payload["errors"])
+
+
 def test_missing_pinned_python_cannot_fall_back_to_ambient_python(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     result = install(tmp_path, source)

@@ -2642,6 +2642,10 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
             state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
             mode=mode,
             python=getattr(args, "python", None),
+            main_agent=(
+                "" if getattr(args, "main_agent", None) == "none"
+                else getattr(args, "main_agent", None)
+            ),
         )
     except (KimiCodeInstallError, PactHarnessError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
@@ -2654,6 +2658,7 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
         print(f"state root  : {result.state_root}")
         print(f"plugin root : {result.plugin_root}")
         print(f"Python      : {result.python}")
+        print(f"main agent  : {result.main_agent or 'host default'}")
         print(f"assets      : {result.installed} tracked")
         for path in result.preserved:
             print(f"preserved   : {path}")
@@ -3014,6 +3019,11 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
     install.add_argument("--python", metavar="PATH", help="Python 3.12 interpreter for installed hooks")
+    install.add_argument(
+        "--main-agent",
+        choices=["pact-orchestrator", "none"],
+        help="Kimi main agent explicitly launched by the user; omitted preserves the prior setting",
+    )
     install.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic installs")
     install.add_argument(
         "--no-skills",
