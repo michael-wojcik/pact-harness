@@ -152,9 +152,9 @@ The dated `OPEN` statements above are retained as the review's record. Current s
   docstring and the claim matrix, and the bridge synthesizes the adopted `session_start`.
 - **G-68 census shape gaps — closed by the same PR #42** with the widened census and its per-shape
   negative controls.
-- **Forge — not closed here.** This review carries no forge `OPEN` statement. The only forge `OPEN`
-  pointer is the `docs/roadmap.md` **G-58** row, which remains **OPEN (gated)** by design: the
-  doctor's `github readiness` row (PR #45, merge `eebf022`) is an availability signal, not a forge
-  consumer.
+- **Forge — not closed here.** This review carries no forge `OPEN` statement. The forge `OPEN`
+  pointers are the `docs/roadmap.md` **G-58** row (the register) and the `CHANGELOG.md` entry
+  merged at `f01bbb1`; both remain **OPEN (gated)** by design: the doctor's `github readiness` row
+  (PR #45, merge `eebf022`) is an availability signal, not a forge consumer.
 - **Docs closure record:** PR #46 (merge `f01bbb1`) closed the current gap-register/CHANGELOG
   surfaces; this dated section is appended without rewriting the prose above.
