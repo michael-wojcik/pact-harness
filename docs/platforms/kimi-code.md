@@ -72,7 +72,10 @@ M12's real CLI doctor runs passed in both managed modes with 35 registrations/34
 reachable, 14 gate rows, 48 catalog rows, 30 claim rows, 19 live MCP tools and
 warm worker health. Negative doctor receipts cover live MCP drift, missing gate
 evidence and corrupt claims. M9 independently ran the 16 production conformance
-tests green. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from
+tests green. A later committed-tip run with corrected M10 hit warm worker startup
+deadline failures in shadow doctor and live drift (14 passed/2 failed), so P6
+integration remains open until cold shadow/enforce doctor passes on the corrected
+M4/M10 tip. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from
 this visibility alone.
 
 Reinstall uses staged swaps and hash-selective preservation. A user-modified
