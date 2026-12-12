@@ -86,10 +86,16 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
     )
     assert matrix_registrations == actual_registrations
     assert {row["module"] for row in matrix["modules"]} == set(registry.modules())
+    host = root / "adapters" / "kimi-code"
+    assert (host / "hooks" / "hooks.json").is_file()
+    for module in (
+        [row["module"] for row in matrix["modules"]]
+        + [row["module"] for row in matrix["unregisteredModules"]]
+    ):
+        assert (host / "hooks" / f"{module}.py").is_file(), module
     event_counts = Counter(item.event for item in registry.registrations)
     assert {row["event"]: row["registrations"] for row in matrix["events"]} == dict(event_counts)
 
-    host = root / "adapters" / "kimi-code"
     for kind, count, pattern in (
         ("agents", 13, "agents/*.md"),
         ("commands", 14, "commands/*.md"),
