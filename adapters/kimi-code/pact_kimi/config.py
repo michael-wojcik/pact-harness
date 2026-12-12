@@ -60,7 +60,7 @@ class HostConfig:
         timeout_s = _number(values.get("PACT_KIMI_TIMEOUT_S"), 15.0, "PACT_KIMI_TIMEOUT_S")
         start_timeout_s = _number(
             values.get("PACT_KIMI_START_TIMEOUT_S"),
-            min(5.0, timeout_s),
+            min(10.0, timeout_s),
             "PACT_KIMI_START_TIMEOUT_S",
         )
         if start_timeout_s > timeout_s:

@@ -50,9 +50,8 @@ class ManagedAssetsTest(unittest.TestCase):
         self.assertNotIn(".tower/worktrees", manifest_text)
 
     def test_host_python_is_stdlib_only(self) -> None:
-        roots = [PLUGIN_ROOT / "pact_kimi", PLUGIN_ROOT / "hooks"]
-        for root in roots:
-            for path in root.rglob("*.py"):
+        paths = list((PLUGIN_ROOT / "pact_kimi").rglob("*.py")) + [PLUGIN_ROOT / "hooks" / "pact_kimi_hook.py"]
+        for path in paths:
                 tree = ast.parse(path.read_text())
                 for node in ast.walk(tree):
                     names = []
@@ -62,6 +61,26 @@ class ManagedAssetsTest(unittest.TestCase):
                         names = [node.module]
                     for name in names:
                         self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"pact_kimi", "pact_harness"}, f"{path}: {name}")
+
+    def test_real_schemas_helpers_and_wake_choreography(self) -> None:
+        self.assertTrue((PLUGIN_ROOT / "scripts" / "review_scratch.py").is_file())
+        self.assertTrue((PLUGIN_ROOT / "hooks" / "shared" / "session_journal.py").is_file())
+        orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()
+        bootstrap = (PLUGIN_ROOT / "commands" / "bootstrap.md").read_text()
+        peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
+        self.assertIn("pact_team_create", bootstrap)
+        self.assertNotIn("provisioned automatically", bootstrap)
+        self.assertIn("Durable board messages do not natively wake an idled Agent", peer_review)
+        self.assertIn("Agent(description=\"Wake reviewer for work\"", peer_review)
+        self.assertIn("PACT_BOARD_MEMBER=<bound-member-name>", orchestrator)
+        self.assertIn('subagents: "*"', orchestrator)
+        for path in [PLUGIN_ROOT / "agents" / "pact-orchestrator.md", *(PLUGIN_ROOT / "commands").glob("*.md")]:
+            text = path.read_text()
+            self.assertNotIn("taskId", text, path)
+            for line in text.splitlines():
+                self.assertFalse(line.lstrip().startswith("team_name="), f"{path}: {line}")
+                if path.parent.name == "commands":
+                    self.assertFalse(line.lstrip().startswith("name="), f"{path}: {line}")
 
     def test_board_and_serial_review_choreography_is_aligned(self) -> None:
         orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()

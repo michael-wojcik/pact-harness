@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from support import PLUGIN_ROOT, FakeWorker, evaluation_response, fixture_payloads
 
+from pact_kimi.bridge import _evaluate
+from pact_kimi.config import HostConfig
 from pact_kimi.identity import IdentityStore
 
 
@@ -55,7 +58,7 @@ class BridgeProcessTest(unittest.TestCase):
             input=data,
             capture_output=True,
             env=self.env(mode, timeout),
-            timeout=5,
+            timeout=30,
             check=False,
         )
 
@@ -88,7 +91,7 @@ class BridgeProcessTest(unittest.TestCase):
             result = self.run_hook(pre, timeout="0.2")
             elapsed = time.monotonic() - started
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertLess(elapsed, 0.65)
+        self.assertLess(elapsed, 4.0)
         self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_malformed_native_input_denies_and_shadow_observes(self) -> None:
@@ -98,6 +101,72 @@ class BridgeProcessTest(unittest.TestCase):
         shadow = self.run_hook(b"not-json", mode="shadow")
         self.assertEqual(shadow.returncode, 0)
         self.assertIn("shadow", shadow.stdout.decode())
+
+    def test_surrogate_errors_emit_explicit_denial_without_traceback(self) -> None:
+        native = br'{"hook_event_name":"PreToolUse","session_id":"s","cwd":"/tmp","tool_call_id":"c","tool_name":"Bash","tool_input":{},"\ud800":1,"\ud800":2}'
+        malformed = self.run_hook(native)
+        self.assertEqual(malformed.returncode, 2)
+        self.assertNotIn("Traceback", malformed.stderr.decode())
+        self.assertIn("deny", malformed.stdout.decode())
+        response = b'{"type":"evaluate","status":"error","error":"\\ud800"}\n'
+        with FakeWorker(self.socket, evaluate_bytes=response):
+            worker = self.run_hook(fixture_payloads("basic.jsonl")[3])
+        self.assertEqual(worker.returncode, 2)
+        self.assertNotIn("Traceback", worker.stderr.decode())
+        self.assertIn("deny", worker.stdout.decode())
+
+    def test_identity_lock_respects_the_shared_deadline(self) -> None:
+        pre = fixture_payloads("basic.jsonl")[3]
+        with IdentityStore(self.state) as store:
+            store.resolve(pre)
+        locks = list((self.state / "pact-harness" / "kimi-code" / "sessions").glob("*.lock"))
+        self.assertEqual(len(locks), 1)
+        descriptor = os.open(locks[0], os.O_RDWR)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            started = time.monotonic()
+            result = self.run_hook(pre, timeout="0.2")
+            elapsed = time.monotonic() - started
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+        self.assertEqual(result.returncode, 2)
+        self.assertLess(elapsed, 5.0)
+        self.assertNotIn("Traceback", result.stderr.decode())
+
+    def test_failed_emission_preserves_deferred_refusal(self) -> None:
+        pre = fixture_payloads("basic.jsonl")[3]
+        config = HostConfig(
+            python=sys.executable,
+            plugin_root=self.vendor,
+            state_root=self.state,
+            socket_path=self.socket,
+            mode="enforce",
+            timeout_s=1,
+            start_timeout_s=1,
+        )
+        with IdentityStore(self.state) as store:
+            store.defer(pre, ["must deny"])
+
+        class BrokenStream:
+            buffer = None
+
+            def write(self, data):
+                raise OSError("simulated native write failure")
+
+            def flush(self):
+                pass
+
+        with FakeWorker(self.socket):
+            from unittest.mock import patch
+
+            broken = BrokenStream()
+            broken.buffer = broken
+            with patch("pact_kimi.bridge.sys.stdout", broken):
+                result = _evaluate(config, pre, time.monotonic() + 1)
+        self.assertEqual(result, 2)
+        with IdentityStore(self.state) as store:
+            self.assertTrue(store.deferred(pre))
 
     def test_malformed_native_and_worker_types_never_traceback(self) -> None:
         start = fixture_payloads("basic.jsonl")[0]

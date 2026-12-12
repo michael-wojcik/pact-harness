@@ -51,11 +51,9 @@ The canonical `Agent()` dispatch form, referenced by every phase below:
 
 ```
 Agent(
-  name="{teammate-name}",
-  team_name="{team_name}",
   subagent_type="pact-{teammate-type}",
   description="Spawn {teammate-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({teammate-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate ({teammate-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -504,10 +502,10 @@ When a phase is skipped but a coder encounters a decision that would have been h
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
    Then `agent_dispatch`:
@@ -516,21 +514,19 @@ JSON
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type agent_dispatch --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"agent": "preparer", "task_id": "{taskId}", "phase": "PREPARE", "scope": []}
+   {"agent": "preparer", "task_id": "{task_id}", "phase": "PREPARE", "scope": []}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"preparer","phase":"PREPARE"}}
+{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{task_id}","agent":"preparer","phase":"PREPARE"}}
 JSON
    ```
 6. Spawn the preparer with the canonical dispatch form:
 
 ```
 Agent(
-  name="preparer",
-  team_name="{team_name}",
   subagent_type="pact-preparer",
   description="Spawn preparer specialist",
-  prompt="YOUR PACT ROLE: teammate (preparer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate (preparer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -620,7 +616,7 @@ When detection fires (score >= threshold), follow the evaluation response protoc
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: [task description, where to find PREPARE outputs (e.g., "Read `docs/preparation/{feature}.md`"), plan sections (if any), plan reference]
      - MISSION: [design mission]
-     - INSTRUCTIONS: "Preparer task: #{taskId} — read its task file for research decisions and context; `pact_task_get` does NOT surface metadata."
+     - INSTRUCTIONS: "Preparer task: #{task_id} — read its task file for research decisions and context; `pact_task_get` does NOT surface metadata."
      - GUIDELINES: Do not read phase output files yourself or paste their content into the task description. If PREPARE was skipped: pass the plan's Preparation Phase section instead.
 3. `pact_task_update(A_id, owner="architect", addBlocks=[B_id])`
 4. `pact_task_update(B_id, owner="architect", addBlockedBy=[A_id])`
@@ -630,10 +626,10 @@ When detection fires (score >= threshold), follow the evaluation response protoc
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
    Then `agent_dispatch`:
@@ -642,21 +638,19 @@ JSON
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type agent_dispatch --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"agent": "architect", "task_id": "{taskId}", "phase": "ARCHITECT", "scope": []}
+   {"agent": "architect", "task_id": "{task_id}", "phase": "ARCHITECT", "scope": []}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"architect","phase":"ARCHITECT"}}
+{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{task_id}","agent":"architect","phase":"ARCHITECT"}}
 JSON
    ```
 6. Spawn the architect with the canonical dispatch form:
 
 ```
 Agent(
-  name="architect",
-  team_name="{team_name}",
   subagent_type="pact-architect",
   description="Spawn architect specialist",
-  prompt="YOUR PACT ROLE: teammate (architect).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate (architect).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -777,7 +771,7 @@ JSON
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: Where to find ARCHITECT outputs (e.g., "Read `docs/architecture/{feature}.md`"), plan sections (if any), plan reference. (NOTE: Do not read the phase output files yourself or paste their content into the task description.)
      - MISSION: [implementation mission]
-     - INSTRUCTIONS: "Architect task: #{taskId} — read its task file for design decisions; `pact_task_get` does NOT surface metadata." If multiple coders are dispatched concurrently, include peer names: "Your peers on this phase: {other-coder-names}."
+     - INSTRUCTIONS: "Architect task: #{task_id} — read its task file for design decisions; `pact_task_get` does NOT surface metadata." If multiple coders are dispatched concurrently, include peer names: "Your peers on this phase: {other-coder-names}."
      - GUIDELINES:
        - If ARCHITECT was skipped: pass the plan's Architecture Phase section instead.
        - If PREPARE/ARCHITECT were skipped, include: "PREPARE and/or ARCHITECT were skipped based on existing context. Minor decisions (naming, local structure) are yours to make. For moderate decisions (interface shape, error patterns), decide and implement but flag the decision with your rationale in the HANDOFF so it can be validated. Major decisions affecting other components are blockers—don't implement, escalate."
@@ -790,10 +784,10 @@ JSON
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
    Then `agent_dispatch`:
@@ -802,21 +796,19 @@ JSON
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type agent_dispatch --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"agent": "{coder-name}", "task_id": "{taskId}", "phase": "CODE", "scope": ["{assigned_paths}"]}
+   {"agent": "{coder-name}", "task_id": "{task_id}", "phase": "CODE", "scope": ["{assigned_paths}"]}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{coder-name}","phase":"CODE"}}
+{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{task_id}","agent":"{coder-name}","phase":"CODE"}}
 JSON
    ```
 6. Spawn each coder with the canonical dispatch form:
 
 ```
 Agent(
-  name="{coder-name}",
-  team_name="{team_name}",
   subagent_type="pact-{coder-type}",
   description="Spawn {coder-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({coder-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate ({coder-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -836,16 +828,14 @@ Valid skip reasons: single coder on familiar pattern, variety reassessed below 7
    - Include: architecture doc path, plan path, coder task IDs and scope boundaries
    - Include: "Your observation targets: {coder-names}. Reference chain: architecture doc > plan > dispatch context."
    - Include: "Structural Verification Discipline applies: for any countable or locatable acceptance criterion (file counts, line ranges, touched/untouched paths), verify the claim against `git diff` output before emitting GREEN. HANDOFF prose and commit messages are not ground truth. See STRUCTURAL VERIFICATION DISCIPLINE in your agent body."
-2. `pact_task_update(taskId, owner="auditor")`
+2. `pact_task_update(task_id, owner="auditor")`
 3. Spawn the auditor with the canonical dispatch form:
 
 ```
 Agent(
-  name="auditor",
-  team_name="{team_name}",
   subagent_type="pact-auditor",
   description="Spawn auditor specialist",
-  prompt="YOUR PACT ROLE: teammate (auditor).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate (auditor).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -887,12 +877,12 @@ JSON
 JSON
   ```
 - [ ] **HANDOFF acceptance**: on receiving each Task-complete `pact_message_send`, accept on the HANDOFF payload the notify carries. If the notify carries no HANDOFF payload, `pact_message_send` the agent to submit one before downstream dispatch proceeds. The disk copy is the deferred audit, not the acceptance surface — see [pact-completion-authority.md §Read-Trigger Precondition](../protocols/pact-completion-authority.md#read-trigger-precondition) point 4 for the audit, the integrity finding and the repair.
-- [ ] **Concurrent-audit coverage check**: before dispatching TEST, confirm ONE of — the auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq '.metadata | has("audit_summary") or has("audit_summary_authored")'`; `pact_task_get` does NOT surface metadata; the `{team_name}` segment is the realigned team name from `pact-session-context.json`), OR an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
+- [ ] **Concurrent-audit coverage check**: before dispatching TEST, confirm ONE of — the auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq '.metadata | has("audit_summary") or has("audit_summary_authored")'`; `pact_task_get` does NOT surface metadata; the `{team_name}` segment is the realigned team name from `pact-session-context.json`), OR an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
 - [ ] **Process coder HANDOFFs** (dispatch as soon as the coders have reported; the auditor need not have finished — this harvest writes no Working Memory block, and a later harvest picks up the auditor's HANDOFF):
   ```
   pact_task_create(subject="secretary: harvest pending HANDOFFs",
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-  pact_task_update(taskId, owner="secretary")
+  pact_task_update(task_id, owner="secretary")
   ```
   Do not block on completion — TEST phase proceeds in parallel; the harvest is quiet, so the TEST engineer inherits nothing from it.
 - [ ] **S4 Checkpoint**: Environment stable? Model aligned? Plan viable?
@@ -960,10 +950,10 @@ Execute the [CONSOLIDATE Phase protocol](../protocols/pact-scope-phases.md#conso
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
    Then `agent_dispatch`:
@@ -972,21 +962,19 @@ JSON
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type agent_dispatch --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"agent": "test-engineer", "task_id": "{taskId}", "phase": "TEST", "scope": []}
+   {"agent": "test-engineer", "task_id": "{task_id}", "phase": "TEST", "scope": []}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"test-engineer","phase":"TEST"}}
+{"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{task_id}","agent":"test-engineer","phase":"TEST"}}
 JSON
    ```
 6. Spawn the test engineer with the canonical dispatch form:
 
 ```
 Agent(
-  name="test-engineer",
-  team_name="{team_name}",
   subagent_type="pact-test-engineer",
   description="Spawn test-engineer specialist",
-  prompt="YOUR PACT ROLE: teammate (test-engineer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate (test-engineer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 

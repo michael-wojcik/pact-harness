@@ -292,21 +292,19 @@ For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#tea
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] rePACT.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] rePACT.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
 6. Spawn the specialist with the canonical dispatch form. The `prompt` MUST lead with the `YOUR PACT ROLE: teammate ({scope-prefixed-name})` marker on its own line (team protocol + teachback content arrive via spawn-time skills frontmatter; the dispatch prompt additionally carries the registration first-action directive):
 
 ```
 Agent(
-  name="{scope-prefixed-name}",
-  team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {scope-prefixed-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({scope-prefixed-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate ({scope-prefixed-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 

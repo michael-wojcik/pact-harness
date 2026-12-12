@@ -52,8 +52,9 @@ class WorkerClient:
             raise TransportError("warm worker health response is not ok")
         return response
 
-    def evaluate(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        deadline = time.monotonic() + self.config.timeout_s
+    def evaluate(self, event: Mapping[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
+        if deadline is None:
+            deadline = time.monotonic() + self.config.timeout_s
         self.ensure_started(deadline)
         request = {
             "type": "evaluate",

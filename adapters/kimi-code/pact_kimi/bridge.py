@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import sys
+import time
 from typing import Any, Mapping
 
 from . import board
@@ -17,20 +19,22 @@ def main(argv: list[str] | None = None) -> int:
     if arguments == ["--health"]:
         return _health()
     if arguments:
-        return _emit(failure_result(None, mode=_mode(), reason="unknown host shim arguments"))
+        return _emit(failure_result(None, mode=_mode(), reason="unknown host shim arguments"))[0]
     native: dict[str, Any] | None = None
     config: HostConfig | None = None
+    deadline: float | None = None
     try:
         config = HostConfig.from_env()
+        deadline = time.monotonic() + config.timeout_s
         data = sys.stdin.buffer.read(config.max_input_bytes + 1)
         native = object_value(loads(data, maximum=config.max_input_bytes), "Kimi hook payload")
-        return _evaluate(config, native)
+        return _evaluate(config, native, deadline)
     except Exception as exc:
         reason = str(exc)
         if config is not None and native is not None:
-            reason += _defer_observation_failure(config, native, reason)
+            reason += _defer_observation_failure(config, native, reason, deadline)
         force_deny = isinstance(exc, (ConfigError, EventError, IdentityError, JsonError, TypeError))
-        return _emit(failure_result(native, mode=_mode(), reason=reason, force_deny=force_deny))
+        return _emit(failure_result(native, mode=_mode(), reason=reason, force_deny=force_deny))[0]
 
 
 def _health() -> int:
@@ -38,27 +42,25 @@ def _health() -> int:
         config = HostConfig.from_env()
         worker = WorkerClient(config).health()
         result = {"status": "ok", "transport": "warm", "worker": worker}
-        sys.stdout.buffer.write(dumps(result, maximum=1024 * 1024) + b"\n")
-        return 0
+        return _emit_health(result, 0)
     except Exception as exc:
         result = {"status": "error", "transport": "warm", "error": str(exc)[:1000]}
-        sys.stdout.buffer.write(dumps(result, maximum=1024 * 1024) + b"\n")
-        return 1
+        return _emit_health(result, 1)
 
 
-def _evaluate(config: HostConfig, native: dict[str, Any]) -> int:
+def _evaluate(config: HostConfig, native: dict[str, Any], deadline: float) -> int:
     with IdentityStore(config.state_root, main_agent=config.main_agent) as store:
-        identity = store.resolve(native)
+        identity = store.resolve(native, deadline=deadline)
         event = normalize(native, actor=identity.actor)
         if event is None:
-            return _emit(RenderResult())
+            return _emit(RenderResult())[0]
         if identity.parent_call_id:
             _bind_parent(event, identity.parent_call_id)
-        response = WorkerClient(config).evaluate(event)
+        response = WorkerClient(config).evaluate(event, deadline=deadline)
         event_name = native["hook_event_name"]
         if event_name == "SubagentStop" and config.mode == "enforce":
-            store.defer(native, observation_blocks(response))
-        deferred = store.deferred(native) if _can_consume(native) else []
+            store.defer(native, observation_blocks(response), deadline=deadline)
+        deferred = store.deferred(native, deadline=deadline) if _can_consume(native) else []
         result = render_success(
             native,
             response,
@@ -66,21 +68,29 @@ def _evaluate(config: HostConfig, native: dict[str, Any]) -> int:
             local_issue=identity.issue,
             deferred=deferred,
         )
-        if result.exit_code == 2 and deferred:
-            store.consume_deferred(native)
         messages: list[dict[str, Any]] = []
         if result.exit_code == 0 and event_name in {"SessionStart", "UserPromptSubmit"}:
-            messages = board.drain(config, native, identity.actor)
+            messages = board.drain(
+                config,
+                native,
+                identity.actor,
+                member_name=identity.board_member,
+                deadline=deadline,
+            )
             if messages:
                 result = _with_board_context(result, messages)
-        exit_code = _emit(result)
-        if messages:
+        exit_code, emitted = _emit(result)
+        if deferred and emitted and exit_code == 2:
+            store.consume_deferred(native, deadline=deadline)
+        if messages and emitted and exit_code == 0:
             try:
                 board.acknowledge(
                     config,
                     native,
                     identity.actor,
                     [message["id"] for message in messages],
+                    member_name=identity.board_member,
+                    deadline=deadline,
                 )
             except Exception as exc:
                 sys.stderr.write(f"PACT board acknowledgement failed; messages may repeat: {exc}\n")
@@ -103,6 +113,7 @@ def _defer_observation_failure(
     config: HostConfig,
     native: Mapping[str, Any],
     reason: str,
+    deadline: float,
 ) -> str:
     if config.mode != "enforce" or _can_consume(native):
         return ""
@@ -110,7 +121,7 @@ def _defer_observation_failure(
         return ""
     try:
         with IdentityStore(config.state_root, main_agent=config.main_agent) as store:
-            store.defer(native, [f"PACT observation failure: {reason}"])
+            store.defer(native, [f"PACT observation failure: {reason}"], deadline=deadline)
         return ""
     except Exception as defer_error:
         return f"; deferred refusal persistence failed: {defer_error}"
@@ -139,11 +150,32 @@ def _mode() -> str:
     return "enforce" if os.environ.get("PACT_KIMI_MODE") == "enforce" else "shadow"
 
 
-def _emit(result: RenderResult) -> int:
-    if result.output is not None:
-        sys.stdout.buffer.write(dumps(result.output, maximum=8 * 1024 * 1024) + b"\n")
-    if result.stderr:
-        sys.stderr.write(result.stderr + "\n")
-    sys.stdout.flush()
-    sys.stderr.flush()
-    return result.exit_code
+def _emit_health(result: dict[str, Any], exit_code: int) -> int:
+    try:
+        sys.stdout.buffer.write(dumps(result, maximum=1024 * 1024) + b"\n")
+        sys.stdout.flush()
+    except Exception:
+        return 1
+    return exit_code
+
+
+def _emit(result: RenderResult) -> tuple[int, bool]:
+    try:
+        if result.output is not None:
+            sys.stdout.buffer.write(dumps(result.output, maximum=8 * 1024 * 1024) + b"\n")
+        if result.stderr:
+            sys.stderr.write(result.stderr + "\n")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        return result.exit_code, True
+    except Exception:
+        fallback = b'{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"PACT host output failure"}}\n'
+        try:
+            os.write(1, fallback)
+        except Exception:
+            pass
+        try:
+            os.write(2, b"PACT host output failure\n")
+        except Exception:
+            pass
+        return 2, False

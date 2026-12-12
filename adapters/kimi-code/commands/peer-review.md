@@ -113,7 +113,7 @@ After remediation fixes are verified, create an incremental update task for the 
 ```
 pact_task_create(subject="secretary: incremental harvest (post-remediation)",
   description="Run Incremental Harvest for team {team_name}. Follow the Incremental Harvest workflow in your pact-handoff-harvest skill. Report delta summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 This trigger fires only when remediation occurred and changed things. Skip if no remediation was needed.
@@ -168,7 +168,7 @@ Each warm reviewer dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{reviewer-type}: TEACHBACK for review of {feature}"`, owner = reviewer. Description: state which review angle the reviewer is taking (consistency check vs adversarial vs design coherence) before reading the diff.
 - **Task B** — primary review work. `subject = "{reviewer-type}: review {feature}"`, owner = reviewer, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call. The reviewer claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review the TEACHBACK (does it state the review angle clearly?), then accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=reviewer, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the reviewer wakes to claim B and read the diff.
+Both are created BEFORE the `Agent(...)` spawn call. The reviewer claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review the TEACHBACK (does it state the review angle clearly?), then accept with the three-step sequence: `pact_task_update(A, status="completed")` FIRST, `pact_message_send(to=reviewer, ...)` SECOND to persist the acceptance, and `Agent(description="Wake reviewer for work", prompt="Task A accepted. Drain pact_message_list for this acceptance, acknowledge it after reading, then claim Task B with pact_task_update(status=in_progress) and read the diff.", resume=<reviewer-agent-id>)` LAST to wake the reviewer. Durable board messages do not natively wake an idled Agent; the resume is the wake. See [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale.
 
 ```
 # A-FIRST ORDERING (required): create Task A (the teachback gate) BEFORE Task B so the gate gets the LOWER id. Creating Task B first — giving the gate the HIGHER id — is WRONG: it inverts the intuitive "lower id = earlier" reading. The blocking wiring below legitimately names both ids because it runs AFTER both tasks exist.
@@ -302,10 +302,10 @@ set -e
 trap 'rc=$?; echo "[JOURNAL WRITE FAILED] peer-review.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
 python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-{"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+{"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
 python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] peer-review.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
 ```
 
@@ -313,11 +313,9 @@ JSON
 
 ```
 Agent(
-  name="{reviewer-name}",
-  team_name="{team_name}",
   subagent_type="pact-{reviewer-type}",
   description="Spawn {reviewer-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({reviewer-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate ({reviewer-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -342,7 +340,7 @@ JSON
 ```
 pact_task_create(subject="secretary: harvest pending HANDOFFs (primary trigger, pre-merge)",
   description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 This is the **primary memory trigger** — fires unconditionally, after the reviewers report, and stays quiet: it banks the HANDOFFs to the store and writes no Working Memory block, because remediation after this point dispatches reviewers again and an agent inherits the block as it stood when it spawned. The block is rebuilt by `/PACT:wrap-up` when the arc closes.
@@ -555,12 +553,12 @@ JSON
    ```
    pact_task_create(subject="secretary: save review calibration",
      description="Save review calibration: context='PR review for {feature}: {key findings}', goal='Build review pattern data for Learning II', decisions=['{severity}: {finding}' per finding], entities=['review_calibration', '{domain}'].")
-   pact_task_update(taskId, owner="secretary")
+   pact_task_update(task_id, owner="secretary")
    ```
 
    Calibration runs unconditionally after all reviewers complete. Skip only for trivial single-file PRs.
 
-   **Verify agent task completion**: After each reviewer completes, check their task status via `pact_task_list`. If still "in_progress", mark it completed: `pact_task_update(taskId, status="completed")`. The cold reviewer owns no task — skip this step for it.
+   **Verify agent task completion**: After each reviewer completes, check their task status via `pact_task_list`. If still "in_progress", mark it completed: `pact_task_update(task_id, status="completed")`. The cold reviewer owns no task — skip this step for it.
 
 7. ⚠️ **Merge Authorization Checkpoint**
 

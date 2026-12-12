@@ -170,4 +170,3 @@ You must escalate when:
 
 Read [algedonic.md](../protocols/algedonic.md) immediately on detecting an architectural decision with security or ethics implications, a design that contradicts requirements or project values, or a fundamental scope misunderstanding surfaced during design.
 
-

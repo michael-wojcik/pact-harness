@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import stat
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ class IdentityDecision:
     actor: dict[str, Any]
     issue: str | None = None
     parent_call_id: str | None = None
+    board_member: str | None = None
 
 
 class IdentityStore:
@@ -42,22 +44,22 @@ class IdentityStore:
     def __exit__(self, *args: Any) -> None:
         self.close()
 
-    def resolve(self, native: Mapping[str, Any]) -> IdentityDecision:
+    def resolve(self, native: Mapping[str, Any], *, deadline: float | None = None) -> IdentityDecision:
         session_id = string(native.get("session_id"), "session_id")
         cwd = string(native.get("cwd"), "cwd")
         event = string(native.get("hook_event_name"), "hook_event_name")
         key = self._key(session_id, cwd)
-        with self._locked(key) as state:
+        with self._locked(key, deadline) as state:
             return self._resolve_locked(state, event, native)
 
-    def defer(self, native: Mapping[str, Any], reasons: list[str]) -> None:
+    def defer(self, native: Mapping[str, Any], reasons: list[str], *, deadline: float | None = None) -> None:
         if not reasons:
             return
         key = self._key(
             string(native.get("session_id"), "session_id"),
             string(native.get("cwd"), "cwd"),
         )
-        with self._locked(key) as state:
+        with self._locked(key, deadline) as state:
             deferred = state["deferred"]
             for reason in reasons:
                 clean = reason.strip()
@@ -65,20 +67,20 @@ class IdentityStore:
                     deferred.append(clean[:4000])
             state["deferred"] = deferred[-16:]
 
-    def deferred(self, native: Mapping[str, Any]) -> list[str]:
+    def deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> list[str]:
         key = self._key(
             string(native.get("session_id"), "session_id"),
             string(native.get("cwd"), "cwd"),
         )
-        with self._locked(key) as state:
+        with self._locked(key, deadline) as state:
             return list(state["deferred"])
 
-    def consume_deferred(self, native: Mapping[str, Any]) -> None:
+    def consume_deferred(self, native: Mapping[str, Any], *, deadline: float | None = None) -> None:
         key = self._key(
             string(native.get("session_id"), "session_id"),
             string(native.get("cwd"), "cwd"),
         )
-        with self._locked(key) as state:
+        with self._locked(key, deadline) as state:
             state["deferred"] = []
 
     def _resolve_locked(
@@ -142,6 +144,12 @@ class IdentityStore:
 
     def _spawn(self, state: dict[str, Any], native: Mapping[str, Any]) -> IdentityDecision:
         tool_input = object_value(native.get("tool_input"), "tool_input")
+        try:
+            string(tool_input.get("description"), "tool_input.description")
+        except JsonError as exc:
+            raise IdentityError(str(exc)) from exc
+        prompt = string(tool_input.get("prompt"), "tool_input.prompt", allow_empty=True)
+        prompt_member = _board_member(prompt)
         resume_id = tool_input.get("resume")
         if resume_id is not None:
             resume_id = string(resume_id, "tool_input.resume")
@@ -157,12 +165,18 @@ class IdentityStore:
             agent_name = previous["agent_name"]
         else:
             agent_name = string(tool_input.get("subagent_type"), "tool_input.subagent_type")
+        previous_member = previous.get("board_member") if resume_id is not None else None
+        if prompt_member is not None and previous_member is not None and prompt_member != previous_member:
+            raise IdentityError("Agent resume board member contradicts the persisted binding")
         candidate = {
             "call_id": string(native.get("tool_call_id"), "tool_call_id"),
             "agent_name": agent_name,
-            "prompt_digest": _digest(string(tool_input.get("prompt"), "tool_input.prompt", allow_empty=True)),
+            "prompt_digest": _digest(prompt),
             "stop_seen": False,
         }
+        board_member = prompt_member or previous_member
+        if board_member is not None:
+            candidate["board_member"] = board_member
         if resume_id is not None:
             candidate["resume_id"] = resume_id
         if any(item["call_id"] == candidate["call_id"] for item in state["pending"]):
@@ -228,7 +242,10 @@ class IdentityStore:
             if agent_id is not None:
                 if binding.get("resume_id") not in {None, agent_id}:
                     return self._ambiguous(state, "Agent resume result changed the persisted agent id")
-                state["agents"][agent_id] = {"agent_name": binding["agent_name"]}
+                state["agents"][agent_id] = {
+                    "agent_name": binding["agent_name"],
+                    "board_member": binding.get("board_member"),
+                }
                 if len(state["agents"]) > 64:
                     oldest = next(iter(state["agents"]))
                     del state["agents"][oldest]
@@ -269,7 +286,10 @@ class IdentityStore:
 
     def _main(self, state: Mapping[str, Any]) -> IdentityDecision:
         if state["lead"]:
-            return IdentityDecision({"role": "lead", "type": "pact-orchestrator"})
+            return IdentityDecision(
+                {"role": "lead", "type": "pact-orchestrator"},
+                board_member="team-lead",
+            )
         return IdentityDecision({"role": "unknown"})
 
     def _specialist(self, active: Mapping[str, Any]) -> IdentityDecision:
@@ -277,6 +297,7 @@ class IdentityStore:
         return IdentityDecision(
             {"role": "teammate", "name": name, "type": name},
             parent_call_id=active["call_id"],
+            board_member=active.get("board_member"),
         )
 
     def _ambiguous(
@@ -288,7 +309,7 @@ class IdentityStore:
     ) -> IdentityDecision:
         state["ambiguous"] = reason
         if actor is not None:
-            return IdentityDecision(actor.actor, reason, actor.parent_call_id)
+            return IdentityDecision(actor.actor, reason, actor.parent_call_id, actor.board_member)
         return IdentityDecision({"role": "unknown"}, reason)
 
     def _key(self, session_id: str, cwd: str) -> str:
@@ -325,16 +346,17 @@ class IdentityStore:
             os.close(fd)
             raise
 
-    def _locked(self, key: str) -> "_LockedState":
+    def _locked(self, key: str, deadline: float | None) -> "_LockedState":
         if self._directory_fd is None:
             raise IdentityError("identity store is not open")
-        return _LockedState(self._directory_fd, key)
+        return _LockedState(self._directory_fd, key, deadline)
 
 
 class _LockedState:
-    def __init__(self, directory_fd: int, key: str):
+    def __init__(self, directory_fd: int, key: str, deadline: float | None):
         self.directory_fd = directory_fd
         self.key = key
+        self.deadline = deadline
         self.lock_fd: int | None = None
         self.state: dict[str, Any] | None = None
 
@@ -347,7 +369,20 @@ class _LockedState:
                 raise IdentityError("identity lock is not a regular user-owned file")
             if lock_stat.st_mode & 0o077:
                 raise IdentityError("identity lock permissions are unsafe")
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+            if self.deadline is None:
+                fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = self.deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise IdentityError("identity lock deadline exceeded")
+                        time.sleep(min(0.05, remaining))
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                raise IdentityError("identity lock deadline exceeded")
             self.state = self._read()
             return self.state
         except Exception:
@@ -454,10 +489,12 @@ def _validate_state(value: dict[str, Any]) -> None:
     for agent_id, record in value["agents"].items():
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", agent_id):
             raise ValueError("persisted agent id is invalid")
-        if not isinstance(record, dict) or set(record) != {"agent_name"}:
+        if not isinstance(record, dict) or set(record) - {"agent_name", "board_member"} or "agent_name" not in record:
             raise ValueError("persisted agent record is invalid")
         if not isinstance(record["agent_name"], str) or not record["agent_name"]:
             raise ValueError("persisted agent name is invalid")
+        if record.get("board_member") is not None and not _valid_board_member(record["board_member"]):
+            raise ValueError("persisted board member is invalid")
     if value["ambiguous"] is not None and not isinstance(value["ambiguous"], str):
         raise ValueError("identity ambiguity marker is invalid")
     if (
@@ -470,7 +507,7 @@ def _validate_state(value: dict[str, Any]) -> None:
 
 def _validate_binding(value: Any) -> None:
     required = {"call_id", "agent_name", "prompt_digest", "stop_seen"}
-    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"resume_id"}:
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"resume_id", "board_member"}:
         raise ValueError("identity binding is invalid")
     if any(not isinstance(value[key], str) or not value[key] for key in required - {"stop_seen"}):
         raise ValueError("identity binding strings are invalid")
@@ -479,8 +516,23 @@ def _validate_binding(value: Any) -> None:
         or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["resume_id"])
     ):
         raise ValueError("identity resume id is invalid")
+    if "board_member" in value and not _valid_board_member(value["board_member"]):
+        raise ValueError("identity board member is invalid")
     if not isinstance(value["stop_seen"], bool):
         raise ValueError("identity binding stop flag is invalid")
+
+
+def _valid_board_member(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", value)) and len(value) <= 64
+
+
+def _board_member(prompt: str) -> str | None:
+    markers = re.findall(r"(?m)^PACT_BOARD_MEMBER=(.*)$", prompt)
+    if not markers:
+        return None
+    if len(markers) != 1 or not _valid_board_member(markers[0]):
+        raise IdentityError("PACT_BOARD_MEMBER must be one safe board member name")
+    return markers[0]
 
 
 def _agent_id_from_result(output: Any) -> str | None:

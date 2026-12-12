@@ -65,7 +65,7 @@ class IdentityTest(unittest.TestCase):
             store.resolve(self.parallel[21])
             resume = copy.deepcopy(self.parallel[3])
             resume["tool_call_id"] = "call_resume_1"
-            resume["tool_input"] = {"prompt": "Second review", "resume": "agent-1"}
+            resume["tool_input"] = {"description": "Second review", "prompt": "Second review", "resume": "agent-1"}
             accepted = store.resolve(resume)
             self.assertIsNone(accepted.issue)
             resumed_start = copy.deepcopy(self.parallel[5])
@@ -97,9 +97,46 @@ class IdentityTest(unittest.TestCase):
         self.assertNotIn("subagent_type", resume_pre["tool_input"])
         self.assertIn("description", resume_pre["tool_input"])
 
+    def test_description_is_required_for_fresh_and_resumed_agents(self) -> None:
+        fresh = copy.deepcopy(self.parallel[3])
+        del fresh["tool_input"]["description"]
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            with self.assertRaises(IdentityError):
+                store.resolve(fresh)
+        records = fixture_payloads("agent-resume.jsonl")
+        first_stage = records[:7]
+        resumed = records[7]
+        with self.store() as store:
+            for native in first_stage:
+                store.resolve(native)
+            resumed["tool_input"].pop("description")
+            with self.assertRaises(IdentityError):
+                store.resolve(resumed)
+
+    def test_board_member_marker_is_persistent_and_checked(self) -> None:
+        spawn = copy.deepcopy(self.parallel[3])
+        spawn["tool_input"]["prompt"] = "PACT_BOARD_MEMBER=reviewer-1\nReview"
+        started = copy.deepcopy(self.parallel[5])
+        started["prompt"] = "<git-context status=\"unavailable\" reason=\"not-a-repo\"/>\n\nPACT_BOARD_MEMBER=reviewer-1\nReview"
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            store.resolve(spawn)
+            decision = store.resolve(started)
+            self.assertEqual(decision.board_member, "reviewer-1")
+            store.resolve(self.parallel[17])
+            store.resolve(self.parallel[21])
+            resume = copy.deepcopy(spawn)
+            resume["tool_call_id"] = "call_resume_member"
+            resume["tool_input"] = {"description": "Re-check", "prompt": "PACT_BOARD_MEMBER=reviewer-1\nRe-check", "resume": "agent-1"}
+            self.assertIsNone(store.resolve(resume).issue)
+            resume["tool_input"]["prompt"] = "PACT_BOARD_MEMBER=reviewer-2\nRe-check"
+            with self.assertRaises(IdentityError):
+                store.resolve(resume)
+
     def test_unknown_resume_is_refused_without_type_failure(self) -> None:
         resume = copy.deepcopy(self.parallel[3])
-        resume["tool_input"] = {"prompt": "Second review", "resume": "agent-missing"}
+        resume["tool_input"] = {"description": "Second review", "prompt": "Second review", "resume": "agent-missing"}
         with self.store() as store:
             store.resolve(self.parallel[0])
             decision = store.resolve(resume)

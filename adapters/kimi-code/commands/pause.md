@@ -26,7 +26,7 @@ Pause the current session for later resumption. This is a **memory-critical subs
 ```
 pact_task_create(subject="secretary: session consolidation (Pass 2)",
   description="Run Consolidation Harvest for team {team_name}. Follow the Consolidation Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 ### 2. Documentation Sync
@@ -40,7 +40,7 @@ Delegate calibration data save to the secretary:
 ```
 pact_task_create(subject="secretary: save orchestration retrospective",
   description="Save orchestration calibration: context='Orchestration retrospective for {feature}', goal='Calibrate orchestration judgment via second-order observation', decisions=[variety accuracy, specialist fit, phase efficiency], entities=['orchestration_calibration', '{domain}']. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 **Skip when**: Session was trivial (single comPACT, no variety assessment performed).

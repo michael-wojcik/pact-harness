@@ -17,7 +17,7 @@ Create a consolidation task for the secretary:
 ```
 pact_task_create(subject="secretary: session consolidation (Pass 2)",
   description="Run Consolidation Harvest for team {team_name}. Follow the Consolidation Harvest workflow in your pact-handoff-harvest skill. During this harvest the orchestrator will hand you its Orchestration Retrospective (step 4) via pact_message_send so it lands in the SAME consolidation memory write as ONE coherent entry — do NOT save it separately. Hold finalization of that write until you have received EITHER the retrospective payload OR an explicit 'no retrospective this session' signal from the orchestrator; on receiving the payload, incorporate its decisions and entities into the consolidation entry before you finalize. Graceful degradation: if you have completed all HANDOFF harvest work and neither signal has arrived, finalize without it; if the retrospective payload then arrives late, save it as a normal follow-up memory write rather than holding — never hang, never drop it. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 This dispatch is QUIET — it carries no propagate sentence, so this harvest does not write the Working Memory block. The propagate request is issued later, inside step 6, and only on the branches where the arc is over. It cannot be issued here: whether an independent-judgement agent still spawns after this session depends on the PR state, and step 6 is where that state is resolved. Issuing it here would write the block for every branch, including the one that preserves an open PR and sends the user back into review.

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,7 +34,7 @@ class BoardDrainTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def env(self) -> dict[str, str]:
+    def env(self, timeout: str = "5") -> dict[str, str]:
         env = os.environ.copy()
         env.update(
             {
@@ -43,21 +44,21 @@ class BoardDrainTest(unittest.TestCase):
                 "PACT_KIMI_SOCKET": str(self.socket),
                 "PACT_KIMI_MODE": "enforce",
                 "PACT_KIMI_MAIN_AGENT": "pact-orchestrator",
-                "PACT_KIMI_TIMEOUT_S": "1",
-                "PACT_KIMI_START_TIMEOUT_S": "1",
+                "PACT_KIMI_TIMEOUT_S": timeout,
+                "PACT_KIMI_START_TIMEOUT_S": timeout,
                 "PYTHONPATH": str(self.source),
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
         )
         return env
 
-    def run_hook(self, payload: dict) -> subprocess.CompletedProcess[bytes]:
+    def run_hook(self, payload: dict, *, timeout: str = "5") -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [sys.executable, "-P", "-S", str(self.entrypoint)],
             input=json.dumps(payload).encode(),
             capture_output=True,
-            env=self.env(),
-            timeout=5,
+            env=self.env(timeout),
+            timeout=30,
             check=False,
         )
 
@@ -84,11 +85,11 @@ class BoardDrainTest(unittest.TestCase):
             "receipt=os.path.join(os.environ['PACT_HOME'],'board-receipt.jsonl')\n"
             "def record(value):\n"
             "    with open(receipt,'a') as out: out.write(json.dumps(value)+'\\n')\n"
-            "def drain_session(root,project,session,profile,limit=100):\n"
-            "    record({'drain':[str(root),project,session,profile]})\n"
+            "def drain_session(root,project,session,profile,limit=100,member_name=None):\n"
+            "    record({'drain':[str(root),project,session,profile,member_name]})\n"
             "    if os.path.exists(os.path.join(os.environ['PACT_HOME'],'acked')): return []\n"
             f"    return {{'messages': [{message!r}]}}\n"
-            "def acknowledge_session(root,project,session,profile,message_ids):\n"
+            "def acknowledge_session(root,project,session,profile,message_ids,member_name=None):\n"
             "    record({'ack':message_ids})\n"
             "    open(os.path.join(os.environ['PACT_HOME'],'acked'),'w').close()\n"
         )
@@ -101,8 +102,50 @@ class BoardDrainTest(unittest.TestCase):
         context = output["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(json.loads(context), message)
         receipt = [json.loads(line) for line in (self.state / "board-receipt.jsonl").read_text().splitlines()]
-        self.assertEqual(receipt[0]["drain"][2:], [start["session_id"], "pact-orchestrator"])
+        self.assertEqual(receipt[0]["drain"][2:], [start["session_id"], "pact-orchestrator", "team-lead"])
         self.assertEqual(receipt[1], {"ack": ["message-1"]})
+
+    def test_null_payload_is_normalized_and_member_name_is_forwarded(self) -> None:
+        message = {
+            "id": "message-null",
+            "from": "secretary",
+            "message": "null payload",
+            "text": "null payload",
+            "payload": None,
+            "task_id": None,
+            "timestamp": "2026-12-12T03:00:00Z",
+        }
+        self.write_board(
+            "def drain_session(*args,**kwargs):\n"
+            f"    return {{'messages': [{message!r}]}}\n"
+            "def acknowledge_session(*args,**kwargs):\n"
+            "    return {'acknowledged': kwargs.get('message_ids', args[4] if len(args)>4 else [])}\n"
+        )
+        start = fixture_payloads("basic.jsonl")[0]
+        with FakeWorker(self.socket, response=evaluation_response(event="session.start")):
+            result = self.run_hook(start)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        context = json.loads(json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(context["payload"], {})
+
+    def test_board_lock_is_killed_at_the_shared_deadline(self) -> None:
+        self.write_board(
+            "import time\n"
+            "def drain_session(*args,**kwargs):\n"
+            "    time.sleep(2)\n"
+            "def acknowledge_session(*args,**kwargs):\n"
+            "    return {}\n"
+        )
+        start = fixture_payloads("basic.jsonl")[0]
+        prompt = fixture_payloads("basic.jsonl")[1]
+        started = time.monotonic()
+        with FakeWorker(self.socket, response=evaluation_response(event="session.start")):
+            self.run_hook(start, timeout="0.2")
+        with FakeWorker(self.socket, response=evaluation_response(event="prompt.submit")):
+            result = self.run_hook(prompt, timeout="0.2")
+        self.assertLess(time.monotonic() - started, 6.0)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("deadline", result.stderr.decode())
 
     def test_missing_board_or_binding_is_an_empty_inbox(self) -> None:
         for code in ("state_not_found", "hook_binding_not_found"):

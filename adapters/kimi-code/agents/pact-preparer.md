@@ -159,4 +159,3 @@ You must escalate when:
 
 Read [algedonic.md](../protocols/algedonic.md) immediately on detecting a SCOPE misunderstanding surfaced during research (the requested feature is fundamentally not what the user described, requirements internally contradict, or the assumed problem is solving the wrong thing) or an ETHICS implication of the requested capability (deceptive UX pattern, harmful automation surface, policy-violating integration).
 
-

@@ -51,7 +51,7 @@ def dumps(value: Any, *, maximum: int) -> bytes:
     try:
         data = json.dumps(
             value,
-            ensure_ascii=False,
+            ensure_ascii=True,
             allow_nan=False,
             separators=(",", ":"),
         ).encode("utf-8")

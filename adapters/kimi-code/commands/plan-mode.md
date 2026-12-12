@@ -252,21 +252,19 @@ The teachback gate is lightweight ("understanding-confirm" with no implementatio
    trap 'rc=$?; echo "[JOURNAL WRITE FAILED] plan-mode.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
    python3 "{plugin_root}/hooks/shared/session_journal.py" write \
      --type variety_assessed --session-dir '{session_dir}' --stdin <<'JSON' &&
-   {"task_id": "{taskId}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
+   {"task_id": "{task_id}", "scope": "dispatch", "variety": {"novelty": N, "scope": N, "uncertainty": N, "risk": N, "total": N}}
 JSON
    python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] plan-mode.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
-{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{taskId}","scope":"dispatch"}}
+{"session_dir":"{session_dir}","exact":{"type":"variety_assessed","task_id":"{task_id}","scope":"dispatch"}}
 JSON
    ```
 6. Spawn the consultant with the canonical dispatch form:
 
 ```
 Agent(
-  name="{specialist-name}",
-  team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
+  prompt="PACT_BOARD_MEMBER=<bound-member-name>\n\nYOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -362,7 +360,7 @@ This verifies the orchestrator's understanding matches what specialists actually
 **`pact_task_update`**: Planning task completed with artifact path:
 ```
 pact_task_update(
-  taskId=planning_task_id,
+  task_id=planning_task_id,
   status="completed",
   metadata={
     "artifact": "docs/plans/{feature-slug}-plan.md",
@@ -394,7 +392,7 @@ JSON
 ```
 pact_task_create(subject="secretary: harvest plan-mode consultation",
   description="Harvest HANDOFFs and artifact_paths for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill, resolving artifact_paths events to read the plan doc and any consultation artifacts off disk. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 **Handling existing plans**:

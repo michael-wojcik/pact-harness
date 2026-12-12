@@ -43,7 +43,7 @@ Scan `pact_task_list` for an in_progress feature task. If NONE exists, tell the 
 ```
 pact_task_create(subject="secretary: session consolidation (Pass 2)",
   description="Run Consolidation Harvest for team {team_name}. Follow the Consolidation Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-pact_task_update(taskId, owner="secretary")
+pact_task_update(task_id, owner="secretary")
 ```
 
 **Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`pact_task_get`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
