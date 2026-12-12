@@ -19,7 +19,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { HarnessWorker, childIsDead, retryStale, staleTreeError } from '../lib/worker.js';
+import {
+  HarnessWorker,
+  MAX_TREE_RETRIES,
+  childIsDead,
+  retryStale,
+  staleTreeError,
+} from '../lib/worker.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'python', 'src');
@@ -379,10 +385,12 @@ function stubWorker(mode, root, stateRoot) {
     pluginRoot: root,
     stateRoot,
     env: { ...process.env, STUB_MODE: mode, STUB_STATE: stateRoot },
-    // Loaded CI runners (parallel suites, shared CPU) can need several seconds
-    // to spawn and hand-shake the stub; the recovery invariants below, not a
-    // tight wall clock, are what these witnesses assert.
-    timeoutMs: 20000,
+    // startTimeoutMs=5000 gives the stub about nine 500 ms ping attempts before
+    // the start is declared timed out, and is still 4x tighter than production's
+    // START_TIMEOUT_MS=20000; the recovery invariants below, not the retry
+    // count, are what these witnesses assert. timeoutMs=2000 bounds each
+    // evaluate request once the worker is up and does not affect startup.
+    timeoutMs: 2000,
     startTimeoutMs: 5000,
   });
 }
@@ -403,8 +411,10 @@ test(
     // A loaded runner may need more than one refusal before a healthy worker
     // answers; the invariant is that recovery happened, not the retry count.
     // Removing the recovery path makes evaluate() reject, which still reds this.
-    assert.ok(worker.respawns >= 1, 'the stale startup must be refused at least once');
-    assert.ok(worker.generation >= 2, 'a replacement generation must serve');
+    assert.ok(
+      worker.respawns >= 1 && worker.respawns <= MAX_TREE_RETRIES,
+      'the stale startup must be refused at least once and never beyond the retry budget',
+    );
     const again = await worker.evaluate(event(root));
     assert.equal(again.v, 1);
   },
@@ -425,8 +435,10 @@ test(
     assert.equal(envelope.v, 1);
     // Same invariant as the stale-ping witness: a loaded runner may exhaust
     // several start windows before the healthy stub answers.
-    assert.ok(worker.respawns >= 1, 'the startup timeout must be retried');
-    assert.ok(worker.generation >= 2, 'a replacement generation must serve');
+    assert.ok(
+      worker.respawns >= 1 && worker.respawns <= MAX_TREE_RETRIES,
+      'the startup timeout must be retried and never beyond the retry budget',
+    );
     const again = await worker.evaluate(event(root));
     assert.equal(again.v, 1);
   },
