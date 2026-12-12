@@ -58,11 +58,26 @@ jobs:
           package = None
           module = ast.parse(Path("python/src/pact_harness/__init__.py").read_text())
           for node in module.body:
-              if not isinstance(node, ast.Assign):
+              if isinstance(node, ast.Assign):
+                  targets = [
+                      target.id
+                      for target in node.targets
+                      if isinstance(target, ast.Name)
+                  ]
+                  value = node.value
+              elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                  targets = [node.target.id]
+                  value = node.value
+              else:
                   continue
-              targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
-              if "__version__" in targets:
-                  package = ast.literal_eval(node.value)
+              if "__version__" not in targets or value is None:
+                  continue
+              try:
+                  package = ast.literal_eval(value)
+              except ValueError as error:
+                  raise SystemExit(
+                      f"__version__ is not a literal string: {error}"
+                  ) from error
           if not (tag == version == adapter == package):
               raise SystemExit(
                   f"tag {tag}, harness {version}, bridge {adapter}, package {package}"
@@ -95,8 +110,11 @@ jobs:
           tag = os.environ["GITHUB_REF_NAME"]
           version = tag.removeprefix("v")
           text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          # A lookahead keeps the match end at the version so the heading LINE
+          # can be skipped whole (a bare heading must not eat the first body
+          # line, and the auto-bump colon form '## vX: upstream PACT' is valid).
           heading = re.compile(
-              r"^## v" + re.escape(version) + r"(?:\s|$)", re.MULTILINE
+              r"^## v" + re.escape(version) + r"(?=:|\s|$)", re.MULTILINE
           )
           match = heading.search(text)
           notes = ""

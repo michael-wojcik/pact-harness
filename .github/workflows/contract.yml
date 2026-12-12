@@ -48,10 +48,10 @@ jobs:
       # test_event_coverage.py reads the bridge's event declaration
       # (adapters/dsh/lib/events.js) through one node subprocess. The runner's
       # preinstalled node is not a contract, so pin the major the bridge targets.
-      - name: Use Node.js 20
+      - name: Use Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Contract tests
         run: PYTHONPATH=python/src python -m pytest python/tests -q
@@ -61,7 +61,7 @@ jobs:
       # dispatches on it. The node suite is the liveness half, so pull requests
       # must run it too -- not only release.yml on tag pushes.
       - name: Bridge tests
-        run: node --test adapters/dsh/test/
+        run: node --test adapters/dsh/test/*.test.js
 
       - name: Vendor pin invariant
         run: tools/check-vendor-pin.sh
