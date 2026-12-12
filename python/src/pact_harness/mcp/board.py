@@ -377,11 +377,22 @@ def _repair_joined_at(state: dict[str, Any]) -> bool:
         for member in team["members"].values():
             if not member.get("active", True) or member.get("joined_at"):
                 continue
+            latest_add = max(
+                (
+                    event["sequence"]
+                    for event in team["events"]
+                    if event.get("type") == "member_added"
+                    and isinstance(event.get("detail"), Mapping)
+                    and event["detail"].get("member_id") == member["id"]
+                ),
+                default=0,
+            )
             live_evidence = []
             for event in team["events"]:
                 detail = event.get("detail")
                 if (
-                    event["actor"]["id"] == member["id"]
+                    event["sequence"] > latest_add
+                    and event["actor"]["id"] == member["id"]
                     and event.get("type") in {"task_updated", "task_completed", "completion_disputed"}
                     and isinstance(detail, Mapping)
                     and detail.get("status") in {"in_progress", "completed"}
@@ -1453,6 +1464,8 @@ class Board:
                 if (
                     owner_record is not None
                     and owner_record["role"] == "teammate"
+                    and actor["role"] == "teammate"
+                    and actor["id"] == owner_record["id"]
                     and not owner_record.get("joined_at")
                 ):
                     owner_record["joined_at"] = _now()

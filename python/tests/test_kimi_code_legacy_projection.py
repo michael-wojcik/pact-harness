@@ -66,6 +66,12 @@ def _canonical_task(board: BoardHarness, task_id: str) -> dict[str, Any]:
     return team["tasks"][task_id]
 
 
+def _canonical_member(board: BoardHarness, name: str) -> dict[str, Any]:
+    state = json.loads(board.state_file().read_text(encoding="utf-8"))
+    team = next(iter(state["teams"].values()))
+    return next(member for member in team["members"].values() if member["name"] == name)
+
+
 def _run_dispatch(board: BoardHarness, name: str = "secretary") -> subprocess.CompletedProcess[str]:
     plugin = _plugin_root()
     session_dir = board.options.state_root / "pact-sessions" / board.project.name / "session-a"
@@ -202,6 +208,49 @@ def test_real_vendored_dispatch_gate_enforce_from_start_then_live_roster(board: 
     decision = json.loads(duplicate.stdout)["hookSpecificOutput"]
     assert decision["permissionDecision"] == "deny"
     assert "already a live member" in decision["permissionDecisionReason"]
+
+
+def test_running_reassignment_joins_only_authenticated_owner_transition(board: BoardHarness) -> None:
+    mover = board.member("mover", "pact-secretary")
+    receiver = board.member("receiver", "pact-secretary")
+    board.create_task("work", owner="mover")
+    board.update(mover, "work", status="in_progress")
+    board.update(board.lead, "work", owner="receiver")
+
+    _ok(call_tool("pact_team_get", board.lead, board.options))
+    assert [member["name"] for member in _legacy_config(board)["members"]] == ["team-lead", "mover"]
+    assert _canonical_member(board, "mover")["joined_at"]
+    assert _canonical_member(board, "receiver")["joined_at"] is None
+    duplicate = _run_dispatch(board, "mover")
+    assert duplicate.returncode == 2, duplicate.stderr + duplicate.stdout
+    first_spawn = _run_dispatch(board, "receiver")
+    assert first_spawn.returncode == 0, first_spawn.stderr + first_spawn.stdout
+
+    board.update(receiver, "work", status="in_progress")
+    assert _canonical_member(board, "receiver")["joined_at"]
+    duplicate = _run_dispatch(board, "receiver")
+    assert duplicate.returncode == 2, duplicate.stderr + duplicate.stdout
+
+
+def test_reactivated_member_stays_prospective_until_new_live_transition(board: BoardHarness) -> None:
+    cycled = board.member("cycled", "pact-secretary")
+    board.create_task("old-work", owner="cycled")
+    board.update(cycled, "old-work", status="in_progress")
+    _ok(call_tool("pact_member_remove", {**board.lead, "name": "cycled"}, board.options))
+    cycled = board.member("cycled", "pact-secretary")
+    board.create_task("new-work", owner="cycled")
+
+    _ok(call_tool("pact_team_get", board.lead, board.options))
+    assert [member["name"] for member in _legacy_config(board)["members"]] == ["team-lead"]
+    assert _canonical_member(board, "cycled")["joined_at"] is None
+    first_spawn = _run_dispatch(board, "cycled")
+    assert first_spawn.returncode == 0, first_spawn.stderr + first_spawn.stdout
+    assert json.loads(first_spawn.stdout) == {"suppressOutput": True}
+
+    board.update(cycled, "new-work", status="in_progress")
+    assert _canonical_member(board, "cycled")["joined_at"]
+    duplicate = _run_dispatch(board, "cycled")
+    assert duplicate.returncode == 2, duplicate.stderr + duplicate.stdout
 
 
 def test_actual_base_m10_upgrade_repairs_live_roster_and_keeps_pending_prospective(
