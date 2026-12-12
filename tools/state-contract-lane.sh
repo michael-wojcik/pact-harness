@@ -82,7 +82,7 @@ PROVIDER_PID=""
 
 # C1 (cold review): a leg that aborts mid-phase must not report green. Each leg
 # declares how many checks it emits; the dispatcher turns a short count into a
-# failure (the whole-run totals are --selftest 9, --state 20, --migration 22,
+# failure (the whole-run totals are --selftest 9, --state 21, --migration 22,
 # and --all 34).
 EXPECTED_SELFTEST_CHECKS=8
 EXPECTED_STATE_CHECKS=11
