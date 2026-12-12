@@ -238,6 +238,23 @@ def test_spawn_frame_is_a_canonical_agent_call() -> None:
     }
 
 
+@pytest.mark.parametrize("normalized_call_id", [None, "toolu_normalized"], ids=["absent", "present"])
+def test_spawn_frame_uses_only_normalized_call_identity(normalized_call_id: str | None) -> None:
+    payload = {
+        **event("agent.spawn.pre").payload,
+        "tool_call_id": "raw:spawn/1",
+    }
+    if normalized_call_id is not None:
+        payload["normalized_call_id"] = normalized_call_id
+
+    frame = frame_of(event("agent.spawn.pre", payload=payload))
+
+    assert frame.get("tool_use_id") == normalized_call_id
+    assert "tool_call_id" not in frame
+    assert "normalized_call_id" not in frame
+    assert "raw:spawn/1" not in json.dumps(frame)
+
+
 def test_task_frame_preserves_task_identity() -> None:
     frame = frame_of(event("task.completed"))
     assert frame["hook_event_name"] == "TaskCompleted"

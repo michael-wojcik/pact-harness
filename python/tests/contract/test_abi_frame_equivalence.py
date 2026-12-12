@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,10 +22,11 @@ from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
 from pact_harness.adapters.kimi_code import KimiCodeAdapter
+from pact_harness.contract import ToolRef
 from pact_harness.runtime.env import build_hook_env
 from spec_only_host import SpecOnlyAdapter
 
-from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS
+from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS, kimi_event
 
 
 def plugin_root() -> Path:
@@ -89,6 +91,50 @@ def test_kimi_frame_bytes_match_the_neutral_contract_for_every_supported_kind(ki
     assert normalized.raw["future_native_field"] == {"preserved": True}
     assert kimi_frame.data == neutral_frame.data
     assert kimi_frame.source == "kimi-code-synthesized"
+
+
+@pytest.mark.parametrize("normalized_call_id", [None, "toolu_normalized"], ids=["absent", "present"])
+def test_kimi_spawn_frame_bytes_use_only_normalized_call_identity(
+    normalized_call_id: str | None,
+) -> None:
+    event = kimi_event("agent.spawn.pre")
+    if normalized_call_id is not None:
+        event = replace(
+            event,
+            payload={**event.payload, "normalized_call_id": normalized_call_id},
+        )
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+
+    expected_event = event
+    if normalized_call_id is not None:
+        expected_event = replace(
+            event,
+            kind="tool.pre",
+            tool=ToolRef(
+                canonical="Agent",
+                native="Agent",
+                input={
+                    key: event.payload[key]
+                    for key in (
+                        "subagent_type",
+                        "name",
+                        "prompt",
+                        "description",
+                        "run_in_background",
+                    )
+                },
+                call_id=normalized_call_id,
+            ),
+        )
+    neutral_frame = DshAdapter().legacy_stdin(expected_event)
+
+    assert kimi_frame.data == neutral_frame.data
+    assert b"raw:spawn/1" not in kimi_frame.data
+    decoded = json.loads(kimi_frame.data)
+    assert decoded.get("tool_use_id") == normalized_call_id
+    assert "tool_call_id" not in decoded
+    assert "normalized_call_id" not in decoded
 
 
 def test_claude_env_uses_the_normalised_event_not_the_raw_frame(tmp_path: Path) -> None:
