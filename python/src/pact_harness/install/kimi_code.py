@@ -690,11 +690,11 @@ def _prepare_mcp_update(
     modified = False
     if current is not None:
         if old_entry is None:
-            if _server_hash(current) != _server_hash(rendered_server):
-                raise KimiCodeInstallError(
-                    "mcp.json already contains a foreign pact server; move it to another name"
-                )
-        elif old_entry.get("modified") is True or _server_hash(current) != old_entry.get("sha256"):
+            raise KimiCodeInstallError(
+                "mcp.json already contains a foreign pact server (unowned pact entry); "
+                "move it to another name"
+            )
+        if old_entry.get("modified") is True or _server_hash(current) != old_entry.get("sha256"):
             modified = True
     selected = current if modified else dict(rendered_server)
     servers["pact"] = selected
