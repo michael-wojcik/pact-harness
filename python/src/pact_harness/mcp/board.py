@@ -23,6 +23,9 @@ from . import board_journal
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_STATE_BYTES = 32 * 1024 * 1024
+HOST_MESSAGE_MAX_BYTES = 256 * 1024
+HOST_DRAIN_MAX_BYTES = 8 * 1024 * 1024
+HOST_MESSAGE_FIELDS = ("id", "from", "message", "text", "payload", "task_id", "timestamp")
 STATE_VERSION = 1
 NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 RESERVED_NAMES = frozenset(
@@ -73,6 +76,10 @@ class BoardError(ValueError):
 
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _serialized_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8"))
 
 
 def _digest(*parts: str) -> str:
@@ -835,7 +842,9 @@ class Board:
         gates = [
             team["tasks"][blocker]
             for blocker in task["blockedBy"]
-            if blocker in team["tasks"] and _is_teachback_subject(team["tasks"][blocker]["subject"])
+            if blocker in team["tasks"]
+            and team["tasks"][blocker]["status"] != "deleted"
+            and _is_teachback_subject(team["tasks"][blocker]["subject"])
         ]
         if len(gates) != 1:
             raise BoardError("teachback_required", "specialist work requires exactly one teachback Task A")
@@ -954,7 +963,10 @@ class Board:
                 sequence = team["next_task_sequence"]
                 while str(sequence) in team["used_task_ids"]:
                     sequence += 1
-                identifier = str(sequence)
+                try:
+                    identifier = _slug(str(sequence))
+                except BoardError as exc:
+                    raise BoardError("numeric_id_exhausted", "automatic numeric task ID space is exhausted") from exc
                 team["next_task_sequence"] = sequence + 1
             else:
                 identifier = requested_id
@@ -1476,6 +1488,52 @@ class Board:
     def _message_view(self, message: Mapping[str, Any]) -> dict[str, Any]:
         return copy.deepcopy(dict(message))
 
+    def _message_page(
+        self,
+        team: Mapping[str, Any],
+        actor: Mapping[str, Any],
+        messages: list[Mapping[str, Any]],
+        *,
+        limit: int,
+    ) -> dict[str, Any]:
+        ordered = sorted(messages, key=lambda message: message["sequence"])
+        selected = [self._message_view(message) for message in ordered[:limit]]
+        return {
+            "messages": selected,
+            "count": len(selected),
+            "unread": sum(1 for message in ordered if message["acknowledged_at"] is None),
+            "drain": {
+                "acknowledgement": "explicit",
+                "context_injection": "acknowledge IDs only after successful additionalContext injection",
+                "durable_state_authoritative": True,
+            },
+        }
+
+    def _assert_host_delivery(
+        self,
+        team: Mapping[str, Any],
+        recipient: Mapping[str, Any],
+        record: Mapping[str, Any],
+    ) -> None:
+        context_document = {key: record[key] for key in HOST_MESSAGE_FIELDS}
+        if _serialized_size(context_document) > HOST_MESSAGE_MAX_BYTES:
+            raise BoardError("message_too_large", "serialized message exceeds the 256 KiB host context limit")
+        unread = [
+            message
+            for message in team["messages"].values()
+            if message["to_id"] == recipient["id"] and message["acknowledged_at"] is None
+        ]
+        unread.append(record)
+        result = self._message_page(team, recipient, unread, limit=100)
+        result.update({
+            "team": team["name"],
+            "recipient": recipient["name"],
+            "profile": recipient["agent_type"],
+            "member_name": recipient["name"],
+        })
+        if _serialized_size(result) > HOST_DRAIN_MAX_BYTES:
+            raise BoardError("inbox_limit", "serialized unread inbox exceeds the 8 MiB host drain limit")
+
     def send_message(
         self,
         context: Mapping[str, Any],
@@ -1513,6 +1571,7 @@ class Board:
                 "type": "message",
                 "acknowledged_at": None,
             }
+            self._assert_host_delivery(team, recipient, record)
             team["messages"][identifier] = record
             self._record(
                 team,
@@ -1540,18 +1599,7 @@ class Board:
                 if message["to_id"] == actor["id"]
                 and (not unread_only or message["acknowledged_at"] is None)
             ]
-            messages.sort(key=lambda message: message["sequence"])
-            selected = [self._message_view(message) for message in messages[:limit]]
-            return {
-                "messages": selected,
-                "count": len(selected),
-                "unread": sum(1 for message in messages if message["acknowledged_at"] is None),
-                "drain": {
-                    "acknowledgement": "explicit",
-                    "context_injection": "acknowledge IDs only after successful additionalContext injection",
-                    "durable_state_authoritative": True,
-                },
-            }
+            return self._message_page(team, actor, messages, limit=limit)
 
         return self._transaction(context["project_dir"], read)
 

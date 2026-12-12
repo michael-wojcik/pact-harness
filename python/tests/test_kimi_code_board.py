@@ -1471,3 +1471,158 @@ def test_foreign_teammate_can_complete_lead_created_signal(board: BoardHarness) 
     team = _ok(call_tool("pact_team_get", board.lead, board.options))["team"]
     other_id = next(member["id"] for member in team["members"] if member["name"] == "other")
     assert completed["task"]["accepted_by"] == other_id
+
+
+def _m4_drain_ack(board: BoardHarness, member: str = "coder") -> dict[str, Any]:
+    host_root = Path(
+        os.environ.get(
+            "PACT_KIMI_HOST_ROOT",
+            str(Path(__file__).resolve().parents[2] / "adapters" / "kimi-code"),
+        )
+    )
+    script = r'''
+import json, sys, time
+from types import SimpleNamespace
+from pact_kimi.board import acknowledge, context_documents, drain
+root, project, session, member = sys.argv[1:5]
+config = SimpleNamespace(state_root=root, python=sys.executable)
+native = {"cwd": project, "session_id": session}
+actor = {"role": "teammate", "type": "pact-backend-coder"}
+deadline = time.monotonic() + 30
+messages = drain(config, native, actor, member_name=member, deadline=deadline)
+documents = context_documents(messages)
+acknowledge(config, native, actor, [message["id"] for message in messages], member_name=member, deadline=deadline)
+assert drain(config, native, actor, member_name=member, deadline=deadline) == []
+print(json.dumps({"messages": messages, "document_bytes": [len(document.encode("utf-8")) for document in documents]}))
+'''
+    env = dict(os.environ)
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = os.pathsep.join((source, str(host_root)))
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(board.options.state_root),
+            str(board.project),
+            "session-a",
+            member,
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def test_real_m4_exact_256kib_and_oversize_rejection_recovers(board: BoardHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pact_harness.mcp.board import HOST_MESSAGE_MAX_BYTES, _message_identity
+
+    board.member()
+    monkeypatch.setattr("pact_harness.mcp.board._now", lambda: "2026-12-12T08:00:00+00:00")
+    team_id = board.created["team"]["id"]
+    message_id = _message_identity(team_id, 1)
+    host_document = {
+        "id": message_id,
+        "from": "team-lead",
+        "message": "boundary",
+        "text": "boundary",
+        "payload": {"pad": ""},
+        "task_id": None,
+        "timestamp": "2026-12-12T08:00:00+00:00",
+    }
+    overhead = len(json.dumps(host_document, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))
+    padding = HOST_MESSAGE_MAX_BYTES - overhead
+    sent = _ok(
+        call_tool(
+            "pact_message_send",
+            {**board.lead, "to": "coder", "message": "boundary", "payload": {"pad": "x" * padding}},
+            board.options,
+        )
+    )["message"]
+    assert sent["id"] == message_id
+    for payload in ({"pad": "x" * (padding + 1)}, {"pad": "x" * (9 * 1024 * 1024)}):
+        _error(
+            call_tool(
+                "pact_message_send",
+                {**board.lead, "to": "coder", "message": "too large", "payload": payload},
+                board.options,
+            ),
+            "message_too_large",
+        )
+    assert len(_ok(call_tool("pact_message_list", board.lead, board.options))["messages"]) == 0
+    drained = _m4_drain_ack(board)
+    assert drained["document_bytes"] == [HOST_MESSAGE_MAX_BYTES]
+    assert drained["messages"][0]["id"] == message_id
+    _ok(call_tool("pact_message_send", {**board.lead, "to": "coder", "message": "recovered"}, board.options))
+    recovered = _m4_drain_ack(board)
+    assert [message["text"] for message in recovered["messages"]] == ["recovered"]
+
+
+def test_real_m4_aggregate_rejection_backpressures_then_recovers_without_loss(board: BoardHarness) -> None:
+    board.member()
+    accepted = 0
+    for _index in range(40):
+        result = call_tool(
+            "pact_message_send",
+            {
+                **board.lead,
+                "to": "coder",
+                "message": "aggregate",
+                "payload": {"pad": "x" * 250000},
+            },
+            board.options,
+        )
+        if result["isError"]:
+            _error(result, "inbox_limit")
+            break
+        accepted += 1
+    else:
+        raise AssertionError("aggregate outbox exceeded 8 MiB without backpressure")
+    assert accepted > 0
+    assert len(_ok(call_tool("pact_message_list", board.lead, board.options))["messages"]) == 0
+    drained = _m4_drain_ack(board)
+    assert len(drained["messages"]) == accepted
+    assert all(0 < size <= 256 * 1024 for size in drained["document_bytes"])
+    _ok(call_tool("pact_message_send", {**board.lead, "to": "coder", "message": "after recovery"}, board.options))
+    recovered = _m4_drain_ack(board)
+    assert [message["text"] for message in recovered["messages"]] == ["after recovery"]
+
+
+def test_deleted_gate_does_not_block_accepted_replacement(board: BoardHarness) -> None:
+    coder = board.member()
+    board.create_task("old-gate", teachback=True)
+    board.create_task("work", blocked_by=["old-gate"])
+    board.update(board.lead, "old-gate", status="deleted")
+    board.create_task("replacement-gate", teachback=True)
+    board.update(board.lead, "work", addBlockedBy=["replacement-gate"])
+    board.update(coder, "replacement-gate", metadata={"teachback_submit": _teachback()})
+    board.update(board.lead, "replacement-gate", status="completed")
+    work = _ok(call_tool("pact_task_get", {**coder, "task_id": "work"}, board.options))["task"]
+    assert work["blocked"] is False
+    assert work["claimable"] is True
+    started = board.update(coder, "work", status="in_progress")
+    assert started["task"]["status"] == "in_progress"
+
+
+def test_max_numeric_id_remains_addressable_and_auto_exhaustion_is_atomic(board: BoardHarness) -> None:
+    maximum = "9" * 64
+    board.create_task(maximum, owner=None)
+    fetched = _ok(call_tool("pact_task_get", {**board.lead, "task_id": maximum}, board.options))["task"]
+    assert fetched["id"] == maximum
+    updated = board.update(board.lead, maximum, description="Updated maximum numeric task")
+    assert updated["task"]["description"] == "Updated maximum numeric task"
+    before = json.loads(board.state_file().read_text(encoding="utf-8"))
+    _error(
+        call_tool(
+            "pact_task_create",
+            {**board.lead, "subject": "Exhausted", "description": "Must fail before mutation"},
+            board.options,
+        ),
+        "numeric_id_exhausted",
+    )
+    after = json.loads(board.state_file().read_text(encoding="utf-8"))
+    assert after == before
