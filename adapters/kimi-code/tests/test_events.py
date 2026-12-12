@@ -94,6 +94,31 @@ class EventFixturesTest(unittest.TestCase):
         self.assertEqual(start["kind"], "agent.start")
         self.assertEqual(stop["kind"], "agent.stop")
 
+    def test_agent_board_member_populates_legacy_name_without_mutating_raw(self) -> None:
+        native = copy.deepcopy(fixture_payloads("parallel-subagents.jsonl")[3])
+        native["tool_input"] = {
+            "subagent_type": "pact-secretary",
+            "description": "Spawn session secretary",
+            "prompt": "PACT_BOARD_MEMBER=secretary\nDeliver the session briefing.",
+        }
+        original = copy.deepcopy(native)
+        event = normalize(native, now=NOW)
+        self.assertEqual(event["payload"]["name"], "secretary")
+        self.assertNotIn("name", event["raw"]["tool_input"])
+        self.assertEqual(native, original)
+        for prompt in (
+            "PACT_BOARD_MEMBER=secretary\nPACT_BOARD_MEMBER=other",
+            "PACT_BOARD_MEMBER=NOT-SAFE",
+        ):
+            invalid = copy.deepcopy(native)
+            invalid["tool_input"]["prompt"] = prompt
+            with self.subTest(prompt=prompt), self.assertRaises(EventError):
+                normalize(invalid, now=NOW)
+        conflicting = copy.deepcopy(native)
+        conflicting["tool_input"]["name"] = "other"
+        with self.assertRaises(EventError):
+            normalize(conflicting, now=NOW)
+
     def test_missing_output_and_canonical_aliases(self) -> None:
         pre = fixture_payloads("basic.jsonl")[3]
         for native, canonical in (("FetchURL", "WebFetch"), ("TodoList", "TodoWrite"), ("select_tools", "ToolSearch"), ("AgentSwarm", "AgentSwarm")):

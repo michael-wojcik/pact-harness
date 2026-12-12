@@ -149,7 +149,7 @@ class IdentityStore:
         except JsonError as exc:
             raise IdentityError(str(exc)) from exc
         prompt = string(tool_input.get("prompt"), "tool_input.prompt", allow_empty=True)
-        prompt_member = _board_member(prompt)
+        prompt_member = board_member_from_prompt(prompt)
         resume_id = tool_input.get("resume")
         if resume_id is not None:
             resume_id = string(resume_id, "tool_input.resume")
@@ -526,7 +526,7 @@ def _valid_board_member(value: Any) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", value)) and len(value) <= 64
 
 
-def _board_member(prompt: str) -> str | None:
+def board_member_from_prompt(prompt: str) -> str | None:
     markers = re.findall(r"(?m)^PACT_BOARD_MEMBER=(.*)$", prompt)
     if not markers:
         return None

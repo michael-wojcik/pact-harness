@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
+import re
 import unittest
 
-from support import evaluation_response, fixture_payloads
+from support import PLUGIN_ROOT, evaluation_response, fixture_payloads
 
 from pact_kimi.render import failure_result, observation_blocks, render_success
 from pact_kimi.transport import TransportError, validate_evaluation_response
@@ -107,6 +109,31 @@ class RenderTest(unittest.TestCase):
             with self.subTest(directive=directive):
                 response = validate_evaluation_response(evaluation_response([directive]))
                 self.assertEqual(response["envelope"]["directives"], [directive])
+
+    def test_literal_vendored_skill_routes_resolve_after_rendering(self) -> None:
+        legacy = 'Invoke Skill("PACT:bootstrap") immediately.'
+        injected = render_success(
+            fixture_payloads("basic.jsonl")[0],
+            evaluation_response([{"kind": "inject", "text": legacy, "target": "step", "source": "pact"}]),
+            mode="enforce",
+        )
+        denied = render_success(
+            self.pre,
+            evaluation_response([{"kind": "deny", "reason": legacy, "rule": "test_gate"}]),
+            mode="enforce",
+        )
+        surfaces = [
+            injected.output["hookSpecificOutput"]["additionalContext"],
+            denied.output["hookSpecificOutput"]["permissionDecisionReason"],
+        ]
+        manifest = json.loads((PLUGIN_ROOT / "kimi.plugin.json").read_text(encoding="utf-8"))
+        for text in surfaces:
+            skills = re.findall(r'Skill\("([^"]+)"\)', text)
+            self.assertEqual(len(skills), 1)
+            namespace, separator, command = skills[0].partition(":")
+            self.assertTrue(separator)
+            self.assertEqual(namespace, manifest["name"])
+            self.assertTrue((PLUGIN_ROOT / "commands" / f"{command}.md").is_file())
 
     def test_malformed_worker_envelopes_are_rejected(self) -> None:
         bad_values = [

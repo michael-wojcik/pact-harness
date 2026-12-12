@@ -1,20 +1,24 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from support import PLUGIN_ROOT, FakeWorker, evaluation_response, fixture_payloads
 
 from pact_kimi.bridge import _evaluate
 from pact_kimi.config import HostConfig
 from pact_kimi.identity import IdentityStore
+from pact_kimi.render import render_success
 
 
 class BridgeProcessTest(unittest.TestCase):
@@ -304,6 +308,74 @@ class BridgeProcessTest(unittest.TestCase):
         result = self.run_hook(fixture_payloads("basic.jsonl")[3])
         self.assertEqual(result.returncode, 2)
         self.assertIn("deny", result.stdout.decode())
+
+    def test_literal_bootstrap_directives_resolve_to_shipped_commands(self) -> None:
+        hooks = PLUGIN_ROOT / "hooks"
+        sys.path.insert(0, str(hooks))
+        try:
+            import bootstrap_gate
+            import bootstrap_prompt_gate
+            import pin_marker_writer
+            import session_init
+        finally:
+            sys.path.remove(str(hooks))
+
+        stdout = io.StringIO()
+        with patch("sys.stdout", stdout), patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                bootstrap_prompt_gate._emit_load_failure_advisory("test", RuntimeError("test"))
+        load_failure = json.loads(stdout.getvalue())["hookSpecificOutput"]["additionalContext"]
+        surfaces = {
+            "session_start_source": (hooks / "session_init.py").read_text(encoding="utf-8"),
+            "session_start_fallback": session_init._build_safety_net_context(None, "lead"),
+            "prompt_gate_source": (hooks / "bootstrap_prompt_gate.py").read_text(encoding="utf-8"),
+            "prompt_gate": bootstrap_prompt_gate._BOOTSTRAP_INSTRUCTION_TEMPLATE.format(session_dir_hint=""),
+            "prompt_load_failure": load_failure,
+            "agent_denial": bootstrap_gate._DENY_REASON,
+        }
+        manifest = json.loads((PLUGIN_ROOT / "kimi.plugin.json").read_text(encoding="utf-8"))
+        for surface, text in surfaces.items():
+            with self.subTest(surface=surface):
+                skills = re.findall(r'Skill\("([^"]+)"\)', text)
+                self.assertTrue(skills)
+                for skill in skills:
+                    namespace, separator, command = skill.partition(":")
+                    self.assertTrue(separator)
+                    self.assertEqual(namespace, manifest["name"])
+                    self.assertTrue((PLUGIN_ROOT / "commands" / f"{command}.md").is_file())
+        for command in ("pin-memory", "prune-memory"):
+            for namespace in (manifest["name"], "PACT"):
+                with self.subTest(skill_gate=command, namespace=namespace):
+                    frame = {"tool_input": {"skill": f"{namespace}:{command}"}}
+                    self.assertEqual(pin_marker_writer._confirm_pin_command(frame), ("skill", f"PACT:{command}"))
+
+    def test_literal_bootstrap_then_secretary_spawn_maps_legacy_name(self) -> None:
+        start = fixture_payloads("basic.jsonl")[0]
+        legacy = 'Invoke Skill("PACT:bootstrap") immediately.'
+        response = evaluation_response([{"kind": "inject", "text": legacy, "target": "step", "source": "pact"}])
+        rendered = render_success(start, response, mode="enforce")
+        context = rendered.output["hookSpecificOutput"]["additionalContext"]
+        skill = re.search(r'Skill\("([^"]+)"\)', context).group(1)
+        skill_call = dict(fixture_payloads("basic.jsonl")[3])
+        skill_call["tool_name"] = "Skill"
+        skill_call["tool_input"] = {"skill": skill}
+        with FakeWorker(self.socket):
+            loaded = self.run_hook(skill_call)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+
+        secretary = dict(fixture_payloads("parallel-subagents.jsonl")[3])
+        secretary["tool_input"] = {
+            "subagent_type": "pact-secretary",
+            "description": "Spawn session secretary",
+            "prompt": "PACT_BOARD_MEMBER=secretary\nDeliver the session briefing.",
+        }
+        with FakeWorker(self.socket, response=evaluation_response(event="agent.spawn.pre")) as worker:
+            accepted = self.run_hook(secretary)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        evaluate = [request for request in worker.requests if request["type"] == "evaluate"][0]
+        self.assertEqual(evaluate["event"]["payload"]["name"], "secretary")
+        self.assertNotIn("name", evaluate["event"]["raw"]["tool_input"])
+        self.assertNotIn("name", secretary["tool_input"])
 
     def test_health_protocol(self) -> None:
         with FakeWorker(self.socket):

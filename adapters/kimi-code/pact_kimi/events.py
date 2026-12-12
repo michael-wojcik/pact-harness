@@ -6,6 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any, Mapping
 
+from .identity import IdentityError, board_member_from_prompt
 from .jsonutil import JsonError, dumps, string
 
 
@@ -143,6 +144,17 @@ def _tool_or_spawn(event: dict[str, Any], raw: dict[str, Any]) -> None:
     if tool["canonical"] != "Agent":
         event["tool"] = tool
         return
+    prompt = tool["input"].get("prompt")
+    if prompt is not None:
+        prompt = string(prompt, "tool_input.prompt", allow_empty=True)
+        try:
+            board_member = board_member_from_prompt(prompt)
+        except IdentityError as exc:
+            raise EventError(str(exc)) from exc
+        if board_member is not None:
+            if tool["input"].get("name", board_member) != board_member:
+                raise EventError("Agent name contradicts PACT_BOARD_MEMBER")
+            tool["input"] = {**tool["input"], "name": board_member}
     event["kind"] = "agent.spawn.pre"
     event["id"] = event_id(raw, "agent.spawn.pre")
     payload = {

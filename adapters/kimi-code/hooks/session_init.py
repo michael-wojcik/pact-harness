@@ -830,7 +830,7 @@ def _build_safety_net_context(
       main() emits. It claims no role, so it carries no marker and no
       bootstrap directive.
     - "lead": the "YOUR PACT ROLE: orchestrator." marker and the
-      `Skill("PACT:bootstrap")` invocation, so the team-lead still loads its
+      `Skill("pact-harness:bootstrap")` invocation, so the team-lead still loads its
       operating instructions even when main() failed before building the
       normal team-identification string.
     - None: the classifier did not run. The orchestrator marker and bootstrap
@@ -861,7 +861,7 @@ def _build_safety_net_context(
     """
     if frame_role == "teammate":
         # Teammate fail-open: byte-0 teammate marker + a minimal directive to
-        # find assigned work. Deliberately NO Skill("PACT:bootstrap") (that is
+        # find assigned work. Deliberately NO Skill("pact-harness:bootstrap") (that is
         # the lead-only governance entrypoint) and NO team_name echo (in a
         # teammate frame team_name is the frame's OWN session-derived name, not
         # the lead's team — echoing it would mislead).
@@ -875,10 +875,10 @@ def _build_safety_net_context(
     prelude = (
         'YOUR PACT ROLE: orchestrator.\n\n'
         + (f'{COMPACTION_TEAMMATE_CLAUSE}\n\n' if source == "compact" else '')
-        + 'Invoke Skill("PACT:bootstrap") immediately, without waiting for user input. '
+        + 'Invoke Skill("pact-harness:bootstrap") immediately, without waiting for user input. '
         'Do this before anything else. '
         'Do not evaluate whether it is needed. '
-        'You must invoke Skill("PACT:bootstrap") on every session start.'
+        'You must invoke Skill("pact-harness:bootstrap") on every session start.'
     )
     # None means the classifier did not run, so the frame may be a real lead:
     # it keeps the ladder, and the cue tells a non-lead reader to ignore it.
@@ -2302,17 +2302,17 @@ def main():
         _team_line = f'Your team is `{team_name}` (provided by the platform for this session). '
         _team_directive = (
             f'{_role_line}'
-            f'Invoke Skill("PACT:bootstrap") immediately, without waiting for user input. '
+            f'Invoke Skill("pact-harness:bootstrap") immediately, without waiting for user input. '
             f'Do this before anything else. '
             f'Do not evaluate whether it is needed. '
-            f'You must invoke Skill("PACT:bootstrap") on every session start.\n\n'
+            f'You must invoke Skill("pact-harness:bootstrap") on every session start.\n\n'
             f'{_team_line}'
             f'Do not read files, explore code, or respond to the user until bootstrap is complete. '
             f'{_substitutions}'
         )
         _ran_sentence = (
             'Bootstrap already ran in this session. '
-            'Do not invoke Skill("PACT:bootstrap") again after this compaction.\n\n'
+            'Do not invoke Skill("pact-harness:bootstrap") again after this compaction.\n\n'
         )
 
         # Hoist get_task_list() above the source-branch dispatch so both the
@@ -2416,7 +2416,7 @@ def main():
                     _secretary_clause = (
                         "Teammates were shut down by /PACT:refresh. Do NOT "
                         "message any pre-refresh teammate name (a send "
-                        "RESUMES its stale transcript). Run /PACT:bootstrap "
+                        "RESUMES its stale transcript). Run /pact-harness:bootstrap "
                         "to respawn the secretary first."
                     )
                 else:
@@ -2465,7 +2465,7 @@ def main():
                 # Bootstrap is complete by the gate's own marker check, so the
                 # directive stops asking for it. A pending refresh keeps the
                 # invoke text, because its secretary clause says to run
-                # /PACT:bootstrap, and a refresh does not clear the marker.
+                # /pact-harness:bootstrap, and a refresh does not clear the marker.
                 if not refresh_pending and _bootstrap_already_ran(session_dir):
                     _directive = f'{_role_line}{_ran_sentence}{_team_line}{_substitutions}'
                     _recover = 'Recover session state: '

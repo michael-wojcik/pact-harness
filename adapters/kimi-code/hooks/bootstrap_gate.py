@@ -411,7 +411,7 @@ _SECRETARY_AGENT_TYPE = "pact-secretary"
 # ``_CANONICAL_DENY_REASON_LITERAL`` in tests/test_bootstrap_gate.py. That
 # two-site edit is the deny-reason drift detector's intended review path.
 _DENY_REASON = (
-    "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. "
+    "PACT bootstrap required. Invoke Skill(\"pact-harness:bootstrap\") first. "
     "Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked "
     "until bootstrap completes. Bash, Read, Glob, Grep are available. "
     "If bootstrap cannot complete because the task-management tools are "

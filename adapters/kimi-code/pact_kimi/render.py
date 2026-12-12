@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -142,7 +143,7 @@ def _success(
     output: dict[str, Any] = {}
     specific: dict[str, Any] = {}
     if context and event in {"SessionStart", "UserPromptSubmit"}:
-        specific["additionalContext"] = "\n\n".join(context)
+        specific["additionalContext"] = "\n\n".join(_native_skill_routes(item) for item in context)
     elif context:
         notices.append("PACT additionalContext is unsupported for this Kimi event")
     specific.update(rewrites or {})
@@ -175,6 +176,10 @@ def _blockable(native: Mapping[str, Any]) -> bool:
     )
 
 
+def _native_skill_routes(value: str) -> str:
+    return re.sub(r'(Skill\(\s*["\'])PACT:([A-Za-z0-9_-]+)', r'\1pact-harness:\2', value)
+
+
 def _bounded(value: str) -> str:
-    clean = "".join(character if character >= " " or character in "\n\t" else "?" for character in value)
+    clean = "".join(character if character >= " " or character in "\n\t" else "?" for character in _native_skill_routes(value))
     return clean[:4000]

@@ -83,7 +83,7 @@ def _emit_load_failure_advisory(stage: str, error: BaseException) -> NoReturn:
                 f"PACT bootstrap_prompt_gate {stage} failure — the hook "
                 f"could not verify bootstrap state. {error_detail}. "
                 f"Until this is resolved, you should invoke "
-                'Skill("PACT:bootstrap") before any code-editing or agent '
+                'Skill("pact-harness:bootstrap") before any code-editing or agent '
                 "dispatch action; the companion `bootstrap_gate` PreToolUse "
                 "will block those tools fail-closed."
             ),
@@ -122,7 +122,7 @@ _SUPPRESS_OUTPUT = json.dumps({
 
 _BOOTSTRAP_INSTRUCTION_TEMPLATE = (
     "REQUIRED: Before responding to this message, invoke "
-    'Skill("PACT:bootstrap"). Code-editing tools (Edit, Write) and agent '
+    'Skill("pact-harness:bootstrap"). Code-editing tools (Edit, Write) and agent '
     "dispatch (Agent) are mechanically blocked until bootstrap completes. "
     "This loads your operating instructions, governance policy, and "
     "workflow protocols."

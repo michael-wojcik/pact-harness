@@ -98,7 +98,7 @@ from pin_caps import (  # noqa: E402
 )
 
 # Bootstrap gate marker — the session-scoped file whose presence signals that
-# Skill("PACT:bootstrap") has been invoked and the tool gate can self-disable.
+# Skill("pact-harness:bootstrap") has been invoked and the tool gate can self-disable.
 # Used by bootstrap_gate.py, bootstrap_prompt_gate.py, and session_init.py.
 # Also referenced (as a string literal) in commands/bootstrap.md.
 BOOTSTRAP_MARKER_NAME = "bootstrap-complete"

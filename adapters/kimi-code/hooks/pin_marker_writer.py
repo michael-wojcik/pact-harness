@@ -18,7 +18,7 @@ Used by: hooks.json, under TWO events running this same body, mirroring
   - UserPromptSubmit (no matcher): the TYPED route. A human types
     `/PACT:pin-memory`, and the raw text arrives on stdin as `prompt`.
   - PostToolUse matched on `Skill`: the AGENT route. An agent calls
-    `Skill("PACT:pin-memory")`, which bypasses the typed path entirely, and the
+    `Skill("pact-harness:pin-memory")`, which bypasses the typed path entirely, and the
     skill name arrives as `tool_input["skill"]`.
 The two routes are DISJOINT -- one logical invocation reaches exactly one of
 them -- so no single command can write twice.
@@ -30,7 +30,7 @@ configuration:
 
   - a `PostToolUse` hook with matcher `Skill` DOES observe a real `Skill` call;
   - `tool_input` carries the skill name under the key `skill`;
-  - a PLUGIN skill arrives PLUGIN-QUALIFIED (`PACT:bootstrap` was observed)
+  - a PLUGIN skill arrives PLUGIN-QUALIFIED (`pact-harness:bootstrap` was observed)
     while a PROJECT-level skill arrives bare (`probeskill`).
 
 Controls: a non-Skill tool was recorded through the same logger, so the
@@ -104,6 +104,12 @@ _DEFAULT_HOOK_EVENT = "UserPromptSubmit"
 # The write is authorised on these and on nothing else: no clock, no session
 # start, no migration pass, no sweep of files nobody asked about.
 _PIN_COMMANDS = ("PACT:pin-memory", "PACT:prune-memory")
+_PIN_SKILLS = {
+    "PACT:pin-memory": "PACT:pin-memory",
+    "PACT:prune-memory": "PACT:prune-memory",
+    "pact-harness:pin-memory": "PACT:pin-memory",
+    "pact-harness:prune-memory": "PACT:prune-memory",
+}
 
 
 def _resolve_event_name(input_data, default: str = _DEFAULT_HOOK_EVENT) -> str:
@@ -158,7 +164,7 @@ def _confirm_pin_command(frame) -> tuple[str, str] | None:
     deliberately NOT accepted: it could name a different plugin's skill, and
     the write must be reachable only through a confirmed invocation of THESE
     commands. Observed 2026-08-01 on this platform build: a plugin skill
-    arrives PLUGIN-QUALIFIED (`PACT:bootstrap`) while a project-level skill
+    arrives PLUGIN-QUALIFIED (`pact-harness:bootstrap`) while a project-level skill
     arrives bare, so both pin commands arrive qualified and this predicate
     matches them. The shape is pinned by test, so it cannot re-open silently.
     """
@@ -180,8 +186,8 @@ def _confirm_pin_command(frame) -> tuple[str, str] | None:
                 candidate = skill.strip()
                 if candidate.startswith("/"):
                     candidate = candidate[1:]
-                if candidate in _PIN_COMMANDS:
-                    return ("skill", candidate)
+                if candidate in _PIN_SKILLS:
+                    return ("skill", _PIN_SKILLS[candidate])
     except BaseException:  # noqa: BLE001 -- the gate itself must never fail
         return None
     return None
