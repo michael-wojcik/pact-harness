@@ -15,11 +15,12 @@ import pytest
 from pact_harness import paths
 from pact_harness.adapters.base import LegacyFrame
 from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
 from pact_harness.engine import EngineConfig, evaluate
 from pact_harness.runtime.env import HookEnv
 from spec_only_host import SpecOnlyAdapter
 
-from abi_fixtures import KIND_FRAMES, build_frame
+from abi_fixtures import KIMI_EVENTS, KIND_FRAMES, build_frame
 
 
 def plugin_root() -> Path:
@@ -81,6 +82,26 @@ def test_spec_only_host_matches_the_dsh_adapter_outcome(
         directive.to_dict() for directive in dsh_envelope.directives
     ]
     assert spec_envelope.meta.hook == dsh_envelope.meta.hook
+
+
+@pytest.mark.parametrize("kind,event", KIMI_EVENTS, ids=[kind for kind, _ in KIMI_EVENTS])
+def test_kimi_host_normalized_events_drive_the_real_engine(kind: str, event, tmp_path: Path) -> None:
+    adapter = KimiCodeAdapter()
+    normalized = adapter.normalize(event.to_dict())
+    envelope = evaluate(
+        normalized,
+        EngineConfig(
+            adapter_id="kimi-code",
+            plugin_root=plugin_root(),
+            state_root=tmp_path / kind,
+            python=sys.executable,
+        ),
+        adapter=adapter,
+    )
+    assert envelope.meta.event == kind
+    assert envelope.meta.adapter == "kimi-code"
+    assert envelope.meta.hook, f"no vendored hook ran for {kind}"
+    assert envelope.directives
 
 
 def test_spec_host_translates_its_own_vocabulary() -> None:

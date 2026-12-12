@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
+from pact_harness.adapters.registry import available_adapters, detect_adapter, get_adapter
 from pact_harness.runtime.registry import HookRegistry, RegistryError, matcher_matches
 
 
@@ -143,3 +148,51 @@ def test_malformed_registry_is_rejected(tmp_path: Path) -> None:
     target.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command"}]}]}}))
     with pytest.raises(RegistryError, match="no command string"):
         HookRegistry.from_plugin_root(tmp_path)
+
+
+def test_kimi_adapter_is_registered_and_lazy_loadable() -> None:
+    assert "kimi-code" in available_adapters()
+    assert isinstance(get_adapter("kimi-code"), KimiCodeAdapter)
+
+
+def test_kimi_detection_requires_an_active_plugin_marker() -> None:
+    assert detect_adapter({"KIMI_PLUGIN_ROOT": "/tmp/plugin"}) == "kimi-code"
+    assert detect_adapter({"KIMI_CODE_HOME": "/tmp/kimi"}) == "mcp"
+    assert detect_adapter({"KIMI_CODE_SESSION_ID": "stale", "KIMI_CODE_HOME": "/tmp/kimi"}) == "mcp"
+    assert detect_adapter({"PACT_ADAPTER": " kimi-code ", "KIMI_CODE_HOME": "/tmp/kimi"}) == "kimi-code"
+
+
+def test_kimi_marker_wins_over_the_legacy_hook_environment_marker() -> None:
+    environ = {
+        "KIMI_PLUGIN_ROOT": "/tmp/kimi-plugin",
+        "CLAUDE_PLUGIN_ROOT": "/tmp/vendored-plugin",
+    }
+    assert detect_adapter(environ) == "kimi-code"
+
+
+def test_resolving_kimi_does_not_eagerly_import_concrete_adapters() -> None:
+    script = """
+import sys
+from pact_harness.adapters import registry
+assert 'pact_harness.adapters.kimi_code' not in sys.modules
+adapter = registry.get_adapter('kimi-code')
+assert adapter.id == 'kimi-code'
+assert 'pact_harness.adapters.kimi_code' in sys.modules
+for name in ('dsh', 'claude_code', 'portable'):
+    assert 'pact_harness.adapters.' + name not in sys.modules
+print('KIMI_REGISTRY_LAZY')
+"""
+    env = dict(os.environ)
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (source, env.get("PYTHONPATH", "")) if part
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "KIMI_REGISTRY_LAZY" in result.stdout

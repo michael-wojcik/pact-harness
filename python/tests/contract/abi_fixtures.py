@@ -2,12 +2,13 @@
 
 The native frames use the fake host's vocabulary (event names like tool.before
 and tool names like edit_file); the neutral events are pact.event.v1 values
-used by the frame/environment equivalence witness, so both adapters synthesise
+used by the frame/environment equivalence witness, so every adapter synthesises
 from the same contract object.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from pact_harness.contract import (
@@ -170,4 +171,46 @@ def neutral_event(kind: str) -> EventV1:
 
 NEUTRAL_EVENTS: list[tuple[str, EventV1]] = [
     (kind, neutral_event(kind)) for kind in sorted(KIND_FRAMES)
+]
+
+
+KIMI_NATIVE_HOOKS: dict[str, str] = {
+    "session.start": "SessionStart",
+    "session.end": "SessionEnd",
+    "prompt.submit": "UserPromptSubmit",
+    "tool.pre": "PreToolUse",
+    "tool.post": "PostToolUse",
+    "tool.fail": "PostToolUseFailure",
+    "agent.spawn.pre": "PreToolUse",
+    "agent.start": "SubagentStart",
+    "agent.stop": "SubagentStop",
+    "task.completed": "TurnStarted",
+    "compact.pre": "PreCompact",
+    "compact.post": "PostCompact",
+    "turn.stop": "Stop",
+}
+
+
+def kimi_event(kind: str) -> EventV1:
+    """A host-normalized Kimi event plus its opaque native hook payload."""
+    event = neutral_event(kind)
+    tool = event.tool
+    if tool is not None:
+        native = "Bash" if kind == "tool.fail" else "Edit"
+        tool = replace(tool, canonical=native, native=native)
+    return replace(
+        event,
+        adapter="kimi-code",
+        tool=tool,
+        raw={
+            "hook_event_name": KIMI_NATIVE_HOOKS[kind],
+            "session_id": "raw:kimi/session",
+            "client_type": "cli",
+            "future_native_field": {"preserved": True},
+        },
+    )
+
+
+KIMI_EVENTS: list[tuple[str, EventV1]] = [
+    (kind, kimi_event(kind)) for kind in sorted(KIMI_NATIVE_HOOKS)
 ]

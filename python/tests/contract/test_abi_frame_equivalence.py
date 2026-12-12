@@ -3,7 +3,8 @@
 For the same neutral pact.event.v1, the spec-only host synthesises byte-equal
 stdin and an equal child environment to the DSH adapter. The Claude Code
 adapter is pinned to the same environment contract, including for a frame whose
-raw fields differ from the normalised event.
+raw fields differ from the normalised event. Kimi is pinned to the same frame
+bytes and environment for every event kind its host bridge can emit.
 """
 
 from __future__ import annotations
@@ -19,10 +20,11 @@ from pact_harness import paths
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
 from pact_harness.runtime.env import build_hook_env
 from spec_only_host import SpecOnlyAdapter
 
-from abi_fixtures import NEUTRAL_EVENTS
+from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS
 
 
 def plugin_root() -> Path:
@@ -73,10 +75,20 @@ def test_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
 def test_env_maps_match_for_every_adapter(kind, event, tmp_path: Path) -> None:
     ctx = context(tmp_path)
     expected = expected_env(ctx, event)
-    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter()):
+    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter(), KimiCodeAdapter()):
         produced = adapter.hook_env(event, ctx)
         assert dict(produced.values) == expected
         assert produced.suppressed == ("CLAUDE_ENV_FILE", "CLAUDE_CODE_TASK_LIST_ID")
+
+
+@pytest.mark.parametrize("kind,event", KIMI_EVENTS, ids=[kind for kind, _ in KIMI_EVENTS])
+def test_kimi_frame_bytes_match_the_neutral_contract_for_every_supported_kind(kind, event) -> None:
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+    neutral_frame = DshAdapter().legacy_stdin(event)
+    assert normalized.raw["future_native_field"] == {"preserved": True}
+    assert kimi_frame.data == neutral_frame.data
+    assert kimi_frame.source == "kimi-code-synthesized"
 
 
 def test_claude_env_uses_the_normalised_event_not_the_raw_frame(tmp_path: Path) -> None:
