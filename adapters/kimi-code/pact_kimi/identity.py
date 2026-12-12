@@ -262,6 +262,8 @@ class IdentityStore:
         active = state["active"]
         if active is not None:
             return self._specialist(active)
+        if len(state["pending"]) == 1 and state["pending"][0].get("resume_id") is not None:
+            return self._specialist(state["pending"][0])
         if state["pending"]:
             return self._ambiguous(state, "tool frame arrived before a unique specialist binding")
         return self._main(state)

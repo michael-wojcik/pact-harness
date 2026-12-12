@@ -79,6 +79,38 @@ class IdentityTest(unittest.TestCase):
             resumed_result["tool_call_id"] = "call_resume_1"
             self.assertEqual(store.resolve(resumed_result).actor["role"], "lead")
 
+    def test_resume_child_tool_may_precede_subagent_start(self) -> None:
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with self.store() as store:
+            store.resolve(start)
+            store.resolve(self.parallel[3])
+            store.resolve(self.parallel[5])
+            store.resolve(self.parallel[17])
+            store.resolve(self.parallel[21])
+            resume = copy.deepcopy(self.parallel[3])
+            resume["tool_call_id"] = "call_resume_early"
+            resume["tool_input"] = {
+                "description": "Resume review",
+                "prompt": "PACT_BOARD_MEMBER=reviewer-1\nResume review",
+                "resume": "agent-1",
+            }
+            self.assertIsNone(store.resolve(resume).issue)
+            early_tool = copy.deepcopy(self.basic[3])
+            early_tool["session_id"] = resume["session_id"]
+            early_tool["cwd"] = resume["cwd"]
+            early_tool["tool_call_id"] = "call_early_child"
+            early = store.resolve(early_tool)
+            self.assertIsNone(early.issue)
+            self.assertEqual(early.actor["role"], "teammate")
+            self.assertEqual(early.board_member, "reviewer-1")
+            self.assertEqual(early.parent_call_id, "call_resume_early")
+            resumed_start = copy.deepcopy(self.parallel[5])
+            resumed_start["prompt"] = "<git-context status=\"unavailable\"/>\n\nPACT_BOARD_MEMBER=reviewer-1\nResume review"
+            self.assertIsNone(store.resolve(resumed_start).issue)
+            store.resolve(self.parallel[17])
+            store.resolve(self.parallel[21])
+
     def test_real_agent_resume_capture_replays_across_processes(self) -> None:
         from pact_kimi.events import normalize
 
