@@ -356,7 +356,5 @@
     "preserves":["user config","other plugins and hooks","user MCP entries","user-modified assets","durable PACT journal/memory/board state"],
     "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
   },
-  "openActionableGaps": [
-    {"id":"M12","summary":"Production doctor must evaluate and render the sibling matrices through adapter-neutral conformance paths","owner":"kimi-conform"}
-  ]
+  "openActionableGaps": []
 }

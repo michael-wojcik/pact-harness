@@ -67,10 +67,13 @@ absolute Python 3.12 interpreter, rewrites hook and MCP commands, aligns
 inherited session/workspace identity and secrets, and writes an ownership manifest
 at `$PACT_HOME/pact-harness/kimi-code-install.json`.
 
-The sibling matrices are committed conformance evidence. Current Kimi doctor
-renders install/activation/host-limit and MCP health but does not yet evaluate or
-render those matrices; adapter-neutral doctor integration is an open P6 follow-up,
-so no doctor-visibility rung is claimed.
+The sibling matrices are committed and production-evaluated conformance evidence.
+M12's real CLI doctor runs passed in both managed modes with 35 registrations/34
+reachable, 14 gate rows, 48 catalog rows, 30 claim rows, 19 live MCP tools and
+warm worker health. Negative doctor receipts cover live MCP drift, missing gate
+evidence and corrupt claims. M9 independently ran the 16 production conformance
+tests green. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from
+this visibility alone.
 
 Reinstall uses staged swaps and hash-selective preservation. A user-modified
 asset remains modified and produces a warning; unexpected modification of an
