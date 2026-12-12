@@ -209,3 +209,46 @@ def test_is_temp_root_accepts_tmp_and_the_system_temp_dir() -> None:
     # instead of hard-coding the macOS alias (the CI runner is Linux).
     assert paths.is_temp_root(Path("/tmp").resolve() / "pact-paths-probe")
     assert not paths.is_temp_root(Path("/pact-harness-durable-state"))
+
+
+def test_kimi_dual_projects_with_the_same_name_have_distinct_roots(tmp_path: Path) -> None:
+    first_project = tmp_path / "one" / "same-name"
+    second_project = tmp_path / "two" / "same-name"
+    first_kimi = first_project / ".kimi-code"
+    second_kimi = second_project / ".kimi-code"
+    stale_claude = tmp_path / "stale-claude"
+    first = paths.resolve_state_root(
+        adapter="kimi-code",
+        env={"KIMI_CODE_HOME": str(first_kimi), "CLAUDE_CONFIG_DIR": str(stale_claude)},
+        home=tmp_path / "host-home",
+    )
+    second = paths.resolve_state_root(
+        adapter="kimi-code",
+        env={"KIMI_CODE_HOME": str(second_kimi), "CLAUDE_CONFIG_DIR": str(stale_claude)},
+        home=tmp_path / "host-home",
+    )
+    assert first.path == first_project / ".pact"
+    assert second.path == second_project / ".pact"
+    assert first.path != second.path
+    assert first_kimi != second_kimi
+    assert first.path != first_kimi and second.path != second_kimi
+
+
+def test_kimi_state_does_not_follow_a_symlinked_host_home(tmp_path: Path) -> None:
+    sandbox = tmp_path / "sandbox"
+    outside = tmp_path / "outside"
+    host_home = tmp_path / "host-home"
+    sandbox.mkdir()
+    outside.mkdir()
+    host_home.mkdir()
+    kimi = sandbox / "kimi"
+    kimi.symlink_to(outside, target_is_directory=True)
+    state = paths.resolve_state_root(
+        adapter="kimi-code",
+        env={"KIMI_CODE_HOME": str(kimi)},
+        home=host_home,
+    )
+    assert state.path == sandbox / ".pact"
+    assert state.path.resolve() == sandbox.resolve() / ".pact"
+    assert list(outside.iterdir()) == []
+    assert list(host_home.iterdir()) == []

@@ -82,8 +82,9 @@ PROVIDER_PID=""
 
 # C1 (cold review): a leg that aborts mid-phase must not report green. Each leg
 # declares how many checks it emits; the dispatcher turns a short count into a
-# failure (the whole-run totals are selftest 8, --state 19, --migration 19).
-EXPECTED_SELFTEST_CHECKS=7
+# failure (the whole-run totals are --selftest 9, --state 21, --migration 22,
+# and --all 34).
+EXPECTED_SELFTEST_CHECKS=8
 EXPECTED_STATE_CHECKS=11
 EXPECTED_MIGRATION_CHECKS=13
 
@@ -446,6 +447,7 @@ sandbox_env() {
   export PACT_HOME="$WORK/state"
   export HOME="$PACT_HOME/claude-compat/home"
   export CLAUDE_CONFIG_DIR="$PACT_HOME"
+  export KIMI_CODE_HOME="$WORK/kimi-code-home"
   export DSH_HOME="$PACT_HOME/dsh"
   export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
   export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
@@ -509,10 +511,14 @@ selftest() {
   printf "ok\n" > "$state/pact-sessions/session-journal.jsonl"
   printf "ok\n" > "$state/claude-compat/home/.claude/pact-memory/memory.db"
   printf "ok\n" > "$project/.claude/CLAUDE.md"
-  # S4: the three contract rows the allowlist previously disagreed with.
-  mkdir -p "$state/pact-memory/session-tracking" "$state/protocols" "$state/config/xdg"
+  # Seed each declared state class whose allowlist entry must be exercised.
+  mkdir -p "$state/pact-memory/session-tracking" "$state/pact-filler-state" "$state/protocols" "$state/config/xdg" "$state/kimi-code/board/projects/project-hash/sessions/session-a-0123456789ab"
   printf "ok\n" > "$state/pact-memory/session-tracking/tracked.json"
+  printf "ok\n" > "$state/pact-filler-state/session.json"
   printf "ok\n" > "$state/protocols/asset.md"
+  printf "{}\n" > "$state/kimi-code/board/projects/project-hash/state.json"
+  : > "$state/kimi-code/board/projects/project-hash/state.lock"
+  printf '{"v":1,"type":"task_created","ts":"2026-01-01T00:00:00Z","event_id":"event-1","session_id":"session-a","task_id":"1","team":"pact-demo","subject":"Task"}\n' > "$state/kimi-code/board/projects/project-hash/sessions/session-a-0123456789ab/session-journal.jsonl"
   printf "ok\n" > "$state/config/xdg/settings.json"
   # S1: the two install-created asset links (the vendor's Claude-shaped protocol
   # link and the DSH profile's adapter link) are allowed in their locations.
@@ -556,6 +562,16 @@ selftest() {
     bad "selftest-symlink: refused without the SYMLINKED_TEAM code"
   fi
   rm -f "$state/teams/t1"
+
+  ln -s "$sel/outside" "$state/pact-filler-state/escape"
+  if audit "$state" "$project" "selftest-filler-symlink"; then
+    bad "selftest-filler-symlink: a filler-state escape was accepted"
+  elif grep -q "^ESCAPE" "$ART/audit-selftest-filler-symlink.txt"; then
+    ok "selftest-filler-symlink: a filler-state symlink escape was refused with ESCAPE"
+  else
+    bad "selftest-filler-symlink: refused without the ESCAPE code"
+  fi
+  rm -f "$state/pact-filler-state/escape"
 
   mkdir -p "$state/agents"
   ln -s "$ROOT/adapters" "$state/agents/asset-link"
@@ -696,8 +712,21 @@ for class_id in ("memory-db", "backlog", "agent-memory"):
         problems.append("%s resolved outside the compat root: %r" % (class_id, where))
 if data.get("contract_artifact") != "docs/state-contract.md":
     problems.append("contract_artifact=%r" % (data.get("contract_artifact"),))
-if len(data.get("state_contract") or []) != 20:
-    problems.append("state_contract has %d rows, expected 20" % len(data.get("state_contract") or []))
+compat_writes = data.get("compat_writes") or {}
+if set(compat_writes) != {"memory-db", "project-memory", "backlog", "agent-memory"}:
+    problems.append("compat writes differ from the four declared classes: %r" % sorted(compat_writes))
+rows = data.get("state_contract") or []
+if len(rows) != 23:
+    problems.append("state_contract has %d rows, expected 23" % len(rows))
+filler = [row for row in rows if row.get("path") == "filler + acceptance-wait state"]
+if len(filler) != 1 or filler[0].get("owner") != "PACT_HOME":
+    problems.append("filler state is missing or not PACT_HOME-owned: %r" % filler)
+board = [row for row in rows if row.get("path") == "Kimi PACT board"]
+if len(board) != 1 or board[0].get("owner") != "PACT_HOME":
+    problems.append("Kimi board state is missing or not PACT_HOME-owned: %r" % board)
+journal = [row for row in rows if row.get("path") == "Kimi canonical HANDOFF journal"]
+if len(journal) != 1 or journal[0].get("owner") != "PACT_HOME":
+    problems.append("Kimi canonical journal is missing or not PACT_HOME-owned: %r" % journal)
 if problems:
     print("; ".join(problems))
     raise SystemExit(1)
@@ -804,6 +833,7 @@ migration_phase() (
   export HOME="$mig/home"
   export CLAUDE_CONFIG_DIR="$PACT_HOME"
   export CLAUDE_PROJECT_DIR="$mig/project"
+  export KIMI_CODE_HOME="$mig/kimi-code-home"
   export DSH_HOME="$mig/dsh"
   export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
   export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
