@@ -288,6 +288,14 @@ MCP with the same server name overrode user MCP in the live probe and was trust-
 gated, so doctor must identify the effective server rather than assuming the user
 entry won.
 
+**Activation boundary:** M4's isolated host run activated managed agents/hooks but
+not manifest-only MCP. The direct server command and an explicit `mcp.json`
+registration exposed all 19 tools. Do not treat the plugin manifest alone as MCP
+activation evidence; the installer must implement or formally require the proven
+explicit registration path and pass fresh shadow/enforce host receipts. This
+activation gap remains open while M4 uses the isolated explicit configuration for
+its full-flow dogfood.
+
 ## Upstream inventory and event mapping
 
 The vendored registry is authoritative. The adapter's single Kimi manifest hook
