@@ -1,7 +1,7 @@
 ---
 name: rePACT
 description: Recursive nested PACT cycle for complex sub-tasks
-argument-hint: [backend|frontend|database|prepare|test|architect|devops|security|qa] <sub-task description>
+argument-hint: "[backend|frontend|database|prepare|test|architect|devops|security|qa] <sub-task description>"
 ---
 Run a recursive PACT cycle for this sub-task: $ARGUMENTS
 

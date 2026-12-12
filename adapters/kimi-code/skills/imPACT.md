@@ -1,7 +1,7 @@
 ---
 name: imPACT
 description: Triage after hitting blocker (Is help and/or a redo needed?)
-argument-hint: [e.g., similar errors keep occurring despite attempts to fix]
+argument-hint: "[e.g., similar errors keep occurring despite attempts to fix]"
 ---
 You hit a blocker: $ARGUMENTS
 

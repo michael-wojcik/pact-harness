@@ -49,6 +49,8 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
             skill_fields, skill_body = frontmatter_and_body(skill_paths[name].read_text())
             self.assertEqual(skill_fields.get("name"), name, name)
             self.assertEqual(skill_fields.get("description"), command_fields.get("description"), name)
+            if "argument-hint" in skill_fields:
+                self.assertRegex(skill_fields["argument-hint"], r'^".*"$', name)
             self.assertEqual(skill_body, command_body, name)
             self.assertIn("## Kimi Code execution contract", skill_body, name)
 

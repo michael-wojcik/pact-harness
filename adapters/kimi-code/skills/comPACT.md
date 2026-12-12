@@ -1,7 +1,7 @@
 ---
 name: comPACT
 description: Dispatch serial specialists for self-contained tasks. No PACT phases needed.
-argument-hint: [backend|frontend|database|prepare|test|architect|devops|security|qa] <task>
+argument-hint: "[backend|frontend|database|prepare|test|architect|devops|security|qa] <task>"
 ---
 Dispatch serial specialists for this self-contained task: $ARGUMENTS
 

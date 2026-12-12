@@ -1,7 +1,7 @@
 ---
 name: plan-mode
 description: Multi-agent planning consultation (no implementation)
-argument-hint: [e.g., add user authentication with JWT]
+argument-hint: "[e.g., add user authentication with JWT]"
 ---
 Create a comprehensive implementation plan for: $ARGUMENTS
 

@@ -1,7 +1,7 @@
 ---
 name: peer-review
 description: Peer review of current work (commit, create PR, multi-agent review)
-argument-hint: [e.g., feature X implementation]
+argument-hint: "[e.g., feature X implementation]"
 ---
 
 ## Kimi Code execution contract

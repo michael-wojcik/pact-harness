@@ -1,7 +1,7 @@
 ---
 name: orchestrate
 description: Delegate a task to PACT specialist agents
-argument-hint: [e.g., implement feature X]
+argument-hint: "[e.g., implement feature X]"
 ---
 Orchestrate specialist PACT agents through the PACT workflow to address: $ARGUMENTS
 

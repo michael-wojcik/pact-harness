@@ -1,7 +1,7 @@
 ---
 name: telegram-setup
 description: Set up Telegram notifications for PACT
-argument-hint:
+argument-hint: ""
 ---
 
 ## Kimi Code execution contract
