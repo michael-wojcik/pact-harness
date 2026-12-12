@@ -155,3 +155,5 @@ No vendor edits. `docs/roadmap.md` and `CHANGELOG.md` stay lead-owned at close.
 | R3 | G-19: support the desktop/GUI profile via the block-only path + restart instruction (recommended) vs declare it unsupported and remove the conflicting claim? | **Support** — the installer is already reversible; the docs are the defect. |
 | R4 | G-15: declaration registry with pinned counts (recommended) vs rewriting the ToolSearch/python3 prose? | **Declarations** — rewriting 135 call sites is not P5-sized and risks meaning drift; the registry keeps honesty and leaves a rewrite ledger. |
 | R5 | A true second host adapter as a **P6 candidate** (recommended) with the suite as its precondition? | **Yes** — D6's contract route is satisfied; the suite tells a future adapter exactly what to implement. |
+
+2026-12-12 note: the recorded directory-form command was valid on Node 20; Node 24 requires the explicit glob (node --test test/*.test.js), which also executed any non-test file under test/ — see PR #56.

@@ -141,3 +141,5 @@ The script has **no dry-run**; it mutates the vendored submodule and the pin in 
 - `corpus replay harness/corpus/pact-4.8.39.json` (4.8.41 tree): `ok true, cells 48, changes [], added [], removed []`.
 - Playbook: 4.8.39 vs 4.8.41 builds → identical after normalizing the plugin-root prefix (same counts, same `pact` fields); live profile playbook `plugin_root = vendor/pact-plugin/pact-plugin`, so skill/reference reads are zero-copy.
 - Post-sync manifest simulation: committed (script order) vs fresh (new pin) differs on `pact` only — the test that would fail.
+
+2026-12-12 note: the recorded directory-form command was valid on Node 20; Node 24 requires the explicit glob (node --test test/*.test.js), which also executed any non-test file under test/ — see PR #56.
