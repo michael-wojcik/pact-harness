@@ -291,8 +291,6 @@ its named witness, or as a declaration with reproducible evidence.
   points at while it restricts 2FA-bypass tokens (account changes August 2026,
   direct publishing January 2027).
 
-## Unreleased
-
 ## v0.6.1 — 2026-12-03
 
 ### Platform generality and honest docs (milestone P5)
