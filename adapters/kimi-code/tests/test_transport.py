@@ -74,6 +74,50 @@ class TransportTest(unittest.TestCase):
                 WorkerClient(self.config(timeout=0.2)).evaluate(self.event)
             self.assertLess(time.monotonic() - started, 0.45)
 
+    def test_cold_start_shares_the_evaluation_deadline(self) -> None:
+        source = Path(self.temporary.name) / "slow-worker-source"
+        package = source / "pact_harness"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "__main__.py").write_text(
+            "import time\n"
+            "time.sleep(0.4)\n"
+        )
+        config = HostConfig(
+            python=sys.executable,
+            plugin_root=self.plugin,
+            state_root=self.state,
+            socket_path=self.socket,
+            mode="enforce",
+            timeout_s=0.2,
+            start_timeout_s=0.2,
+        )
+        with patch.dict(os.environ, {"PYTHONPATH": str(source)}, clear=False):
+            started = time.monotonic()
+            with self.assertRaises(TransportError):
+                WorkerClient(config).evaluate(self.event)
+            self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_host_budget_always_keeps_margin(self) -> None:
+        from pact_kimi.config import ConfigError
+
+        with self.assertRaises(ConfigError):
+            HostConfig.from_env(
+                {
+                    "PACT_PYTHON": sys.executable,
+                    "PACT_PLUGIN_ROOT": str(self.plugin),
+                    "PACT_HOME": str(self.state),
+                    "PACT_KIMI_TIMEOUT_S": "20",
+                }
+            )
+
+    def test_trickled_response_cannot_outlive_deadline(self) -> None:
+        with FakeWorker(self.socket, trickle_s=0.01):
+            started = time.monotonic()
+            with self.assertRaises(TransportError):
+                WorkerClient(self.config(timeout=0.1)).evaluate(self.event)
+            self.assertLess(time.monotonic() - started, 0.3)
+
     def test_rewrite_event_applicability_is_enforced(self) -> None:
         response = evaluation_response(host=[{"kind": "update_tool_output", "output": "wrong"}])
         with FakeWorker(self.socket, response=response):
@@ -158,6 +202,17 @@ class TransportTest(unittest.TestCase):
                     "PACT_KIMI_SOCKET": str(Path(self.temporary.name) / "outside.sock"),
                 }
             )
+        outside = Path(self.temporary.name) / "outside"
+        with self.assertRaises(ConfigError):
+            HostConfig.from_env(
+                {
+                    "PACT_PYTHON": sys.executable,
+                    "PACT_PLUGIN_ROOT": str(self.plugin),
+                    "PACT_HOME": str(self.state),
+                    "PACT_KIMI_SOCKET": str(self.state / ".." / "outside" / "worker.sock"),
+                }
+            )
+        self.assertFalse(outside.exists())
 
 
 if __name__ == "__main__":

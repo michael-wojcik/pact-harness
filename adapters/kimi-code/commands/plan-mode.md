@@ -4,6 +4,10 @@ argument-hint: [e.g., add user authentication with JWT]
 ---
 Create a comprehensive implementation plan for: $ARGUMENTS
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their required context. Every concurrent or parallel consultation below runs serially through `Agent(description=..., prompt=..., subagent_type=...)`, waiting for each result. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+
 **This is PLANNING ONLY** — no code changes, no git branches, no implementation.
 
 ---
@@ -13,17 +17,17 @@ Create a comprehensive implementation plan for: $ARGUMENTS
 Create a planning Task hierarchy:
 
 ```
-1. `TaskCreate`: Planning task "Plan: {feature}"
-2. `TaskUpdate`: Planning task status = "in_progress"
+1. `pact_task_create`: Planning task "Plan: {feature}"
+2. `pact_task_update`: Planning task status = "in_progress"
 3. Analyze: Which specialists to consult?
-4. `TaskCreate`: Consultation task(s) — one per specialist
-5. `TaskUpdate`: Consultation tasks status = "in_progress"
-6. `TaskUpdate`: Planning task addBlockedBy = [consultation IDs]
+4. `pact_task_create`: Consultation task(s) — one per specialist
+5. `pact_task_update`: Consultation tasks status = "in_progress"
+6. `pact_task_update`: Planning task addBlockedBy = [consultation IDs]
 7. Dispatch specialists in parallel (planning-only mode)
 8. Monitor until consultations complete
-9. `TaskUpdate`: Consultation tasks status = "completed" (as each completes)
+9. `pact_task_update`: Consultation tasks status = "completed" (as each completes)
 10. Synthesize → write plan document
-11. `TaskUpdate`: Planning task status = "completed", metadata.artifact = plan path
+11. `pact_task_update`: Planning task status = "completed", metadata.artifact = plan path
 ```
 
 **Example structure:**
@@ -194,22 +198,22 @@ Each consultant dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{specialist}: TEACHBACK for plan consultation on {feature}"`, owner = consultant. Description: lightweight understanding-confirm of the consultation scope.
 - **Task B** — primary consultation. `subject = "{specialist}: plan consultation for {feature}"`, owner = consultant, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call. The consultant claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `TaskUpdate(A, status="completed")` FIRST, then the wake-signal `SendMessage(to=consultant, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the consultant wakes to claim B and produce the consultation HANDOFF. The consultant writes the HANDOFF and signals stage-ready, then idles — **you (the lead) complete Task B**, not the consultant. Lead-side completion is what reliably journals the consultation HANDOFF; a consultant self-completing their own Task B can leave the HANDOFF unrecorded.
+Both are created BEFORE the `Agent(...)` spawn call. The consultant claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=consultant, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the consultant wakes to claim B and produce the consultation HANDOFF. The consultant writes the HANDOFF and signals stage-ready, then idles — **you (the lead) complete Task B**, not the consultant. Lead-side completion is what reliably journals the consultation HANDOFF; a consultant self-completing their own Task B can leave the HANDOFF unrecorded.
 
 ```
 # A-FIRST ORDERING (required): create Task A (the teachback gate) BEFORE Task B so the gate gets the LOWER id. Creating Task B first — giving the gate the HIGHER id — is WRONG: it inverts the intuitive "lower id = earlier" reading. The blocking wiring below legitimately names both ids because it runs AFTER both tasks exist.
-A_id = TaskCreate(
+A_id = pact_task_create(
     subject="{specialist}: TEACHBACK for plan consultation on {feature}",
     description="DOGFOOD TEACHBACK GATE.\n\n"
                 "Submit TEACHBACK by writing metadata.teachback_submit (per pact-teachback skill). "
-                "Then send the notify SendMessage carrying the canonical payload verbatim (pact-teachback Step 2). "
+                "Then send the notify pact_message_send carrying the canonical payload verbatim (pact-teachback Step 2). "
                 "SET intentional_wait{reason=awaiting_lead_completion}. End the turn (idle). "
                 "DO NOT mark this task completed — team-lead-only completion.\n\n"
-                "When Task B unblocks, claim it (TaskUpdate status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
-                "Mission for Task B: the primary-work task assigned to you in your TaskList (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
+                "When Task B unblocks, claim it (pact_task_update status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
+                "Mission for Task B: the primary-work task assigned to you in your pact_task_list (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
 )
-TaskUpdate(A_id, owner="{specialist-name}")
-B_id = TaskCreate(
+pact_task_update(A_id, owner="{specialist-name}")
+B_id = pact_task_create(
     subject="{specialist}: plan consultation for {feature}",
     description="<consultation mission>\n\nWrite metadata.handoff whatever the size of the deliverable — a consultation whose product is a JUDGEMENT rather than a CHANGE carries its value in the rationale, not in any diff.",
     metadata={
@@ -227,8 +231,8 @@ B_id = TaskCreate(
         }
     }
 )
-TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])
-TaskUpdate(A_id, addBlocks=[B_id])
+pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])
+pact_task_update(A_id, addBlocks=[B_id])
 ```
 
 The teachback gate is lightweight ("understanding-confirm" with no implementation gate consequence) — plan-mode dispatches are read-mostly. The `Agent()` `prompt` does NOT change shape.
@@ -237,11 +241,11 @@ The teachback gate is lightweight ("understanding-confirm" with no implementatio
 
 **Dispatch each consultant** — for each consultant, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
-1. `TaskCreate(subject="{specialist}: TEACHBACK for plan consultation on {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
-2. `TaskCreate(subject="{specialist}: plan consultation for {feature}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
-   - Task B's `description` is "PLANNING CONSULTATION ONLY — No implementation.\n\nFIRST claim this task (`TaskUpdate` status=in_progress) before beginning the consultation — pre-assigned to you but still pending; you flip it, not the lead.\n\nTask: {task description}\n\n[full template content from above]\n\nIf upstream context is referenced, read the upstream task file first — `TaskGet` does NOT surface metadata."
-3. `TaskUpdate(A_id, owner="{specialist-name}", addBlocks=[B_id])`
-4. `TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
+1. `pact_task_create(subject="{specialist}: TEACHBACK for plan consultation on {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
+2. `pact_task_create(subject="{specialist}: plan consultation for {feature}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
+   - Task B's `description` is "PLANNING CONSULTATION ONLY — No implementation.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before beginning the consultation — pre-assigned to you but still pending; you flip it, not the lead.\n\nTask: {task description}\n\n[full template content from above]\n\nIf upstream context is referenced, read the upstream task file first — `pact_task_get` does NOT surface metadata."
+3. `pact_task_update(A_id, owner="{specialist-name}", addBlocks=[B_id])`
+4. `pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
 5. **Journal event**: write one `variety_assessed` event per dispatched Task B before spawning, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference). If a journal block fails at a write or its read-back, read the last few lines of `{session_dir}/session-journal.jsonl`: if the expected event is there, the write landed, so do not write it again; otherwise re-run only that write and its read-back, once. Then run, in order, each write that follows it in the block, each with its read-back.
    ```bash
    set -e
@@ -262,7 +266,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
+  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -343,7 +347,7 @@ After collecting all specialist outputs, use extended thinking to synthesize:
 
 After synthesis passes validation, verify each specialist agrees with the synthesis of their perspective.
 
-**Mechanism**: `SendMessage` to each specialist who contributed to verify:
+**Mechanism**: `pact_message_send` to each specialist who contributed to verify:
 > "My synthesis of your perspective: [summary of their input as represented in the plan]. Does this accurately represent your input? Did I resolve conflicts involving your domain correctly?"
 
 **Handling responses**:
@@ -355,9 +359,9 @@ This verifies the orchestrator's understanding matches what specialists actually
 
 ### Phase 3: Plan Output
 
-**`TaskUpdate`**: Planning task completed with artifact path:
+**`pact_task_update`**: Planning task completed with artifact path:
 ```
-TaskUpdate(
+pact_task_update(
   taskId=planning_task_id,
   status="completed",
   metadata={
@@ -388,9 +392,9 @@ JSON
 **Trigger a harvest** (consult-only durability): plan-mode is a consultation-only flow with no later CODE/peer-review boundary to trigger memory harvest, so the plan doc and the consultation HANDOFFs would otherwise never reach pact-memory. Create a secretary harvest task after writing the plan so the `artifact_paths` event resolves and the consultation HANDOFFs distill into institutional memory:
 
 ```
-TaskCreate(subject="secretary: harvest plan-mode consultation",
+pact_task_create(subject="secretary: harvest plan-mode consultation",
   description="Harvest HANDOFFs and artifact_paths for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill, resolving artifact_paths events to read the plan doc and any consultation artifacts off disk. Report summary when done.")
-TaskUpdate(taskId, owner="secretary")
+pact_task_update(taskId, owner="secretary")
 ```
 
 **Handling existing plans**:
@@ -619,12 +623,12 @@ The orchestrator should reference this plan during execution.
 ## Signal Monitoring
 
 Monitor for blocker/algedonic signals via:
-- **`SendMessage`**: Teammates send blockers and algedonic signals directly to the team-lead
-- **`TaskList`**: Check for tasks with blocker metadata or stalled status
+- **`pact_message_send`**: Teammates send blockers and algedonic signals directly to the team-lead
+- **`pact_task_list`**: Check for tasks with blocker metadata or stalled status
 
 On signal detected, handle via the Signal Task Handling procedure:
 
-When an agent reports a blocker or algedonic signal via `SendMessage`:
+When an agent reports a blocker or algedonic signal via `pact_message_send`:
 1. Create a signal Task (blocker or algedonic type)
 2. Block the agent's task via `addBlockedBy`
 3. For algedonic signals, amplify scope:

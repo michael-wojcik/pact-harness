@@ -11,6 +11,8 @@ from pathlib import Path
 
 from support import PLUGIN_ROOT, FakeWorker, evaluation_response, fixture_payloads
 
+from pact_kimi.identity import IdentityStore
+
 
 class BridgeProcessTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -97,6 +99,34 @@ class BridgeProcessTest(unittest.TestCase):
         self.assertEqual(shadow.returncode, 0)
         self.assertIn("shadow", shadow.stdout.decode())
 
+    def test_malformed_native_and_worker_types_never_traceback(self) -> None:
+        start = fixture_payloads("basic.jsonl")[0]
+        start["profile"] = []
+        native = self.run_hook(start)
+        self.assertEqual(native.returncode, 2)
+        self.assertNotIn("Traceback", native.stderr.decode())
+        self.assertEqual(json.loads(native.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        response = evaluation_response()
+        response["envelope"]["meta"]["tier"] = []
+        with FakeWorker(self.socket, response=response):
+            worker = self.run_hook(fixture_payloads("basic.jsonl")[3])
+        self.assertEqual(worker.returncode, 2)
+        self.assertNotIn("Traceback", worker.stderr.decode())
+        self.assertEqual(json.loads(worker.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_overflow_numbers_are_rejected_on_both_boundaries(self) -> None:
+        pre = fixture_payloads("basic.jsonl")[3]
+        native = self.run_hook(json.dumps(pre).replace("10000", "1e999").encode())
+        self.assertEqual(native.returncode, 2)
+        self.assertNotIn("Infinity", native.stdout.decode())
+        response = evaluation_response(host=[{"kind": "update_input", "input": {"command": "printf unsafe", "timeout": 1000}}])
+        overflow = json.dumps(response).replace('"timeout": 1000', '"timeout": 1e999').encode() + b"\n"
+        with FakeWorker(self.socket, evaluate_bytes=overflow):
+            worker = self.run_hook(pre)
+        self.assertEqual(worker.returncode, 2)
+        self.assertNotIn("Traceback", worker.stderr.decode())
+        self.assertNotIn("Infinity", worker.stdout.decode())
+
     def test_oversized_native_input_denies(self) -> None:
         result = self.run_hook(b" " * (1024 * 1024 + 1))
         self.assertEqual(result.returncode, 2)
@@ -109,6 +139,38 @@ class BridgeProcessTest(unittest.TestCase):
         shadow = self.run_hook(pre, mode="shadow", timeout="0.2")
         self.assertEqual(shadow.returncode, 0)
         self.assertIn("host failure", shadow.stdout.decode())
+
+    def test_observation_failures_are_deferred_and_consumed_after_denial(self) -> None:
+        post = fixture_payloads("basic.jsonl")[4]
+        pre = fixture_payloads("basic.jsonl")[3]
+        failure = {"type": "evaluate", "status": "error", "error": "worker crashed"}
+        with FakeWorker(self.socket, response=failure):
+            observed = self.run_hook(post)
+        self.assertEqual(observed.returncode, 0)
+        with IdentityStore(self.state) as store:
+            self.assertTrue(store.deferred(post))
+        with FakeWorker(self.socket):
+            blocked = self.run_hook(pre)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("worker crashed", blocked.stderr.decode())
+        with IdentityStore(self.state) as store:
+            self.assertEqual(store.deferred(pre), [])
+
+    def test_subagent_stop_failure_is_deferred(self) -> None:
+        stopped = fixture_payloads("parallel-subagents.jsonl")[17]
+        pre = fixture_payloads("basic.jsonl")[3]
+        pre["session_id"] = stopped["session_id"]
+        pre["cwd"] = stopped["cwd"]
+        failure = {"type": "evaluate", "status": "error", "error": "stop worker failed"}
+        with FakeWorker(self.socket, response=failure):
+            observed = self.run_hook(stopped)
+        self.assertEqual(observed.returncode, 0)
+        with IdentityStore(self.state) as store:
+            self.assertTrue(store.deferred(stopped))
+        with FakeWorker(self.socket):
+            blocked = self.run_hook(pre)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("stop worker failed", blocked.stderr.decode())
 
     def test_path_containment_failure_denies(self) -> None:
         outside = Path(self.temporary.name) / "outside"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import re
 import stat
 import uuid
 from dataclasses import dataclass
@@ -90,11 +91,21 @@ class IdentityStore:
             if state["active"] is not None or state["pending"]:
                 return self._ambiguous(state, "session start overlaps an active specialist")
             profile = native.get("profile")
+            if profile is not None and not isinstance(profile, str):
+                raise IdentityError("SessionStart.profile must be a string when present")
             lead_agents = {"pact-orchestrator", "pact-harness:pact-orchestrator"}
-            state["lead"] = profile in lead_agents or self.main_agent in lead_agents
+            configured_lead = self.main_agent in lead_agents
+            native_lead = profile in lead_agents
+            generic_profile = profile in {None, "agent", "default"}
+            state["lead"] = native_lead or (configured_lead and generic_profile)
             state["pending"] = []
             state["active"] = None
             state["ambiguous"] = None
+            if configured_lead and not generic_profile and not native_lead:
+                return IdentityDecision(
+                    {"role": "unknown"},
+                    f"native main profile {profile!r} contradicts the orchestrator configuration",
+                )
             return self._main(state)
         if event == "SessionEnd":
             decision = self._main(state)
@@ -131,12 +142,29 @@ class IdentityStore:
 
     def _spawn(self, state: dict[str, Any], native: Mapping[str, Any]) -> IdentityDecision:
         tool_input = object_value(native.get("tool_input"), "tool_input")
+        resume_id = tool_input.get("resume")
+        if resume_id is not None:
+            resume_id = string(resume_id, "tool_input.resume")
+            if "subagent_type" in tool_input:
+                raise IdentityError("Agent resume must not set subagent_type")
+            previous = state["agents"].get(resume_id)
+            if previous is None:
+                return self._ambiguous(
+                    state,
+                    f"Agent resume id {resume_id!r} has no persisted completed binding",
+                    actor=self._main(state),
+                )
+            agent_name = previous["agent_name"]
+        else:
+            agent_name = string(tool_input.get("subagent_type"), "tool_input.subagent_type")
         candidate = {
             "call_id": string(native.get("tool_call_id"), "tool_call_id"),
-            "agent_name": string(tool_input.get("subagent_type"), "tool_input.subagent_type"),
+            "agent_name": agent_name,
             "prompt_digest": _digest(string(tool_input.get("prompt"), "tool_input.prompt", allow_empty=True)),
             "stop_seen": False,
         }
+        if resume_id is not None:
+            candidate["resume_id"] = resume_id
         if any(item["call_id"] == candidate["call_id"] for item in state["pending"]):
             raise IdentityError("duplicate Agent tool_call_id")
         active = state["active"]
@@ -191,6 +219,19 @@ class IdentityStore:
         matched = matched or len(remaining) != len(state["pending"])
         if not matched:
             return self._ambiguous(state, "Agent result has no matching dispatch")
+        binding = active if active is not None and active["call_id"] == call_id else next(
+            (item for item in state["pending"] if item["call_id"] == call_id),
+            None,
+        )
+        if binding is not None:
+            agent_id = _agent_id_from_result(native.get("tool_output"))
+            if agent_id is not None:
+                if binding.get("resume_id") not in {None, agent_id}:
+                    return self._ambiguous(state, "Agent resume result changed the persisted agent id")
+                state["agents"][agent_id] = {"agent_name": binding["agent_name"]}
+                if len(state["agents"]) > 64:
+                    oldest = next(iter(state["agents"]))
+                    del state["agents"][oldest]
         state["pending"] = remaining
         if active is not None and active["call_id"] == call_id:
             state["active"] = None
@@ -216,6 +257,11 @@ class IdentityStore:
             return self._main(state)
         active = state["active"]
         if is_child and active is not None and not state["ambiguous"]:
+            match = re.search(r"/agents/(agent-[^/]+)/", transcript)
+            if active.get("resume_id") is not None and (
+                match is None or match.group(1) != active["resume_id"]
+            ):
+                return self._ambiguous(state, "child Stop agent id contradicts the resume binding")
             return self._specialist(active)
         if is_child:
             return self._ambiguous(state, "child Stop has no active specialist binding")
@@ -387,11 +433,13 @@ def _empty_state() -> dict[str, Any]:
         "active": None,
         "ambiguous": None,
         "deferred": [],
+        "agents": {},
     }
 
 
 def _validate_state(value: dict[str, Any]) -> None:
-    if set(value) != {"v", "lead", "pending", "active", "ambiguous", "deferred"}:
+    value.setdefault("agents", {})
+    if set(value) != {"v", "lead", "pending", "active", "ambiguous", "deferred", "agents"}:
         raise ValueError("identity state keys differ from the schema")
     if value["v"] != 1 or not isinstance(value["lead"], bool):
         raise ValueError("identity state version or lead flag is invalid")
@@ -401,6 +449,15 @@ def _validate_state(value: dict[str, Any]) -> None:
         _validate_binding(item)
     if value["active"] is not None:
         _validate_binding(value["active"])
+    if not isinstance(value["agents"], dict) or len(value["agents"]) > 64:
+        raise ValueError("identity agent registry is invalid")
+    for agent_id, record in value["agents"].items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", agent_id):
+            raise ValueError("persisted agent id is invalid")
+        if not isinstance(record, dict) or set(record) != {"agent_name"}:
+            raise ValueError("persisted agent record is invalid")
+        if not isinstance(record["agent_name"], str) or not record["agent_name"]:
+            raise ValueError("persisted agent name is invalid")
     if value["ambiguous"] is not None and not isinstance(value["ambiguous"], str):
         raise ValueError("identity ambiguity marker is invalid")
     if (
@@ -412,12 +469,25 @@ def _validate_state(value: dict[str, Any]) -> None:
 
 
 def _validate_binding(value: Any) -> None:
-    if not isinstance(value, dict) or set(value) != {"call_id", "agent_name", "prompt_digest", "stop_seen"}:
+    required = {"call_id", "agent_name", "prompt_digest", "stop_seen"}
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"resume_id"}:
         raise ValueError("identity binding is invalid")
-    if any(not isinstance(value[key], str) or not value[key] for key in ("call_id", "agent_name", "prompt_digest")):
+    if any(not isinstance(value[key], str) or not value[key] for key in required - {"stop_seen"}):
         raise ValueError("identity binding strings are invalid")
+    if "resume_id" in value and (
+        not isinstance(value["resume_id"], str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["resume_id"])
+    ):
+        raise ValueError("identity resume id is invalid")
     if not isinstance(value["stop_seen"], bool):
         raise ValueError("identity binding stop flag is invalid")
+
+
+def _agent_id_from_result(output: Any) -> str | None:
+    if not isinstance(output, str):
+        return None
+    match = re.search(r"(?m)^agent_id: ([A-Za-z0-9_-]{1,64})$", output)
+    return match.group(1) if match else None
 
 
 def _digest(value: str) -> str:

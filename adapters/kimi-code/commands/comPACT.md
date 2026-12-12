@@ -4,6 +4,10 @@ argument-hint: [backend|frontend|database|prepare|test|architect|devops|security
 ---
 Dispatch concurrent specialists for this self-contained task: $ARGUMENTS
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their required project/session/team/actor context. Every concurrent or parallel example below is executed serially: bind one member with `pact_member_add`, call `Agent(description=..., prompt=..., subagent_type=...)`, wait for its parent result, then continue. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+
 **MANDATORY: invoke concurrently for independent sub-tasks.** Sequential requires explicit file conflict or data dependency. If the task contains multiple independent items (bugs, endpoints, components), dispatch multiple specialists together — same type or mixed types — unless they share files.
 
 > ⚠️ **Independent ≠ same domain.** "Fix CSS layout + add server logging" = 1 frontend-coder + 1 backend-coder in parallel. The key criterion is independence (no shared files, no data dependencies), not domain uniformity.
@@ -15,27 +19,27 @@ Dispatch concurrent specialists for this self-contained task: $ARGUMENTS
 Create a simpler Task hierarchy than full orchestrate:
 
 ```
-1. `TaskCreate`: Feature task "{verb} {feature}" (self-contained task) — stamp metadata.variety.total (see below)
-2. `TaskUpdate`: Feature task status = "in_progress"
+1. `pact_task_create`: Feature task "{verb} {feature}" (self-contained task) — stamp metadata.variety.total (see below)
+2. `pact_task_update`: Feature task status = "in_progress"
 3. Analyze: How many agents needed?
-4. `TaskCreate`: Agent task(s) — direct children of feature
-5. `TaskUpdate`: Agent tasks status = "in_progress"
-6. `TaskUpdate`: Feature task addBlockedBy = [all agent IDs]
+4. `pact_task_create`: Agent task(s) — direct children of feature
+5. `pact_task_update`: Agent tasks status = "in_progress"
+6. `pact_task_update`: Feature task addBlockedBy = [all agent IDs]
 7. Dispatch agents concurrently with task IDs
-8. Monitor via `TaskList` until all agents complete
-9. `TaskUpdate`: Agent tasks status = "completed" (as each completes)
-10. `TaskUpdate`: Feature task status = "completed"
+8. Monitor via `pact_task_list` until all agents complete
+9. `pact_task_update`: Agent tasks status = "completed" (as each completes)
+10. `pact_task_update`: Feature task status = "completed"
 ```
 
 > Steps 8-10 are detailed in the [After Specialist Completes](#after-specialist-completes) section below (includes test verification and commit steps).
 
-> **Feature-task variety stamp (step 1).** Stamp the feature-level variety total on the feature `TaskCreate`, so the wrap-up Orchestration Retrospective can compute feature-vs-dispatch divergence instead of `feature_variety_missing`:
+> **Feature-task variety stamp (step 1).** Stamp the feature-level variety total on the feature `pact_task_create`, so the wrap-up Orchestration Retrospective can compute feature-vs-dispatch divergence instead of `feature_variety_missing`:
 > ```python
-> `TaskCreate(subject="{verb} {feature}", metadata={"variety": {"total": N}})`  # N = feature-level total, 4-16
+> `pact_task_create(subject="{verb} {feature}", metadata={"variety": {"total": N}})`  # N = feature-level total, 4-16
 > ```
 > Advisory, not enforced — the feature task has no teachback-gated sibling, so the dispatch-boundary gate cannot apply. The `.total` field is the load-bearing input `compute_variety_divergence` reads (the full 4-rationale block is fine too, but `.total` is the minimum). Mirrors what `orchestrate.md` already persists for its feature task.
 >
-> **Journal event**: after the feature `TaskCreate` carries its `metadata.variety` stamp, write a feature-level `variety_assessed` event keyed on the feature task id (no `scope` field — feature-level is the discriminator's absent value):
+> **Journal event**: after the feature `pact_task_create` carries its `metadata.variety` stamp, write a feature-level `variety_assessed` event keyed on the feature task id (no `scope` field — feature-level is the discriminator's absent value):
 > ```bash
 > set -e
 > trap 'rc=$?; echo "[JOURNAL WRITE FAILED] comPACT.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
@@ -143,7 +147,7 @@ Before invoking multiple specialists concurrently, perform this coordination che
 
 4. **Environment drift** — When dispatching subsequent agents after earlier ones complete, check `file-edits.json` for modified files and include deltas in prompts (see [pact-s2-coordination.md](../protocols/pact-s2-coordination.md#environment-drift-detection))
 
-5. **Persist `s2_boundaries` and `established_conventions`** — `TaskUpdate(codePhaseTaskId, metadata={"s2_boundaries": {...}, "established_conventions": {...}})`
+5. **Persist `s2_boundaries` and `established_conventions`** — `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {...}, "established_conventions": {...}})`
 
 **If conflicts cannot be resolved**: Sequence the work instead of dispatching concurrently.
 
@@ -192,28 +196,28 @@ Every specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{specialist}: TEACHBACK for {sub-task}"`, owner = teammate. Description: teachback expectations + dispatch context.
 - **Task B** — primary work. `subject = "{specialist}: {sub-task}"`, owner = teammate, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `TaskList`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `TaskUpdate(A, status="completed")` FIRST, then the wake-signal `SendMessage(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the teammate wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call so the teammate sees them on first `pact_task_list`. The teammate claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=teammate, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the teammate wakes to claim B.
 
 **Dispatch sequence (replaces single-task dispatch)**:
 
 ```
 # A-FIRST ORDERING (required): create Task A (the teachback gate) BEFORE Task B so the gate gets the LOWER id. Creating Task B first — giving the gate the HIGHER id — is WRONG: it inverts the intuitive "lower id = earlier" reading. The blocking wiring below legitimately names both ids because it runs AFTER both tasks exist.
 # 1. Create Task A (teachback gate)
-A_id = TaskCreate(
+A_id = pact_task_create(
     subject="{specialist}: TEACHBACK for {sub-task}",
     description="DOGFOOD TEACHBACK GATE for {sub-task}.\n\n"
                 "Submit TEACHBACK by writing metadata.teachback_submit using the CANONICAL field schema (do NOT improvise key names): understanding, most_likely_wrong, least_confident_item, first_action, variety_acknowledgment (an OBJECT). See the pact-teachback skill for field semantics. "
-                "Then send the notify SendMessage carrying the canonical payload verbatim (pact-teachback Step 2). "
+                "Then send the notify pact_message_send carrying the canonical payload verbatim (pact-teachback Step 2). "
                 "SET intentional_wait{reason=awaiting_lead_completion, expected_resolver=lead, since=<canonical_since() output>, covers_since=<the same value as since>}. End the turn (idle). "
                 "DO NOT mark this task completed — team-lead-only completion. Lead will mark completed "
-                "after teachback acceptance, then send a wake-signal SendMessage confirming Task B is claimable.\n\n"
-                "When Task B unblocks, claim it (TaskUpdate status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
-                "Mission for Task B: the primary-work task assigned to you in your TaskList (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
+                "after teachback acceptance, then send a wake-signal pact_message_send confirming Task B is claimable.\n\n"
+                "When Task B unblocks, claim it (pact_task_update status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
+                "Mission for Task B: the primary-work task assigned to you in your pact_task_list (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
 )
-TaskUpdate(A_id, owner="{specialist-name}")
+pact_task_update(A_id, owner="{specialist-name}")
 
 # 2. Create Task B (primary work) — per-dispatch variety stamping per pact-variety.md
-B_id = TaskCreate(
+B_id = pact_task_create(
     subject="{specialist}: {sub-task}",
     description="<full mission>\n\nWrite metadata.handoff whatever the size of the diff — a task whose deliverable is a JUDGEMENT rather than a CHANGE carries its value in the rationale, not in the diff.",
     metadata={
@@ -231,13 +235,13 @@ B_id = TaskCreate(
         }
     }
 )
-TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])
-TaskUpdate(A_id, addBlocks=[B_id])
+pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])
+pact_task_update(A_id, addBlocks=[B_id])
 
 # 3. Spawn the teammate via the canonical Agent() form (shown in §Invocation below).
 ```
 
-The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is encoded in the surrounding `TaskCreate` sequence, not in the `Agent()` call.
+The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is encoded in the surrounding `pact_task_create` sequence, not in the `Agent()` call.
 
 **Carve-outs** — single-task dispatch still applies for:
 
@@ -252,9 +256,9 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 When the task contains multiple independent items, invoke multiple specialists together with boundary context. For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
-1. `TaskCreate(subject="{specialist-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
-2. `TaskCreate(subject="{specialist-name}: {sub-task}", description=<see below>, metadata=<see below>)` — Task B.
-   - Task B's `description` carries the comPACT-concurrent mission: "comPACT mode (concurrent): You are one of [N] specialists working concurrently.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\n\nYOUR SCOPE: [specific sub-task]\nOTHER AGENTS' SCOPE: [what others handle]\n\nWork directly from this task description.\nIf upstream task IDs are provided, read their task files for prior decisions; `TaskGet` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nStay within your assigned scope.\n\nFIRST claim this task (`TaskUpdate` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes; fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\nIf you hit a blocker, STOP and `SendMessage` it to the team-lead at `{lead_address}`.\n\nTask: [this agent's specific sub-task]"
+1. `pact_task_create(subject="{specialist-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
+2. `pact_task_create(subject="{specialist-name}: {sub-task}", description=<see below>, metadata=<see below>)` — Task B.
+   - Task B's `description` carries the comPACT-concurrent mission: "comPACT mode (concurrent): You are one of [N] specialists working concurrently.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\n\nYOUR SCOPE: [specific sub-task]\nOTHER AGENTS' SCOPE: [what others handle]\n\nWork directly from this task description.\nIf upstream task IDs are provided, read their task files for prior decisions; `pact_task_get` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nStay within your assigned scope.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes; fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [this agent's specific sub-task]"
    - Task B's `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema):
      ```json
      {
@@ -272,8 +276,8 @@ When the task contains multiple independent items, invoke multiple specialists t
        }
      }
      ```
-3. `TaskUpdate(A_id, owner="{specialist-name}", addBlocks=[B_id])`
-4. `TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
+3. `pact_task_update(A_id, owner="{specialist-name}", addBlocks=[B_id])`
+4. `pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
 5. **Journal events** (both before spawning each specialist). First, one `variety_assessed` event per dispatched Task B, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference):
    ```bash
    set -e
@@ -309,7 +313,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
+  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -329,9 +333,9 @@ Use a single specialist agent only when:
 
 **Dispatch the specialist** — follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
-1. `TaskCreate(subject="{specialist-name}: TEACHBACK for {task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
-2. `TaskCreate(subject="{specialist-name}: {task}", description=<see below>, metadata=<see below>)` — Task B.
-   - Task B's `description` carries the comPACT mission: "comPACT mode: Work directly from this task description.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\nIf upstream task IDs are provided, read their task files for prior decisions; `TaskGet` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nFocus on the task at hand.\n\nFIRST claim this task (`TaskUpdate` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes (optional for trivial changes); fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\n> Smoke vs comprehensive tests: These are verification tests. Comprehensive coverage is TEST phase work.\n\nIf you hit a blocker, STOP and `SendMessage` it to the team-lead at `{lead_address}`.\n\nTask: [user's task description]"
+1. `pact_task_create(subject="{specialist-name}: TEACHBACK for {task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
+2. `pact_task_create(subject="{specialist-name}: {task}", description=<see below>, metadata=<see below>)` — Task B.
+   - Task B's `description` carries the comPACT mission: "comPACT mode: Work directly from this task description.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\nIf upstream task IDs are provided, read their task files for prior decisions; `pact_task_get` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nFocus on the task at hand.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes (optional for trivial changes); fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\n> Smoke vs comprehensive tests: These are verification tests. Comprehensive coverage is TEST phase work.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [user's task description]"
    - Task B's `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema):
      ```json
      {
@@ -349,8 +353,8 @@ Use a single specialist agent only when:
        }
      }
      ```
-3. `TaskUpdate(A_id, owner="{specialist-name}", addBlocks=[B_id])`
-4. `TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
+3. `pact_task_update(A_id, owner="{specialist-name}", addBlocks=[B_id])`
+4. `pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
 5. **Journal events** (both before spawning). First, one `variety_assessed` event per dispatched Task B, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference):
    ```bash
    set -e
@@ -383,7 +387,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
+  prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
@@ -392,12 +396,12 @@ Agent(
 ## Signal Monitoring
 
 Monitor for blocker/algedonic signals via:
-- **`SendMessage`**: Teammates send blockers and algedonic signals directly to the team-lead
-- **`TaskList`**: Check for tasks with blocker metadata or stalled status
+- **`pact_message_send`**: Teammates send blockers and algedonic signals directly to the team-lead
+- **`pact_task_list`**: Check for tasks with blocker metadata or stalled status
 
 On signal detected, handle via the Signal Task Handling procedure:
 
-When an agent reports a blocker or algedonic signal via `SendMessage`:
+When an agent reports a blocker or algedonic signal via `pact_message_send`:
 1. Create a signal Task (blocker or algedonic type)
 2. Block the agent's task via `addBlockedBy`
 3. For algedonic signals, amplify scope:
@@ -433,10 +437,10 @@ When dispatching an auditor, create its task with `metadata: {"completion_type":
 ## After Specialist Completes
 
 - [ ] **Receive HANDOFF** from specialist(s)
-- [ ] Agent tasks marked `completed` (agents self-manage their task status via `TaskUpdate`)
-- [ ] **Agreement verification**: `SendMessage` to specialist to confirm shared understanding of deliverables before committing. Background: [pact-ct-teachback.md](../protocols/pact-ct-teachback.md).
+- [ ] Agent tasks marked `completed` (agents self-manage their task status via `pact_task_update`)
+- [ ] **Agreement verification**: `pact_message_send` to specialist to confirm shared understanding of deliverables before committing. Background: [pact-ct-teachback.md](../protocols/pact-ct-teachback.md).
 - [ ] **Run the affected tests** — the tests the work affects, plus any suite subsets the plan names; if a mapping is unclear, run the smallest suite that contains the changed code. If tests fail → return to specialist for fixes (create new agent task, repeat). The full suite is the PR/project gate, not this boundary.
-- [ ] **Create atomic commit(s)** — stage and commit before proceeding. Lead owns commits; specialists stage + `SendMessage` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so TeammateIdle hooks do not nag while the team-lead works through the commit sequence; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
+- [ ] **Create atomic commit(s)** — stage and commit before proceeding. Lead owns commits; specialists stage + `pact_message_send` "stage-ready" and wait. A staging specialist should SET the `intentional_wait` task metadata (reason `awaiting_lead_commit`, resolver `lead`) before the stage-ready notify so TeammateIdle hooks do not nag while the team-lead works through the commit sequence; CLEAR on the team-lead's commit confirmation. See the "Intentional Waiting" section in `pact-agent-teams/SKILL.md` for the SET/CLEAR contract.
 - [ ] **Journal events**: After each commit, write a `commit` event:
   ```bash
   set -e
@@ -450,7 +454,7 @@ JSON
 JSON
   ```
 - [ ] **Calibration** — The secretary gathers calibration metrics during HANDOFF processing. When asked, provide a brief difficulty assessment: was actual difficulty higher, lower, or about the same as predicted? Which dimensions surprised you?
-- [ ] **Verify agent task completion**: On receiving each HANDOFF summary via `SendMessage`, check the agent's task status via `TaskList`. If still "in_progress", mark it completed: `TaskUpdate(taskId, status="completed")`.
+- [ ] **Verify agent task completion**: On receiving each HANDOFF summary via `pact_message_send`, check the agent's task status via `pact_task_list`. If still "in_progress", mark it completed: `pact_task_update(taskId, status="completed")`.
 - [ ] **Backlog boundary write** — the specialist's work is verified complete, a transition you WITNESSED, so set this item's status to `done` WITHOUT asking. Run the command rather than editing the file: it loads through `load_or_create`, which is what stashes the compare-and-swap baseline. A document built any other way is written with NO lost-update protection and nothing reports that.
   ```bash
   python3 "{plugin_root}/hooks/shared/backlog.py" set <item-id> --status done
@@ -458,9 +462,9 @@ JSON
   Report what you wrote. If the write is refused, report the refusal and carry on.
 - [ ] **Process specialist HANDOFFs** (dispatch as soon as the specialists have reported; the auditor need not have finished — this harvest writes no Working Memory block, and a later harvest picks up the auditor's HANDOFF):
   ```
-  TaskCreate(subject="secretary: harvest pending HANDOFFs",
+  pact_task_create(subject="secretary: harvest pending HANDOFFs",
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-  TaskUpdate(taskId, owner="secretary")
+  pact_task_update(taskId, owner="secretary")
   ```
 - [ ] **Journal event**: Write `phase_transition` to mark comPACT completion:
   ```bash
@@ -474,9 +478,9 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"phase_transition","phase":"CODE","status":"completed"}}
 JSON
   ```
-- [ ] **`TaskUpdate`**: Feature task status = "completed"
+- [ ] **`pact_task_update`**: Feature task status = "completed"
 
-If `TaskList` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/PACT:peer-review` at its verify-only re-review.
 
 > ⚠️ **When you ask the question below, do not shut down specialists before the user answers.**
 

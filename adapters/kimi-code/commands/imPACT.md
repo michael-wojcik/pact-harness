@@ -4,16 +4,20 @@ argument-hint: [e.g., similar errors keep occurring despite attempts to fix]
 ---
 You hit a blocker: $ARGUMENTS
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their required context. Every parallel augmentation below runs serially. Re-invoke a prior specialist with `Agent(description=..., prompt=..., resume=<agent-id>)`; use a fresh serial Agent for new context. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+
 ---
 
 ## Task Operations
 
 imPACT operates on blocker Tasks reported by agents.
 
-These are orchestrator-side operations (agents report blockers via `SendMessage` to the team-lead; the orchestrator manages Tasks):
+These are orchestrator-side operations (agents report blockers via `pact_message_send` to the team-lead; the orchestrator manages Tasks):
 
 ```
-1. `TaskGet(blocker_id)` — understand the blocker context
+1. `pact_task_get(blocker_id)` — understand the blocker context
 2. Triage: redo prior phase? need specialist? need user?
 3. Backlog boundary write: you witnessed the work stop, so set this item's status
    to blocked WITHOUT asking. Run the backlog command, never a hand-built document
@@ -23,15 +27,15 @@ These are orchestrator-side operations (agents report blockers via `SendMessage`
      python3 "{plugin_root}/hooks/shared/backlog.py" set <item-id> --status blocked
    This is the ONLY site that writes blocked; without it the status is unreachable.
 4. On resolution path chosen:
-   - If delegating: `TaskCreate` resolution agent task
+   - If delegating: `pact_task_create` resolution agent task
    - If self-resolving: proceed directly
-5. On resolution complete: `TaskUpdate(blocker_id, status="completed")`
+5. On resolution complete: `pact_task_update(blocker_id, status="completed")`
 6. Backlog boundary write: the clear is witnessed too, so set the same item back to
    active, same command with --status active. Report what you wrote.
 7. Blocked agent task is now unblocked
 ```
 
-**Note**: Agents report blockers via `SendMessage` to the team-lead ("BLOCKER: {description}"). The orchestrator creates blocker Tasks and uses `addBlockedBy` to block the agent's task. When the blocker is resolved (marked completed), the agent's task becomes unblocked.
+**Note**: Agents report blockers via `pact_message_send` to the team-lead ("BLOCKER: {description}"). The orchestrator creates blocker Tasks and uses `addBlockedBy` to block the agent's task. When the blocker is resolved (marked completed), the agent's task becomes unblocked.
 
 ---
 
@@ -62,7 +66,7 @@ imPACT is **S3-level triage**—operational problem-solving within normal workfl
 
 **Escalation indicator**: If you run 3+ consecutive imPACT cycles without resolution, this may indicate a systemic issue requiring user intervention (proto-algedonic signal).
 
-**Persist `impact_cycle_count`**: On each imPACT entry, read the feature task file's `metadata.impact_cycle_count` (default 0; `TaskGet` does NOT surface metadata), increment via `TaskUpdate`, check if >= 3 → ALERT (META-BLOCK). Reset to 0 when blocker resolves.
+**Persist `impact_cycle_count`**: On each imPACT entry, read the feature task file's `metadata.impact_cycle_count` (default 0; `pact_task_get` does NOT surface metadata), increment via `pact_task_update`, check if >= 3 → ALERT (META-BLOCK). Reset to 0 when blocker resolves.
 
 ### imPACT vs Algedonic
 
@@ -126,7 +130,7 @@ Answer three questions:
 | **Redo prior phase** | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | **Augment present phase** | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
 | **Invoke rePACT** | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
-| **Terminate agent** | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop("{agent-name}")` (force-stop: terminates immediately, non-cooperative) + `TaskUpdate(taskId, status="completed", metadata={"terminated": true, "reason": "..."})` |
+| **Terminate agent** | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop("{agent-name}")` (force-stop: terminates immediately, non-cooperative) + `pact_task_update(taskId, status="completed", metadata={"terminated": true, "reason": "..."})` |
 | **Not truly blocked** | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | **Escalate to user** | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
 
@@ -140,7 +144,7 @@ If the blocker reveals that a sub-task is more complex than expected and needs i
 
 **When to terminate**: Last resort — agent resumed once and stalled again, looping on same error 3+ times, context exhausted, or TeammateIdle stall unresolved by resume. `TaskStop` is a force-stop (immediate, non-cooperative) and the termination primitive; use it directly, and do NOT send a `shutdown_request` first. "Last resort" scopes the decision to terminate an unrecoverable agent mid-workflow — not the `TaskStop` primitive itself, which is also the routine call in graceful shutdown flows. After termination, spawn a fresh agent with partial HANDOFF from the terminated agent's task metadata.
 
-> **Force-termination is a carve-out** to the team-lead-only-completion rule. The `metadata.terminated == true` marker on the team-lead-driven `TaskUpdate(status="completed")` distinguishes this path from the standard cooperative acceptance flow. The terminated teammate is not idling on `awaiting_lead_completion`; the team-lead is force-completing an unrecoverable agent's task out-of-band. See [Completion Authority](../protocols/pact-completion-authority.md#completion-authority) for the carve-out table.
+> **Force-termination is a carve-out** to the team-lead-only-completion rule. The `metadata.terminated == true` marker on the team-lead-driven `pact_task_update(status="completed")` distinguishes this path from the standard cooperative acceptance flow. The terminated teammate is not idling on `awaiting_lead_completion`; the team-lead is force-completing an unrecoverable agent's task out-of-band. See [Completion Authority](../protocols/pact-completion-authority.md#completion-authority) for the carve-out table.
 
 **Re-dispatch after imPACT-driven redo**: When imPACT decides to redo a phase, the new dispatch follows the standard [Teachback-Gated Dispatch](orchestrate.md#teachback-gated-dispatch) — Task A TEACHBACK + Task B work, blockedBy edge. The original (failed) phase task is marked `completed` with `metadata={"redo_reason": "..."}` (team-lead-driven; this is a team-lead-completion, not teammate-completion).
 
@@ -168,9 +172,9 @@ Use this diagnostic lens **after** identifying an outcome to understand **why** 
 When imPACT decides to redo a prior phase (e.g., "redo ARCHITECT because the design was wrong"), follow this Task lifecycle:
 
 1. **Do NOT reopen the old phase task** — it was completed and is historical record
-2. **Create a new retry phase task**: `TaskCreate("ARCHITECT (retry): {feature-slug}")`
+2. **Create a new retry phase task**: `pact_task_create("ARCHITECT (retry): {feature-slug}")`
 3. **Set retry task to `in_progress`**
-4. **Block the current phase** (the one that hit the blocker): `TaskUpdate(currentPhaseId, addBlockedBy=[retryPhaseId])`
+4. **Block the current phase** (the one that hit the blocker): `pact_task_update(currentPhaseId, addBlockedBy=[retryPhaseId])`
 5. **Dispatch agent(s)** for the retry phase
-6. **On retry completion**: `TaskUpdate(retryPhaseId, status="completed")` — unblocks the current phase
+6. **On retry completion**: `pact_task_update(retryPhaseId, status="completed")` — unblocks the current phase
 7. **Retry the current phase** with a new agent task using the updated outputs (re-dispatched agents will teachback their understanding before starting), then continue the invoking workflow from that phase

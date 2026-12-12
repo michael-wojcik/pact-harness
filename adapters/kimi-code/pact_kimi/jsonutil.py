@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 
@@ -21,6 +22,13 @@ def _constant(value: str) -> None:
     raise JsonError(f"non-finite JSON number: {value}")
 
 
+def _float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise JsonError(f"non-finite JSON number: {value}")
+    return number
+
+
 def loads(data: bytes, *, maximum: int) -> Any:
     if len(data) > maximum:
         raise JsonError("JSON document exceeds the configured byte limit")
@@ -33,6 +41,7 @@ def loads(data: bytes, *, maximum: int) -> Any:
             text,
             object_pairs_hook=_object,
             parse_constant=_constant,
+            parse_float=_float,
         )
     except (json.JSONDecodeError, RecursionError) as exc:
         raise JsonError("malformed JSON document") from exc

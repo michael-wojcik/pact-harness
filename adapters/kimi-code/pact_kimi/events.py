@@ -150,7 +150,7 @@ def _tool_or_spawn(event: dict[str, Any], raw: dict[str, Any]) -> None:
         "tool_call_id": raw["tool_call_id"],
         "normalized_call_id": tool["call_id"],
     }
-    for key in ("subagent_type", "name", "prompt", "description", "run_in_background"):
+    for key in ("subagent_type", "name", "prompt", "description", "run_in_background", "resume"):
         if key in tool["input"]:
             payload[key] = tool["input"][key]
     event["payload"] = payload

@@ -9,5 +9,6 @@ The six M3 JSONL files are unmodified hook records from the empirical survey of 
 - `parallel-subagents.jsonl`: `/tmp/kimi-m3-parallel-subagents-record.XXXXXXa12gequ3/hooks.jsonl`
 - `stop-failure.jsonl`: `/tmp/kimi-m3-stop-failure-record.XXXXXXd34jsrr6/hooks.jsonl`
 - `orchestrator-profile.jsonl`: latest `SessionStart` record in `/tmp/pact-kimi-live-u2g12mgi/hooks.jsonl`, captured by M4 from a real `kimi --agent pact-orchestrator` run; it proves that `profile` remains `agent`.
+- `agent-resume.jsonl`: `/tmp/pact-kimi-resume-k01t_lbp/hooks.jsonl`, a real serial spawn followed by `Agent(description="Second child", prompt="M4-RESUME-SECOND", resume="agent-0")`; both parent results confirm `agent-0`.
 
 The scripted provider used `mock` as its model and credential marker. No live configuration or credentials are included.

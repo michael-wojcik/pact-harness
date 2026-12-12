@@ -4,6 +4,10 @@ argument-hint: [backend|frontend|database|prepare|test|architect|devops|security
 ---
 Run a recursive PACT cycle for this sub-task: $ARGUMENTS
 
+## Kimi Code execution contract
+
+Use the `pact` MCP board tools with their required context. Every concurrent or parallel example below is a serial sequence of `Agent(description=..., prompt=..., subagent_type=...)` calls with a parent result between them. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+
 This command initiates a **nested P→A→C→T cycle** for a sub-task that is too complex for simple delegation but should remain part of the current feature work.
 
 **Team behavior**: rePACT spawns sub-scope teammates into the session team (`{team_name}`). The platform provisions the team; rePACT does not create a new one. Use scope-prefixed names (e.g., `backend-coder-auth-scope`) to distinguish sub-scope teammates from parent-scope teammates.
@@ -15,16 +19,16 @@ This command initiates a **nested P→A→C→T cycle** for a sub-task that is t
 Create a nested Task hierarchy as a child of the current context:
 
 ```
-1. `TaskCreate`: Sub-feature task "{verb} {sub-feature}" (child of parent context) — stamp metadata.variety.total (4-16)
-2. `TaskCreate`: Nested phase tasks:
+1. `pact_task_create`: Sub-feature task "{verb} {sub-feature}" (child of parent context) — stamp metadata.variety.total (4-16)
+2. `pact_task_create`: Nested phase tasks:
    - "PREPARE: {sub-feature-slug}"
    - "ARCHITECT: {sub-feature-slug}"
    - "CODE: {sub-feature-slug}"
    - "TEST: {sub-feature-slug}"
-3. `TaskUpdate`: Set dependencies:
+3. `pact_task_update`: Set dependencies:
    - Phase-to-phase blockedBy chain (same as orchestrate)
    - Parent task addBlockedBy = [sub-feature task]
-4. `TaskUpdate`: Sub-feature task status = "in_progress"
+4. `pact_task_update`: Sub-feature task status = "in_progress"
 5. Execute nested P→A→C→T cycle (same per-phase lifecycle as orchestrate: create phase task → `in_progress` → dispatch agents → agent tasks `in_progress` → `completed` → phase `completed`)
 6. On completion: Parent task unblocked
 ```
@@ -200,7 +204,7 @@ Branch behavior depends on whether rePACT is invoked with a scope contract:
 ### Phase 0: Assess
 
 Before starting, verify:
-1. **Nesting depth**: Read the task file's `metadata.nesting_depth` (`TaskGet` does NOT surface metadata) — if > 1, reject (max depth exceeded). If absent, treat as 0.
+1. **Nesting depth**: Read the task file's `metadata.nesting_depth` (`pact_task_get` does NOT surface metadata) — if > 1, reject (max depth exceeded). If absent, treat as 0.
 2. **Scope contract**: If this rePACT was dispatched from ATOMIZE, read the scope contract from the task file's `metadata.scope_contract` instead of expecting it inline in the prompt. This ensures scope state survives compaction.
    - **Journal fallback (covers items 1–2)**: If the task file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches this task, take the latest-`ts` event, and read `nesting_depth` / `scope_contract` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
 3. **Scope appropriateness**: Is this truly a sub-task of the parent?
@@ -234,26 +238,26 @@ Each specialist dispatch creates **two tasks**, not one:
 - **Task A** — TEACHBACK gate. `subject = "{scope-prefixed-name}: TEACHBACK for {sub-task}"`, owner = specialist.
 - **Task B** — primary work. `subject = "{scope-prefixed-name}: implement {sub-task}"`, owner = specialist, `blockedBy = [<Task A id>]`.
 
-Both are created BEFORE the `Agent(...)` spawn call. The specialist claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `TaskUpdate(A, status="completed")` FIRST, then the wake-signal `SendMessage(to=specialist, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the specialist wakes to claim B.
+Both are created BEFORE the `Agent(...)` spawn call. The specialist claims A, submits teachback metadata, idles on `awaiting_lead_completion`. You review and accept via the two-call atomic pair: `pact_task_update(A, status="completed")` FIRST, then the wake-signal `pact_message_send(to=specialist, ...)` — see [Teachback Review](../protocols/pact-completion-authority.md#teachback-review) for the rationale. On accept, the specialist wakes to claim B.
 
 Nested PACT cycles' inner-cycle dispatches follow the same A+B shape recursively. The `Agent()` `prompt` does NOT change shape.
 
 ```
 # A-FIRST ORDERING (required): create Task A (the teachback gate) BEFORE Task B so the gate gets the LOWER id. Creating Task B first — giving the gate the HIGHER id — is WRONG: it inverts the intuitive "lower id = earlier" reading. The blocking wiring below legitimately names both ids because it runs AFTER both tasks exist.
-A_id = TaskCreate(
+A_id = pact_task_create(
     subject="{scope-prefixed-name}: TEACHBACK for {sub-task}",
     description="DOGFOOD TEACHBACK GATE.\n\n"
                 "Submit TEACHBACK by writing metadata.teachback_submit using the CANONICAL field schema (do NOT improvise key names): understanding, most_likely_wrong, least_confident_item, first_action, variety_acknowledgment (an OBJECT). See the pact-teachback skill for field semantics. "
-                "Then send the notify SendMessage carrying the canonical payload verbatim (pact-teachback Step 2). "
+                "Then send the notify pact_message_send carrying the canonical payload verbatim (pact-teachback Step 2). "
                 "SET intentional_wait{reason=awaiting_lead_completion}. End the turn (idle). "
                 "DO NOT mark this task completed — team-lead-only completion.\n\n"
-                "When Task B unblocks, claim it (TaskUpdate status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
-                "Mission for Task B: the primary-work task assigned to you in your TaskList (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
+                "When Task B unblocks, claim it (pact_task_update status=in_progress) BEFORE any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead. Task B stays blocked until the lead accepts this teachback: that is the gate, not a desync.\n\n"
+                "Mission for Task B: the primary-work task assigned to you in your pact_task_list (the work task, NOT this TEACHBACK gate task), identified by its subject (the '{role}: {mission}' pattern). Claim it after this teachback is accepted."
 )
-TaskUpdate(A_id, owner="{scope-prefixed-name}")
-B_id = TaskCreate(
+pact_task_update(A_id, owner="{scope-prefixed-name}")
+B_id = pact_task_create(
     subject="{scope-prefixed-name}: implement {sub-task}",
-    description="<full mission>\n\nFIRST claim this task (TaskUpdate status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nWrite metadata.handoff whatever the size of the diff — a task whose deliverable is a JUDGEMENT rather than a CHANGE carries its value in the rationale, not in the diff.",
+    description="<full mission>\n\nFIRST claim this task (pact_task_update status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nWrite metadata.handoff whatever the size of the diff — a task whose deliverable is a JUDGEMENT rather than a CHANGE carries its value in the rationale, not in the diff.",
     metadata={
         "variety": {
             "novelty":               N,
@@ -269,19 +273,19 @@ B_id = TaskCreate(
         }
     }
 )
-TaskUpdate(B_id, owner="{scope-prefixed-name}", addBlockedBy=[A_id])
-TaskUpdate(A_id, addBlocks=[B_id])
+pact_task_update(B_id, owner="{scope-prefixed-name}", addBlockedBy=[A_id])
+pact_task_update(A_id, addBlocks=[B_id])
 ```
 
 ---
 
 For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
-1. `TaskCreate(subject="{scope-prefixed-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
-2. `TaskCreate(subject="{scope-prefixed-name}: implement {sub-task}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
+1. `pact_task_create(subject="{scope-prefixed-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
+2. `pact_task_create(subject="{scope-prefixed-name}: implement {sub-task}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
    - Task B's `description` carries the implementation mission: "[full CONTEXT/MISSION/INSTRUCTIONS/GUIDELINES]"
-3. `TaskUpdate(A_id, owner="{scope-prefixed-name}", addBlocks=[B_id])`
-4. `TaskUpdate(B_id, owner="{scope-prefixed-name}", addBlockedBy=[A_id])`
+3. `pact_task_update(A_id, owner="{scope-prefixed-name}", addBlocks=[B_id])`
+4. `pact_task_update(B_id, owner="{scope-prefixed-name}", addBlockedBy=[A_id])`
 5. **Journal event**: write one `variety_assessed` event per dispatched Task B before spawning, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference):
    ```bash
    set -e
@@ -302,13 +306,13 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {scope-prefixed-name} specialist",
-  prompt="YOUR PACT ROLE: teammate ({scope-prefixed-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
+  prompt="YOUR PACT ROLE: teammate ({scope-prefixed-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with select_tools \"select:pact_task_create,pact_task_update,pact_task_list,pact_task_get,pact_message_send\". Then check `pact_task_list` for tasks assigned to you."
 )
 ```
 
 For multi-domain: spawn multiple specialists in parallel.
 Apply S2 coordination if parallel work.
-Output: Code + HANDOFF in task metadata (summary via `SendMessage` to team-lead).
+Output: Code + HANDOFF in task metadata (summary via `pact_message_send` to team-lead).
 
 ### Phase 4: Mini-Test
 
@@ -323,7 +327,7 @@ Complete the nested cycle:
 1. **Verify**: Sub-component works within parent context
 2. **HANDOFF**: Return control to parent orchestration with summary
 3. **Agreement verification**: Parent orchestrator verifies understanding of nested results before reintegrating into parent scope.
-   - `SendMessage` to each contributing specialist to confirm: "Confirming my understanding of the nested results: [restates key deliverables and decisions]. Correct?"
+   - `pact_message_send` to each contributing specialist to confirm: "Confirming my understanding of the nested results: [restates key deliverables and decisions]. Correct?"
    - Background: [pact-ct-teachback.md](../protocols/pact-ct-teachback.md).
 
 ---
@@ -373,7 +377,7 @@ Specialists can invoke nested cycles autonomously (see [Autonomy Charter](../pro
 | Specialist discovers complexity | Uses Autonomy Charter (declares, executes, reports) |
 | Orchestrator identifies complex sub-task | Uses `/PACT:rePACT` command |
 
-The two share the P→A→C→T *shape*, not this document's task mechanics. A specialist's nested cycle is a mini-cycle inside its own work, reported through its HANDOFF — the Autonomy Charter defines no `TaskCreate`, no `TaskUpdate`, and no dispatch wiring, so do NOT create or wire Task A / Task B pairs from a specialist. Creating a nested team and wiring dispatches is the orchestrator's path, via `/PACT:rePACT`.
+The two share the P→A→C→T *shape*, not this document's task mechanics. A specialist's nested cycle is a mini-cycle inside its own work, reported through its HANDOFF — the Autonomy Charter defines no `pact_task_create`, no `pact_task_update`, and no dispatch wiring, so do NOT create or wire Task A / Task B pairs from a specialist. Creating a nested team and wiring dispatches is the orchestrator's path, via `/PACT:rePACT`.
 
 If a specialist's sub-task genuinely needs its own dispatched teammates, that is a cross-domain escalation to the orchestrator, not a nested cycle to run in place.
 
@@ -439,12 +443,12 @@ Consider using /PACT:orchestrate instead.
 ## Signal Monitoring
 
 Monitor for blocker/algedonic signals via:
-- **`SendMessage`**: Teammates send blockers and algedonic signals directly to the team-lead
-- **`TaskList`**: Check for tasks with blocker metadata or stalled status
+- **`pact_message_send`**: Teammates send blockers and algedonic signals directly to the team-lead
+- **`pact_task_list`**: Check for tasks with blocker metadata or stalled status
 
 On signal detected, handle via the Signal Task Handling procedure:
 
-When an agent reports a blocker or algedonic signal via `SendMessage`:
+When an agent reports a blocker or algedonic signal via `pact_message_send`:
 1. Create a signal Task (blocker or algedonic type)
 2. Block the agent's task via `addBlockedBy`
 3. For algedonic signals, amplify scope:
@@ -460,7 +464,7 @@ For agent stall detection and recovery, see [Agent Stall Detection](orchestrate.
 ## After Completion
 
 When nested cycle completes:
-1. **`TaskUpdate`**: Sub-feature task status = "completed"
+1. **`pact_task_update`**: Sub-feature task status = "completed"
 2. **Summarize** what was done in the nested cycle
 3. **Report** any decisions that affect the parent task
 4. **Continue** with parent orchestration (parent task now unblocked)

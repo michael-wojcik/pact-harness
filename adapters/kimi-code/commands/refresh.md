@@ -36,17 +36,17 @@ Use refresh when the context window is near exhaustion while work is still mid-f
 
 ### 1. Preflight — degenerate case
 
-Scan `TaskList` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
+Scan `pact_task_list` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
 
 ### 2. HARVEST — memory consolidation (Pass 2)
 
 ```
-TaskCreate(subject="secretary: session consolidation (Pass 2)",
+pact_task_create(subject="secretary: session consolidation (Pass 2)",
   description="Run Consolidation Harvest for team {team_name}. Follow the Consolidation Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-TaskUpdate(taskId, owner="secretary")
+pact_task_update(taskId, owner="secretary")
 ```
 
-**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`TaskGet`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
+**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`pact_task_get`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
 
 ### 3. PERSIST/VERIFY — read-only state check + payload computation
 
@@ -54,7 +54,7 @@ For each active worktree, run `git status --porcelain` and report any uncommitte
 
 Then compute the checkpoint payload:
 
-- `halt_active` + `halt_task_ids`: scan `TaskList` for tasks with `metadata.type` in {`blocker`, `algedonic`} and status not `completed`. Always computable — `false` and omit the ids when none are live.
+- `halt_active` + `halt_task_ids`: scan `pact_task_list` for tasks with `metadata.type` in {`blocker`, `algedonic`} and status not `completed`. Always computable — `false` and omit the ids when none are live.
 - `feature_task_id` / `feature_subject`: from the in_progress feature task (omit both in the degenerate case).
 - `team_name`: the active session team's name — the same value bootstrap reads from the Current Session block at resume, giving it an identity cross-check.
 - `next_phase`: from the phase-task state. Bounded vocabulary, writer-enforced (the journal validator does not check enums): `prepare|architect|code|test|peer-review|deploy`.
@@ -149,7 +149,7 @@ Report to the user:
 
 Until bootstrap runs:
 
-- **FORBID new dispatches** — no TaskCreate-and-assign, no specialist spawns.
+- **FORBID new dispatches** — no pact_task_create-and-assign, no specialist spawns.
 - **RESPAWN-BEFORE-SEND**: messaging ANY pre-refresh teammate name resurrects its stale transcript and re-adds the member — bootstrap must respawn a fresh process under that name first. This includes the secretary.
 - **Expect and IGNORE stragglers**: messages a teammate generated BEFORE its stop can deliver minutes later during standby. A straggler is NOT evidence the teammate survived; do not reply and do not re-engage — any reply triggers the resume-on-send hazard above.
 - `/clear` is tolerated but non-canonical (no compact summary is written; the bootstrap gate re-engages either way); `/compact` is the canonical path.

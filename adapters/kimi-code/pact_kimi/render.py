@@ -43,11 +43,6 @@ def render_success(
                     mode=mode,
                     reason=f"PACT worker hook failure: {item['message']}",
                 )
-    if local_issue:
-        if mode == "enforce" and _blockable(native):
-            return _deny(native, f"PACT identity refusal: {local_issue}")
-        label = "shadow" if mode == "shadow" else "observation-only"
-        notices.append(f"PACT identity refusal ({label}): {local_issue}")
     deferred = deferred or []
     refusal = _refusal(directives, native)
     if deferred and _blockable(native):
@@ -55,6 +50,11 @@ def render_success(
         if mode == "enforce":
             return _deny(native, f"PACT deferred refusal: {reason}")
         notices.append(f"PACT deferred refusal (shadow): {reason}")
+    if local_issue:
+        if mode == "enforce" and _blockable(native):
+            return _deny(native, f"PACT identity refusal: {local_issue}")
+        label = "shadow" if mode == "shadow" else "observation-only"
+        notices.append(f"PACT identity refusal ({label}): {local_issue}")
     if refusal:
         reason = str(refusal.get("reason") or "PACT refused this operation")
         if mode == "enforce":
@@ -73,8 +73,11 @@ def failure_result(
     *,
     mode: str,
     reason: str,
+    force_deny: bool = False,
 ) -> RenderResult:
     bounded = _bounded(reason or "unknown host failure")
+    if native is not None and mode == "enforce" and force_deny:
+        return _deny(native, f"PACT host failure: {bounded}")
     if native is None and mode == "enforce":
         return _deny({"hook_event_name": "PreToolUse"}, f"PACT host failure: {bounded}")
     if native is not None and mode == "enforce" and _blockable(native):

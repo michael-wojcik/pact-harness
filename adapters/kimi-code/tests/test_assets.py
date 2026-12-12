@@ -61,7 +61,23 @@ class ManagedAssetsTest(unittest.TestCase):
                     elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                         names = [node.module]
                     for name in names:
-                        self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"pact_kimi"}, f"{path}: {name}")
+                        self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"pact_kimi", "pact_harness"}, f"{path}: {name}")
+
+    def test_board_and_serial_review_choreography_is_aligned(self) -> None:
+        orchestrator = (PLUGIN_ROOT / "agents" / "pact-orchestrator.md").read_text()
+        peer_review = (PLUGIN_ROOT / "commands" / "peer-review.md").read_text()
+        for path in [PLUGIN_ROOT / "agents" / "pact-orchestrator.md", *(PLUGIN_ROOT / "commands").glob("*.md")]:
+            text = path.read_text()
+            for unavailable in ("TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "SendMessage"):
+                self.assertNotIn(unavailable, text, path)
+        for tool in ("pact_team_create", "pact_member_add", "pact_task_create", "pact_task_update", "pact_message_send", "pact_message_list", "pact_message_ack"):
+            self.assertIn(tool, orchestrator)
+        self.assertIn("Agent(description=..., prompt=..., resume=", orchestrator)
+        self.assertIn("Agent(description=\"Cold re-check\"", peer_review)
+        self.assertIn("serially", peer_review)
+        self.assertNotIn("general-purpose", peer_review)
+        self.assertIn("Agent(description=..., prompt=..., resume=", peer_review)
+        self.assertTrue((PLUGIN_ROOT / "fixtures" / "agent-resume.jsonl").is_file())
 
     def test_serialization_contract_is_documented(self) -> None:
         system = (PLUGIN_ROOT / "SYSTEM.md").read_text()

@@ -45,17 +45,16 @@ class WorkerClient:
         self.config = config
 
     def health(self) -> dict[str, Any]:
-        self.ensure_started()
-        response = self._roundtrip(
-            {"type": "ping"},
-            timeout_s=min(1.0, self.config.timeout_s),
-        )
+        deadline = time.monotonic() + self.config.timeout_s
+        self.ensure_started(deadline)
+        response = self._roundtrip({"type": "ping"}, deadline=deadline)
         if response.get("type") != "ping" or response.get("status") != "ok":
             raise TransportError("warm worker health response is not ok")
         return response
 
     def evaluate(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        self.ensure_started()
+        deadline = time.monotonic() + self.config.timeout_s
+        self.ensure_started(deadline)
         request = {
             "type": "evaluate",
             "adapter": "kimi-code",
@@ -63,15 +62,15 @@ class WorkerClient:
             "state_root": str(self.config.state_root),
             "timeout_s": self.config.timeout_s,
         }
-        response = self._roundtrip(request, timeout_s=self.config.timeout_s)
+        response = self._roundtrip(request, deadline=deadline)
         validated = validate_evaluation_response(response)
         _validate_applicability(validated, str(event["kind"]))
         return validated
 
-    def ensure_started(self) -> None:
+    def ensure_started(self, deadline: float) -> None:
         if self.config.socket_path.exists():
             try:
-                health = self.health_without_start()
+                health = self.health_without_start(deadline)
                 if health.get("status") == "ok":
                     return
                 if health.get("status") != "stale-tree":
@@ -79,30 +78,28 @@ class WorkerClient:
             except TransportError as exc:
                 if not _is_connection_refused(exc):
                     raise
-        with _StartupLock(self.config):
+        with _StartupLock(self.config, deadline):
             if self.config.socket_path.exists():
                 try:
-                    health = self.health_without_start()
+                    health = self.health_without_start(deadline)
                     if health.get("status") == "ok":
                         return
                 except TransportError as exc:
                     if not _is_connection_refused(exc):
                         raise
-            self._start_worker()
+            self._start_worker(deadline)
 
-    def health_without_start(self) -> dict[str, Any]:
-        return self._roundtrip(
-            {"type": "ping"},
-            timeout_s=min(1.0, self.config.timeout_s),
-        )
+    def health_without_start(self, deadline: float) -> dict[str, Any]:
+        return self._roundtrip({"type": "ping"}, deadline=deadline)
 
-    def _start_worker(self) -> None:
+    def _start_worker(self, deadline: float) -> None:
         parent_fd = _secure_parent(self.config.state_root, self.config.socket_path.parent)
-        os.close(parent_fd)
         try:
-            self.config.socket_path.unlink()
+            os.unlink(self.config.socket_path.name, dir_fd=parent_fd)
         except FileNotFoundError:
             pass
+        finally:
+            os.close(parent_fd)
         env = scrubbed_env()
         env.update(
             {
@@ -134,49 +131,62 @@ class WorkerClient:
             ],
             setsid=True,
         )
-        deadline = time.monotonic() + self.config.start_timeout_s
-        while time.monotonic() < deadline:
-            if _process_exited(pid):
-                raise TransportError("warm worker exited during startup")
-            if self.config.socket_path.exists():
-                try:
-                    response = self.health_without_start()
-                    if response.get("status") == "ok":
-                        return
-                    if response.get("status") != "stale-tree":
-                        raise TransportError("warm worker startup ping failed")
-                except TransportError:
-                    pass
-            time.sleep(0.05)
-        os.kill(pid, signal.SIGTERM)
-        if not _wait_for_exit(pid, 1.0):
-            os.kill(pid, signal.SIGKILL)
-            _wait_for_exit(pid, 1.0)
-        raise TransportError("warm worker startup exceeded its deadline")
+        startup_deadline = min(deadline, time.monotonic() + self.config.start_timeout_s)
+        try:
+            while time.monotonic() < startup_deadline:
+                if _process_exited(pid):
+                    raise TransportError("warm worker exited during startup")
+                if self.config.socket_path.exists():
+                    try:
+                        response = self.health_without_start(startup_deadline)
+                        if response.get("status") == "ok":
+                            return
+                        if response.get("status") != "stale-tree":
+                            raise TransportError("warm worker startup ping failed")
+                    except TransportError:
+                        pass
+                time.sleep(min(0.05, max(0.001, startup_deadline - time.monotonic())))
+            raise TransportError("warm worker deadline exceeded during startup")
+        except Exception:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _wait_for_exit(pid, 0.1)
+            raise
 
     def _validate_socket(self) -> None:
         parent_fd = _secure_parent(self.config.state_root, self.config.socket_path.parent)
-        os.close(parent_fd)
-        info = self.config.socket_path.lstat()
+        try:
+            info = os.stat(
+                self.config.socket_path.name,
+                dir_fd=parent_fd,
+                follow_symlinks=False,
+            )
+        finally:
+            os.close(parent_fd)
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
             raise TransportError("warm worker socket is not a user-owned Unix socket")
         if info.st_mode & 0o077:
             raise TransportError("warm worker socket permissions are unsafe")
 
-    def _roundtrip(self, payload: Mapping[str, Any], *, timeout_s: float) -> dict[str, Any]:
+    def _roundtrip(self, payload: Mapping[str, Any], *, deadline: float) -> dict[str, Any]:
         data = dumps(payload, maximum=self.config.max_input_bytes) + b"\n"
-        deadline = time.monotonic() + timeout_s
         self._validate_socket()
+        _remaining(deadline)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(max(0.001, deadline - time.monotonic()))
+                client.settimeout(_remaining(deadline))
                 client.connect(str(self.config.socket_path))
+                client.settimeout(_remaining(deadline))
                 client.sendall(data)
+                _remaining(deadline)
                 chunks: list[bytes] = []
                 size = 0
                 while True:
-                    client.settimeout(max(0.001, deadline - time.monotonic()))
+                    client.settimeout(_remaining(deadline))
                     chunk = client.recv(65536)
+                    _remaining(deadline)
                     if not chunk:
                         break
                     chunks.append(chunk)
@@ -199,8 +209,9 @@ class WorkerClient:
 
 
 class _StartupLock:
-    def __init__(self, config: HostConfig):
+    def __init__(self, config: HostConfig, deadline: float):
         self.config = config
+        self.deadline = deadline
         self.fd: int | None = None
 
     def __enter__(self) -> None:
@@ -215,7 +226,13 @@ class _StartupLock:
             info = os.fstat(self.fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 raise TransportError("worker startup lock is unsafe")
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
+            while True:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(min(0.05, _remaining(self.deadline)))
+            _remaining(self.deadline)
         except Exception:
             if self.fd is not None:
                 os.close(self.fd)
@@ -228,6 +245,13 @@ class _StartupLock:
         if self.fd is not None:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TransportError("warm worker deadline exceeded")
+    return remaining
 
 
 def _process_exited(pid: int) -> bool:
@@ -252,6 +276,12 @@ def _secure_parent(state_root: Path, parent: Path) -> int:
         relative = parent.relative_to(state_root)
     except ValueError as exc:
         raise TransportError("worker socket parent escapes PACT_HOME") from exc
+    if ".." in relative.parts:
+        raise TransportError("worker socket parent contains a parent component")
+    try:
+        parent.resolve(strict=False).relative_to(state_root.resolve(strict=False))
+    except ValueError as exc:
+        raise TransportError("worker socket parent canonically escapes PACT_HOME") from exc
     state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = state_root.lstat()
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
@@ -340,6 +370,7 @@ def _validate_meta(meta: dict[str, Any]) -> None:
     )
     for key in ("hook", "event", "adapter"):
         string(meta[key], f"meta.{key}", allow_empty=True)
+    string(meta["tier"], "meta.tier")
     if meta["tier"] not in {"T0", "T1", "T2", "T3"}:
         raise TransportError("meta.tier is invalid")
     if meta["adapter"] != "kimi-code":

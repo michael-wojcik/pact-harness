@@ -54,6 +54,58 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(store.resolve(parent_post).actor["role"], "lead")
             self.assertEqual(store.resolve(child_tool).actor["role"], "lead")
 
+    def test_persisted_agent_resume_binding(self) -> None:
+        start = copy.deepcopy(self.parallel[0])
+        start["profile"] = "pact-orchestrator"
+        with self.store() as store:
+            store.resolve(start)
+            store.resolve(self.parallel[3])
+            store.resolve(self.parallel[5])
+            store.resolve(self.parallel[17])
+            store.resolve(self.parallel[21])
+            resume = copy.deepcopy(self.parallel[3])
+            resume["tool_call_id"] = "call_resume_1"
+            resume["tool_input"] = {"prompt": "Second review", "resume": "agent-1"}
+            accepted = store.resolve(resume)
+            self.assertIsNone(accepted.issue)
+            resumed_start = copy.deepcopy(self.parallel[5])
+            resumed_start["prompt"] = "<git-context status=\"unavailable\" reason=\"not-a-repo\"/>\n\nSecond review"
+            bound = store.resolve(resumed_start)
+            self.assertEqual(bound.actor["role"], "teammate")
+            self.assertEqual(bound.parent_call_id, "call_resume_1")
+            resumed_stop = copy.deepcopy(self.parallel[18])
+            self.assertEqual(store.resolve(resumed_stop).actor["role"], "teammate")
+            resumed_result = copy.deepcopy(self.parallel[21])
+            resumed_result["tool_call_id"] = "call_resume_1"
+            self.assertEqual(store.resolve(resumed_result).actor["role"], "lead")
+
+    def test_real_agent_resume_capture_replays_across_processes(self) -> None:
+        from pact_kimi.events import normalize
+
+        records = fixture_payloads("agent-resume.jsonl")
+        decisions = []
+        for native in records:
+            with self.store() as store:
+                decision = store.resolve(native)
+            decisions.append(decision)
+            self.assertIsNone(decision.issue, native)
+            event = normalize(native, actor=decision.actor)
+            if native["hook_event_name"] == "PreToolUse" and native["tool_name"] == "Agent":
+                self.assertEqual(event["kind"], "agent.spawn.pre")
+        resume_pre = [native for native in records if native["hook_event_name"] == "PreToolUse" and native["tool_name"] == "Agent"][1]
+        self.assertEqual(resume_pre["tool_input"]["resume"], "agent-0")
+        self.assertNotIn("subagent_type", resume_pre["tool_input"])
+        self.assertIn("description", resume_pre["tool_input"])
+
+    def test_unknown_resume_is_refused_without_type_failure(self) -> None:
+        resume = copy.deepcopy(self.parallel[3])
+        resume["tool_input"] = {"prompt": "Second review", "resume": "agent-missing"}
+        with self.store() as store:
+            store.resolve(self.parallel[0])
+            decision = store.resolve(resume)
+        self.assertIn("no persisted", decision.issue)
+        self.assertEqual(decision.actor["role"], "unknown")
+
     def test_parallel_dispatch_never_infers_role(self) -> None:
         with self.store() as store:
             store.resolve(self.parallel[0])
@@ -84,6 +136,17 @@ class IdentityTest(unittest.TestCase):
             result = store.resolve(mismatched)
             self.assertIsNotNone(result.issue)
             self.assertEqual(result.actor["role"], "unknown")
+
+    def test_configured_lead_rejects_contradictory_native_profile(self) -> None:
+        captured = fixture_payloads("orchestrator-profile.jsonl")[0]
+        for profile in ("coder", "explore", "pact-backend-coder"):
+            captured["profile"] = profile
+            root = Path(self.temporary.name) / f"conflict-{profile}"
+            root.mkdir(mode=0o700)
+            with IdentityStore(root, main_agent="pact-orchestrator") as store:
+                decision = store.resolve(captured)
+            self.assertEqual(decision.actor, {"role": "unknown"})
+            self.assertIn("contradicts", decision.issue)
 
     def test_background_swarm_and_session_reset_cannot_bypass_serialization(self) -> None:
         background = copy.deepcopy(self.parallel[3])

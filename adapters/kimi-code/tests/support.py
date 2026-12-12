@@ -57,11 +57,13 @@ class FakeWorker:
         *,
         evaluate_bytes: bytes | None = None,
         evaluate_delay: float = 0.0,
+        trickle_s: float = 0.0,
     ):
         self.socket_path = socket_path
         self.response = response if response is not None else evaluation_response()
         self.evaluate_bytes = evaluate_bytes
         self.evaluate_delay = evaluate_delay
+        self.trickle_s = trickle_s
         self.requests: list[dict[str, Any]] = []
         self._stop = threading.Event()
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -99,10 +101,13 @@ class FakeWorker:
                 if self.evaluate_delay:
                     time.sleep(self.evaluate_delay)
                 try:
-                    if self.evaluate_bytes is not None:
-                        connection.sendall(self.evaluate_bytes)
+                    payload = self.evaluate_bytes if self.evaluate_bytes is not None else json.dumps(self.response).encode() + b"\n"
+                    if self.trickle_s:
+                        for byte in payload:
+                            connection.sendall(bytes([byte]))
+                            time.sleep(self.trickle_s)
                     else:
-                        connection.sendall(json.dumps(self.response).encode() + b"\n")
+                        connection.sendall(payload)
                 except BrokenPipeError:
                     pass
 

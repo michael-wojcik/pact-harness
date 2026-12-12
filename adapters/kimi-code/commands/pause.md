@@ -24,9 +24,9 @@ Pause the current session for later resumption. This is a **memory-critical subs
 ### 1. Memory Consolidation (Pass 2)
 
 ```
-TaskCreate(subject="secretary: session consolidation (Pass 2)",
+pact_task_create(subject="secretary: session consolidation (Pass 2)",
   description="Run Consolidation Harvest for team {team_name}. Follow the Consolidation Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
-TaskUpdate(taskId, owner="secretary")
+pact_task_update(taskId, owner="secretary")
 ```
 
 ### 2. Documentation Sync
@@ -38,9 +38,9 @@ Run `/PACT:pin-memory` (no arguments): Reviews the session for pin-worthy contex
 Delegate calibration data save to the secretary:
 
 ```
-TaskCreate(subject="secretary: save orchestration retrospective",
+pact_task_create(subject="secretary: save orchestration retrospective",
   description="Save orchestration calibration: context='Orchestration retrospective for {feature}', goal='Calibrate orchestration judgment via second-order observation', decisions=[variety accuracy, specialist fit, phase efficiency], entities=['orchestration_calibration', '{domain}']. Report summary when done.")
-TaskUpdate(taskId, owner="secretary")
+pact_task_update(taskId, owner="secretary")
 ```
 
 **Skip when**: Session was trivial (single comPACT, no variety assessment performed).
@@ -50,7 +50,7 @@ TaskUpdate(taskId, owner="secretary")
 Report task summary without deleting any tasks:
 
 ```
-1. TaskList: Review all session tasks
+1. pact_task_list: Review all session tasks
 2. Report: "Session has N tasks (X completed, Y in_progress, Z pending)"
 3. Do NOT delete or complete any tasks — they must survive for session resume
 ```
