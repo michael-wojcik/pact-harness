@@ -382,8 +382,8 @@ class LegacyTransaction:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, parts[-1], src_dir_fd=descriptor, dst_dir_fd=descriptor)
-                os.fsync(descriptor)
                 self.written.add(relative)
+                os.fsync(descriptor)
             except BaseException:
                 try:
                     os.unlink(temporary, dir_fd=descriptor)

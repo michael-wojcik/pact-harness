@@ -365,3 +365,37 @@ def test_projection_failure_rolls_back_legacy_and_preserves_canonical_state(
     assert config_path.read_bytes() == config_before
     assert not (board.options.state_root / "tasks" / "pact-demo" / "atomic.json").exists()
     assert list((board.options.state_root / "tasks" / "pact-demo").glob(".*.tmp")) == []
+
+
+def test_directory_fsync_failure_after_replace_rolls_back_every_legacy_file(
+    board: BoardHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board.member()
+    canonical_before = board.state_file().read_bytes()
+    config_path = board.options.state_root / "teams" / "pact-demo" / "config.json"
+    config_before = config_path.read_bytes()
+    task_path = board.options.state_root / "tasks" / "pact-demo" / "atomic.json"
+    original_fsync = os.fsync
+    directory_syncs = 0
+
+    def fail_second_directory_sync(descriptor: int) -> None:
+        nonlocal directory_syncs
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            directory_syncs += 1
+            if directory_syncs == 2:
+                raise OSError("simulated post-replace directory fsync failure")
+        original_fsync(descriptor)
+
+    monkeypatch.setattr("pact_harness.mcp.board_legacy.os.fsync", fail_second_directory_sync)
+    _error(
+        call_tool(
+            "pact_task_create",
+            {**board.lead, "task_id": "atomic", "subject": "Atomic", "description": "Rollback"},
+            board.options,
+        ),
+        "board_io_error",
+    )
+    assert board.state_file().read_bytes() == canonical_before
+    assert config_path.read_bytes() == config_before
+    assert not task_path.exists()
+    assert list(task_path.parent.glob(".*.tmp")) == []
