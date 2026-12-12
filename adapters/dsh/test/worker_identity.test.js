@@ -388,8 +388,10 @@ function stubWorker(mode, root, stateRoot) {
     // startTimeoutMs=5000 gives the stub about nine 500 ms ping attempts before
     // the start is declared timed out, and is still 4x tighter than production's
     // START_TIMEOUT_MS=20000; the recovery invariants below, not the retry
-    // count, are what these witnesses assert. timeoutMs=2000 bounds each
-    // evaluate request once the worker is up and does not affect startup.
+    // count, are what these witnesses assert. In practice the timeout witness
+    // costs about 5.1 s per run (measured 5.13 s at this head, 5.25 s earlier).
+    // timeoutMs=2000 bounds each evaluate request once the worker is up and
+    // does not affect startup.
     timeoutMs: 2000,
     startTimeoutMs: 5000,
   });
