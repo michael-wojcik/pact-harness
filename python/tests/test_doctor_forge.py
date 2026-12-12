@@ -403,6 +403,58 @@ def test_the_doctor_row_carries_session_attribution(
     assert forge_warnings(payload) == []
 
 
+def run_json_doctor_process(state: Path, timeout: float = 15) -> subprocess.CompletedProcess:
+    """A real JSON-mode doctor process with a hard timeout (FIFO regression)."""
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOME": str(state.parent / "home"),
+            "PACT_HOME": str(state),
+            "DSH_HOME": str(state.parent / "dsh"),
+            "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1]),
+        }
+    )
+    for marker in ("CLAUDE_CONFIG_DIR", "PACT_ADAPTER", "DSH_SESSION_ID", "PACT_GH"):
+        env.pop(marker, None)
+    return subprocess.run(
+        [sys.executable, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"],
+        env=env,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def test_a_fifo_at_the_record_path_does_not_hang_the_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N1: an agent-writable path swapped to a FIFO must not block the read.
+
+    The old is_file()-then-open gate could pass on a regular file and then open
+    the FIFO forever. The doctor now opens once, non-blocking, and fstats the
+    HANDLE. A real child process with a timeout turns a regression into a red
+    test instead of a hung suite.
+    """
+    state = isolate(tmp_path, monkeypatch)
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    fifo = directory / "forge-readiness.json"
+    os.mkfifo(fifo)
+    try:
+        process = run_json_doctor_process(state, timeout=15)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the doctor blocked opening a FIFO record")
+    wait_for_writer = getattr(process, "stdout", b"")
+    assert process.returncode == 0, process.stderr[-500:]
+    payload = json.loads(wait_for_writer)
+    forge = payload["forge_readiness"]
+    assert forge["status"] in ("unknown", "not-reported"), forge
+    if forge["status"] == "unknown":
+        assert "regular file" in forge["reason"], forge
+        assert len([w for w in payload["warnings"] if w.startswith("forge readiness:")]) == 1
+    assert b"Traceback" not in process.stderr
+    fifo.unlink()
+
+
 def test_an_oversized_record_is_refused_without_crashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

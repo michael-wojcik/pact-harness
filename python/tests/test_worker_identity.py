@@ -456,3 +456,65 @@ def test_a_record_write_failure_cleans_up_the_socket(
     finally:
         import shutil
         shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_a_dead_identity_record_is_pruned_by_the_next_write(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    # A reaped pid stands in for any worker that died without cleanup.
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_pid = proc.pid
+    proc.wait()
+
+    dead_socket = directory / "dead.sock"
+    dead_path = worker_identity.identity_record_path(dead_socket)
+    dead_path.write_text(
+        json.dumps({"pid": dead_pid, "socket": str(dead_socket)}), encoding="utf-8"
+    )
+    live_socket = directory / "live.sock"
+    live_path = worker_identity.identity_record_path(live_socket)
+    live_path.write_text(
+        json.dumps({"pid": os.getpid(), "socket": str(live_socket)}), encoding="utf-8"
+    )
+
+    current_socket = directory / "current.sock"
+    worker_identity.write_identity_record(current_socket, root)
+
+    assert not dead_path.exists(), "the dead-pid record must be reaped"
+    assert live_path.exists(), "a live-pid record must be kept"
+    assert worker_identity.identity_record_path(current_socket).is_file()
+
+
+def test_a_sigkilled_worker_record_is_reaped_on_the_next_write(tmp_path: Path) -> None:
+    import signal
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        old_socket = directory / "killed.sock"
+        old_path = worker_identity.identity_record_path(old_socket)
+        old_path.write_text(
+            json.dumps({"pid": worker.pid, "socket": str(old_socket)}), encoding="utf-8"
+        )
+        os.kill(worker.pid, signal.SIGKILL)
+        worker.wait(timeout=10)
+
+        # The killed worker can never run its own cleanup; the next spawn's write
+        # must reap the stale record.
+        worker_identity.write_identity_record(directory / "new.sock", root)
+        assert not old_path.exists()
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=10)
