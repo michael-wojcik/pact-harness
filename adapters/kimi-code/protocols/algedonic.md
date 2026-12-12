@@ -160,7 +160,7 @@ On receiving an algedonic signal:
 3. For **ALERT**: Pause current work, present options to user
 4. **Log** the signal in session record
 
-**Handling parallel agents on HALT**:
+**Handling serial agents on HALT**:
 
 When multiple agents are running and HALT is triggered:
 1. **Stop in-progress teammates by name** — for each teammate with `status="in_progress"`, send the HALT individually (see [Lead-Side HALT Fan-Out](#lead-side-halt-fan-out)). Each message lands at that teammate's next idle boundary; for immediate halt of in-flight work, user-side manual interrupt is required (see [Algedonic-Signal Latency Caveat](pact-communication-charter.md#algedonic-signal-latency-caveat)).
@@ -171,7 +171,7 @@ When multiple agents are running and HALT is triggered:
 After HALT is resolved:
 - Review interrupted agents' work before resuming
 - Decide whether to continue from checkpoint or restart affected work
-- The HALT fix may invalidate some parallel work (especially for SECURITY issues)
+- The HALT fix may invalidate some serial work (especially for SECURITY issues)
 
 ### Lead-Side HALT Fan-Out
 

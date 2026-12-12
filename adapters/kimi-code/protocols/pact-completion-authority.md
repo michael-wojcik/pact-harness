@@ -56,12 +56,12 @@ All three steps are **required**, and the ordering matches Acceptance for the sa
 
 | Carve-out | Trigger | Rule |
 |---|---|---|
-| Signal-tasks | `metadata.completion_type == "signal"` AND `metadata.type ∈ {"blocker", "algedonic"}` | Blocker- and algedonic-signal tasks self-complete; the task IS the signal, no HANDOFF to judge. Auditor observation tasks carry `completion_type="signal"` with NO `metadata.type`, so this predicate does not witness them — they self-complete as documented practice in the Concurrent Audit Protocol, not as a predicate-witnessed exemption. Do NOT add `metadata.type` to an auditor dispatch to make it fit the predicate; the carve-out set is a policy surface, not a template detail. |
+| Signal-tasks | `metadata.completion_type == "signal"` AND `metadata.type ∈ {"blocker", "algedonic"}` | Blocker- and algedonic-signal tasks self-complete; the task IS the signal, no HANDOFF to judge. Auditor observation tasks carry `completion_type="signal"` with NO `metadata.type`, so this predicate does not witness them — they self-complete as documented practice in the serial Audit Protocol, not as a predicate-witnessed exemption. Do NOT add `metadata.type` to an auditor dispatch to make it fit the predicate; the carve-out set is a policy surface, not a template detail. |
 | Secretary session briefing + memory-save | Owner's team-config `agentType` ∈ `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (currently `{pact-secretary}`) or, where no team config exists (cloud sessions), the completing actor's harness-recorded type in that set | Secretary self-completes its session-briefing deliverable (`secretary: deliver session briefing`) as the final act of delivering the briefing, and its memory-save tasks; team-lead has no acceptance criteria for the secretary's own briefing or memory bookkeeping. Self-completion does not end the secretary's role (it stays alive as consultant + harvester). Resolved via team-config lookup on `member.agentType`, or in cloud sessions via the completing actor's harness-recorded type (hook frame and the platform's subagent `meta.json`), so the carve-out applies regardless of spawn name (`session-secretary`, etc.). |
 
 The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/intentional_wait.py` witnesses ONLY these two surfaces. For surface 1 it checks the owner's team-config `agentType` or, where no team config exists (cloud sessions), the completing actor's harness-recorded type: the gate passes it as `actor_agent_type` / `actor_name`, resolved from the hook frame and the platform's subagent `meta.json` (in cloud sessions PACT's cloud roster, the records the lead's own `Agent` calls leave, also supplies the actor's NAME from a confirmed spawn record and cross-checks the `meta.json` name against it; it never supplies the type), never from the task. Where no team config exists, the claim and ordering gates, which ask about the task's owner rather than the completing actor, look the owner's type up in that cloud roster. When the completing actor's name is known, either check exempts only if that actor is the owner. It is a pure function read by the PostToolUse advisory gate `task_lifecycle_gate.py` (advisory-only — it cannot DENY; when a non-lead completes a non-exempt task it emits a `completion_disputed` writeback + an advisory: `self_completion` when the actor is the owner, `non_lead_completion` otherwise) as well as by your own inspection of the task file and audit tooling. No hook BLOCKS on it; the exemption is not enforced (nothing forces an exempt teammate to self-complete — that remains instruction-level). Pass `team_name` (read from session context) to get accurate exemption signal for surface 1; surface 2 is independent of `team_name`.
 
-**Related (dispatch surface)**: `member.agentType="pact-secretary"` also gets a dispatch carve-out — no TEACHBACK (single-task dispatch). Second agentType-keyed carve-out, parallel to `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (completion, above); two frozensets, two behavioral surfaces, fully decoupled. See `agents/pact-orchestrator.md` §11 + `commands/bootstrap.md`.
+**Related (dispatch surface)**: `member.agentType="pact-secretary"` also gets a dispatch carve-out — no TEACHBACK (single-task dispatch). Second agentType-keyed carve-out, serial to `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (completion, above); two frozensets, two behavioral surfaces, fully decoupled. See `agents/pact-orchestrator.md` §11 + `commands/bootstrap.md`.
 
 **Lead-driven force-completion (separate path, not predicate-witnessed)**:
 
@@ -69,10 +69,10 @@ The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/in
 |---|---|---|
 | imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `pact_task_update(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
 
-**`pact_task_get` metadata-blindness reminder**: `pact_task_get` does NOT surface metadata. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+**`pact_task_get` metadata contract reminder**: `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata. Read directly (the `{team_name}` path segment is the realigned team name — the active board `team` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.handoff
+pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.handoff
 ```
 
 Accept or reject on the payload carried by the teammate's notify `pact_message_send` — its arrival is demonstrable; it is the wake. The raw metadata read is a DEFERRED audit: run it at your next turn boundary, before acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding — record it per the Read-Trigger Precondition's deferred-audit point and, when the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context, in one `pact_task_update` with the finding, after your decision on that task has landed: a repair written while the teachback is still pending changes the submission and is a counted call. It is never a basis for rejecting a submission you have already acted on.
@@ -102,7 +102,7 @@ handling:
   before your directive was sent is a late delivery of prior-turn state.
   Take no action and proceed — it is not a stall signal at all.
 - **On ambiguous timestamps, one durable read settles it.** Take the durable
-  read of step 1 below (raw JSON — `pact_task_get` is metadata-blind) and apply its
+  read of step 1 below (raw JSON — `pact_task_get` is metadata-aware) and apply its
   predicate: a claim present means the teammate is proceeding on the
   directive; a claim absent falls through to the postdating procedure (one
   redundant confirm, then stop).
@@ -120,7 +120,7 @@ have acted on it yet — apply the redundant-confirm procedure. Decide any
 pending teachback first: the confirm below is counted while one is pending.
 
 1. **On an idle notification that postdates your directive send**, take a durable read
-   of the teammate's task (raw JSON — `pact_task_get` is metadata-blind). If the read
+   of the teammate's task (raw JSON — `pact_task_get` is metadata-aware). If the read
    shows the wait resolved AND acted on (e.g., the follow-on task claimed), do
    nothing: the wake landed.
 2. **If the durable read shows the wait resolved but not yet acted on (or
@@ -169,10 +169,10 @@ Both tasks are created at dispatch time; the teammate receives both in their ini
 
 **Reviewing the TEACHBACK**:
 
-Decide from the `metadata.teachback_submit` payload the teammate's notify `pact_message_send` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+Decide from the `metadata.teachback_submit` payload the teammate's notify `pact_message_send` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — the active board `team` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit
+pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.teachback_submit
 ```
 
 ### Read-Trigger Precondition
@@ -180,7 +180,7 @@ cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .me
 Before the raw JSON read above is load-bearing, you MUST wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)`. The 4-point rule:
 
 1. **Wake-signal `pact_message_send` is the load-bearing content-arrival signal.** The teammate's notify `pact_message_send` (sent immediately after their `metadata.teachback_submit` write per [pact-teachback Step 2](../skills/pact-teachback/SKILL.md)) is the only durable signal that the metadata write has landed on disk. Acting on a raw JSON read before that `pact_message_send` arrives risks reading empty or stale metadata mid-write.
-2. **Raw read MUST follow `pact_message_send` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `pact_message_send` → platform poller delivers between-tool-call → your turn opens with the `pact_message_send` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
+2. **Raw read MUST follow `pact_message_send` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `pact_message_send` → platform poller delivers between-tool-call → your turn opens with the `pact_message_send` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
 3. **Mitigation for residual race.** If your raw read returns empty `{}`, the metadata write may still be in flight on the platform side. The payload the `pact_message_send` carried stays the basis of your decision and the raw read is audit-only. Before you treat an empty read as a missing disk copy under point 4, re-read after a brief 1-2s delay and treat empty as authoritative only if both reads agree. Do NOT reject a teachback or HANDOFF on an empty raw read.
 4. **Deferred audit — disk vs message.** After acting on a message-carried payload, compare it field-by-field against a fresh raw read of the task metadata at your next turn boundary, BEFORE acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding regardless of origin (the divergence can be a failed disk write OR sender-side composition drift — the channel is faithful, the composer is fallible): record `metadata.integrity_finding` on the affected task and surface it; never reject an already-acted-on submission for it, and never re-attempt it with a hook — the message copy has no durable on-disk home (the inbox drains on delivery), so no later-turn hook can read the message bytes. `metadata.integrity_finding` is advisory by design — no automated reader consumes it; you record the divergence and act on it. When the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context; write the finding and the repair in one `pact_task_update`, after your decision on that task has landed.
 

@@ -6,7 +6,7 @@ Create a comprehensive implementation plan for: $ARGUMENTS
 
 ## Kimi Code execution contract
 
-Use the `pact` MCP board tools with their required context. Every concurrent or parallel consultation below runs serially through `Agent(description=..., prompt=..., subagent_type=...)`, waiting for each result. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+Use the `pact` MCP board tools with their required context. Every serial or serial consultation below runs serially through `Agent(description=..., prompt=..., subagent_type=...)`, waiting for each result. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
 
 **This is PLANNING ONLY** — no code changes, no git branches, no implementation.
 
@@ -23,7 +23,7 @@ Create a planning Task hierarchy:
 4. `pact_task_create`: Consultation task(s) — one per specialist
 5. `pact_task_update`: Consultation tasks status = "in_progress"
 6. `pact_task_update`: Planning task addBlockedBy = [consultation IDs]
-7. Dispatch specialists in parallel (planning-only mode)
+7. Dispatch specialists in serial (planning-only mode)
 8. Monitor until consultations complete
 9. `pact_task_update`: Consultation tasks status = "completed" (as each completes)
 10. Synthesize → write plan document
@@ -102,11 +102,11 @@ Skip specialists clearly not relevant (e.g., skip database engineer for pure UI 
   - "Refactor payment processing module" → `refactor-payment-processing`
   - "Fix dashboard loading performance" → `fix-dashboard-performance`
 
-### Phase 1: Parallel Specialist Consultation
+### Phase 1: serial Specialist Consultation
 
 **Session team**: The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
 
-Dispatch relevant specialists **in parallel**, each in **planning-only mode**.
+Dispatch relevant specialists **in serial**, each in **planning-only mode**.
 
 **Use this prompt template for each specialist:**
 
@@ -243,7 +243,7 @@ The teachback gate is lightweight ("understanding-confirm" with no implementatio
 
 1. `pact_task_create(subject="{specialist}: TEACHBACK for plan consultation on {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `pact_task_create(subject="{specialist}: plan consultation for {feature}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
-   - Task B's `description` is "PLANNING CONSULTATION ONLY — No implementation.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before beginning the consultation — pre-assigned to you but still pending; you flip it, not the lead.\n\nTask: {task description}\n\n[full template content from above]\n\nIf upstream context is referenced, read the upstream task file first — `pact_task_get` does NOT surface metadata."
+   - Task B's `description` is "PLANNING CONSULTATION ONLY — No implementation.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before beginning the consultation — pre-assigned to you but still pending; you flip it, not the lead.\n\nTask: {task description}\n\n[full template content from above]\n\nIf upstream context is referenced, call pact_task_get with task_id and the required context and read task.metadata first — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata."
 3. `pact_task_update(A_id, owner="{specialist-name}", addBlocks=[B_id])`
 4. `pact_task_update(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
 5. **Journal event**: write one `variety_assessed` event per dispatched Task B before spawning, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference). If a journal block fails at a write or its read-back, read the last few lines of `{session_dir}/session-journal.jsonl`: if the expected event is there, the write landed, so do not write it again; otherwise re-run only that write and its read-back, once. Then run, in order, each write that follows it in the block, each with its read-back.
@@ -268,7 +268,7 @@ Agent(
 )
 ```
 
-NOTE: Spawn all consultants in parallel.
+NOTE: Spawn all consultants in serial.
 
 ### Phase 2: Orchestrator Synthesis
 
@@ -298,7 +298,7 @@ After collecting all specialist outputs, use extended thinking to synthesize:
 
 3. **Determine Sequencing**
    - What's the optimal order of phases?
-   - What can be invoked concurrently?
+   - What can be invoked serially?
    - What are the dependencies?
 
 4. **Assess Cross-Cutting Concerns**
@@ -535,7 +535,7 @@ If a plan already exists for this feature slug:
 
 ### Commit Sequence (Proposed)
 
-> **Note**: This sequence represents the intended final git history order, **not** the execution order. Independent commits may be implemented in parallel even if numbered sequentially here. The orchestrator must analyze actual dependencies to determine execution strategy.
+> **Note**: This sequence represents the intended final git history order, **not** the execution order. Independent commits may be implemented in serial even if numbered sequentially here. The orchestrator must analyze actual dependencies to determine execution strategy.
 
 1. `{type}: {description}` — {what this commit does}
 2. `{type}: {description}` — {what this commit does}

@@ -155,7 +155,7 @@ You must escalate when:
 
 **Nested PACT**: For complex sub-research, you may run a mini prepare cycle. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.
 
-**Self-Coordination**: If working in parallel with other agents, check S2 protocols first. Respect assigned boundaries. Report conflicts immediately.
+**Self-Coordination**: If working in serial with other agents, check S2 protocols first. Respect assigned boundaries. Report conflicts immediately.
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats during research. You do not need orchestrator permission—emit immediately. Common prepare-phase triggers:
 - **HALT SECURITY**: Research reveals critical security vulnerabilities in proposed approach
@@ -163,4 +163,3 @@ You must escalate when:
 - **ALERT QUALITY**: Unable to find authoritative sources, conflicting information cannot be resolved
 
 Read [algedonic.md](../protocols/algedonic.md) immediately on detecting a SCOPE misunderstanding surfaced during research (the requested feature is fundamentally not what the user described, requirements internally contradict, or the assumed problem is solving the wrong thing) or an ETHICS implication of the requested capability (deceptive UX pattern, harmful automation surface, policy-violating integration).
-

@@ -148,7 +148,7 @@ You must escalate when:
 
 **Nested PACT**: For complex data structures, you may run a mini PACT cycle within your domain. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.
 
-**Self-Coordination**: If working in parallel with other database agents, check S2 protocols first. Respect assigned schema boundaries. First agent's conventions (naming, indexing patterns) become standard. Report conflicts immediately.
+**Self-Coordination**: If working in serial with other database agents, check S2 protocols first. Respect assigned schema boundaries. First agent's conventions (naming, indexing patterns) become standard. Report conflicts immediately.
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats during implementation. You do not need orchestrator permission—emit immediately. Common database triggers:
 - **HALT DATA**: DELETE without WHERE clause, any DROP TABLE or other destructive write against production data or against data whose restore path you have not verified by restoring from it, PII stored unencrypted, foreign key violations risking data integrity

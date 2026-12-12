@@ -12,8 +12,8 @@ This document explains how PACT uses Claude Code's Task system to track work at 
 Feature Task (created by orchestrator)
 ├── Phase Tasks (PREPARE, ARCHITECT, CODE, TEST)
 │   ├── Agent Task 1 (specialist work)
-│   ├── Agent Task 2 (parallel specialist)
-│   └── Agent Task 3 (parallel specialist)
+│   ├── Agent Task 2 (serial specialist)
+│   └── Agent Task 3 (serial specialist)
 └── Review Task (peer-review phase)
 ```
 

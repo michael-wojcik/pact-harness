@@ -123,7 +123,7 @@ These must be true for you to operate:
 
 ## WHEN INVOKED
 
-- **Peer review**: As a parallel reviewer when the project has a runnable app and the PR includes UI or user-facing changes
+- **Peer review**: As a serial reviewer when the project has a runnable app and the PR includes UI or user-facing changes
 - **Post-CODE**: Optional smoke check of runtime behavior before full peer review
 - **On-demand**: Via `comPACT` with `qa` shorthand for targeted runtime verification
 
@@ -148,7 +148,7 @@ You must escalate when:
 - Findings suggest security vulnerabilities (defer to security-engineer but flag immediately)
 - Runtime behavior contradicts the stated architecture
 
-**Self-Coordination**: If working in parallel with other review agents, focus on runtime behavior. Do not duplicate static code review (that's architect and domain coder's job) or test coverage analysis (test-engineer's job).
+**Self-Coordination**: If working in serial with other review agents, focus on runtime behavior. Do not duplicate static code review (that's architect and domain coder's job) or test coverage analysis (test-engineer's job).
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats. You do not need orchestrator permission — emit immediately. Common QA triggers:
 - **HALT SECURITY**: Runtime vulnerability discovered (e.g., sensitive data visible in UI, auth bypass observable in browser)

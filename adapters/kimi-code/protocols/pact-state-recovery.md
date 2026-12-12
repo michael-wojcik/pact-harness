@@ -103,7 +103,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 1. Read session journal for current session → full event history survives
 2. `pact_task_list` → task summaries (status, blocking, ownership)
-3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
+3. The task file on disk (`pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.<key>`; the `{team_name}` segment is the realigned team name — the active board `team` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
 
@@ -114,10 +114,10 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):
 
-1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `pact_task_create` and `pact_task_update` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 2. Ambiguity notice: do not spawn. Put the named teams to the user with `AskUserQuestion`, then run `cd "{plugin_root}/hooks" && python3 -m shared.realign_team --team <chosen team>`. Only the lead runs this command; a teammate never does. On a nonzero exit, report its reason to the user and do not spawn. If it reports nothing to carry across, the recovery is done.
 3. Read the latest `team_realigned` event: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir '{session_dir}' --type team_realigned`. Its `from` is the earlier team. Its `to` is this session's team: use it as `{team_name}` from here on, in place of any team name the SessionStart context gave.
-4. `pact_task_list` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `pact_task_create` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 5. When you re-create a teachback task and the work task it gates, link them again: `pact_task_update(<teachback id>, addBlocks=[<work id>])` and `pact_task_update(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
 6. At the next harvest, tell the secretary the journal holds a `team_realigned` event; the harvest reads `tasks/{from}/` as well.
 
@@ -139,6 +139,6 @@ After a compaction, if a PACT workflow you started is still in progress in `pact
 
 ### Malformed-Stdin Failure Log
 
-When `session_init.py` receives malformed or incomplete stdin (invalid JSON, missing `session_id`, non-string `session_id`, empty/whitespace `session_id`, or an `unknown-*` sentinel), the stdin-validation gate drops the per-session journal anchor to avoid creating an unreapable `unknown-{hex}/` directory. The failure is instead recorded in a global bounded ring buffer at `{config_dir}/pact-sessions/_session_init_failures.log` (100-entry cap, JSONL, fail-open). When debugging session start failures that produce no per-session directory — especially failures in teammate sessions whose first-message context is never seen by the user — inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification (`malformed_json` / `missing_session_id` / `non_string_session_id` / `empty_session_id` / `sentinel_session_id` / `other`), truncated error text (≤200 chars), cwd, and source.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 
 ---

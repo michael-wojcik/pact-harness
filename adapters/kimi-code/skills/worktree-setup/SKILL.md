@@ -4,7 +4,7 @@ description: |
   Create an isolated git worktree with a feature branch for PACT workflows.
   Use when: starting a new feature, beginning orchestrate or comPACT,
   creating sub-scope isolation for ATOMIZE, or manually isolating work.
-  Triggers on: worktree setup, feature isolation, parallel workflow, new worktree.
+  Triggers on: worktree setup, feature isolation, serial workflow, new worktree.
 user_invokable: true
 ---
 
@@ -15,7 +15,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 # Worktree Setup
 
-Create an isolated git worktree with a feature branch for PACT workflows. This provides filesystem isolation so multiple features or sub-scopes can run in parallel without interference.
+Create an isolated git worktree with a feature branch for PACT workflows. This provides filesystem isolation so multiple features or sub-scopes can run in serial without interference.
 
 ## When to Use
 

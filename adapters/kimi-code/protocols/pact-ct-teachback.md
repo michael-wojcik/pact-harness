@@ -23,11 +23,11 @@ For LLM agents, **conversation IS cognition**. Understanding doesn't exist insid
 | **Agreement level** | Depth of shared understanding: L0 (topic — what), L1 (procedure — how), **L1.5 (method — how & why-it-stays-true)**, L2 (purpose — why). |
 | **Entailment mesh** | Network of connected concepts where understanding one entails understanding others. |
 | **Reasoning chain** | How decisions connect — "X because Y, which required Z." A fragment of the entailment mesh (sender's view). |
-| **Method reconstruction** | The receiver's parallel restatement of the upstream's load-bearing decision, the assumptions it depends on, and the contingency if those assumptions change. The L1.5 verification gate — see [Teachback Format](#teachback-format) and [When to Method-Reconstruct](#when-to-method-reconstruct). |
+| **Method reconstruction** | The receiver's serial restatement of the upstream's load-bearing decision, the assumptions it depends on, and the contingency if those assumptions change. The L1.5 verification gate — see [Teachback Format](#teachback-format) and [When to Method-Reconstruct](#when-to-method-reconstruct). |
 
 ### Teachback Mechanism
 
-When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
+When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
 
 #### Flow
 
@@ -129,7 +129,7 @@ Teachback verifies understanding **downstream** (next agent → team-lead). Agre
 5. Orchestrator proceeds with verified understanding (commit, create PR, etc.)
 ```
 
-For multiple concurrent specialists: send your understanding of all deliverables to each specialist individually. Each specialist confirms their piece.
+For multiple serial specialists: send your understanding of all deliverables to each specialist individually. Each specialist confirms their piece.
 
 #### Fallback: Specialist Unavailable
 
@@ -142,7 +142,7 @@ If the specialist has been shut down or is unresponsive when agreement verificat
 - **S4 Checkpoints**: Agreement verification extends S4 checkpoints with a CT-informed question. Both run at phase boundaries; S4 asks "is our plan valid?" while CT asks "do we share understanding?"
 - **HANDOFF format**: Teachback doesn't change the handoff format. It adds a verification conversation on top of the existing document-based handoff.
 - **`pact_message_send` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
-- **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's parallel reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
+- **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's serial reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
 - **Conversation Failure Taxonomy**: See [pact-workflows.md](pact-workflows.md) (imPACT section) for diagnosing communication failures between agents.
 
 ---

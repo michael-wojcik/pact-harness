@@ -8,7 +8,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 |----------|-------------|----------|
 | **PACT** | Complex/greenfield work | Context-aware multi-agent orchestration |
 | **plan-mode** | Before complex work, need alignment | Multi-agent planning consultation, no implementation |
-| **comPACT** | Focused, independent tasks | Dispatch concurrent specialists for self-contained tasks. No PACT phases needed. |
+| **comPACT** | Focused, independent tasks | Dispatch serial specialists for self-contained tasks. No PACT phases needed. |
 | **rePACT** | Complex sub-tasks within orchestration | Recursive nested P→A→C→T cycle (single or multi-domain) |
 | **imPACT** | When blocked or need to iterate | Triage: Redo prior phase? Additional agents needed? |
 | **peer-review** | Work committed, ready for review | Create the PR, run the multi-agent review, hold the merge checkpoint |
@@ -47,7 +47,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Phase | What Happens |
 |-------|--------------|
 | 0. Analyze | Orchestrator assesses scope, selects relevant specialists |
-| 1. Consult | Specialists provide planning perspectives in parallel |
+| 1. Consult | Specialists provide planning perspectives in serial |
 | 2. Synthesize | Orchestrator resolves conflicts, sequences work, assesses risk |
 | 3. Present | Save plan to `docs/plans/`, present to user, await approval |
 
@@ -83,7 +83,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Outcome | When | Action |
 |---------|------|--------|
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
-| Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
+| Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
 | Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
 | Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop(task_id=task_id)` (force-stop) + `pact_task_update(task_id, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
@@ -102,9 +102,9 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 
 ## comPACT Protocol
 
-**Core idea**: Dispatch concurrent specialists for self-contained tasks. No PACT phases needed. Use orchestrate when phases need to chain — research informing design, design informing code.
+**Core idea**: Dispatch serial specialists for self-contained tasks. No PACT phases needed. Use orchestrate when phases need to chain — research informing design, design informing code.
 
-comPACT handles tasks that can be decomposed into independent sub-tasks — single-domain or cross-domain — without shared-file dependencies. For independent sub-tasks, it invokes multiple specialists in parallel.
+comPACT handles tasks that can be decomposed into independent sub-tasks — single-domain or cross-domain — without shared-file dependencies. For independent sub-tasks, it invokes multiple specialists in serial.
 
 **Available specialists**:
 | Shorthand | Specialist | Use For |
@@ -125,7 +125,7 @@ comPACT handles tasks that can be decomposed into independent sub-tasks — sing
 
 ### When to Invoke Multiple Specialists
 
-**MANDATORY: parallel unless tasks share files or have dependencies.** comPACT invokes multiple agents — same type or mixed types — for independent items.
+**MANDATORY: serial unless tasks share files or have dependencies.** comPACT invokes multiple agents — same type or mixed types — for independent items.
 
 Invoke multiple specialists when:
 - Multiple independent items (bugs, components, endpoints)
@@ -134,19 +134,19 @@ Invoke multiple specialists when:
 
 | Task | Agents Invoked |
 |------|----------------|
-| "Fix 3 backend bugs" | 3 backend-coders (parallel) |
-| "Add validation to 5 endpoints" | Multiple backend-coders (parallel) |
-| "Update styling on 3 components" | Multiple frontend-coders (parallel) |
-| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (parallel, independent files) |
-| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (parallel, no shared files) |
+| "Fix 3 backend bugs" | 3 backend-coders (serial) |
+| "Add validation to 5 endpoints" | Multiple backend-coders (serial) |
+| "Update styling on 3 components" | Multiple frontend-coders (serial) |
+| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (serial, independent files) |
+| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (serial, no shared files) |
 
 ### Pre-Invocation (Required)
 
 1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
-3. **S2 coordination** (if concurrent) — Check for file conflicts, assign boundaries
+3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 
-### S2 Light Coordination (for parallel comPACT)
+### S2 Light Coordination (for serial comPACT)
 
 1. **Check for conflicts** — Do any sub-tasks touch the same files?
 2. **Assign boundaries** — If conflicts exist, sequence or define clear boundaries
@@ -159,7 +159,7 @@ Invoke multiple specialists when:
 - Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist—reference relevant context
 - Do not create new documentation artifacts
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
-- For parallel dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
+- For serial dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
 
 **Escalate to `/PACT:orchestrate` when**:
 - Sub-tasks have shared-file dependencies requiring sequenced coordination
@@ -172,11 +172,11 @@ An auditor is dispatched alongside coders unless explicitly skipped. To skip, ou
 
 > **Auditor skipped**: [justification]
 
-See the [Concurrent Audit Protocol](pact-audit.md) for full details.
+See the [serial Audit Protocol](pact-audit.md) for full details.
 
 **Dispatch is mandatory when**:
 - Variety score >= 7 (Medium or higher)
-- 3+ coders running in parallel (coordination complexity warrants observation)
+- 3+ coders running in serial (coordination complexity warrants observation)
 - Task touches security-sensitive code (auth, crypto, user input handling)
 - Domain has prior history of architecture drift (from pact-memory calibration data)
 

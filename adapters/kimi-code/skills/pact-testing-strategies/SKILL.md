@@ -194,7 +194,7 @@ narrower: do not mock the *integration seam whose correct resolution IS the thin
 under test*.
 
 **What a non-mocked seam test looks like.** Build the real seam state on disk (e.g.
-a real `{config_dir}/tasks/<team>/<id>.json`, or a tmp-redirected equivalent), invoke
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 the component over the **unstubbed** read, and assert the observable outcome. The
 test passes only if the component resolves the real seam — so a regression in
 seam resolution turns it red, where a mocked test would stay green.

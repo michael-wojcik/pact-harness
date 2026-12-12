@@ -58,7 +58,7 @@ Treat task creation + `pact_task_update(owner)` as the dispatch commit point; `p
 
 #### Wait for In-Flight Context
 
-Wait for in-flight context before composing your dispatch. If a peer has an outstanding query you can see in the team thread, an unfulfilled dispatch you yourself issued, or your own pending Read/Bash result you have not yet read, wait for delivery and send one consolidated message. This is a distinct anti-pattern from rapid-fire correction (concurrent corrections during teammate execution); call it **premature-dispatch** — the message is composed before the inputs that would shape it have arrived.
+Wait for in-flight context before composing your dispatch. If a peer has an outstanding query you can see in the team thread, an unfulfilled dispatch you yourself issued, or your own pending Read/Bash result you have not yet read, wait for delivery and send one consolidated message. This is a distinct anti-pattern from rapid-fire correction (serial corrections during teammate execution); call it **premature-dispatch** — the message is composed before the inputs that would shape it have arrived.
 
 *Failure shape: a preparer's secretary query is outstanding. Sending a dispatch brief now and an addendum after the response lands queues two messages where one would have sufficed; the teammate processes the stale framing first.*
 

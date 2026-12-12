@@ -12,7 +12,7 @@ S3/S4 tension exists when:
 - **Schedule vs Quality**: Pressure to skip phases vs need for thorough work
 - **Execute vs Investigate**: Urge to code vs need to understand
 - **Commit vs Adapt**: Investment in current approach vs signals to change
-- **Efficiency vs Safety**: Speed of parallel execution vs coordination overhead
+- **Efficiency vs Safety**: Speed of serial execution vs coordination overhead
 
 ### Detection Phrases
 

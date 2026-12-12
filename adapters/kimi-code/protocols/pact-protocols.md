@@ -324,7 +324,7 @@ S3/S4 tension exists when:
 - **Schedule vs Quality**: Pressure to skip phases vs need for thorough work
 - **Execute vs Investigate**: Urge to code vs need to understand
 - **Commit vs Adapt**: Investment in current approach vs signals to change
-- **Efficiency vs Safety**: Speed of parallel execution vs coordination overhead
+- **Efficiency vs Safety**: Speed of serial execution vs coordination overhead
 
 ### Detection Phrases
 
@@ -400,11 +400,11 @@ For LLM agents, **conversation IS cognition**. Understanding doesn't exist insid
 | **Agreement level** | Depth of shared understanding: L0 (topic — what), L1 (procedure — how), **L1.5 (method — how & why-it-stays-true)**, L2 (purpose — why). |
 | **Entailment mesh** | Network of connected concepts where understanding one entails understanding others. |
 | **Reasoning chain** | How decisions connect — "X because Y, which required Z." A fragment of the entailment mesh (sender's view). |
-| **Method reconstruction** | The receiver's parallel restatement of the upstream's load-bearing decision, the assumptions it depends on, and the contingency if those assumptions change. The L1.5 verification gate — see [Teachback Format](#teachback-format) and [When to Method-Reconstruct](#when-to-method-reconstruct). |
+| **Method reconstruction** | The receiver's serial restatement of the upstream's load-bearing decision, the assumptions it depends on, and the contingency if those assumptions change. The L1.5 verification gate — see [Teachback Format](#teachback-format) and [When to Method-Reconstruct](#when-to-method-reconstruct). |
 
 ### Teachback Mechanism
 
-When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get` does NOT surface task metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
+When a downstream agent receives an upstream handoff (by reading the upstream task's file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata), their first action is to send a teachback message — restating key decisions, constraints, and interfaces before proceeding.
 
 #### Flow
 
@@ -506,7 +506,7 @@ Teachback verifies understanding **downstream** (next agent → team-lead). Agre
 5. Orchestrator proceeds with verified understanding (commit, create PR, etc.)
 ```
 
-For multiple concurrent specialists: send your understanding of all deliverables to each specialist individually. Each specialist confirms their piece.
+For multiple serial specialists: send your understanding of all deliverables to each specialist individually. Each specialist confirms their piece.
 
 #### Fallback: Specialist Unavailable
 
@@ -519,14 +519,14 @@ If the specialist has been shut down or is unresponsive when agreement verificat
 - **S4 Checkpoints**: Agreement verification extends S4 checkpoints with a CT-informed question. Both run at phase boundaries; S4 asks "is our plan valid?" while CT asks "do we share understanding?"
 - **HANDOFF format**: Teachback doesn't change the handoff format. It adds a verification conversation on top of the existing document-based handoff.
 - **`pact_message_send` prefix convention**: Teachback messages follow the existing `[{sender}→{recipient}]` prefix convention.
-- **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's parallel reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
+- **Reasoning chain ↔ Method reconstruction**: HANDOFF's `reasoning_chain` (sender's view of their own derivation) and teachback's `reasoning_reconstruction` (receiver's serial reconstruction) are explicitly symmetric — sender states, receiver reconstructs. Together they give symmetric entailment-mesh discipline across the handoff boundary.
 - **Conversation Failure Taxonomy**: See [pact-workflows.md](pact-workflows.md) (imPACT section) for diagnosing communication failures between agents.
 
 ---
 
 ## S2 Coordination Layer
 
-The coordination layer enables parallel agent operation without conflicts. S2 is **proactive** (prevents conflicts) not just **reactive** (resolves conflicts). Apply these protocols whenever multiple agents work concurrently.
+The coordination layer enables serial agent operation without conflicts. S2 is **proactive** (prevents conflicts) not just **reactive** (resolves conflicts). Apply these protocols whenever multiple agents work serially.
 
 ### Task System Integration
 
@@ -535,13 +535,13 @@ With PACT Task integration, the `pact_task_list` serves as a **shared state mech
 | Use Case | How `pact_task_list` Helps |
 |----------|-------------------|
 | **Conflict detection** | Query `pact_task_list` to see what files/components other agents are working on |
-| **Parallel agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
+| **serial agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
 | **Convention propagation** | First agent's metadata (decisions, patterns) queryable by later agents |
 | **Resource claims** | Agent Tasks can include metadata about claimed resources |
 
 **Coordination via Tasks:**
 ```
-Before parallel dispatch:
+Before serial dispatch:
 1. `pact_task_list` → check for in_progress agents on same files
 2. If conflict detected → sequence or assign boundaries
 3. Dispatch agents with Task IDs
@@ -559,9 +559,9 @@ S2 manages information flow between agents:
 | Any agent | Orchestrator → All others | Resource claims, conflict warnings |
 | `pact_task_list` | All agents | Current in_progress work, blockers, completed decisions |
 
-### Pre-Parallel Coordination Check
+### Pre-Serial Coordination Check
 
-Before invoking parallel agents, the orchestrator must:
+Before invoking serial agents, the orchestrator must:
 
 1. **Identify potential conflicts**:
    - Shared files (merge conflict risk)
@@ -570,7 +570,7 @@ Before invoking parallel agents, the orchestrator must:
 
 2. **Define boundaries or sequencing**:
    - If conflicts exist, either sequence the work or assign clear file/component boundaries
-   - If no conflicts, proceed with parallel invocation
+   - If no conflicts, proceed with serial invocation
    - **Persist `s2_boundaries`**: `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
 
 3. **Establish resolution authority**:
@@ -578,18 +578,18 @@ Before invoking parallel agents, the orchestrator must:
    - Style/convention disagreements → First agent's choice becomes standard
    - Resource contention → Orchestrator allocates
 
-### S2 Pre-Parallel Checkpoint Format
+### S2 Pre-Serial Checkpoint Format
 
-When analyzing parallel work, emit proactive coordination signals:
+When analyzing serial work, emit proactive coordination signals:
 
-> **S2 Pre-Parallel Check**:
+> **S2 Pre-Serial Check**:
 > - Shared files: [none / list with mitigation]
 > - Shared interfaces: [none / contract defined by X]
 > - Conventions: [pre-defined / first agent establishes]
 > - Anticipated conflicts: [none / sequencing X before Y]
 
 **Example**:
-> **S2 Pre-Parallel Check**:
+> **S2 Pre-Serial Check**:
 > - Shared files: `src/types/api.ts` — Backend defines, Frontend consumes (read-only)
 > - Shared interfaces: API contract defined in architecture doc
 > - Conventions: Follow existing patterns in `src/utils/`
@@ -608,41 +608,41 @@ When analyzing parallel work, emit proactive coordination signals:
 
 When "first agent's choice becomes standard," subsequent agents need to discover those conventions:
 
-1. **Orchestrator responsibility**: When invoking parallel agents after the first completes:
+1. **Orchestrator responsibility**: When invoking serial agents after the first completes:
    - Extract key conventions from first agent's output (naming patterns, file structure, API style)
    - Include in subsequent agents' prompts: "Follow conventions established: {list}"
 
 2. **Handoff reference**: Orchestrator passes first agent's key decisions to subsequent agents
 
-3. **For truly parallel invocation** (all start simultaneously):
+3. **For truly serial invocation** (all start serially):
    - Orchestrator pre-defines conventions in all prompts
-   - Or: Run one agent first to establish conventions, then invoke the rest concurrently
-   - **Tie-breaker**: If agents complete simultaneously and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
+   - Or: Run one agent first to establish conventions, then invoke the rest serially
+   - **Tie-breaker**: If agents complete serially and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
 
 4. **Persist `established_conventions`**: `pact_task_update(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
 
-> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
+> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
 
 ### Shared Language
 
-All agents operating in parallel must:
+All agents operating in serial must:
 - Use project glossary and established terminology
 - Use standardized handoff structure (see [Phase Handoffs](pact-phase-transitions.md#phase-handoffs))
 
-### Parallelization Anti-Patterns
+### serialization Anti-Patterns
 
 | Anti-Pattern | Problem | Fix |
 |--------------|---------|-----|
-| **Sequential by default** | Missed parallelization opportunity | Run QDCL; require justification for sequential |
+| **Sequential by default** | Missed serialization opportunity | Run QDCL; require justification for sequential |
 | **Ignoring shared files** | Merge conflicts; wasted work | QDCL catches this; sequence or assign boundaries |
-| **Over-parallelization** | Coordination overhead; convention drift | Limit parallel agents; use S2 coordination |
-| **Analysis paralysis** | QDCL takes longer than the work | Time-box to 1 minute; default to parallel if unclear |
+| **Over-serialization** | Coordination overhead; convention drift | Limit serial agents; use S2 coordination |
+| **Analysis paralysis** | QDCL takes longer than the work | Time-box to 1 minute; default to serial if unclear |
 | **Single agent for batch** | 4 bugs → 1 coder instead of 2-4 coders | **4+ items = multiple agents** (no exceptions) |
-| **"Simpler to track" rationalization** | Sounds reasonable, wastes time | Not a valid justification; invoke concurrently anyway |
+| **"Simpler to track" rationalization** | Sounds reasonable, wastes time | Not a valid justification; invoke serially anyway |
 | **"Related tasks" conflation** | "Related" ≠ "dependent"; false equivalence | Related is NOT blocked; only file/data dependencies block |
 | **"One agent can handle it" excuse** | Can ≠ should; missed efficiency | Capability is not justification for sequential |
 
-**Recovery**: If in doubt, default to parallel with S2 coordination active. Conflicts are recoverable; lost time is not.
+**Recovery**: If in doubt, default to serial with S2 coordination active. Conflicts are recoverable; lost time is not.
 
 ### Rationalization Detection
 
@@ -656,20 +656,20 @@ When you find yourself thinking these thoughts, STOP—you're rationalizing sequ
 **Valid reasons to sequence** (cite explicitly when choosing sequential):
 - "File X is modified by both" → Sequence or define boundaries
 - "A's output feeds B's input" → Sequence them
-- "Shared interface undefined" → Define interface first, then parallel
+- "Shared interface undefined" → Define interface first, then serial
 
 ### Routine Information Sharing
 
 After each specialist completes work:
 1. **Extract** key decisions, conventions, interfaces established
 2. **Propagate** to subsequent agents in their prompts
-3. **Update** shared context for any agents still running in parallel
+3. **Update** shared context for any agents still running in serial
 
 This transforms implicit knowledge into explicit coordination, reducing "surprise" conflicts.
 
 ### Environment Drift Detection
 
-When dispatching agents during parallel execution, the codebase may have changed since earlier agents were briefed. Use the file tracking system to detect environment drift.
+When dispatching agents during serial execution, the codebase may have changed since earlier agents were briefed. Use the file tracking system to detect environment drift.
 
 **Before dispatching a new agent (when other agents have already modified files)**:
 1. Check the team's `file-edits.json` (maintained by `file_tracker.py`) for files modified since the session started or since the last dispatch
@@ -681,7 +681,7 @@ When dispatching agents during parallel execution, the codebase may have changed
 - Check if the completing agent modified files in the running agent's scope
 - If so, send a brief `pact_message_send` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
 
-**Skip when**: Single-agent execution (no parallel agents = no drift risk).
+**Skip when**: Single-agent execution (no serial agents = no drift risk).
 
 ---
 
@@ -705,7 +705,7 @@ All specialists must escalate when:
 
 ### Self-Coordination
 
-When working in parallel (see [S2 Coordination](pact-s2-coordination.md#s2-coordination-layer)):
+When working in serial (see [S2 Coordination](pact-s2-coordination.md#s2-coordination-layer)):
 - Check S2 protocols before starting if multiple agents are active
 - Respect assigned file/component boundaries
 - First agent's conventions become standard for the batch
@@ -791,7 +791,7 @@ For full protocol details, see [algedonic.md](algedonic.md).
 - **Any agent** can emit algedonic signals when they recognize trigger conditions
 - Orchestrator **MUST** surface signals to user immediately—cannot suppress or delay
 - HALT requires user acknowledgment before ANY work resumes
-- For **HALT** with parallel agents: send stop individually to each in-progress teammate (see [Lead-Side HALT Fan-Out](algedonic.md#lead-side-halt-fan-out)), preserve work-in-progress, do NOT commit partial work
+- For **HALT** with serial agents: send stop individually to each in-progress teammate (see [Lead-Side HALT Fan-Out](algedonic.md#lead-side-halt-fan-out)), preserve work-in-progress, do NOT commit partial work
 - ALERT allows user to choose: Investigate / Continue / Stop
 
 ### Relationship to imPACT
@@ -861,7 +861,7 @@ Before finalizing the variety score, search pact-memory for recurring patterns i
 
 **Amplify** (increase response capacity):
 - Invoke additional specialists
-- Enable parallel execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
+- Enable serial execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
 - Invoke nested PACT (`/PACT:rePACT`) for complex sub-components
 - Run PREPARE phase to build understanding
 - Apply risk-tiered testing (CRITICAL/HIGH) for high-risk areas
@@ -890,7 +890,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 - Converging → Exploring: Concerning (may indicate blocker or scope expansion)
 - Any → Stuck: Intervention needed
 
-**Dependency**: Requires progress signal data from agents. Request progress monitoring in dispatch prompts for tasks where mid-flight visibility matters (variety 7+, parallel execution, novel domains).
+**Dependency**: Requires progress signal data from agents. Request progress monitoring in dispatch prompts for tasks where mid-flight visibility matters (variety 7+, serial execution, novel domains).
 
 ### Variety Calibration Record
 
@@ -958,7 +958,7 @@ The feature-level CalibrationRecord above coexists with per-dispatch variety sta
 
 > **Journal mirror (per-dispatch `variety_assessed` event).** Every dispatch site that stamps `metadata.variety` on a Task B also writes a `variety_assessed` journal event keyed on THAT task's id, carrying the four dimension scores and the total (`*_rationale` strings omitted), with the TOP-LEVEL `"scope": "dispatch"` discriminator present. The FEATURE-level assessment event carries NO `scope` field, and journal readers key on that difference: arc-start resolution and first-event feature derivation exclude dispatch-marked events, and the wrap-up Q5 join consumes them as an as-dispatched fallback source. A hand-written emission that omits the field degrades to feature-level (the legacy behavior), never silently corrupts dispatch semantics — but omit it and the dispatch site loses its journal mirror, so write it.
 
-**Why per-dimension rationales (not a single rationale)**: A single rationale field tolerates cargo-cult ("matches feature complexity" satisfies it). Four distinct rationale fields, one per dimension, force the orchestrator to articulate four independent judgments — cargo-culting all four with one phrase is mechanically incoherent (cannot coherently explain why novelty AND scope AND uncertainty AND risk are simultaneously "the same as feature" without exposing the copy-paste).
+**Why per-dimension rationales (not a single rationale)**: A single rationale field tolerates cargo-cult ("matches feature complexity" satisfies it). Four distinct rationale fields, one per dimension, force the orchestrator to articulate four independent judgments — cargo-culting all four with one phrase is mechanically incoherent (cannot coherently explain why novelty AND scope AND uncertainty AND risk are serially "the same as feature" without exposing the copy-paste).
 
 **Write-time check on each rationale**: ask what the sentence is ABOUT. If it describes the thing being changed, reviewed, or built — its behaviour, its blast radius, the class its bug belongs to — it describes the topic, and it is not a rationale. A rationale describes the WORK: what THIS dispatch must do, must know, or must not get wrong.
 
@@ -1030,7 +1030,7 @@ The lead reviews `variety_acknowledgment` as part of teachback acceptance per [p
 
   - *Orchestrator-side correction* (preferred when teammate's flag is correct): re-stamp `metadata.variety` on Task B via `pact_task_update` with refined per-dimension rationales, THEN accept the teachback. The teammate's acknowledgment becomes part of the audit trail; no rejection needed.
 
-    > ⚠️ To re-stamp, RE-SEND THE FULL `variety` OBJECT in ONE `pact_task_update` call, and include each field you did not revise, unchanged. A write that names `variety` REPLACES the whole object, and it erases each field you omit. It reports no error. Then read the task file back and enumerate the keys of `metadata.variety`.
+    > ⚠️ To re-stamp, RE-SEND THE FULL `variety` OBJECT in ONE `pact_task_update` call, and include each field you did not revise, unchanged. A write that names `variety` REPLACES the whole object, and it erases each field you omit. It reports no error. Then call pact_task_get with task_id and the required project/session/team/actor context and read task.metadata back and enumerate the keys of `metadata.variety`.
 
   - *Teammate-side correction* (when teammate's flag is erroneous): reject the teachback via `metadata.teachback_rejection` with reason explaining why the variety scoring stands as-is; teammate revises and resubmits.
 
@@ -1057,7 +1057,7 @@ The aggregation feeds back into Learning II calibration data alongside the featu
 |----------|-------------|----------|
 | **PACT** | Complex/greenfield work | Context-aware multi-agent orchestration |
 | **plan-mode** | Before complex work, need alignment | Multi-agent planning consultation, no implementation |
-| **comPACT** | Focused, independent tasks | Dispatch concurrent specialists for self-contained tasks. No PACT phases needed. |
+| **comPACT** | Focused, independent tasks | Dispatch serial specialists for self-contained tasks. No PACT phases needed. |
 | **rePACT** | Complex sub-tasks within orchestration | Recursive nested P→A→C→T cycle (single or multi-domain) |
 | **imPACT** | When blocked or need to iterate | Triage: Redo prior phase? Additional agents needed? |
 | **peer-review** | Work committed, ready for review | Create the PR, run the multi-agent review, hold the merge checkpoint |
@@ -1096,7 +1096,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Phase | What Happens |
 |-------|--------------|
 | 0. Analyze | Orchestrator assesses scope, selects relevant specialists |
-| 1. Consult | Specialists provide planning perspectives in parallel |
+| 1. Consult | Specialists provide planning perspectives in serial |
 | 2. Synthesize | Orchestrator resolves conflicts, sequences work, assesses risk |
 | 3. Present | Save plan to `docs/plans/`, present to user, await approval |
 
@@ -1132,7 +1132,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Outcome | When | Action |
 |---------|------|--------|
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
-| Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
+| Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
 | Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
 | Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop(task_id=task_id)` (force-stop) + `pact_task_update(task_id, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
@@ -1151,9 +1151,9 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 
 ## comPACT Protocol
 
-**Core idea**: Dispatch concurrent specialists for self-contained tasks. No PACT phases needed. Use orchestrate when phases need to chain — research informing design, design informing code.
+**Core idea**: Dispatch serial specialists for self-contained tasks. No PACT phases needed. Use orchestrate when phases need to chain — research informing design, design informing code.
 
-comPACT handles tasks that can be decomposed into independent sub-tasks — single-domain or cross-domain — without shared-file dependencies. For independent sub-tasks, it invokes multiple specialists in parallel.
+comPACT handles tasks that can be decomposed into independent sub-tasks — single-domain or cross-domain — without shared-file dependencies. For independent sub-tasks, it invokes multiple specialists in serial.
 
 **Available specialists**:
 | Shorthand | Specialist | Use For |
@@ -1174,7 +1174,7 @@ comPACT handles tasks that can be decomposed into independent sub-tasks — sing
 
 ### When to Invoke Multiple Specialists
 
-**MANDATORY: parallel unless tasks share files or have dependencies.** comPACT invokes multiple agents — same type or mixed types — for independent items.
+**MANDATORY: serial unless tasks share files or have dependencies.** comPACT invokes multiple agents — same type or mixed types — for independent items.
 
 Invoke multiple specialists when:
 - Multiple independent items (bugs, components, endpoints)
@@ -1183,19 +1183,19 @@ Invoke multiple specialists when:
 
 | Task | Agents Invoked |
 |------|----------------|
-| "Fix 3 backend bugs" | 3 backend-coders (parallel) |
-| "Add validation to 5 endpoints" | Multiple backend-coders (parallel) |
-| "Update styling on 3 components" | Multiple frontend-coders (parallel) |
-| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (parallel, independent files) |
-| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (parallel, no shared files) |
+| "Fix 3 backend bugs" | 3 backend-coders (serial) |
+| "Add validation to 5 endpoints" | Multiple backend-coders (serial) |
+| "Update styling on 3 components" | Multiple frontend-coders (serial) |
+| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (serial, independent files) |
+| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (serial, no shared files) |
 
 ### Pre-Invocation (Required)
 
 1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
-3. **S2 coordination** (if concurrent) — Check for file conflicts, assign boundaries
+3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 
-### S2 Light Coordination (for parallel comPACT)
+### S2 Light Coordination (for serial comPACT)
 
 1. **Check for conflicts** — Do any sub-tasks touch the same files?
 2. **Assign boundaries** — If conflicts exist, sequence or define clear boundaries
@@ -1208,7 +1208,7 @@ Invoke multiple specialists when:
 - Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist—reference relevant context
 - Do not create new documentation artifacts
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
-- For parallel dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
+- For serial dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
 
 **Escalate to `/PACT:orchestrate` when**:
 - Sub-tasks have shared-file dependencies requiring sequenced coordination
@@ -1221,11 +1221,11 @@ An auditor is dispatched alongside coders unless explicitly skipped. To skip, ou
 
 > **Auditor skipped**: [justification]
 
-See the [Concurrent Audit Protocol](pact-audit.md) for full details.
+See the [serial Audit Protocol](pact-audit.md) for full details.
 
 **Dispatch is mandatory when**:
 - Variety score >= 7 (Medium or higher)
-- 3+ coders running in parallel (coordination complexity warrants observation)
+- 3+ coders running in serial (coordination complexity warrants observation)
 - Task touches security-sensitive code (auth, crypto, user input handling)
 - Domain has prior history of architecture drift (from pact-memory calibration data)
 
@@ -1274,8 +1274,8 @@ This document explains how PACT uses Claude Code's Task system to track work at 
 Feature Task (created by orchestrator)
 ├── Phase Tasks (PREPARE, ARCHITECT, CODE, TEST)
 │   ├── Agent Task 1 (specialist work)
-│   ├── Agent Task 2 (parallel specialist)
-│   └── Agent Task 3 (parallel specialist)
+│   ├── Agent Task 2 (serial specialist)
+│   └── Agent Task 3 (serial specialist)
 └── Review Task (peer-review phase)
 ```
 
@@ -1461,7 +1461,7 @@ Items 1-2 and 4-6 are required. Item 3 (reasoning chain) is recommended — incl
 2. Key decisions: Used JWT with 15min expiry (assumed acceptable for this app)
 3. Reasoning chain: Chose JWT because stateless auth required; 15min expiry because short-lived tokens reduce replay risk, which required a refresh mechanism
 4. Areas of uncertainty:
-   - [HIGH] Token refresh race condition — concurrent requests may get stale tokens; test with parallel calls
+   - [HIGH] Token refresh race condition — serial requests may get stale tokens; test with serial calls
    - [MEDIUM] Clock skew handling — assumed <5s drift; may fail with larger skew
 5. Integration points: Modified `src/middleware/auth.ts` to use new manager
 6. Open questions: Should refresh tokens be stored in httpOnly cookies?
@@ -1681,7 +1681,7 @@ Context: [What signals fired and why — e.g., "3 distinct domains identified
 
 Options:
 A) Decompose into sub-scopes: [proposed scope boundaries]
-   - Trade-off: Better isolation, parallel execution; overhead of scope coordination
+   - Trade-off: Better isolation, serial execution; overhead of scope coordination
 
 B) Continue as single scope
    - Trade-off: Simpler coordination; risk of context overflow with large task
@@ -1812,7 +1812,7 @@ Output:
   status: completed  # Non-happy-path uses completed with metadata (e.g., {"stalled": true} or {"blocked": true}) per task lifecycle conventions
 ```
 
-> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `pact_task_get` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata, so call pact_task_get with task_id and the required context and read task.metadata: `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
 #### Current Executor: rePACT
 
@@ -1863,7 +1863,7 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 **Architectural notes**:
 
 - Teammates load CLAUDE.md, MCP servers, and skills automatically but do **not** inherit the team-lead's conversation history — they receive only the spawn prompt (scope contract + feature context).
-- No nested teams are allowed. This parallels PACT's 1-level nesting limit but is enforced architecturally by Agent Teams rather than by convention.
+- No nested teams are allowed. This serials PACT's 1-level nesting limit but is enforced architecturally by Agent Teams rather than by convention.
 - Agent Teams supports peer-to-peer messaging between teammates (`pact_message_send` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
 
 #### Design Constraints
@@ -1892,7 +1892,7 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 **Persist scope state**: `pact_task_update(scopeTaskId, metadata={"scope_contract": {...}, "worktree_path": "/path/to/worktree", "nesting_depth": 1})`
 
-**Dispatch**: Invoke `/PACT:rePACT` for each sub-scope. Sub-scopes read their scope contract from task metadata (not the prompt). Sub-scopes run concurrently (default) unless they share files. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
+**Dispatch**: Invoke `/PACT:rePACT` for each sub-scope. Sub-scopes read their scope contract from task metadata (not the prompt). Sub-scopes run serially (default) unless they share files. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
 **Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/PACT:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
 
@@ -1910,7 +1910,7 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 This phase verifies that independently-developed sub-scopes are compatible before comprehensive testing.
 
-**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `pact_task_get` does NOT surface task metadata: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
+**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata: `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
 
 **Merge sub-scope branches**: Before running contract verification, merge each sub-scope's work back:
 1. For each completed sub-scope, merge its suffix branch to the feature branch
@@ -1919,7 +1919,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 4. Invoke `/PACT:worktree-cleanup` for each sub-scope worktree
 5. Proceed to contract verification and integration tests (below) on the merged feature branch
 
-**Delegate in parallel**:
+**Delegate in serial**:
 - **`pact-architect`**: Verify cross-scope contract compatibility
   - Compare contract fulfillment sections from all sub-scope handoffs
   - Check that exports from each scope match imports expected by siblings
@@ -1957,10 +1957,10 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 
 ---
 
-## Concurrent Audit Protocol
+## serial Audit Protocol
 
 > **Cybernetic basis**: Ashby's Law of Requisite Variety applied to quality assurance —
-> a pure post-hoc review (TEST phase) has lower variety than concurrent observation.
+> a pure post-hoc review (TEST phase) has lower variety than serial observation.
 > Real-time observation during CODE phase catches architecture drift before it compounds.
 
 The pact-auditor agent provides independent quality observation during the CODE phase, complementing (not replacing) the TEST phase and peer review.
@@ -1973,7 +1973,7 @@ The auditor is dispatched alongside coders by default. To skip, the orchestrator
 
 **Dispatch is mandatory when**:
 - Variety score >= 7 (Medium or higher)
-- 3+ coders running in parallel (coordination complexity warrants observation)
+- 3+ coders running in serial (coordination complexity warrants observation)
 - Task touches security-sensitive code (auth, crypto, user input handling)
 - Domain has prior history of architecture drift (from pact-memory calibration data)
 
@@ -2020,10 +2020,10 @@ The auditor emits RED and YELLOW as soon as it has them, and does not compress t
 
 1. **Architecture drift** — Module boundaries, interfaces, data flow, dependencies matching the design
 2. **Risk-proportional concerns** — High uncertainty areas from variety assessment get extra attention
-3. **Cross-agent consistency** — When parallel coders: compatible interfaces? Consistent naming? No semantic overlap?
+3. **Cross-agent consistency** — When serial coders: compatible interfaces? Consistent naming? No semantic overlap?
 4. **Cross-cutting gaps** — Error handling patterns, security basics, performance red flags
 5. **Requirement alignment** — Solving the right problem as specified?
-6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty. Emit YELLOW with the expected path if absent. Advisory only; does not block merge. Not checked during concurrent-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
+6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty. Emit YELLOW with the expected path if absent. Advisory only; does not block merge. Not checked during serial-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
 
 **NOT audited**: Code style, test coverage (TEST phase), code cleanliness mid-work, micro-optimization.
 
@@ -2091,7 +2091,7 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 1. Task is created with `metadata: {"completion_type": "signal"}`
 2. Auditor stores final signal as `metadata.audit_summary` via `pact_task_update`
 3. Auditor marks task completed
-4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `pact_task_get` does NOT surface metadata).
+4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata).
 
 **audit_summary format**:
 ```json
@@ -2107,7 +2107,7 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 
 #### Lead-side handling of the audit verdict
 
-The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it never received.
+The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a serial auditor can be waiting on a wake it never received.
 
 Treat absence as a prompt to act, not to conclude. Before dispatching TEST, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
 
@@ -2126,7 +2126,7 @@ If the auditor discovers a viability threat (not just a quality issue), bypass t
 
 | Mechanism | Timing | Focus | Scope |
 |-----------|--------|-------|-------|
-| **Auditor** | During CODE | Architecture drift, requirement alignment | Concurrent observation |
+| **Auditor** | During CODE | Architecture drift, requirement alignment | serial observation |
 | **TEST phase** | After CODE | Functional correctness, edge cases, coverage | Comprehensive testing |
 | **Peer review** | After TEST | Cross-domain quality, code health | Multi-reviewer synthesis |
 | **Security review** | During review | Adversarial security analysis | Security-focused |
@@ -2191,12 +2191,12 @@ All three steps are **required**, and the ordering matches Acceptance for the sa
 
 | Carve-out | Trigger | Rule |
 |---|---|---|
-| Signal-tasks | `metadata.completion_type == "signal"` AND `metadata.type ∈ {"blocker", "algedonic"}` | Blocker- and algedonic-signal tasks self-complete; the task IS the signal, no HANDOFF to judge. Auditor observation tasks carry `completion_type="signal"` with NO `metadata.type`, so this predicate does not witness them — they self-complete as documented practice in the Concurrent Audit Protocol, not as a predicate-witnessed exemption. Do NOT add `metadata.type` to an auditor dispatch to make it fit the predicate; the carve-out set is a policy surface, not a template detail. |
+| Signal-tasks | `metadata.completion_type == "signal"` AND `metadata.type ∈ {"blocker", "algedonic"}` | Blocker- and algedonic-signal tasks self-complete; the task IS the signal, no HANDOFF to judge. Auditor observation tasks carry `completion_type="signal"` with NO `metadata.type`, so this predicate does not witness them — they self-complete as documented practice in the serial Audit Protocol, not as a predicate-witnessed exemption. Do NOT add `metadata.type` to an auditor dispatch to make it fit the predicate; the carve-out set is a policy surface, not a template detail. |
 | Secretary session briefing + memory-save | Owner's team-config `agentType` ∈ `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (currently `{pact-secretary}`) or, where no team config exists (cloud sessions), the completing actor's harness-recorded type in that set | Secretary self-completes its session-briefing deliverable (`secretary: deliver session briefing`) as the final act of delivering the briefing, and its memory-save tasks; team-lead has no acceptance criteria for the secretary's own briefing or memory bookkeeping. Self-completion does not end the secretary's role (it stays alive as consultant + harvester). Resolved via team-config lookup on `member.agentType`, or in cloud sessions via the completing actor's harness-recorded type (hook frame and the platform's subagent `meta.json`), so the carve-out applies regardless of spawn name (`session-secretary`, etc.). |
 
 The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/intentional_wait.py` witnesses ONLY these two surfaces. For surface 1 it checks the owner's team-config `agentType` or, where no team config exists (cloud sessions), the completing actor's harness-recorded type: the gate passes it as `actor_agent_type` / `actor_name`, resolved from the hook frame and the platform's subagent `meta.json` (in cloud sessions PACT's cloud roster, the records the lead's own `Agent` calls leave, also supplies the actor's NAME from a confirmed spawn record and cross-checks the `meta.json` name against it; it never supplies the type), never from the task. Where no team config exists, the claim and ordering gates, which ask about the task's owner rather than the completing actor, look the owner's type up in that cloud roster. When the completing actor's name is known, either check exempts only if that actor is the owner. It is a pure function read by the PostToolUse advisory gate `task_lifecycle_gate.py` (advisory-only — it cannot DENY; when a non-lead completes a non-exempt task it emits a `completion_disputed` writeback + an advisory: `self_completion` when the actor is the owner, `non_lead_completion` otherwise) as well as by your own inspection of the task file and audit tooling. No hook BLOCKS on it; the exemption is not enforced (nothing forces an exempt teammate to self-complete — that remains instruction-level). Pass `team_name` (read from session context) to get accurate exemption signal for surface 1; surface 2 is independent of `team_name`.
 
-**Related (dispatch surface)**: `member.agentType="pact-secretary"` also gets a dispatch carve-out — no TEACHBACK (single-task dispatch). Second agentType-keyed carve-out, parallel to `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (completion, above); two frozensets, two behavioral surfaces, fully decoupled. See `agents/pact-orchestrator.md` §11 + `commands/bootstrap.md`.
+**Related (dispatch surface)**: `member.agentType="pact-secretary"` also gets a dispatch carve-out — no TEACHBACK (single-task dispatch). Second agentType-keyed carve-out, serial to `SELF_COMPLETE_EXEMPT_AGENT_TYPES` (completion, above); two frozensets, two behavioral surfaces, fully decoupled. See `agents/pact-orchestrator.md` §11 + `commands/bootstrap.md`.
 
 **Lead-driven force-completion (separate path, not predicate-witnessed)**:
 
@@ -2204,10 +2204,10 @@ The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/in
 |---|---|---|
 | imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `pact_task_update(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
 
-**`pact_task_get` metadata-blindness reminder**: `pact_task_get` does NOT surface metadata. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+**`pact_task_get` metadata contract reminder**: `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata. Read directly (the `{team_name}` path segment is the realigned team name — the active board `team` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.handoff
+pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.handoff
 ```
 
 Accept or reject on the payload carried by the teammate's notify `pact_message_send` — its arrival is demonstrable; it is the wake. The raw metadata read is a DEFERRED audit: run it at your next turn boundary, before acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding — record it per the Read-Trigger Precondition's deferred-audit point and, when the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context, in one `pact_task_update` with the finding, after your decision on that task has landed: a repair written while the teachback is still pending changes the submission and is a counted call. It is never a basis for rejecting a submission you have already acted on.
@@ -2237,7 +2237,7 @@ handling:
   before your directive was sent is a late delivery of prior-turn state.
   Take no action and proceed — it is not a stall signal at all.
 - **On ambiguous timestamps, one durable read settles it.** Take the durable
-  read of step 1 below (raw JSON — `pact_task_get` is metadata-blind) and apply its
+  read of step 1 below (raw JSON — `pact_task_get` is metadata-aware) and apply its
   predicate: a claim present means the teammate is proceeding on the
   directive; a claim absent falls through to the postdating procedure (one
   redundant confirm, then stop).
@@ -2255,7 +2255,7 @@ have acted on it yet — apply the redundant-confirm procedure. Decide any
 pending teachback first: the confirm below is counted while one is pending.
 
 1. **On an idle notification that postdates your directive send**, take a durable read
-   of the teammate's task (raw JSON — `pact_task_get` is metadata-blind). If the read
+   of the teammate's task (raw JSON — `pact_task_get` is metadata-aware). If the read
    shows the wait resolved AND acted on (e.g., the follow-on task claimed), do
    nothing: the wake landed.
 2. **If the durable read shows the wait resolved but not yet acted on (or
@@ -2304,10 +2304,10 @@ Both tasks are created at dispatch time; the teammate receives both in their ini
 
 **Reviewing the TEACHBACK**:
 
-Decide from the `metadata.teachback_submit` payload the teammate's notify `pact_message_send` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+Decide from the `metadata.teachback_submit` payload the teammate's notify `pact_message_send` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — the active board `team` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit
+pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.teachback_submit
 ```
 
 ### Read-Trigger Precondition
@@ -2315,7 +2315,7 @@ cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .me
 Before the raw JSON read above is load-bearing, you MUST wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)`. The 4-point rule:
 
 1. **Wake-signal `pact_message_send` is the load-bearing content-arrival signal.** The teammate's notify `pact_message_send` (sent immediately after their `metadata.teachback_submit` write per [pact-teachback Step 2](../skills/pact-teachback/SKILL.md)) is the only durable signal that the metadata write has landed on disk. Acting on a raw JSON read before that `pact_message_send` arrives risks reading empty or stale metadata mid-write.
-2. **Raw read MUST follow `pact_message_send` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `pact_message_send` → platform poller delivers between-tool-call → your turn opens with the `pact_message_send` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
+2. **Raw read MUST follow `pact_message_send` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `pact_message_send` → platform poller delivers between-tool-call → your turn opens with the `pact_message_send` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
 3. **Mitigation for residual race.** If your raw read returns empty `{}`, the metadata write may still be in flight on the platform side. The payload the `pact_message_send` carried stays the basis of your decision and the raw read is audit-only. Before you treat an empty read as a missing disk copy under point 4, re-read after a brief 1-2s delay and treat empty as authoritative only if both reads agree. Do NOT reject a teachback or HANDOFF on an empty raw read.
 4. **Deferred audit — disk vs message.** After acting on a message-carried payload, compare it field-by-field against a fresh raw read of the task metadata at your next turn boundary, BEFORE acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding regardless of origin (the divergence can be a failed disk write OR sender-side composition drift — the channel is faithful, the composer is fallible): record `metadata.integrity_finding` on the affected task and surface it; never reject an already-acted-on submission for it, and never re-attempt it with a hook — the message copy has no durable on-disk home (the inbox drains on delivery), so no later-turn hook can read the message bytes. `metadata.integrity_finding` is advisory by design — no automated reader consumes it; you record the divergence and act on it. When the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context; write the finding and the repair in one `pact_task_update`, after your decision on that task has landed.
 
@@ -2582,7 +2582,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 1. Read session journal for current session → full event history survives
 2. `pact_task_list` → task summaries (status, blocking, ownership)
-3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
+3. The task file on disk (`pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.<key>`; the `{team_name}` segment is the realigned team name — the active board `team` field) → metadata if task files still exist; `pact_task_get` does NOT surface it
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
 
@@ -2593,10 +2593,10 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):
 
-1. Recorded team without a config, and no live candidate team that matches this session: run bootstrap Step 2's `pact_task_create` and `pact_task_update` for the secretary, adding to the task's description the line `pact-recovery: <session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id is the last part of `{session_dir}`. Then spawn the secretary. If a realign notice follows, continue from step 3; otherwise the recovery is done. If the spawn is refused, run `grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/`. Each match is a task file, and its parent directory is a team. When nothing matches, or the matches sit in more than one directory, report that to the user and stop. Otherwise run the realign command in step 2 with the name of the one matching directory; on a nonzero exit, report its reason to the user and stop. Otherwise spawn the secretary, then continue from step 3 unless the command reported nothing to carry across.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 2. Ambiguity notice: do not spawn. Put the named teams to the user with `AskUserQuestion`, then run `cd "{plugin_root}/hooks" && python3 -m shared.realign_team --team <chosen team>`. Only the lead runs this command; a teammate never does. On a nonzero exit, report its reason to the user and do not spawn. If it reports nothing to carry across, the recovery is done.
 3. Read the latest `team_realigned` event: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir '{session_dir}' --type team_realigned`. Its `from` is the earlier team. Its `to` is this session's team: use it as `{team_name}` from here on, in place of any team name the SessionStart context gave.
-4. `pact_task_list` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `pact_task_create` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 5. When you re-create a teachback task and the work task it gates, link them again: `pact_task_update(<teachback id>, addBlocks=[<work id>])` and `pact_task_update(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
 6. At the next harvest, tell the secretary the journal holds a `team_realigned` event; the harvest reads `tasks/{from}/` as well.
 
@@ -2618,7 +2618,7 @@ After a compaction, if a PACT workflow you started is still in progress in `pact
 
 ### Malformed-Stdin Failure Log
 
-When `session_init.py` receives malformed or incomplete stdin (invalid JSON, missing `session_id`, non-string `session_id`, empty/whitespace `session_id`, or an `unknown-*` sentinel), the stdin-validation gate drops the per-session journal anchor to avoid creating an unreapable `unknown-{hex}/` directory. The failure is instead recorded in a global bounded ring buffer at `{config_dir}/pact-sessions/_session_init_failures.log` (100-entry cap, JSONL, fail-open). When debugging session start failures that produce no per-session directory — especially failures in teammate sessions whose first-message context is never seen by the user — inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification (`malformed_json` / `missing_session_id` / `non_string_session_id` / `empty_session_id` / `sentinel_session_id` / `other`), truncated error text (≤200 chars), cwd, and source.
+Use `pact_task_get` (one task) or `pact_task_list` (multiple tasks) with `{project_dir, session_id, team, actor}` and read `task.metadata`; do not use a legacy task-directory path.
 
 ---
 

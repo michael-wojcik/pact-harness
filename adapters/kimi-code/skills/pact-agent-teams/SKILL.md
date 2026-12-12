@@ -46,7 +46,7 @@ A reply to the user that contains content the team-lead needs to act on (a block
 
 1. Check `pact_task_list` for tasks assigned to you (by your name)
 2. Claim your assigned task: `pact_task_update(task_id, status="in_progress")`
-3. Read the task description — it contains your full mission (CONTEXT, MISSION, INSTRUCTIONS, GUIDELINES). If upstream tasks are referenced, read their task files — `pact_task_get` does NOT surface metadata.
+3. Read the task description — it contains your full mission (CONTEXT, MISSION, INSTRUCTIONS, GUIDELINES). If upstream tasks are referenced, call pact_task_get with task_id and the required context and read task.metadata — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata.
 4. **GATE — Submit teachback on Task A**: Under the Task A + Task B dispatch shape, the teachback gate task (Task A) blocks the work task (Task B) via `blockedBy`. Store your teachback in `metadata.teachback_submit` on Task A per the [pact-teachback](../pact-teachback/SKILL.md) skill, **notify the team-lead via `pact_message_send` carrying the canonical payload (pact-teachback Step 2)**, SET `intentional_wait{reason=awaiting_lead_completion}`, and end the turn (idle). **Ordering invariant**: metadata write FIRST → `pact_message_send` SECOND → `intentional_wait` SET THIRD (load-bearing; see [pact-teachback §Action: store teachback now](../pact-teachback/SKILL.md#action-store-teachback-now) for rationale). The team-lead's `pact_task_update(A, status="completed")` paired with a durable `pact_message_send` followed by `Agent(resume=...)` IS acceptance — Task B becomes claimable only then. The teachback notify is a protocol-boundary message — run the [Boundary-Drain Rule](#boundary-drain-rule) before composing it: a scope change that crossed your in-flight turn must be reflected in the teachback you submit, not discovered after acceptance.
    - **DO NOT** call `Edit`, `Write`, or `Bash` for implementation work before storing your teachback
    - See [Teachback](#teachback-conversation-verification) below for the full skill reference
@@ -62,12 +62,12 @@ A reply to the user that contains content the team-lead needs to act on (a block
 ## Reading Upstream Context
 
 Your task description may reference upstream task IDs (e.g., "Architect task: #5").
-`pact_task_get` does NOT surface task metadata, so read the task file for design
+`pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata, so call pact_task_get with task_id and the required project/session/team/actor context and read task.metadata for design
 decisions, HANDOFF data and integration points — rather than relying on the
 team-lead to relay this information:
 
 ```bash
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.<key>
+pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.<key>
 ```
 
 The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
@@ -216,9 +216,9 @@ When your work is done, you store the HANDOFF and remain `in_progress`. **You do
   file has been read and any mid-turn directives are reconciled into the
   deliverable (the HANDOFF notify in Step 2 must carry the drain report).
 
-If ANY precondition is unmet, KEEP WORKING. Do not write `metadata.handoff` to "reserve a spot" or "draft the handoff while tests run." The handoff metadata write is a commitment that the work IS done, NOT a wrap-up artifact you build in parallel with finishing.
+If ANY precondition is unmet, KEEP WORKING. Do not write `metadata.handoff` to "reserve a spot" or "draft the handoff while tests run." The handoff metadata write is a commitment that the work IS done, NOT a wrap-up artifact you build in serial with finishing.
 
-> **Ordering invariant** (audit anchor): the three steps below MUST execute in the order Step 1 → Step 2 → Step 3 — `metadata.handoff` write FIRST, then notify `pact_message_send` to team-lead, then `intentional_wait` SET. This ordering is load-bearing for the team-lead's [Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition): the lead must wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)` before treating the raw `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/.../{task_id}.json" | jq .metadata.handoff` read as authoritative, but the `pact_message_send` is only safe to send AFTER the metadata write has landed on disk. The write persists the durable copy the harvest and recovery paths read; the notify now also carries that payload verbatim, so the lead's acceptance decision keys on the message and the disk read becomes their deferred audit. Reversing Step 1 and Step 2 produces false-empty raw reads on the lead side that have triggered false-positive HANDOFF rejection cycles. Reversing Step 2 and Step 3 (idle before `pact_message_send`) silently strands the lead — they will never see the wake-signal because you went idle without sending it. Editors of this skill: do NOT re-order these steps.
+> **Ordering invariant** (audit anchor): the three steps below MUST execute in the order Step 1 → Step 2 → Step 3 — `metadata.handoff` write FIRST, then notify `pact_message_send` to team-lead, then `intentional_wait` SET. This ordering is load-bearing for the team-lead's [Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition): the lead must wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)` before treating the raw `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.handoff` read as authoritative, but the `pact_message_send` is only safe to send AFTER the metadata write has landed on disk. The write persists the durable copy the harvest and recovery paths read; the notify now also carries that payload verbatim, so the lead's acceptance decision keys on the message and the disk read becomes their deferred audit. Reversing Step 1 and Step 2 produces false-empty raw reads on the lead side that have triggered false-positive HANDOFF rejection cycles. Reversing Step 2 and Step 3 (idle before `pact_message_send`) silently strands the lead — they will never see the wake-signal because you went idle without sending it. Editors of this skill: do NOT re-order these steps.
 
 1. **Store HANDOFF in task metadata**:
    ```
@@ -274,9 +274,9 @@ If the team-lead rejects your teachback or HANDOFF, you wake on the inbound `pac
    pact_task_update(task_id, metadata={"intentional_wait": None})
    ```
 
-2. **Read the rejection payload the durable `pact_message_send` followed by `Agent(resume=...)` carries** — the field-labeled block between `REJECTION-PAYLOAD-BEGIN` and `REJECTION-PAYLOAD-END`: `reason`, `corrections`, `since`, `revision_number`. The disk copy is confirmation, not the primary; confirm via raw JSON when you need it (`pact_task_get` does NOT surface `metadata.*` keys — see [pact-completion-authority §`pact_task_get` metadata-blindness reminder](../../protocols/pact-completion-authority.md#completion-authority) and the symmetric rejection-receipt rule in [§Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition)):
-   - For Task A (teachback): `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.teachback_rejection`
-   - For Task B (work): `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq .metadata.handoff_rejection`
+2. **Read the rejection payload the durable `pact_message_send` followed by `Agent(resume=...)` carries** — the field-labeled block between `REJECTION-PAYLOAD-BEGIN` and `REJECTION-PAYLOAD-END`: `reason`, `corrections`, `since`, `revision_number`. The disk copy is confirmation, not the primary; confirm via raw JSON when you need it (`pact_task_get` does NOT surface `metadata.*` keys — see [pact-completion-authority §`pact_task_get` metadata contract reminder](../../protocols/pact-completion-authority.md#completion-authority) and the symmetric rejection-receipt rule in [§Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition)):
+   - For Task A (teachback): `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.teachback_rejection`
+   - For Task B (work): `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.handoff_rejection`
 
    The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
@@ -284,7 +284,7 @@ If the team-lead rejects your teachback or HANDOFF, you wake on the inbound `pac
 
 3. **Revise**. For teachback rejection: rewrite `metadata.teachback_submit` per the corrections. For HANDOFF rejection: revise the deliverable (re-edit files, re-run tests, etc.) and rewrite `metadata.handoff`.
 
-   > ⚠️ To rewrite, RE-SEND THE FULL OBJECT in ONE `pact_task_update` call, and include each field the corrections did not touch, unchanged. A write that carries part of a nested sub-object REPLACES that sub-object, and it erases each field you omit. Then read the task file back and enumerate the keys of the object you wrote. Mechanism: [pact-teachback §Action: store teachback now](../pact-teachback/SKILL.md#action-store-teachback-now).
+   > ⚠️ To rewrite, RE-SEND THE FULL OBJECT in ONE `pact_task_update` call, and include each field the corrections did not touch, unchanged. A write that carries part of a nested sub-object REPLACES that sub-object, and it erases each field you omit. Then call pact_task_get with task_id and the required project/session/team/actor context and read task.metadata back and enumerate the keys of the object you wrote. Mechanism: [pact-teachback §Action: store teachback now](../pact-teachback/SKILL.md#action-store-teachback-now).
 
 4. **Re-submit on the SAME task** (do NOT create a new task):
    - In the same `pact_task_update` that writes the revised `metadata.teachback_submit` or `metadata.handoff`, raise `metadata.revision_number` by one: `2` on your first revision (absent counts as `1`), one more on each later revision. Never write a revised deliverable without raising it: the team-lead's watcher counts a deliverable as revised only once `metadata.revision_number` exceeds the rejection's `revision_number`, so an unraised revision never wakes the lead.
@@ -351,7 +351,7 @@ output (even zero-content) blocks the next inbox delivery.
 - **Idle-waiting for a protocol-defined resolution** (teachback, team-lead commit,
   peer reply, user decision)? Use the `intentional_wait` task metadata per
   the Intentional Waiting section below.
-- **Awaiting lead completion?** SET `intentional_wait{reason=awaiting_lead_completion, expected_resolver=lead, since=<canonical_since() output>, covers_since=<the same value as since>}` after storing your HANDOFF or teachback metadata AND sending the notify `pact_message_send` to the team-lead — if `team-lead` is unreachable, send it to `main`. **Ordering invariant** (audit anchor, lead-side mirror): metadata write FIRST → notify `pact_message_send` SECOND → intentional_wait SET THIRD. This ordering exists because the team-lead must wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)` before treating their raw `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/.../{id}.json" | jq .metadata.{handoff,teachback_submit}` read as authoritative — see [pact-completion-authority §Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition). Sending the `pact_message_send` before the metadata write lands produces false-empty raw reads on the lead side; going idle before the `pact_message_send` strands the lead silently. Do NOT poll `pact_task_list` while idle — you cannot self-wake to do so. The team-lead's durable `pact_message_send` followed by `Agent(resume=...)` is the resolver. Because your notify carries the payload, that raw read is now the lead's deferred audit, not their acceptance input. Then END THE TURN (idle) — ending the turn IS idling for an in-process teammate; the lead's acceptance `pact_message_send` resumes you.
+- **Awaiting lead completion?** SET `intentional_wait{reason=awaiting_lead_completion, expected_resolver=lead, since=<canonical_since() output>, covers_since=<the same value as since>}` after storing your HANDOFF or teachback metadata AND sending the notify `pact_message_send` to the team-lead — if `team-lead` is unreachable, send it to `main`. **Ordering invariant** (audit anchor, lead-side mirror): metadata write FIRST → notify `pact_message_send` SECOND → intentional_wait SET THIRD. This ordering exists because the team-lead must wait for teammate's durable `pact_message_send` followed by `Agent(resume=...)` before treating their raw `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata..metadata.{handoff,teachback_submit}` read as authoritative — see [pact-completion-authority §Read-Trigger Precondition](../../protocols/pact-completion-authority.md#read-trigger-precondition). Sending the `pact_message_send` before the metadata write lands produces false-empty raw reads on the lead side; going idle before the `pact_message_send` strands the lead silently. Do NOT poll `pact_task_list` while idle — you cannot self-wake to do so. The team-lead's durable `pact_message_send` followed by `Agent(resume=...)` is the resolver. Because your notify carries the payload, that raw read is now the lead's deferred audit, not their acceptance input. Then END THE TURN (idle) — ending the turn IS idling for an in-process teammate; the lead's acceptance `pact_message_send` resumes you.
 - **Genuinely stuck**? Follow the On Blocker section.
 
 If you have nothing to say that advances the work, say nothing.
@@ -515,7 +515,7 @@ message body itself.
    `blockedBy`, current description, and the relevant metadata keys
    (`teachback_rejection`, `handoff_rejection`, or whichever key your wait names).
    Use the raw task file (`{task_id}.json` in the `Task list:` directory the platform
-   names in your context, via the `Read` tool) — `pact_task_get` does not surface metadata.
+   names in your context, via the `Read` tool) — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata.
    On a content-carrying wake, read the content from the message — the field-labeled
    payload block between its delimiters — and use the same disk read as
    confirmation, not as the primary.

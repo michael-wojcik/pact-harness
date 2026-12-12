@@ -54,7 +54,7 @@ Items 1-2 and 4-6 are required. Item 3 (reasoning chain) is recommended — incl
 2. Key decisions: Used JWT with 15min expiry (assumed acceptable for this app)
 3. Reasoning chain: Chose JWT because stateless auth required; 15min expiry because short-lived tokens reduce replay risk, which required a refresh mechanism
 4. Areas of uncertainty:
-   - [HIGH] Token refresh race condition — concurrent requests may get stale tokens; test with parallel calls
+   - [HIGH] Token refresh race condition — serial requests may get stale tokens; test with serial calls
    - [MEDIUM] Clock skew handling — assumed <5s drift; may fail with larger skew
 5. Integration points: Modified `src/middleware/auth.ts` to use new manager
 6. Open questions: Should refresh tokens be stored in httpOnly cookies?

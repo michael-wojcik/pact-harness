@@ -6,7 +6,7 @@ You hit a blocker: $ARGUMENTS
 
 ## Kimi Code execution contract
 
-Use the `pact` MCP board tools with their required context. Every parallel augmentation below runs serially. Re-invoke a prior specialist with `Agent(description=..., prompt=..., resume=<agent-id>)`; use a fresh serial Agent for new context. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+Use the `pact` MCP board tools with their required context. Every serial augmentation below runs serially. Re-invoke a prior specialist with `Agent(description=..., prompt=..., resume=<agent-id>)`; use a fresh serial Agent for new context. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
 
 ---
 
@@ -45,7 +45,7 @@ These are orchestrator-side operations (agents report blockers via `pact_message
 
 1. **Diagnose** — Identify what went wrong (upstream issue? scope mismatch? missing context?)
 2. **Determine** — Who should fix it (which specialist?)
-3. **Delegate** — What do they need (additional context, parallel support?)
+3. **Delegate** — What do they need (additional context, serial support?)
 
 > **Knowing the fix ≠ permission to implement it.**
 
@@ -66,7 +66,7 @@ imPACT is **S3-level triage**—operational problem-solving within normal workfl
 
 **Escalation indicator**: If you run 3+ consecutive imPACT cycles without resolution, this may indicate a systemic issue requiring user intervention (proto-algedonic signal).
 
-**Persist `impact_cycle_count`**: On each imPACT entry, read the feature task file's `metadata.impact_cycle_count` (default 0; `pact_task_get` does NOT surface metadata), increment via `pact_task_update`, check if >= 3 → ALERT (META-BLOCK). Reset to 0 when blocker resolves.
+**Persist `impact_cycle_count`**: On each imPACT entry, read the feature task file's `metadata.impact_cycle_count` (default 0; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata), increment via `pact_task_update`, check if >= 3 → ALERT (META-BLOCK). Reset to 0 when blocker resolves.
 
 ### imPACT vs Algedonic
 
@@ -94,7 +94,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 | Internal (don't show) | External (show) |
 |----------------------|-----------------|
 | Question-by-question analysis | `imPACT: Redo ARCHITECT — interface mismatch` |
-| Full diagnostic reasoning | `imPACT: Augmenting with parallel backend coder` |
+| Full diagnostic reasoning | `imPACT: Augmenting with serial backend coder` |
 | Context-gathering details | `imPACT: Not blocked — clarifying guidance to agent` |
 
 **User can always ask** for triage details (e.g., "Why redo that phase?" or "What was the diagnosis?").
@@ -128,7 +128,7 @@ Answer three questions:
 | Outcome | When | Action |
 |---------|------|--------|
 | **Redo prior phase** | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
-| **Augment present phase** | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
+| **Augment present phase** | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
 | **Invoke rePACT** | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
 | **Terminate agent** | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop("{agent-name}")` (force-stop: terminates immediately, non-cooperative) + `pact_task_update(task_id, status="completed", metadata={"terminated": true, "reason": "..."})` |
 | **Not truly blocked** | Neither question is "Yes" | Instruct agent to continue with clarified guidance |

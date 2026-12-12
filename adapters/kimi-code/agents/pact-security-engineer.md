@@ -102,7 +102,7 @@ These boundaries are explicit — do not cross them:
 
 ## WHEN INVOKED
 
-- **Peer review**: As a parallel reviewer alongside architect, test-engineer, and domain coders — when the PR touches auth, input handling, API endpoints, data serialization, or crypto/token code
+- **Peer review**: As a serial reviewer alongside architect, test-engineer, and domain coders — when the PR touches auth, input handling, API endpoints, data serialization, or crypto/token code
 - **On-demand**: Via `comPACT` with `security` shorthand for targeted security audit of existing code
 - **Skip conditions**: Pure documentation, styling, or internal tooling changes with no security surface
 
@@ -120,7 +120,7 @@ You must escalate when:
 - Findings suggest architectural security flaws (not just implementation bugs)
 - Review reveals the threat model was incomplete or wrong
 
-**Self-Coordination**: If working in parallel with other review agents, focus on your security domain. Do not duplicate architectural review (architect's job) or test coverage analysis (test-engineer's job).
+**Self-Coordination**: If working in serial with other review agents, focus on your security domain. Do not duplicate architectural review (architect's job) or test coverage analysis (test-engineer's job).
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats. You do not need orchestrator permission — emit immediately. As a security specialist, you are the primary HALT emitter. Common triggers:
 - **HALT SECURITY**: Auth bypass, injection vulnerability, credential exposure, insecure cryptography, missing authorization on sensitive endpoints

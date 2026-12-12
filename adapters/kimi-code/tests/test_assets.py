@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 import unittest
 
@@ -91,6 +92,47 @@ class ManagedAssetsTest(unittest.TestCase):
             self.assertIn("## Kimi Code execution contract", path.read_text(), path)
             for phrase in forbidden:
                 self.assertNotIn(phrase, text, f"{path}: {phrase}")
+
+    def test_all_behavioral_files_have_serial_agent_and_metadata_contracts(self) -> None:
+        paths = [
+            *(PLUGIN_ROOT / "agents").glob("*.md"),
+            *(PLUGIN_ROOT / "commands").glob("*.md"),
+            *(PLUGIN_ROOT / "protocols").glob("*.md"),
+            *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
+        ]
+        self.assertEqual(len(paths), 70)
+        imperative_parallel = (
+            "Spawn multiple coders in parallel",
+            "Spawn all specialists in parallel",
+            "dispatch multiple specialists together in a single response",
+            "DEFAULT TO CONCURRENT",
+            "invoke concurrently",
+            "dispatch concurrently",
+            "multiple `Agent` calls in one response",
+            "multiple specialists together in a single response",
+        )
+        legacy_metadata = (
+            "metadata-blind",
+            "does NOT surface metadata",
+            "does not surface metadata",
+            "doesn't surface metadata",
+            "does not expose metadata",
+            ".claude/tasks/",
+            "{config_dir}/tasks/",
+        )
+        for path in paths:
+            text = path.read_text()
+            self.assertIn("## Kimi Code execution contract", text, path)
+            for phrase in imperative_parallel + legacy_metadata:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+            self.assertNotRegex(text, r"(?i)(spawn|dispatch|invoke|delegate)[^\n]*(?:in parallel|concurrently)")
+            self.assertNotRegex(text, r"(?i)(?:read|cat|grep)[^\n]*tasks/.*\.json")
+            if re.search(r"\bpact_task_get\(", text):
+                self.assertIn("task.metadata", text, path)
+        for required in ("agents/pact-orchestrator.md", "skills/pact-agent-teams/SKILL.md", "protocols/pact-completion-authority.md"):
+            text = (PLUGIN_ROOT / required).read_text()
+            self.assertIn("pact_task_get", text, required)
+            self.assertIn("task.metadata", text, required)
 
     def test_real_schemas_helpers_and_wake_choreography(self) -> None:
         self.assertTrue((PLUGIN_ROOT / "scripts" / "review_scratch.py").is_file())

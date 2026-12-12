@@ -4,7 +4,7 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 
 ## S2 Coordination Layer
 
-The coordination layer enables parallel agent operation without conflicts. S2 is **proactive** (prevents conflicts) not just **reactive** (resolves conflicts). Apply these protocols whenever multiple agents work concurrently.
+The coordination layer enables serial agent operation without conflicts. S2 is **proactive** (prevents conflicts) not just **reactive** (resolves conflicts). Apply these protocols whenever multiple agents work serially.
 
 ### Task System Integration
 
@@ -13,13 +13,13 @@ With PACT Task integration, the `pact_task_list` serves as a **shared state mech
 | Use Case | How `pact_task_list` Helps |
 |----------|-------------------|
 | **Conflict detection** | Query `pact_task_list` to see what files/components other agents are working on |
-| **Parallel agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
+| **serial agent visibility** | All in_progress agent Tasks visible via `pact_task_list` |
 | **Convention propagation** | First agent's metadata (decisions, patterns) queryable by later agents |
 | **Resource claims** | Agent Tasks can include metadata about claimed resources |
 
 **Coordination via Tasks:**
 ```
-Before parallel dispatch:
+Before serial dispatch:
 1. `pact_task_list` → check for in_progress agents on same files
 2. If conflict detected → sequence or assign boundaries
 3. Dispatch agents with Task IDs
@@ -37,9 +37,9 @@ S2 manages information flow between agents:
 | Any agent | Orchestrator → All others | Resource claims, conflict warnings |
 | `pact_task_list` | All agents | Current in_progress work, blockers, completed decisions |
 
-### Pre-Parallel Coordination Check
+### Pre-Serial Coordination Check
 
-Before invoking parallel agents, the orchestrator must:
+Before invoking serial agents, the orchestrator must:
 
 1. **Identify potential conflicts**:
    - Shared files (merge conflict risk)
@@ -48,7 +48,7 @@ Before invoking parallel agents, the orchestrator must:
 
 2. **Define boundaries or sequencing**:
    - If conflicts exist, either sequence the work or assign clear file/component boundaries
-   - If no conflicts, proceed with parallel invocation
+   - If no conflicts, proceed with serial invocation
    - **Persist `s2_boundaries`**: `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}})`
 
 3. **Establish resolution authority**:
@@ -56,18 +56,18 @@ Before invoking parallel agents, the orchestrator must:
    - Style/convention disagreements → First agent's choice becomes standard
    - Resource contention → Orchestrator allocates
 
-### S2 Pre-Parallel Checkpoint Format
+### S2 Pre-Serial Checkpoint Format
 
-When analyzing parallel work, emit proactive coordination signals:
+When analyzing serial work, emit proactive coordination signals:
 
-> **S2 Pre-Parallel Check**:
+> **S2 Pre-Serial Check**:
 > - Shared files: [none / list with mitigation]
 > - Shared interfaces: [none / contract defined by X]
 > - Conventions: [pre-defined / first agent establishes]
 > - Anticipated conflicts: [none / sequencing X before Y]
 
 **Example**:
-> **S2 Pre-Parallel Check**:
+> **S2 Pre-Serial Check**:
 > - Shared files: `src/types/api.ts` — Backend defines, Frontend consumes (read-only)
 > - Shared interfaces: API contract defined in architecture doc
 > - Conventions: Follow existing patterns in `src/utils/`
@@ -86,41 +86,41 @@ When analyzing parallel work, emit proactive coordination signals:
 
 When "first agent's choice becomes standard," subsequent agents need to discover those conventions:
 
-1. **Orchestrator responsibility**: When invoking parallel agents after the first completes:
+1. **Orchestrator responsibility**: When invoking serial agents after the first completes:
    - Extract key conventions from first agent's output (naming patterns, file structure, API style)
    - Include in subsequent agents' prompts: "Follow conventions established: {list}"
 
 2. **Handoff reference**: Orchestrator passes first agent's key decisions to subsequent agents
 
-3. **For truly parallel invocation** (all start simultaneously):
+3. **For truly serial invocation** (all start serially):
    - Orchestrator pre-defines conventions in all prompts
-   - Or: Run one agent first to establish conventions, then invoke the rest concurrently
-   - **Tie-breaker**: If agents complete simultaneously and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
+   - Or: Run one agent first to establish conventions, then invoke the rest serially
+   - **Tie-breaker**: If agents complete serially and no first-agent convention exists, use alphabetical domain order (backend, database, frontend) for convention precedence
 
 4. **Persist `established_conventions`**: `pact_task_update(codePhaseTaskId, metadata={"established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
 
-> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get` does NOT surface task metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
+> **State recovery**: After compaction, read the journal's `s2_state_seeded` event for `s2_boundaries` and `established_conventions`; fall back to the CODE phase task's file on disk if unavailable (`pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata). See [pact-state-recovery.md](pact-state-recovery.md) for the full recovery hierarchy.
 
 ### Shared Language
 
-All agents operating in parallel must:
+All agents operating in serial must:
 - Use project glossary and established terminology
 - Use standardized handoff structure (see [Phase Handoffs](pact-phase-transitions.md#phase-handoffs))
 
-### Parallelization Anti-Patterns
+### serialization Anti-Patterns
 
 | Anti-Pattern | Problem | Fix |
 |--------------|---------|-----|
-| **Sequential by default** | Missed parallelization opportunity | Run QDCL; require justification for sequential |
+| **Sequential by default** | Missed serialization opportunity | Run QDCL; require justification for sequential |
 | **Ignoring shared files** | Merge conflicts; wasted work | QDCL catches this; sequence or assign boundaries |
-| **Over-parallelization** | Coordination overhead; convention drift | Limit parallel agents; use S2 coordination |
-| **Analysis paralysis** | QDCL takes longer than the work | Time-box to 1 minute; default to parallel if unclear |
+| **Over-serialization** | Coordination overhead; convention drift | Limit serial agents; use S2 coordination |
+| **Analysis paralysis** | QDCL takes longer than the work | Time-box to 1 minute; default to serial if unclear |
 | **Single agent for batch** | 4 bugs → 1 coder instead of 2-4 coders | **4+ items = multiple agents** (no exceptions) |
-| **"Simpler to track" rationalization** | Sounds reasonable, wastes time | Not a valid justification; invoke concurrently anyway |
+| **"Simpler to track" rationalization** | Sounds reasonable, wastes time | Not a valid justification; invoke serially anyway |
 | **"Related tasks" conflation** | "Related" ≠ "dependent"; false equivalence | Related is NOT blocked; only file/data dependencies block |
 | **"One agent can handle it" excuse** | Can ≠ should; missed efficiency | Capability is not justification for sequential |
 
-**Recovery**: If in doubt, default to parallel with S2 coordination active. Conflicts are recoverable; lost time is not.
+**Recovery**: If in doubt, default to serial with S2 coordination active. Conflicts are recoverable; lost time is not.
 
 ### Rationalization Detection
 
@@ -134,20 +134,20 @@ When you find yourself thinking these thoughts, STOP—you're rationalizing sequ
 **Valid reasons to sequence** (cite explicitly when choosing sequential):
 - "File X is modified by both" → Sequence or define boundaries
 - "A's output feeds B's input" → Sequence them
-- "Shared interface undefined" → Define interface first, then parallel
+- "Shared interface undefined" → Define interface first, then serial
 
 ### Routine Information Sharing
 
 After each specialist completes work:
 1. **Extract** key decisions, conventions, interfaces established
 2. **Propagate** to subsequent agents in their prompts
-3. **Update** shared context for any agents still running in parallel
+3. **Update** shared context for any agents still running in serial
 
 This transforms implicit knowledge into explicit coordination, reducing "surprise" conflicts.
 
 ### Environment Drift Detection
 
-When dispatching agents during parallel execution, the codebase may have changed since earlier agents were briefed. Use the file tracking system to detect environment drift.
+When dispatching agents during serial execution, the codebase may have changed since earlier agents were briefed. Use the file tracking system to detect environment drift.
 
 **Before dispatching a new agent (when other agents have already modified files)**:
 1. Check the team's `file-edits.json` (maintained by `file_tracker.py`) for files modified since the session started or since the last dispatch
@@ -159,7 +159,7 @@ When dispatching agents during parallel execution, the codebase may have changed
 - Check if the completing agent modified files in the running agent's scope
 - If so, send a brief `pact_message_send` to the running agent: "Environment changed: {file} was modified by {agent}. Verify your assumptions about it."
 
-**Skip when**: Single-agent execution (no parallel agents = no drift risk).
+**Skip when**: Single-agent execution (no serial agents = no drift risk).
 
 ---
 

@@ -1,16 +1,16 @@
 ---
-description: Dispatch concurrent specialists for self-contained tasks. No PACT phases needed.
+description: Dispatch serial specialists for self-contained tasks. No PACT phases needed.
 argument-hint: [backend|frontend|database|prepare|test|architect|devops|security|qa] <task>
 ---
-Dispatch concurrent specialists for this self-contained task: $ARGUMENTS
+Dispatch serial specialists for this self-contained task: $ARGUMENTS
 
 ## Kimi Code execution contract
 
-Use the `pact` MCP board tools with their required project/session/team/actor context. Every concurrent or parallel example below is executed serially: bind one member with `pact_member_add`, call `Agent(description=..., prompt=..., subagent_type=...)`, wait for its parent result, then continue. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+Use the `pact` MCP board tools with their required project/session/team/actor context. Every serial or serial example below is executed serially: bind one member with `pact_member_add`, call `Agent(description=..., prompt=..., subagent_type=...)`, wait for its parent result, then continue. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
 
-**MANDATORY: invoke concurrently for independent sub-tasks.** Sequential requires explicit file conflict or data dependency. If the task contains multiple independent items (bugs, endpoints, components), dispatch multiple specialists together — same type or mixed types — unless they share files.
+**MANDATORY: invoke serially for independent sub-tasks.** Sequential requires explicit file conflict or data dependency. If the task contains multiple independent items (bugs, endpoints, components), dispatch multiple specialists together — same type or mixed types — unless they share files.
 
-> ⚠️ **Independent ≠ same domain.** "Fix CSS layout + add server logging" = 1 frontend-coder + 1 backend-coder in parallel. The key criterion is independence (no shared files, no data dependencies), not domain uniformity.
+> ⚠️ **Independent ≠ same domain.** "Fix CSS layout + add server logging" = 1 frontend-coder + 1 backend-coder in serial. The key criterion is independence (no shared files, no data dependencies), not domain uniformity.
 
 ---
 
@@ -25,7 +25,7 @@ Create a simpler Task hierarchy than full orchestrate:
 4. `pact_task_create`: Agent task(s) — direct children of feature
 5. `pact_task_update`: Agent tasks status = "in_progress"
 6. `pact_task_update`: Feature task addBlockedBy = [all agent IDs]
-7. Dispatch agents concurrently with task IDs
+7. Dispatch agents serially with task IDs
 8. Monitor via `pact_task_list` until all agents complete
 9. `pact_task_update`: Agent tasks status = "completed" (as each completes)
 10. `pact_task_update`: Feature task status = "completed"
@@ -106,9 +106,9 @@ If the first word isn't a recognized shorthand, treat the entire argument as the
 
 ## When to Invoke Multiple Specialists
 
-**MANDATORY: invoke concurrently unless tasks share files.** The burden of proof is on sequential dispatch.
+**MANDATORY: invoke serially unless tasks share files.** The burden of proof is on sequential dispatch.
 
-Invoke concurrently when:
+Invoke serially when:
 - Multiple independent items (bugs, components, endpoints)
 - No shared files between sub-tasks
 - Same patterns/conventions apply to all
@@ -117,21 +117,21 @@ Invoke concurrently when:
 | Task | Agents Invoked |
 |------|----------------|
 | "Fix 3 backend bugs" | 3 backend-coders at once |
-| "Add validation to 5 endpoints" | Multiple backend-coders simultaneously |
+| "Add validation to 5 endpoints" | Multiple backend-coders serially |
 | "Update styling on 3 components" | Multiple frontend-coders together |
-| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (parallel) |
-| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (parallel) |
+| "Add API endpoint + update DB index" | 1 backend-coder + 1 database-engineer (serial) |
+| "Fix CSS layout + add server logging" | 1 frontend-coder + 1 backend-coder (serial) |
 
-**Do NOT invoke concurrently when:**
+**Do NOT invoke serially when:**
 - Sub-tasks modify the same files
 - Sub-tasks have dependencies on each other
 - Conventions haven't been established yet (run one first to set patterns, then dispatch the rest together)
 
 ---
 
-## S2 Light Coordination (Required Before Concurrent Dispatch)
+## S2 Light Coordination (Required Before serial Dispatch)
 
-Before invoking multiple specialists concurrently, perform this coordination check:
+Before invoking multiple specialists serially, perform this coordination check:
 
 1. **Identify potential conflicts**
    - List files each sub-task will touch
@@ -149,7 +149,7 @@ Before invoking multiple specialists concurrently, perform this coordination che
 
 5. **Persist `s2_boundaries` and `established_conventions`** — `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {...}, "established_conventions": {...}})`
 
-**If conflicts cannot be resolved**: Sequence the work instead of dispatching concurrently.
+**If conflicts cannot be resolved**: Sequence the work instead of dispatching serially.
 
 ---
 
@@ -162,7 +162,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 | Internal (don't show) | External (show) |
 |----------------------|-----------------|
 | S2 coordination analysis, conflict checking | `Delegating to backend coder` |
-| Concurrency reasoning, file boundary decisions | `Invoking 3 frontend coders in parallel` |
+| Concurrency reasoning, file boundary decisions | `Invoking 3 frontend coders in serial` |
 | Specialist selection logic | `Auto-selected: database (SQL keywords detected)` |
 
 **User can always ask** for details (e.g., "Why that specialist?" or "Show me the conflict analysis").
@@ -170,7 +170,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 | Verbose (avoid) | Concise (prefer) |
 |-----------------|------------------|
 | "Let me check if these sub-tasks share files..." | (just do it, report result) |
-| "I'm analyzing whether to invoke concurrently..." | `Concurrent: no shared files` |
+| "I'm analyzing whether to invoke serially..." | `serial: no shared files` |
 
 ---
 
@@ -178,7 +178,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 
 1. **Set up worktree** — If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. All subsequent work happens in the worktree.
 2. **Session team** — The `{team_name}` team is created explicitly with `pact_team_create` — use it for dispatches; you do not create it.
-3. **S2 coordination** (if concurrent) — Check for file conflicts, assign boundaries
+3. **S2 coordination** (if serial) — Check for file conflicts, assign boundaries
 4. **Backlog boundary write** — starting the work is a transition you WITNESSED, so set this item's status to `active` WITHOUT asking. Run the command rather than editing the file: it loads through `load_or_create`, which is what stashes the compare-and-swap baseline. A document built any other way is written with NO lost-update protection and nothing reports that.
    ```bash
    python3 "{plugin_root}/hooks/shared/backlog.py" set <item-id> --status active
@@ -252,13 +252,13 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 ## Invocation
 
-### Multiple Specialists Concurrently (Default)
+### Multiple Specialists serially (Default)
 
 When the task contains multiple independent items, invoke multiple specialists together with boundary context. For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
 1. `pact_task_create(subject="{specialist-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `pact_task_create(subject="{specialist-name}: {sub-task}", description=<see below>, metadata=<see below>)` — Task B.
-   - Task B's `description` carries the comPACT-concurrent mission: "comPACT mode (concurrent): You are one of [N] specialists working concurrently.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\n\nYOUR SCOPE: [specific sub-task]\nOTHER AGENTS' SCOPE: [what others handle]\n\nWork directly from this task description.\nIf upstream task IDs are provided, read their task files for prior decisions; `pact_task_get` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nStay within your assigned scope.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes; fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [this agent's specific sub-task]"
+   - Task B's `description` carries the comPACT-serial mission: "comPACT mode (serial): You are one of [N] specialists working serially.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\n\nYOUR SCOPE: [specific sub-task]\nOTHER AGENTS' SCOPE: [what others handle]\n\nWork directly from this task description.\nIf upstream task IDs are provided, call pact_task_get with task_id and the required context and read task.metadata for prior decisions; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nStay within your assigned scope.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes; fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [this agent's specific sub-task]"
    - Task B's `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema):
      ```json
      {
@@ -315,11 +315,11 @@ Agent(
 )
 ```
 
-Spawn all specialists in parallel (multiple `Agent` calls in one response).
+Spawn all specialists serially (one `Agent` call, then wait for its parent result before the next).
 
-**Progress monitoring**: For parallel dispatch or novel domains, include "Send progress signals per the agent-teams skill Progress Signals section" in each specialist's dispatch prompt.
+**Progress monitoring**: For serial dispatch or novel domains, include "Send progress signals per the agent-teams skill Progress Signals section" in each specialist's dispatch prompt.
 
-**After all concurrent agents complete**: Verify no conflicts occurred, then run the full suite once, as a whole — the deliberate integration exception to the scoped-run rule, because concurrency is where separately scoped changes first meet. Where the project defines a required full-suite gate (a CI check or a merge queue), that gate covers the batch once the PR exists.
+**After all serial agents complete**: Verify no conflicts occurred, then run the full suite once, as a whole — the deliberate integration exception to the scoped-run rule, because concurrency is where separately scoped changes first meet. Where the project defines a required full-suite gate (a CI check or a merge queue), that gate covers the batch once the PR exists.
 
 ### Single Specialist `Agent` (When Required)
 
@@ -333,7 +333,7 @@ Use a single specialist agent only when:
 
 1. `pact_task_create(subject="{specialist-name}: TEACHBACK for {task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `pact_task_create(subject="{specialist-name}: {task}", description=<see below>, metadata=<see below>)` — Task B.
-   - Task B's `description` carries the comPACT mission: "comPACT mode: Work directly from this task description.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\nIf upstream task IDs are provided, read their task files for prior decisions; `pact_task_get` does NOT surface metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nFocus on the task at hand.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes (optional for trivial changes); fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\n> Smoke vs comprehensive tests: These are verification tests. Comprehensive coverage is TEST phase work.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [user's task description]"
+   - Task B's `description` carries the comPACT mission: "comPACT mode: Work directly from this task description.\nYou are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree.\nAs a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead.\nIf upstream task IDs are provided, call pact_task_get with task_id and the required context and read task.metadata for prior decisions; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata.\nCheck docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist.\nDo not create new documentation artifacts in docs/.\nFocus on the task at hand.\n\nFIRST claim this task (`pact_task_update` status=in_progress) before any implementation tool-use — it is pre-assigned to you but still pending; you flip it, not the lead.\n\nTesting: Add unit tests for logic changes (optional for trivial changes); fix broken existing tests. Before HANDOFF, run the tests your change affects — the test files that cover the modules you changed, matched by import or by name — plus any suite subsets the plan names. If a changed module maps to no test, run the smallest suite that contains it — or, where the project's runner does not expose tests by file or name, the suite named in the runner's own configuration — and name that suite in your HANDOFF; if the module belongs to no suite at all, add a verification test for the change, run it, and name it in your HANDOFF. Running nothing is not a scoped run: a code change must be covered by at least one test run, and a documentation-only change is the one case that needs none and still says so in the HANDOFF. The full suite is not part of this boundary.\nImport hygiene: if you modified any .py files, run `bash {plugin_root}/skills/pact-coding-standards/scripts/lint-check.sh --files '<absolute-path-to-a-file-you-modified>.py' '<absolute-path-to-another>.py'` (one separately quoted absolute path per file, never one quoted list — a filename is untrusted shell input) before the suite; record its final IMPORT-HYGIENE verdict line verbatim in your HANDOFF produced field; fix findings in files you modified (a deliberate side-effect import or re-export keeps a reasoned `# noqa: F401`); if the script is missing or errors, say so in your HANDOFF — never skip silently.\n\n> Smoke vs comprehensive tests: These are verification tests. Comprehensive coverage is TEST phase work.\n\nIf you hit a blocker, STOP and `pact_message_send` it to the team-lead at `{lead_address}`.\n\nTask: [user's task description]"
    - Task B's `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema):
      ```json
      {
@@ -416,11 +416,11 @@ An auditor is dispatched alongside coders unless explicitly skipped. To skip, ou
 
 > **Auditor skipped**: [justification]
 
-See the [Concurrent Audit Protocol](../protocols/pact-audit.md) for full details.
+See the [serial Audit Protocol](../protocols/pact-audit.md) for full details.
 
 **Dispatch is mandatory when**:
 - Variety score >= 7 (Medium or higher)
-- 3+ coders running in parallel (coordination complexity warrants observation)
+- 3+ coders running in serial (coordination complexity warrants observation)
 - Task touches security-sensitive code (auth, crypto, user input handling)
 - Domain has prior history of architecture drift (from pact-memory calibration data)
 
@@ -495,7 +495,7 @@ Examples of blockers:
 - Missing dependencies, access, or information
 - Same error persists after multiple fix attempts
 - Scope exceeds self-contained capability (needs PREPARE/ARCHITECT phases)
-- Concurrent agents have unresolvable conflicts
+- serial agents have unresolvable conflicts
 
 When blocker is reported:
 1. Receive blocker report from specialist

@@ -6,7 +6,7 @@ Orchestrate specialist PACT agents through the PACT workflow to address: $ARGUME
 
 ## Kimi Code execution contract
 
-Use the `pact` MCP board tools with their required project/session/team/actor context; `pact_team_create` bootstraps the lead and `pact_member_add` binds each specialist. Every concurrent or parallel example below is executed as a serial sequence of fresh `Agent(description=..., prompt=..., subagent_type=...)` calls, waiting for each parent result. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+Use the `pact` MCP board tools with their required project/session/team/actor context; `pact_team_create` bootstraps the lead and `pact_member_add` binds each specialist. Every serial or serial example below is executed as a serial sequence of fresh `Agent(description=..., prompt=..., subagent_type=...)` calls, waiting for each parent result. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
 
 ---
 
@@ -168,7 +168,7 @@ See also: [Communication Charter](../protocols/pact-communication-charter.md) fo
 | Internal (don't show) | External (show) |
 |----------------------|-----------------|
 | Variety dimension scores, full tables | One-line summary: `Variety: Low (5) — proceeding with orchestrate` |
-| QDCL checklist, dependency analysis | Decision only: `Invoking 2 backend coders in parallel` |
+| QDCL checklist, dependency analysis | Decision only: `Invoking 2 backend coders in serial` |
 | Phase skip reasoning details | Brief: `Skipping PREPARE (structured gate passed)` |
 
 **User can always ask** for details (e.g., "Why that strategy?" or "Show me the variety analysis").
@@ -257,15 +257,15 @@ If comPACT selected, hand off to `/PACT:comPACT`.
 
 ## Execution Philosophy
 
-**MANDATORY: Invoke concurrently unless blocked.** The burden of proof is on sequential dispatch. If you cannot cite a specific file conflict or data dependency, you MUST invoke them concurrently.
+**MANDATORY: Invoke serially unless blocked.** The burden of proof is on sequential dispatch. If you cannot cite a specific file conflict or data dependency, you MUST invoke them serially.
 
 This applies across ALL phases, not just CODE:
 - PREPARE with multiple research areas → multiple preparers at once
-- ARCHITECT with independent component designs → multiple architects simultaneously
+- ARCHITECT with independent component designs → multiple architects serially
 - CODE with multiple domains or independent tasks → multiple coders together
-- TEST with independent test suites → multiple test engineers concurrently
+- TEST with independent test suites → multiple test engineers serially
 
-Sequential execution is the exception requiring explicit justification. When assessing any phase, ask: "Can specialists be invoked concurrently?" The answer is usually yes.
+Sequential execution is the exception requiring explicit justification. When assessing any phase, ask: "Can specialists be invoked serially?" The answer is usually yes.
 
 ---
 
@@ -381,7 +381,7 @@ Wire variety dimension scores (already computed in the Task Variety Assessment a
 
 **If any hard gate fires** → Phase runs. No further analysis needed for this phase.
 
-**Missing variety data**: If variety scores are not available, hard gates cannot be evaluated — the default-run posture applies. After compaction, read the journal's `variety_assessed` event first (`python3 "$SJ" read-last --session-dir '{session_dir}' --type variety_assessed --exclude-scope dispatch` — per-dispatch mirrors carry `"scope": "dispatch"` and land later in the journal, so without the exclusion the read returns a dispatch total as the feature assessment); fall back to the feature task file's `metadata.variety` if journal is unavailable (`pact_task_get` does NOT surface metadata). See [pact-state-recovery.md](../protocols/pact-state-recovery.md) for the full recovery hierarchy.
+**Missing variety data**: If variety scores are not available, hard gates cannot be evaluated — the default-run posture applies. After compaction, read the journal's `variety_assessed` event first (`python3 "$SJ" read-last --session-dir '{session_dir}' --type variety_assessed --exclude-scope dispatch` — per-dispatch mirrors carry `"scope": "dispatch"` and land later in the journal, so without the exclusion the read returns a dispatch total as the feature assessment); fall back to the feature task file's `metadata.variety` if journal is unavailable (`pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata). See [pact-state-recovery.md](../protocols/pact-state-recovery.md) for the full recovery hierarchy.
 
 ### Layer 3: Structured Analysis Gate
 
@@ -553,7 +553,7 @@ JSON
 - [ ] If blocker reported → `/PACT:imPACT`
 - [ ] **S4 Checkpoint** (see [pact-s4-checkpoints.md](../protocols/pact-s4-checkpoints.md)): Environment stable? Model aligned? Plan viable? Optionally query secretary for S4 pattern check (variety 7+). See [pact-orchestrator §Memory Management](../agents/pact-orchestrator.md#memory-management).
 
-**Concurrent dispatch within PREPARE**: If research spans multiple independent areas (e.g., "research auth options AND caching strategies"), invoke multiple preparers together with clear scope boundaries.
+**serial dispatch within PREPARE**: If research spans multiple independent areas (e.g., "research auth options AND caching strategies"), invoke multiple preparers together with clear scope boundaries.
 
 ---
 
@@ -616,7 +616,7 @@ When detection fires (score >= threshold), follow the evaluation response protoc
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: [task description, where to find PREPARE outputs (e.g., "Read `docs/preparation/{feature}.md`"), plan sections (if any), plan reference]
      - MISSION: [design mission]
-     - INSTRUCTIONS: "Preparer task: #{task_id} — read its task file for research decisions and context; `pact_task_get` does NOT surface metadata."
+     - INSTRUCTIONS: "Preparer task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for research decisions and context; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata."
      - GUIDELINES: Do not read phase output files yourself or paste their content into the task description. If PREPARE was skipped: pass the plan's Preparation Phase section instead.
 3. `pact_task_update(A_id, owner="architect", addBlocks=[B_id])`
 4. `pact_task_update(B_id, owner="architect", addBlockedBy=[A_id])`
@@ -677,7 +677,7 @@ JSON
 - [ ] If blocker reported → `/PACT:imPACT`
 - [ ] **S4 Checkpoint**: Environment stable? Model aligned? Plan viable?
 
-**Concurrent dispatch within ARCHITECT**: If designing multiple independent components (e.g., "design user service AND notification service"), invoke multiple architects simultaneously. Ensure interface contracts between components are defined as a coordination checkpoint.
+**serial dispatch within ARCHITECT**: If designing multiple independent components (e.g., "design user service AND notification service"), invoke multiple architects serially. Ensure interface contracts between components are defined as a coordination checkpoint.
 
 ---
 
@@ -703,18 +703,18 @@ JSON
 - `pact-database-engineer` — schema, queries, migrations
 - `pact-devops-engineer` — CI/CD, Docker, infrastructure, build systems
 
-#### Invoke Concurrently by Default
+#### Invoke serially by Default
 
 **Default stance**: Dispatch specialists together unless proven dependent. Sequential requires explicit justification.
 
 **Required decision output** (no exceptions):
-- "**Concurrent**: [groupings]" — the expected outcome
+- "**serial**: [groupings]" — the expected outcome
 - "**Sequential because [specific reason]**: [ordering]" — requires explicit justification
-- "**Mixed**: [concurrent groupings], then [sequential dependencies]" — when genuinely mixed
+- "**Mixed**: [serial groupings], then [sequential dependencies]" — when genuinely mixed
 
-**Deviation from concurrent dispatch requires articulated reasoning.** "I'm not sure" defaults to concurrent with S2 coordination, not sequential.
+**Deviation from serial dispatch requires articulated reasoning.** "I'm not sure" defaults to serial with S2 coordination, not sequential.
 
-**Analysis should complete quickly.** Use the Quick Dependency Checklist (QDCL) below. If QDCL analysis takes more than 2 minutes, you're likely over-analyzing independent tasks—default to concurrent dispatch with S2 coordination.
+**Analysis should complete quickly.** Use the Quick Dependency Checklist (QDCL) below. If QDCL analysis takes more than 2 minutes, you're likely over-analyzing independent tasks—default to serial dispatch with S2 coordination.
 
 #### Execution Strategy Analysis
 
@@ -725,16 +725,16 @@ JSON
 For each pair of work units, check:
 - Same file modified? → Sequential (or define strict boundaries)
 - A's output is B's input? → Sequential (A first)
-- Shared interface undefined? → Define interface first, then concurrent
-- None of above? → Concurrent
+- Shared interface undefined? → Define interface first, then serial
+- None of above? → serial
 
-**Output format**: Decision only. Example: `Invoking backend + frontend coders in parallel` or `Sequential: database first, then backend (schema dependency)`
+**Output format**: Decision only. Example: `Invoking backend + frontend coders in serial` or `Sequential: database first, then backend (schema dependency)`
 
-**If QDCL shows no dependencies**: Concurrent is your answer. Don't second-guess.
+**If QDCL shows no dependencies**: serial is your answer. Don't second-guess.
 
 #### S2 Pre-Dispatch Coordination
 
-Before concurrent dispatch, check internally: shared files? shared interfaces? conventions established? environment drift?
+Before serial dispatch, check internally: shared files? shared interfaces? conventions established? environment drift?
 
 - **Shared files**: Sequence those agents OR assign clear boundaries
 - **Conventions**: First agent's choice becomes standard; propagate to others
@@ -743,11 +743,11 @@ Before concurrent dispatch, check internally: shared files? shared interfaces? c
 
 **Output**: Silent if no conflicts; only mention if conflicts found (e.g., `S2 check: types.ts shared — backend writes, frontend reads`).
 
-**Include in prompts for concurrent specialists**: "You are working concurrently with other specialists. Your scope is [files]. Do not modify files outside your scope."
+**Include in prompts for serial specialists**: "You are working serially with other specialists. Your scope is [files]. Do not modify files outside your scope."
 
 **Persist `s2_boundaries` and `established_conventions`**: `pact_task_update(codePhaseTaskId, metadata={"s2_boundaries": {"agent_name": ["file_paths"]}, "established_conventions": {"naming": "...", "patterns": "...", "style": "..."}})`
 
-**Journal event**: After persisting S2 boundaries for concurrent dispatch, write an `s2_state_seeded` event:
+**Journal event**: After persisting S2 boundaries for serial dispatch, write an `s2_state_seeded` event:
 ```bash
 set -e
 trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
@@ -762,7 +762,7 @@ JSON
 
 **Include worktree path in all agent prompts**: "You are working in a git worktree at [worktree_path]. All file paths must be absolute and within this worktree. As a teammate, do NOT write a `CLAUDE.md` file in a project directory or a home directory. This covers each route to that write, not only an `Edit` or a `Write` you issue: if a script you run, a command you invoke, or a save path you trigger writes the file, that write is yours. This applies with or without a worktree. The orchestrator manages those files. If your task mentions updating `CLAUDE.md`, flag it in your HANDOFF instead."
 
-**Progress monitoring**: For tasks where mid-flight visibility matters (variety 7+, parallel execution, novel domains), include in the agent prompt: "Send progress signals per the agent-teams skill Progress Signals section."
+**Progress monitoring**: For tasks where mid-flight visibility matters (variety 7+, serial execution, novel domains), include in the agent prompt: "Send progress signals per the agent-teams skill Progress Signals section."
 
 **Dispatch coder(s)** — for each coder needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
@@ -771,7 +771,7 @@ JSON
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
      - CONTEXT: Where to find ARCHITECT outputs (e.g., "Read `docs/architecture/{feature}.md`"), plan sections (if any), plan reference. (NOTE: Do not read the phase output files yourself or paste their content into the task description.)
      - MISSION: [implementation mission]
-     - INSTRUCTIONS: "Architect task: #{task_id} — read its task file for design decisions; `pact_task_get` does NOT surface metadata." If multiple coders are dispatched concurrently, include peer names: "Your peers on this phase: {other-coder-names}."
+     - INSTRUCTIONS: "Architect task: #{task_id} — call pact_task_get with task_id and the required context and read task.metadata for design decisions; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata." If multiple coders are dispatched serially, include peer names: "Your peers on this phase: {other-coder-names}."
      - GUIDELINES:
        - If ARCHITECT was skipped: pass the plan's Architecture Phase section instead.
        - If PREPARE/ARCHITECT were skipped, include: "PREPARE and/or ARCHITECT were skipped based on existing context. Minor decisions (naming, local structure) are yours to make. For moderate decisions (interface shape, error patterns), decide and implement but flag the decision with your rationale in the HANDOFF so it can be validated. Major decisions affecting other components are blockers—don't implement, escalate."
@@ -812,19 +812,19 @@ Agent(
 )
 ```
 
-Spawn multiple coders in parallel (multiple `Agent` calls in one response). Include worktree path and S2 scope boundaries in each task description.
+Spawn coders serially (one `Agent` call, then wait for its parent result before the next). Include worktree path and S2 scope boundaries in each task description.
 
 Completed-phase teammates remain as consultants. Do not shutdown during this workflow.
 
-**Dispatch auditor** (concurrent with coders — dispatch cannot be skipped without justification):
+**Dispatch auditor** (serial with coders — dispatch cannot be skipped without justification):
 
 An auditor is dispatched alongside coders unless explicitly skipped. To skip, output on its own line so the decision is visible to the user:
 
 > **Auditor skipped**: [justification]
 
-Valid skip reasons: single coder on familiar pattern, variety reassessed below 7, user requested skip. When variety >= 7, 3+ coders run in parallel, code is security-sensitive, or domain has prior architecture drift — auditor dispatch is mandatory.
+Valid skip reasons: single coder on familiar pattern, variety reassessed below 7, user requested skip. When variety >= 7, 3+ coders run in serial, code is security-sensitive, or domain has prior architecture drift — auditor dispatch is mandatory.
 
-1. `pact_task_create(subject="auditor: concurrent quality observation", metadata={"completion_type": "signal"})`
+1. `pact_task_create(subject="auditor: serial quality observation", metadata={"completion_type": "signal"})`
    - Include: architecture doc path, plan path, coder task IDs and scope boundaries
    - Include: "Your observation targets: {coder-names}. Reference chain: architecture doc > plan > dispatch context."
    - Include: "Structural Verification Discipline applies: for any countable or locatable acceptance criterion (file counts, line ranges, touched/untouched paths), verify the claim against `git diff` output before emitting GREEN. HANDOFF prose and commit messages are not ground truth. See STRUCTURAL VERIFICATION DISCIPLINE in your agent body."
@@ -839,9 +839,9 @@ Agent(
 )
 ```
 
-The auditor stores its final signal as `metadata.audit_summary` via `pact_task_update` before marking the task completed. On a RED signal, YOU `pact_message_send` the affected coder and may pause their work — the auditor reports to you and never directs coders itself. On YELLOW: pass finding to test engineer as focus area. See [pact-audit.md](../protocols/pact-audit.md) for the full Concurrent Audit Protocol.
+The auditor stores its final signal as `metadata.audit_summary` via `pact_task_update` before marking the task completed. On a RED signal, YOU `pact_message_send` the affected coder and may pause their work — the auditor reports to you and never directs coders itself. On YELLOW: pass finding to test engineer as focus area. See [pact-audit.md](../protocols/pact-audit.md) for the full serial Audit Protocol.
 
-When a coder reports stage-ready, send a durable `pact_message_send` followed by `Agent(resume=...)` to the concurrent auditor: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
+When a coder reports stage-ready, send a durable `pact_message_send` followed by `Agent(resume=...)` to the serial auditor: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
 
 Pass through whatever the coder's stage-ready message claimed about the staged work — counts, paths, what it says it did not touch, anything it corrected — labelled as claims for the auditor to verify against the diff, not as findings. Forward what the coder already wrote rather than composing a summary; if that would delay the wake, send the wake line first and the claims after.
 
@@ -863,7 +863,7 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"commit","sha":"{short_sha}","phase":"CODE"}}
 JSON
   ```
-- [ ] **Emit `artifact_paths` for auditor decision-logs (conditional, capture-if-present)** — if a concurrent auditor produced decision-log artifacts, glob `docs/decision-logs/{feature}-*.md`; when ≥1 is present, write a path-only `artifact_paths` event (`workflow=code-auditor`) so they harvest. Unlike PREPARE/ARCHITECT, this is **capture-if-present, not flag-if-missing**: the auditor is optional, so absence is normal — emit nothing and do NOT flag a missing artifact.
+- [ ] **Emit `artifact_paths` for auditor decision-logs (conditional, capture-if-present)** — if a serial auditor produced decision-log artifacts, glob `docs/decision-logs/{feature}-*.md`; when ≥1 is present, write a path-only `artifact_paths` event (`workflow=code-auditor`) so they harvest. Unlike PREPARE/ARCHITECT, this is **capture-if-present, not flag-if-missing**: the auditor is optional, so absence is normal — emit nothing and do NOT flag a missing artifact.
   ```bash
   set -e
   trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR
@@ -877,14 +877,14 @@ JSON
 JSON
   ```
 - [ ] **HANDOFF acceptance**: on receiving each Task-complete `pact_message_send`, accept on the HANDOFF payload the notify carries. If the notify carries no HANDOFF payload, `pact_message_send` the agent to submit one before downstream dispatch proceeds. The disk copy is the deferred audit, not the acceptance surface — see [pact-completion-authority.md §Read-Trigger Precondition](../protocols/pact-completion-authority.md#read-trigger-precondition) point 4 for the audit, the integrity finding and the repair.
-- [ ] **Concurrent-audit coverage check**: before dispatching TEST, confirm ONE of — the auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{task_id}.json" | jq '.metadata | has("audit_summary") or has("audit_summary_authored")'`; `pact_task_get` does NOT surface metadata; the `{team_name}` segment is the realigned team name from `pact-session-context.json`), OR an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
+- [ ] **serial-audit coverage check**: before dispatching TEST, confirm ONE of — the auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata.'.metadata | has("audit_summary") or has("audit_summary_authored")'`; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata; the `team` value comes from the active board context), OR an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
 - [ ] **Process coder HANDOFFs** (dispatch as soon as the coders have reported; the auditor need not have finished — this harvest writes no Working Memory block, and a later harvest picks up the auditor's HANDOFF):
   ```
   pact_task_create(subject="secretary: harvest pending HANDOFFs",
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
   pact_task_update(task_id, owner="secretary")
   ```
-  Do not block on completion — TEST phase proceeds in parallel; the harvest is quiet, so the TEST engineer inherits nothing from it.
+  Do not block on completion — TEST phase proceeds in serial; the harvest is quiet, so the TEST engineer inherits nothing from it.
 - [ ] **S4 Checkpoint**: Environment stable? Model aligned? Plan viable?
 
 #### Handling Complex Sub-Tasks During CODE
@@ -938,7 +938,7 @@ Execute the [CONSOLIDATE Phase protocol](../protocols/pact-scope-phases.md#conso
 1. `pact_task_create(subject="test-engineer: TEACHBACK for {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `pact_task_create(subject="test-engineer: test {feature}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
    - Task B's `description` content (CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per §13):
-     - CONTEXT: [task description, coder task references (e.g., "Coder tasks: #{id1}, #{id2} — read their task files for implementation decisions and flagged uncertainties"), plan sections (if any), plan reference]
+     - CONTEXT: [task description, coder task references (e.g., "Coder tasks: #{id1}, #{id2} — call pact_task_get with task_id and the required context and read task.metadata for implementation decisions and flagged uncertainties"), plan sections (if any), plan reference]
      - MISSION: [testing mission]
      - INSTRUCTIONS: [test-engineer-specific instructions]
      - GUIDELINES: "You own ALL substantive testing: unit tests, integration, E2E, edge cases."
@@ -986,7 +986,7 @@ Agent(
 - [ ] **Create atomic commit(s)** of TEST phase work (preserves work before strategic re-assessment)
 - [ ] **Journal event**: After each commit, write a `commit` event (same pattern as CODE phase commits, with `phase='TEST'`)
 
-**Concurrent dispatch within TEST**: If test suites are independent (e.g., "unit tests AND E2E tests" or "API tests AND UI tests"), invoke multiple test engineers at once with clear suite boundaries.
+**serial dispatch within TEST**: If test suites are independent (e.g., "unit tests AND E2E tests" or "API tests AND UI tests"), invoke multiple test engineers at once with clear suite boundaries.
 
 ---
 

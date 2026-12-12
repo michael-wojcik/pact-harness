@@ -6,7 +6,7 @@ Run a recursive PACT cycle for this sub-task: $ARGUMENTS
 
 ## Kimi Code execution contract
 
-Use the `pact` MCP board tools with their required context. Every concurrent or parallel example below is a serial sequence of `Agent(description=..., prompt=..., subagent_type=...)` calls with a parent result between them. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
+Use the `pact` MCP board tools with their required context. Every serial or serial example below is a serial sequence of `Agent(description=..., prompt=..., subagent_type=...)` calls with a parent result between them. Reuse requires `Agent(description=..., prompt=..., resume=<agent-id>)`. Example `name=` and `team_name=` values belong to board bindings, not native Agent arguments. Never use `AgentSwarm`.
 
 This command initiates a **nested P→A→C→T cycle** for a sub-task that is too complex for simple delegation but should remain part of the current feature work.
 
@@ -115,7 +115,7 @@ This runs a mini-orchestration:
 1. **Assess scope**: Determine which specialists are needed
 2. **Mini-Prepare**: Research across relevant domains
 3. **Mini-Architect**: Design the sub-system
-4. **Mini-Code**: Invoke relevant coders (may be parallel)
+4. **Mini-Code**: Invoke relevant coders (may be serial)
 5. **Mini-Test**: Smoke tests for the sub-system
 
 ---
@@ -204,7 +204,7 @@ Branch behavior depends on whether rePACT is invoked with a scope contract:
 ### Phase 0: Assess
 
 Before starting, verify:
-1. **Nesting depth**: Read the task file's `metadata.nesting_depth` (`pact_task_get` does NOT surface metadata) — if > 1, reject (max depth exceeded). If absent, treat as 0.
+1. **Nesting depth**: Read the task file's `metadata.nesting_depth` (`pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata) — if > 1, reject (max depth exceeded). If absent, treat as 0.
 2. **Scope contract**: If this rePACT was dispatched from ATOMIZE, read the scope contract from the task file's `metadata.scope_contract` instead of expecting it inline in the prompt. This ensures scope state survives compaction.
    - **Journal fallback (covers items 1–2)**: If the task file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches this task, take the latest-`ts` event, and read `nesting_depth` / `scope_contract` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
 3. **Scope appropriateness**: Is this truly a sub-task of the parent?
@@ -308,8 +308,8 @@ Agent(
 )
 ```
 
-For multi-domain: spawn multiple specialists in parallel.
-Apply S2 coordination if parallel work.
+For multi-domain: spawn multiple specialists in serial.
+Apply S2 coordination if serial work.
 Output: Code + HANDOFF in task metadata (summary via `pact_message_send` to team-lead).
 
 ### Phase 4: Mini-Test

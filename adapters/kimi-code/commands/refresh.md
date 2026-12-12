@@ -51,7 +51,7 @@ pact_task_create(subject="secretary: session consolidation (Pass 2)",
 pact_task_update(task_id, owner="secretary")
 ```
 
-**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`pact_task_get`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
+**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` — an explicit completion check, not ordering prose. Use `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` for that check. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
 
 ### 3. PERSIST/VERIFY — read-only state check + payload computation
 

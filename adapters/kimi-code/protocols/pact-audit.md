@@ -2,10 +2,10 @@
 
 Use the `pact` MCP board tools with their exact schemas and required `task_id` plus `{project_dir, session_id, team, actor}` context. `pact_team_create` explicitly provisions the team once; `pact_member_add` binds each specialist. Fresh and resumed Agent calls require `description` and `prompt`, run serially, and use `subagent_type` only for fresh dispatch. Resume requires the persisted `resume=<agent-id>` and must return that same id. Durable board messages do not natively wake an idled Agent: after the task update and message, call `Agent(description=..., prompt=..., resume=<agent-id>)` to drain, acknowledge, and continue.
 
-## Concurrent Audit Protocol
+## serial Audit Protocol
 
 > **Cybernetic basis**: Ashby's Law of Requisite Variety applied to quality assurance —
-> a pure post-hoc review (TEST phase) has lower variety than concurrent observation.
+> a pure post-hoc review (TEST phase) has lower variety than serial observation.
 > Real-time observation during CODE phase catches architecture drift before it compounds.
 
 The pact-auditor agent provides independent quality observation during the CODE phase, complementing (not replacing) the TEST phase and peer review.
@@ -18,7 +18,7 @@ The auditor is dispatched alongside coders by default. To skip, the orchestrator
 
 **Dispatch is mandatory when**:
 - Variety score >= 7 (Medium or higher)
-- 3+ coders running in parallel (coordination complexity warrants observation)
+- 3+ coders running in serial (coordination complexity warrants observation)
 - Task touches security-sensitive code (auth, crypto, user input handling)
 - Domain has prior history of architecture drift (from pact-memory calibration data)
 
@@ -65,10 +65,10 @@ The auditor emits RED and YELLOW as soon as it has them, and does not compress t
 
 1. **Architecture drift** — Module boundaries, interfaces, data flow, dependencies matching the design
 2. **Risk-proportional concerns** — High uncertainty areas from variety assessment get extra attention
-3. **Cross-agent consistency** — When parallel coders: compatible interfaces? Consistent naming? No semantic overlap?
+3. **Cross-agent consistency** — When serial coders: compatible interfaces? Consistent naming? No semantic overlap?
 4. **Cross-cutting gaps** — Error handling patterns, security basics, performance red flags
 5. **Requirement alignment** — Solving the right problem as specified?
-6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty. Emit YELLOW with the expected path if absent. Advisory only; does not block merge. Not checked during concurrent-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
+6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty. Emit YELLOW with the expected path if absent. Advisory only; does not block merge. Not checked during serial-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
 
 **NOT audited**: Code style, test coverage (TEST phase), code cleanliness mid-work, micro-optimization.
 
@@ -136,7 +136,7 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 1. Task is created with `metadata: {"completion_type": "signal"}`
 2. Auditor stores final signal as `metadata.audit_summary` via `pact_task_update`
 3. Auditor marks task completed
-4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `pact_task_get` does NOT surface metadata).
+4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata).
 
 **audit_summary format**:
 ```json
@@ -152,7 +152,7 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 
 #### Lead-side handling of the audit verdict
 
-The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it never received.
+The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a serial auditor can be waiting on a wake it never received.
 
 Treat absence as a prompt to act, not to conclude. Before dispatching TEST, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, `pact_message_send` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed.
 
@@ -171,7 +171,7 @@ If the auditor discovers a viability threat (not just a quality issue), bypass t
 
 | Mechanism | Timing | Focus | Scope |
 |-----------|--------|-------|-------|
-| **Auditor** | During CODE | Architecture drift, requirement alignment | Concurrent observation |
+| **Auditor** | During CODE | Architecture drift, requirement alignment | serial observation |
 | **TEST phase** | After CODE | Functional correctness, edge cases, coverage | Comprehensive testing |
 | **Peer review** | After TEST | Cross-domain quality, code health | Multi-reviewer synthesis |
 | **Security review** | During review | Adversarial security analysis | Security-focused |

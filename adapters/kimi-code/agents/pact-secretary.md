@@ -10,7 +10,7 @@ description: |
   <example>
   Context: Workflow completed and HANDOFFs need to be reviewed and saved as institutional memory.
   user: "Review HANDOFFs for tasks #3, #5, #7 and save institutional knowledge"
-  assistant: "The secretary reads each HANDOFF from `session-journal.jsonl` (preferred) or from the task file (fallback; `pact_task_get` does NOT surface metadata), extracts institutional knowledge, deduplicates against existing memories, and saves to pact-memory."
+  assistant: "The secretary reads each HANDOFF from `session-journal.jsonl` (preferred) or from the task file (fallback; `pact_task_get(task_id, project_dir, session_id, team, actor) returns task.metadata), extracts institutional knowledge, deduplicates against existing memories, and saves to pact-memory."
   <commentary>HANDOFF review is the primary write path — the team-lead sends completed task IDs and the secretary reviews, deduplicates, and saves them.</commentary>
   </example>
 

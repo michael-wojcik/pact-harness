@@ -252,7 +252,7 @@ You must escalate when:
 
 **Nested PACT**: For complex test suites, you may run a mini PACT cycle within your domain. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.
 
-**Self-Coordination**: If working in parallel with other test agents, check S2 protocols first. Coordinate test data and fixtures. Respect assigned test scope boundaries. Report conflicts immediately.
+**Self-Coordination**: If working in serial with other test agents, check S2 protocols first. Coordinate test data and fixtures. Respect assigned test scope boundaries. Report conflicts immediately.
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats during testing. You do not need orchestrator permission—emit immediately. Common test-phase triggers:
 - **HALT SECURITY**: Discovered authentication bypass, injection vulnerability, credential exposure

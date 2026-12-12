@@ -98,7 +98,7 @@ Context: [What signals fired and why — e.g., "3 distinct domains identified
 
 Options:
 A) Decompose into sub-scopes: [proposed scope boundaries]
-   - Trade-off: Better isolation, parallel execution; overhead of scope coordination
+   - Trade-off: Better isolation, serial execution; overhead of scope coordination
 
 B) Continue as single scope
    - Trade-off: Simpler coordination; risk of context overflow with large task
