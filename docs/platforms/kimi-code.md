@@ -68,18 +68,19 @@ inherited session/workspace identity and secrets, and writes an ownership manife
 at `$PACT_HOME/pact-harness/kimi-code-install.json`.
 
 The sibling matrices are committed and production-evaluated conformance evidence.
-M12's real CLI doctor runs passed in both managed modes with 35 registrations/34
-reachable, 14 gate rows, 48 catalog rows, 30 claim rows, 19 live MCP tools and
-warm worker health. Negative doctor receipts cover live MCP drift, missing gate
-evidence and corrupt claims. M9 independently ran the 16 production conformance
-tests green. A later committed-tip run with corrected M10 hit warm worker startup
-deadline failures in shadow doctor and live drift (14 passed/2 failed), so P6
-integration remains open until cold shadow/enforce doctor passes on the corrected
-M4/M10 tip. Required named captures must also fail closed when deleted or emptied,
-with strict identity/count checks and CLI negative tests, and every real doctor
-run must prove no detached warm workers remain after its roots are removed.
-Final probes run serialized after fleet load and live sessions settle. Claim rungs
-remain CP1/CP3 as recorded; CP6 is not inferred from this visibility alone.
+M12's integrated `28563f8` tree carries all seven production files and real CLI
+doctor runs in both managed modes: 35 registrations/34 reachable, 14 gate rows,
+48 catalog rows, 30 claim rows, 19 live MCP tools and warm worker health. Owned
+production is 18 tests, host 104 and board 61, with cold shadow/enforce errors=[]
+and zero leftover workers. Negative receipts cover deleted/truncated captures,
+live MCP drift, missing gate evidence and corrupt claims. Required named captures
+fail closed on identity/count mismatches, and doctor teardown validates managed
+PID/socket ownership. M12's final independent review is clean on `28563f8`, but full regression exposed
+a separate `mcp` conformance bug: doctor requests nonexistent mcp matrices and
+evaluates DSH claims as mcp. P6 remains open until corrected production preserves
+mcp T0 null matrices and full Python passes auto-detection, paths and state-contract
+doctor. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from this
+visibility alone.
 
 Reinstall uses staged swaps and hash-selective preservation. A user-modified
 asset remains modified and produces a warning; unexpected modification of an

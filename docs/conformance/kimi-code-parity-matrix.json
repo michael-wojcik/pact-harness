@@ -356,36 +356,21 @@
     "preserves":["user config","other plugins and hooks","user MCP entries","user-modified assets","durable PACT journal/memory/board state"],
     "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
   },
+  "integratedEvidence": {
+    "M4-R3": "8bb7e0d and M16 e911322 preserve directives, durable refusals, 70 behavioral contracts and late-specialist identity with fresh runtime reviews and real ACP receipts",
+    "M10-R5": "909dda0: focused 61, M4 80, M8 26 and full 1187 passed/1 skipped with exact 8MiB framing, deleted-work replacement and real team-lead drain/ack",
+    "M14": "4551d16 plus follow-up native asset conversions: 14 self-contained command skills, 84 core behavioral files and 129 reviewed Markdown files with all four ACP workflow routes and cold same-id resume",
+    "M15": "c00e564 plus 2c160a4: authoritative containment-safe projection into vendored team/task JSON with joined_at bounded to authenticated event.actor transitions, revision metadata and exact canonical/MCP equality",
+    "M16": "e911322 plus e35c5d6: last_finished survives next serial dispatch, late A frames cannot reactivate A or mutate B, third/later specialists and cold same-id resume pass repeated ACP",
+    "M12-INTEGRATION": "28563f8 has all seven production files and clean M12 review, but full regression exposed an mcp doctor conformance regression; corrected production must preserve mcp T0 null matrices"
+  },
   "pendingCorrectedTipRequirements": {
-    "M4-R2": [
-      "Unicode-safe strict output and durable deferred refusal under identity/board lock deadlines",
-      "native Agent task_id and required description schemas with explicit team provisioning",
-      "native Agent-resume wake: board message alone does not wake a persisted specialist",
-      "managed vendored helper availability with real teachback-to-work-to-HANDOFF and lifecycle/failure receipts",
-      "optional core directive fields validate only when present and every minimal constructor is covered in shadow/enforce",
-      "enforce PostToolUse/PostToolUseFailure deny/block/cancel reasons persist until successful later denial",
-      "all behavioral agents/commands/session-start skills/protocols use MCP task_id, explicit teams and Agent-resume wakes with every-file assertions"
-    ],
-    "M10-R1": [
-      "deny foreign dependency writes; Task B starts only with exactly one owner-matched two-sided lead-accepted revision-current Task A, apart from declared carve-outs",
-      "rejected originals cannot be accepted; revision-only bumps/rejection erasure fail and rejection edits do not inflate cycles",
-      "canonical variety resolution total->score->metadata.variety_score->dimensions reads Task B first",
-      "member_name-specific drain/ack; omission safe only for one match and duplicates error; payload defaults {} and sequence is monotonic",
-      "numeric auto IDs skip explicit/deleted IDs; malformed state returns structured errors without ending stdio",
-      "canonical per-project JSONL emits task_created and every HANDOFF revision with vendored schema/harvest validation and grouping",
-      "teammates cannot clear/inject completion_disputed or unblock unaccepted work; accepted/deleted tasks are immutable to teammates",
-      "rename-start-rename-back cannot bypass Task A; low-variety siblings cannot shadow high variety",
-      "lead creation is restricted to host-supported team-lead so the M4 inbox works; no journal schema change"
-    ],
     "M12-INTEGRATION": [
-      "required named captures cannot be deleted or truncated to zero records; identities and nonzero/count evidence fail closed with CLI negative tests",
-      "cold shadow/enforce doctor must pass with no detached warm workers or deleted-root process leaks after all probes",
-      "final doctor, state lane, full Python and Desktop/CLI dogfood must be serialized after fleet load and live sessions settle"
+      "restrict production gate/catalog/claim evaluation to explicitly supported adapters and never infer mcp-gate-matrix.json or mcp-witness-bindings.json",
+      "preserve mcp T0 null matrices and pass auto-detection, paths and state-contract doctor regressions plus the full Python suite"
     ]
   },
   "openActionableGaps": [
-    {"id":"M4-R2","summary":"Corrected host identity/board/lifecycle/helper implementation must pass clean review and integrated dogfood","owner":"kimi-host"},
-    {"id":"M10-R1","summary":"Corrected board dependencies/revisions/drain/journal implementation must pass clean review and integrated dogfood","owner":"kimi-board"},
-    {"id":"M12-INTEGRATION","summary":"Cold shadow/enforce doctor and warm health must pass on the corrected M4/M10 integrated tip; the committed M12 run had warm startup deadline failures","owner":"kimi-conform"}
+    {"id":"M12-INTEGRATION","summary":"M12 enables conformance for mcp and requests nonexistent mcp matrices, breaking paths, auto-detection and state doctor; corrected production commit and full regression are required","owner":"kimi-conform"}
   ]
 }
