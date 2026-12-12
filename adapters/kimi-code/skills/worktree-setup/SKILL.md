@@ -19,7 +19,7 @@ Create an isolated git worktree with a feature branch for PACT workflows. This p
 
 ## When to Use
 
-- Starting a new feature workflow (`/pact-harness:orchestrate`, `/pact-harness:comPACT`)
+- Starting a new feature workflow (`Skill("pact-harness:orchestrate")`, `Skill("pact-harness:comPACT")`)
 - ATOMIZE phase creating sub-scope isolation
 - Manually isolating work for a feature branch
 

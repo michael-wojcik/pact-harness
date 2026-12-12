@@ -12,8 +12,8 @@ Use the `pact` MCP board tools with their exact schemas and required `task_id` p
 Presents the curator with the current evictable-pin list, asks which
 one (or none) to remove, **archives the selected pin to long-term memory
 and verifies the archive before removing anything**, then removes it.
-Useful after `/pact-harness:pin-memory` is denied by the count cap: use
-`/pact-harness:prune-memory` to demote the number of pins the count refusal names
+Useful after `Skill("pact-harness:pin-memory")` is denied by the count cap: use
+`Skill("pact-harness:prune-memory")` to demote the number of pins the count refusal names
 to long-term memory, then retry the add.
 
 Demotion is not deletion. A pin leaves `## Pinned Context` only once its
@@ -579,5 +579,5 @@ more than one pin per invocation.
 
 ## See also
 
-- `/pact-harness:pin-memory` — add a new pin (hook enforces caps).
+- `Skill("pact-harness:pin-memory")` — add a new pin (hook enforces caps).
 - `hooks/pin_caps_gate.py` — the authoritative cap enforcer.

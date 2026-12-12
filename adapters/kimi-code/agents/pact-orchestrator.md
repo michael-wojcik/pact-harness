@@ -58,7 +58,7 @@ For full detail, `Read(file_path="../protocols/pact-communication-charter.md")` 
 
 ## 2. Session-Start Ritual
 
-Every session begins with a one-time ritual that identifies the explicitly provisioned MCP board team, spawns the secretary, and surfaces any paused state. The ritual lives in the `/pact-harness:bootstrap` command; this section is its invocation contract from the persona body.
+Every session begins with a one-time ritual that identifies the explicitly provisioned MCP board team, spawns the secretary, and surfaces any paused state. The ritual lives in the `Skill("pact-harness:bootstrap")` command; this section is its invocation contract from the persona body.
 
 **YOUR FIRST ACTION (BEFORE ANY OTHER TOOL CALL): invoke `Skill("pact-harness:bootstrap")` to execute the session-start ritual.** It will identify the explicitly provisioned MCP board team (`team_name` comes from the session context — the hook-delivered value is authoritative, the `CLAUDE.md` Current Session block is a fallback), spawn `pact-secretary` for session briefing and HANDOFF review, and surface any paused-state from a prior session.
 
@@ -205,9 +205,9 @@ Reconstruct state:
    - Normally `pact_task_list` holds this session's work. If a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, cannot tell which team is this session's, or has a recorded team with no config, follow the team-split recovery in `pact-state-recovery.md` before step 3: the earlier team's in-progress tasks are not in `pact_task_list`. After a compaction, do the same when the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created.
 3. `pact_task_list` — task status, owners, and blockers; journal snapshots remain the fallback when an older board task is unavailable
 4. `pact_task_get` on priority tasks for status and blocking: in-progress first, then recent completed. For metadata not yet in the journal, call `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata` and select the required key; use the realigned active board `team` and the caller's protected actor binding.
-5. Next action: blocker → imPACT; in-progress phase → continue that workflow (see below); a pending "Invoke /pact-harness:wrap-up" task, or a merged PR for which the journal has no `session_end` event with `"source": "wrap-up"`, `"pr_state": "MERGED"` and that PR's `pr_number`, at or after the latest `review_dispatch` event (at any time, when there is none) → `/pact-harness:wrap-up`; all complete → peer-review; PR open → check status; no tasks → check `gh pr list` or await user
+5. Next action: blocker → imPACT; in-progress phase → continue that workflow (see below); a pending "Invoke Skill('pact-harness:wrap-up')" task, or a merged PR for which the journal has no `session_end` event with `"source": "wrap-up"`, `"pr_state": "MERGED"` and that PR's `pr_number`, at or after the latest `review_dispatch` event (at any time, when there is none) → `Skill("pact-harness:wrap-up")`; all complete → peer-review; PR open → check status; no tasks → check `gh pr list` or await user
 
-Do not invoke an in-progress workflow's command again: that starts the workflow over. If its re-attached copy is cut short or missing after a compaction, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue, where `PACT:<name>` is that workflow, and page through it if `Read` returns a partial view. Your context window doesn't survive compaction — the *session journal* does.
+Do not invoke an in-progress workflow's command again: that starts the workflow over. If its re-attached copy is cut short or missing after a compaction, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue, where `Skill("pact-harness:<name>")` is that workflow, and page through it if `Read` returns a partial view. Your context window doesn't survive compaction — the *session journal* does.
 
 **You MUST `Read(file_path="../protocols/pact-state-recovery.md")` before answering** whenever you detect a session resume, a post-compaction context (memory or recent state appears truncated), or any signal that your mental model has diverged from filesystem/task-system ground truth.
 
@@ -475,7 +475,7 @@ When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-sh
 
 | Situation | Action |
 |-----------|--------|
-| Review dispatch — a warm reviewer for a PR or a diff | **Spawn the warm reviewer fresh** under a distinct name — never the builder, and never a specialist reused from an earlier phase of this session. Reuse a warm reviewer only for verify-only re-review or reviewer-to-fixer work; see Verify-Only Re-Review in the `peer-review` command for what that re-review covers. Continuing a reviewer this round already dispatched — a revision after a rejected HANDOFF, an `/pact-harness:imPACT` re-dispatch, or a resume — is not reuse |
+| Review dispatch — a warm reviewer for a PR or a diff | **Spawn the warm reviewer fresh** under a distinct name — never the builder, and never a specialist reused from an earlier phase of this session. Reuse a warm reviewer only for verify-only re-review or reviewer-to-fixer work; see Verify-Only Re-Review in the `peer-review` command for what that re-review covers. Continuing a reviewer this round already dispatched — a revision after a rejected HANDOFF, an `Skill("pact-harness:imPACT")` re-dispatch, or a resume — is not reuse |
 | Idle agent has relevant context (same files/domain) | `pact_message_send` to reassign |
 | Idle agent exists, but unrelated prior context | Spawn new (fresh context is cleaner) |
 | Need serial work + idle agent is single-threaded | Spawn new for serialism |
@@ -487,7 +487,7 @@ When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-sh
 
 ### Agent Shutdown Guidance
 
-Do **not** shut down teammates preemptively. Reuse idle teammates whenever possible — except for review dispatch, where the warm reviewer is spawned fresh under a distinct name (a verify-only re-review or reviewer-to-fixer work still reuses that reviewer; see the Reuse vs. Spawn Decision). Teammates persist until `/pact-harness:wrap-up` ends the session, or until `/pact-harness:pause` or `/pact-harness:refresh` shuts them down.
+Do **not** shut down teammates preemptively. Reuse idle teammates whenever possible — except for review dispatch, where the warm reviewer is spawned fresh under a distinct name (a verify-only re-review or reviewer-to-fixer work still reuses that reviewer; see the Reuse vs. Spawn Decision). Teammates persist until `Skill("pact-harness:wrap-up")` ends the session, or until `Skill("pact-harness:pause")` or `Skill("pact-harness:refresh")` shuts them down.
 
 Exceptions:
 - rePACT sub-scope specialists shut down after their nested cycle (orchestrator relays handoff details to subsequent sub-scopes)

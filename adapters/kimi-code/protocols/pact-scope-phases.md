@@ -22,12 +22,12 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 **Dispatch**: Invoke `Skill("pact-harness:rePACT")` for each sub-scope serially. Sub-scopes read their scope contract from task metadata (not the prompt). Complete one sub-scope's fresh-Agent/result cycle before dispatching the next, regardless of whether files overlap. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
-**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/pact-harness:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
+**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `Skill("pact-harness:imPACT")` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
 
 **Before next phase**:
 - [ ] All sub-scope rePACT cycles complete
 - [ ] Contract fulfillment sections received from all sub-scopes
-- [ ] If blocker reported → `/pact-harness:imPACT`
+- [ ] If blocker reported → `Skill("pact-harness:imPACT")`
 - [ ] **S4 Checkpoint**: All scopes delivered? Any scope stalled?
 
 ---
@@ -62,7 +62,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - All sub-scope handoffs (contract fulfillment sections)
 - "This is cross-scope integration verification. Focus on compatibility between scopes, not internal scope correctness."
 
-**On consolidation failure**: Route through `/pact-harness:imPACT` for triage. Possible outcomes:
+**On consolidation failure**: Route through `Skill("pact-harness:imPACT")` for triage. Possible outcomes:
 - Interface mismatch → re-invoke affected scope's coder to fix
 - Contract deviation → architect reviews whether deviation is acceptable
 - Test failure → test engineer provides details, coder fixes
@@ -71,7 +71,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - [ ] Cross-scope contract compatibility verified
 - [ ] Integration tests passing
 - [ ] Specialist handoff(s) received
-- [ ] If blocker reported → `/pact-harness:imPACT`
+- [ ] If blocker reported → `Skill("pact-harness:imPACT")`
 - [ ] **Create atomic commit(s)** of CONSOLIDATE phase work
 - [ ] **S4 Checkpoint**: Scopes compatible? Integration clean? Plan viable?
 

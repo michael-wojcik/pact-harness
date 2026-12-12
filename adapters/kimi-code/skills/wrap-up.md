@@ -239,15 +239,15 @@ pact_message_send(to="secretary", message="[team-lead→secretary] Then propagat
 pact_message_send(to="secretary", message="[team-lead→secretary] Then propagate the store into the Working Memory block.", summary="Propagate: arc closed with no PR")
 ```
 
-> It goes first here for the same reason it does in branch A, and the halt is a different one: `/pact-harness:worktree-cleanup` surfaces a loud warning when a worktree's `docs/` artifacts were never harvested and lets the user **abort**. An abort there would otherwise skip the arc's only projection into the block, on a branch that — like A — writes no resumption claim, so nothing later retries it.
+> It goes first here for the same reason it does in branch A, and the halt is a different one: `Skill("pact-harness:worktree-cleanup")` surfaces a loud warning when a worktree's `docs/` artifacts were never harvested and lets the user **abort**. An abort there would otherwise skip the arc's only projection into the block, on a branch that — like A — writes no resumption claim, so nothing later retries it.
 
 Then invoke `Skill("pact-harness:worktree-cleanup")` to remove the worktree cleanly, and fire **no** branch or remote delete. The `MERGED` gate is a precondition for any delete, and a worktree with no PR may hold **unmerged local work**, so any unmerged work must be **preserved** — worktree-cleanup's safe `git branch -d` declines a not-fully-merged branch (a fully-merged no-PR branch is safely deleted by that same `-d`, with no data loss), which is the correct, non-destructive outcome. No `main` sync.
 
-**C — PR exists but is not merged** (`pr_state` is `"OPEN"` or `"CLOSED"`): Skip worktree cleanup and fire no delete. Write a `session_paused` event to the journal (see the `session_paused` field table in [pause.md step 5](pause.md#5-write-paused-state-to-session-journal) for the event schema — wrap-up writes only the `session_paused` event here; the `session_consolidated` event was already emitted in step 5 above). Set `consolidation_completed: true` because wrap-up steps 1-4 already performed memory consolidation. Report: "Worktree preserved — PR still open. Use `/pact-harness:pause` to consolidate and pause, or `/pact-harness:peer-review` to continue review."
+**C — PR exists but is not merged** (`pr_state` is `"OPEN"` or `"CLOSED"`): Skip worktree cleanup and fire no delete. Write a `session_paused` event to the journal (see the `session_paused` field table in [pause.md step 5](pause.md#5-write-paused-state-to-session-journal) for the event schema — wrap-up writes only the `session_paused` event here; the `session_consolidated` event was already emitted in step 5 above). Set `consolidation_completed: true` because wrap-up steps 1-4 already performed memory consolidation. Report: "Worktree preserved — PR still open. Use `Skill("pact-harness:pause")` to consolidate and pause, or `Skill("pact-harness:peer-review")` to continue review."
 
 **Send NO propagate request on this branch, and the absence is the decision.** Branches A and B each end the arc; this one does not. The `session_paused` event written just above makes the next session a declared resumption, and the report just above sends the user back into review — so the agents that spawn next are the ones whose value is judging this arc, and propagating here would hand them this arc's own conclusions. The block therefore stays as this arc's earlier agents read it, and the arc's records reach it at whatever boundary actually closes the arc. Do not add a propagate request here to keep the four branches symmetric: the asymmetry IS the fix.
 
-**D — PR state unreadable** (`pr_state == "UNKNOWN"`): run no cleanup and no delete, and write no `session_paused` event. Report: "PR state unreadable; worktree preserved; run /pact-harness:wrap-up again once gh works."
+**D — PR state unreadable** (`pr_state == "UNKNOWN"`): run no cleanup and no delete, and write no `session_paused` event. Report: "PR state unreadable; worktree preserved; run Skill('pact-harness:wrap-up') again once gh works."
 
 > **Non-mocked seam-integration-test gate (projects with runtime hooks).** If this PR adds or changes a runtime hook whose observable value depends on an integration seam (task-dir resolution, the real session journal/inbox, an env-keyed path, or the platform task store), it MUST include at least one test that exercises that *real* seam rather than mocking it — a mocked-only suite can stay green while the one broken seam is the one every test stubs. See the non-mocked seam-test pattern in the pact-testing-strategies skill; the seam-dependent hook set is the SSOT in `hooks/shared/hook_infra_classifier.py`. Not applicable to projects without runtime hooks.
 
@@ -259,7 +259,7 @@ Audit and optionally clean up Task state:
 1. `pact_task_list`: Review all session tasks
 2. For abandoned in_progress tasks: complete or document reason
 3. Verify Feature task reflects final state
-4. Complete the "Invoke /pact-harness:wrap-up" task if one is pending
+4. Complete the "Invoke Skill('pact-harness:wrap-up')" task if one is pending
 5. Report task summary: "Session has N tasks (X completed, Y pending)"
 6. IF `pact_task_list` shows completed Feature hierarchies in this native session's board:
    - Read their final metadata through `pact_task_get(task_id, project_dir, session_id, team, actor).task.metadata`
@@ -287,7 +287,7 @@ Run the backlog report before the decision below:
 python3 "{plugin_root}/hooks/shared/backlog.py" show
 ```
 
-This is a CALL SITE, not a boundary write: every status this session witnessed was already recorded at its own transition, so nothing has newly finished here. Report only the drift FLAGS and what remains open. The report is READ-ONLY in your hands — report a flag, never correct one; an item whose status looks wrong is corrected through `/pact-harness:next`, not here. If there are no flags and nothing is open, say nothing. If the report does not run, say so and carry on to the decision — never run `repair` here.
+This is a CALL SITE, not a boundary write: every status this session witnessed was already recorded at its own transition, so nothing has newly finished here. Report only the drift FLAGS and what remains open. The report is READ-ONLY in your hands — report a flag, never correct one; an item whose status looks wrong is corrected through `Skill("pact-harness:next")`, not here. If there are no flags and nothing is open, say nothing. If the report does not run, say so and carry on to the decision — never run `repair` here.
 
 Use `AskUserQuestion` with these exact options:
 - **"Yes, continue"** (description: "Keep team alive, ready for next task") → On selection: Report "Ready for next task." Teammates stay alive — do NOT stop them on this branch.

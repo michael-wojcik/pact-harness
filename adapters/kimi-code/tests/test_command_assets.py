@@ -83,7 +83,7 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
         for required in ("bootstrap", "orchestrate", "comPACT", "peer-review", "pact-team-registration"):
             self.assertIn(required, seen, required)
 
-    def test_no_legacy_command_namespace_survives(self) -> None:
+    def test_no_slash_or_legacy_command_namespace_survives(self) -> None:
         paths = [
             *(PLUGIN_ROOT / "agents").glob("*.md"),
             *(PLUGIN_ROOT / "commands").glob("*.md"),
@@ -91,17 +91,39 @@ class CommandAsSkillAssetsTest(unittest.TestCase):
             *(PLUGIN_ROOT / "skills").glob("*/SKILL.md"),
             *(path for path in (PLUGIN_ROOT / "skills").glob("*.md") if path.name != "README.md"),
         ]
+        managed_slash = r"/\s*pact-harness\s*:\s*(?:<name>|[A-Za-z0-9_-]+)"
+        legacy_namespace = r"(?:/\s*)?(?<![A-Za-z])PACT\s*:\s*(?:<name>|[A-Za-z0-9_-]+)"
+        for variant in (
+            "/pact-harness:wrap-up",
+            "/ pact-harness: wrap-up",
+            "/pact-harness : <name>",
+            "/PACT:wrap-up",
+            "/ PACT: wrap-up",
+            "PACT:<name>",
+            "PACT : wrap-up",
+        ):
+            pattern = legacy_namespace if "PACT" in variant else managed_slash
+            self.assertRegex(variant, pattern, variant)
         for path in paths:
-            self.assertNotIn("/PACT:", path.read_text(), path)
+            text = path.read_text()
+            self.assertNotRegex(text, managed_slash, path)
+            self.assertNotRegex(text, legacy_namespace, path)
 
     def test_agent_workflow_and_worktree_invocations_use_skill_form(self) -> None:
         required = {
             "agents/pact-orchestrator.md": ("orchestrate", "comPACT", "worktree-setup", "pin-memory", "wrap-up"),
             "commands/orchestrate.md": ("comPACT", "worktree-setup", "worktree-cleanup", "peer-review"),
             "commands/comPACT.md": ("worktree-setup", "peer-review", "pause", "imPACT"),
-            "protocols/pact-workflows.md": ("worktree-setup", "peer-review", "pause", "imPACT"),
+            "commands/imPACT.md": ("rePACT",),
+            "commands/peer-review.md": ("comPACT", "orchestrate", "imPACT"),
+            "commands/rePACT.md": ("orchestrate", "comPACT"),
+            "protocols/pact-workflows.md": ("worktree-setup", "peer-review", "pause", "imPACT", "rePACT"),
+            "protocols/pact-variety.md": ("comPACT", "orchestrate", "plan-mode", "rePACT", "wrap-up"),
+            "protocols/pact-scope-detection.md": ("rePACT",),
+            "protocols/pact-s1-autonomy.md": ("rePACT",),
             "protocols/pact-scope-phases.md": ("worktree-setup", "worktree-cleanup"),
-            "protocols/pact-protocols.md": ("worktree-setup", "worktree-cleanup", "peer-review", "pause", "imPACT"),
+            "protocols/pact-protocols.md": ("worktree-setup", "worktree-cleanup", "peer-review", "pause", "imPACT", "rePACT"),
+            "skills/pact-testing-strategies/SKILL.md": ("pact-memory",),
         }
         for filename, names in required.items():
             text = (PLUGIN_ROOT / filename).read_text()

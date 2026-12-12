@@ -559,12 +559,12 @@ Testing-craft patterns that surface during PACT review cycles and reach the codi
 ### Author-blindness in HANDOFF arithmetic
 
 When a HANDOFF author asserts a cardinality, set-membership, or fidelity claim about their own work — commit-test counts, suppression-cardinality matrices, SSOT-fidelity tallies — the claim often contains an arithmetic or set-shape error that the author does NOT catch in self-review. **Author-bias** on one's own work suppresses recounting: the asserting act feels equivalent to the verifying act, so the recount never happens. The **numeric pre-verification illusion** is stronger on arithmetic claims than on prose claims because numbers feel pre-verified at the moment they are written down.
-<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary / PACT:pact-memory skill, not a commit SHA -->
+<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary Skill("pact-harness:pact-memory") skill, not a commit SHA -->
 Canonical body: pact-memory `d319e8e1`.
 
 #### Discriminator vs the ASPIRATIONAL-HANDOFF sister pattern
 
-<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary / PACT:pact-memory skill, not a commit SHA -->
+<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary Skill("pact-harness:pact-memory") skill, not a commit SHA -->
 AUTHOR-BLINDNESS and **ASPIRATIONAL-HANDOFF** (pact-memory `0bc2c78d`) are sister failure modes of HANDOFF-author bias but differ in the source-of-belief failure they expose:
 
 - **ASPIRATIONAL-HANDOFF**: the author claims X-as-verified when X was actually believed-from-the-dispatch-prompt — a source-of-belief failure. The author never empirically checked X.
@@ -580,7 +580,7 @@ Distinguishing the two matters because the mitigations differ: ASPIRATIONAL-HAND
 
 #### Canonical mitigation
 
-<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary / PACT:pact-memory skill, not a commit SHA -->
+<!-- planning-artifact-exempt: pact-memory ID, content-addressable via secretary Skill("pact-harness:pact-memory") skill, not a commit SHA -->
 Cross-stream verification (pact-memory `f3f3d093`) MUST run on every cardinality, set-membership, fidelity, or structural-shape claim in a HANDOFF. The recount is performed by an agent operating in an explicitly different role-context from the HANDOFF author — one of:
 
 - **Test-author** running review-role checks on their own implementation HANDOFF (same specialist OK if the role-switch is explicit).

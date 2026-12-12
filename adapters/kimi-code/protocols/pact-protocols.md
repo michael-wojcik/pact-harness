@@ -744,18 +744,18 @@ Nested PACT: "Research and implement OAuth2 token refresh mechanism"
   - Mini-Test: Smoke test the refresh flow
 ```
 
-### Orchestrator-Initiated Recursion (/pact-harness:rePACT)
+### Orchestrator-Initiated Recursion (Skill("pact-harness:rePACT"))
 
 While specialists can invoke nested cycles autonomously, the orchestrator can also initiate them:
 
 | Initiator | Mechanism | When |
 |-----------|-----------|------|
 | Specialist | Autonomy Charter | Discovers complexity during work |
-| Orchestrator | `/pact-harness:rePACT` command | Identifies complex sub-task upfront |
+| Orchestrator | `Skill("pact-harness:rePACT")` command | Identifies complex sub-task upfront |
 
 **Usage:**
-- Single-domain: `/pact-harness:rePACT backend "implement rate limiting"`
-- Multi-domain: `/pact-harness:rePACT "implement audit logging sub-system"`
+- Single-domain: `Skill("pact-harness:rePACT") backend "implement rate limiting"`
+- Multi-domain: `Skill("pact-harness:rePACT") "implement audit logging sub-system"`
 
 See [rePACT.md](../commands/rePACT.md) for full command documentation.
 
@@ -824,9 +824,9 @@ Score each dimension 1-4 and sum:
 
 | Score | Variety Level | Recommended Workflow |
 |-------|---------------|---------------------|
-| **4-6** | Low | `/pact-harness:comPACT` |
-| **7-10** | Medium | `/pact-harness:orchestrate` |
-| **11-14** | High | `/pact-harness:plan-mode` → `/pact-harness:orchestrate` |
+| **4-6** | Low | `Skill("pact-harness:comPACT")` |
+| **7-10** | Medium | `Skill("pact-harness:orchestrate")` |
+| **11-14** | High | `Skill("pact-harness:plan-mode")` → `Skill("pact-harness:orchestrate")` |
 | **15-16** | Extreme | Research spike → Reassess |
 
 **Calibration Examples**:
@@ -863,7 +863,7 @@ Before finalizing the variety score, search pact-memory for recurring patterns i
 **Amplify** (increase response capacity):
 - Invoke additional specialists
 - Enable serial execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
-- Invoke nested PACT (`/pact-harness:rePACT`) for complex sub-components
+- Invoke nested PACT (`Skill("pact-harness:rePACT")`) for complex sub-components
 - Run PREPARE phase to build understanding
 - Apply risk-tiered testing (CRITICAL/HIGH) for high-risk areas
 
@@ -898,7 +898,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 > **Cybernetic basis**: Bateson's deutero-learning — the system learns to learn by comparing
 > predicted difficulty against actual outcomes, creating a feedback loop for scoring accuracy.
 
-At workflow completion (`/pact-harness:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
+At workflow completion (`Skill("pact-harness:wrap-up")` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
 
 **Schema**:
 
@@ -1065,18 +1065,18 @@ The aggregation feeds back into Learning II calibration data alongside the featu
 | **wrap-up** | After a merge, or to end the session | Retrospective, memory consolidation, cleanup, session decision |
 | **pause** | PR open, not ready to merge | Consolidate memory, persist state, shut down teammates |
 
-**Chain**: `/pact-harness:orchestrate` or `/pact-harness:comPACT` → `/pact-harness:peer-review` → merge → `/pact-harness:wrap-up`. `/pact-harness:pause` and `/pact-harness:refresh` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `/pact-harness:imPACT` returns to the workflow it was triaging, and `/pact-harness:comPACT` or `/pact-harness:orchestrate` dispatched to fix review findings returns to that `/pact-harness:peer-review`.
+**Chain**: `Skill("pact-harness:orchestrate")` or `Skill("pact-harness:comPACT")` → `Skill("pact-harness:peer-review")` → merge → `Skill("pact-harness:wrap-up")`. `Skill("pact-harness:pause")` and `Skill("pact-harness:refresh")` interrupt the chain; the session resumes it later. A workflow invoked by another workflow returns to its caller at the step that invoked it and skips its own next-step question: `Skill("pact-harness:imPACT")` returns to the workflow it was triaging, and `Skill("pact-harness:comPACT")` or `Skill("pact-harness:orchestrate")` dispatched to fix review findings returns to that `Skill("pact-harness:peer-review")`.
 
 ### Lead-vs-Teammate Completion Responsibilities (per workflow)
 
 | Workflow | Teammate completion authority | Lead completion authority |
 |---|---|---|
-| `/pact-harness:orchestrate` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
-| `/pact-harness:comPACT` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
-| `/pact-harness:rePACT` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
-| `/pact-harness:peer-review` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
-| `/pact-harness:plan-mode` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
-| `/pact-harness:imPACT` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
+| `Skill("pact-harness:orchestrate")` | None (write HANDOFF, idle on `awaiting_lead_completion`) | All teammate-owned phase tasks; the feature task |
+| `Skill("pact-harness:comPACT")` | None for normal specialists; auditor submits `audit_summary` and the lead accepts it with update → message → same-id resume → parent result | All teammate-owned tasks, including audit tasks; the parent comPACT task |
+| `Skill("pact-harness:rePACT")` | None (write HANDOFF, idle) | All sub-scope tasks; the parent rePACT task |
+| `Skill("pact-harness:peer-review")` | None (reviewer writes review HANDOFF, idles) | All reviewer tasks; the peer-review parent task |
+| `Skill("pact-harness:plan-mode")` | None (consultant writes consultation HANDOFF, idles) | All consultant tasks; the plan-mode parent task |
+| `Skill("pact-harness:imPACT")` | None (triage agent writes triage HANDOFF, idles) | All triage tasks; the imPACT parent task |
 
 Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), session briefing + memory-save (secretary), force-termination (imPACT). See [pact-completion-authority.md](pact-completion-authority.md) for the full acceptance + rejection recipes and carve-out rationale; [Completion Authority](pact-completion-authority.md#completion-authority) holds the slim team-lead-side summary.
 
@@ -1103,16 +1103,16 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 
 **Key rules**:
 - **No implementation** — planning consultation only
-- **No git branch** — that happens when `/pact-harness:orchestrate` runs
+- **No git branch** — that happens when `Skill("pact-harness:orchestrate")` runs
 - Specialists operate in "planning-only mode" (analysis, not action)
 - Conflicts surfaced and resolved (or flagged for user decision)
 
 **Output**: `docs/plans/{feature-slug}-plan.md`
 
-**After approval**: User runs `/pact-harness:orchestrate {task}`, which references the plan.
+**After approval**: User runs `Skill("pact-harness:orchestrate") {task}`, which references the plan.
 
 **When to recommend alternatives**:
-- Trivial task → `/pact-harness:comPACT`
+- Trivial task → `Skill("pact-harness:comPACT")`
 - Unclear requirements → Ask clarifying questions first
 - Need research before planning → Run preparation phase alone first
 
@@ -1134,7 +1134,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 |---------|------|--------|
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + serial agents |
-| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/pact-harness:rePACT` for nested cycle |
+| Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `Skill("pact-harness:rePACT")` for nested cycle |
 | Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | Stop active native background `task_id` when present + lead `pact_task_update(..., status="completed", metadata={"terminated": true})` + `pact_member_remove` after terminal result + one fresh Agent with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | Escalate to user | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
@@ -1211,7 +1211,7 @@ Invoke multiple serial specialists when:
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
 - For serial dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
 
-**Escalate to `/pact-harness:orchestrate` when**:
+**Escalate to `Skill("pact-harness:orchestrate")` when**:
 - Task requires PREPARE or ARCHITECT phases (significant research or design decisions)
 - Shared-file dependencies need full phase-level coordination beyond comPACT's serial boundaries
 - Specialist reports a blocker (invoke `Skill("pact-harness:imPACT")` first)
@@ -1240,7 +1240,7 @@ See the [serial Audit Protocol](pact-audit.md) for full details.
 4. **Create atomic commit(s)** — stage and commit before proceeding
 5. **Calibration** — The secretary gathers calibration metrics during HANDOFF processing. When asked, provide a brief difficulty assessment: was actual difficulty higher, lower, or about the same as predicted? Which dimensions surprised you?
 
-If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/pact-harness:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `Skill("pact-harness:peer-review")` at its verify-only re-review.
 
 **Next steps** — After commit, use `AskUserQuestion` to ask: "Work committed. What next?"
 - Yes, create PR (Recommended) → invoke `Skill("pact-harness:peer-review")`
@@ -1250,7 +1250,7 @@ If `pact_task_list` shows an `in_progress` Review task whose subject ends with `
 **If blocker reported**:
 1. Receive blocker from specialist
 2. Invoke `Skill("pact-harness:imPACT")` to triage
-3. May escalate to `/pact-harness:orchestrate` if task exceeds single-specialist scope
+3. May escalate to `Skill("pact-harness:orchestrate")` if task exceeds single-specialist scope
 
 ---
 
@@ -1687,9 +1687,9 @@ Recommendation: [A or B with brief rationale]
 
 | Response | Action |
 |----------|--------|
-| Confirmed (A) | Generate scope contracts (see [pact-scope-contract.md](pact-scope-contract.md)), then proceed to ATOMIZE phase, which dispatches `/pact-harness:rePACT` for each sub-scope |
+| Confirmed (A) | Generate scope contracts (see [pact-scope-contract.md](pact-scope-contract.md)), then proceed to ATOMIZE phase, which dispatches `Skill("pact-harness:rePACT")` for each sub-scope |
 | Rejected (B) | Continue single scope (today's behavior) |
-| Adjusted (C) | Generate scope contracts with user's modified boundaries, then proceed to ATOMIZE phase, which dispatches `/pact-harness:rePACT` for each sub-scope |
+| Adjusted (C) | Generate scope contracts with user's modified boundaries, then proceed to ATOMIZE phase, which dispatches `Skill("pact-harness:rePACT")` for each sub-scope |
 
 #### Autonomous Tier
 
@@ -1873,12 +1873,12 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 **Dispatch**: Invoke `Skill("pact-harness:rePACT")` for each sub-scope serially. Sub-scopes read their scope contract from task metadata (not the prompt). Complete one sub-scope's fresh-Agent/result cycle before dispatching the next, regardless of whether files overlap. When generating scope contracts, ensure `shared_files` constraints are set per the generation process in [pact-scope-contract.md](pact-scope-contract.md) -- sibling scopes must not modify each other's owned files.
 
-**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `/pact-harness:imPACT` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
+**Sub-scope failure policy**: Sub-scope failure is isolated — sibling scopes continue independently. Individual scope failures route through `Skill("pact-harness:imPACT")` to the affected scope only. However, when a sub-scope emits HALT, the parent orchestrator stops ALL sub-scopes (consistent with algedonic protocol: "Stop ALL agents"). Preserve work-in-progress for all scopes. After HALT resolution, review interrupted scopes before resuming.
 
 **Before next phase**:
 - [ ] All sub-scope rePACT cycles complete
 - [ ] Contract fulfillment sections received from all sub-scopes
-- [ ] If blocker reported → `/pact-harness:imPACT`
+- [ ] If blocker reported → `Skill("pact-harness:imPACT")`
 - [ ] **S4 Checkpoint**: All scopes delivered? Any scope stalled?
 
 ---
@@ -1913,7 +1913,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - All sub-scope handoffs (contract fulfillment sections)
 - "This is cross-scope integration verification. Focus on compatibility between scopes, not internal scope correctness."
 
-**On consolidation failure**: Route through `/pact-harness:imPACT` for triage. Possible outcomes:
+**On consolidation failure**: Route through `Skill("pact-harness:imPACT")` for triage. Possible outcomes:
 - Interface mismatch → re-invoke affected scope's coder to fix
 - Contract deviation → architect reviews whether deviation is acceptable
 - Test failure → test engineer provides details, coder fixes
@@ -1922,7 +1922,7 @@ This phase verifies that independently-developed sub-scopes are compatible befor
 - [ ] Cross-scope contract compatibility verified
 - [ ] Integration tests passing
 - [ ] Specialist handoff(s) received
-- [ ] If blocker reported → `/pact-harness:imPACT`
+- [ ] If blocker reported → `Skill("pact-harness:imPACT")`
 - [ ] **Create atomic commit(s)** of CONSOLIDATE phase work
 - [ ] **S4 Checkpoint**: Scopes compatible? Integration clean? Plan viable?
 
@@ -2388,7 +2388,7 @@ pact_message_send(
 | Architect | `docs/architecture/` |
 
 **Plan vs. Architecture artifacts**:
-- **Plans** (`docs/plans/`): Pre-approval roadmaps created by `/pact-harness:plan-mode`. Created *before* implementation begins.
+- **Plans** (`docs/plans/`): Pre-approval roadmaps created by `Skill("pact-harness:plan-mode")`. Created *before* implementation begins.
 - **Architecture** (`docs/architecture/`): Formal specifications created by `pact-architect` *during* the Architect phase.
 
 **No persistent logging for CODE/TEST phases.** Context passes via structured handoffs between agents. Git commits capture the audit trail.
@@ -2528,7 +2528,7 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 ### Re-reading Cut Workflow Commands
 
-After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
+After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `Skill("pact-harness:<name>")` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
 ### Malformed-Stdin Failure Log
 

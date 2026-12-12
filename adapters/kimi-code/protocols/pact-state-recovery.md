@@ -135,7 +135,7 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 ### Re-reading Cut Workflow Commands
 
-After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
+After a compaction, if a PACT workflow you started is still in progress in `pact_task_list`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `Skill("pact-harness:<name>")` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
 ### Malformed-Stdin Failure Log
 

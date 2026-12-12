@@ -60,18 +60,18 @@ Nested PACT: "Research and implement OAuth2 token refresh mechanism"
   - Mini-Test: Smoke test the refresh flow
 ```
 
-### Orchestrator-Initiated Recursion (/pact-harness:rePACT)
+### Orchestrator-Initiated Recursion (Skill("pact-harness:rePACT"))
 
 While specialists can invoke nested cycles autonomously, the orchestrator can also initiate them:
 
 | Initiator | Mechanism | When |
 |-----------|-----------|------|
 | Specialist | Autonomy Charter | Discovers complexity during work |
-| Orchestrator | `/pact-harness:rePACT` command | Identifies complex sub-task upfront |
+| Orchestrator | `Skill("pact-harness:rePACT")` command | Identifies complex sub-task upfront |
 
 **Usage:**
-- Single-domain: `/pact-harness:rePACT backend "implement rate limiting"`
-- Multi-domain: `/pact-harness:rePACT "implement audit logging sub-system"`
+- Single-domain: `Skill("pact-harness:rePACT") backend "implement rate limiting"`
+- Multi-domain: `Skill("pact-harness:rePACT") "implement audit logging sub-system"`
 
 See [rePACT.md](../commands/rePACT.md) for full command documentation.
 

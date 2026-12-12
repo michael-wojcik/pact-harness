@@ -21,9 +21,9 @@ Score each dimension 1-4 and sum:
 
 | Score | Variety Level | Recommended Workflow |
 |-------|---------------|---------------------|
-| **4-6** | Low | `/pact-harness:comPACT` |
-| **7-10** | Medium | `/pact-harness:orchestrate` |
-| **11-14** | High | `/pact-harness:plan-mode` → `/pact-harness:orchestrate` |
+| **4-6** | Low | `Skill("pact-harness:comPACT")` |
+| **7-10** | Medium | `Skill("pact-harness:orchestrate")` |
+| **11-14** | High | `Skill("pact-harness:plan-mode")` → `Skill("pact-harness:orchestrate")` |
 | **15-16** | Extreme | Research spike → Reassess |
 
 **Calibration Examples**:
@@ -60,7 +60,7 @@ Before finalizing the variety score, search pact-memory for recurring patterns i
 **Amplify** (increase response capacity):
 - Invoke additional specialists
 - Enable serial execution (primary CODE phase strategy; use QDCL from [orchestrate.md](../commands/orchestrate.md))
-- Invoke nested PACT (`/pact-harness:rePACT`) for complex sub-components
+- Invoke nested PACT (`Skill("pact-harness:rePACT")`) for complex sub-components
 - Run PREPARE phase to build understanding
 - Apply risk-tiered testing (CRITICAL/HIGH) for high-risk areas
 
@@ -95,7 +95,7 @@ Derive agent state from progress signals (see agent-teams skill, Progress Signal
 > **Cybernetic basis**: Bateson's deutero-learning — the system learns to learn by comparing
 > predicted difficulty against actual outcomes, creating a feedback loop for scoring accuracy.
 
-At workflow completion (`/pact-harness:wrap-up` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
+At workflow completion (`Skill("pact-harness:wrap-up")` after orchestrate, or comPACT completion), the secretary gathers calibration metrics during HANDOFF processing, asks the team-lead for a brief difficulty assessment, and saves the calibration record to pact-memory. Records feed back into Learning II pattern matching.
 
 **Schema**:
 

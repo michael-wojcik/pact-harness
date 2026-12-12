@@ -477,7 +477,7 @@ JSON
   ```
 - [ ] **`pact_task_update`**: Feature task status = "completed"
 
-If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `/pact-harness:peer-review` at its verify-only re-review.
+If `pact_task_list` shows an `in_progress` Review task whose subject ends with `({branch})`, where {branch} is the output of `git branch --show-current`, this comPACT is fixing review findings: skip the question below and return to that `Skill("pact-harness:peer-review")` at its verify-only re-review.
 
 > ⚠️ **When you ask the question below, do not shut down specialists before the user answers.**
 
@@ -485,8 +485,8 @@ If `pact_task_list` shows an `in_progress` Review task whose subject ends with `
 
 | User's decision | Specialists | Next action |
 |----------------|-------------|-------------|
-| **Yes, create PR** (Recommended) | **Keep alive** — review often needs the original specialist to fix findings | Invoke `Skill("pact-harness:peer-review")`. `/pact-harness:wrap-up` on its end-session branch, or `/pact-harness:pause`, shuts the specialists down later. |
-| **Continue working** | **Keep alive** — apply Reuse vs. Spawn table for follow-up | Stay in this workflow; more work may follow via `/pact-harness:comPACT` or `/pact-harness:orchestrate`. |
+| **Yes, create PR** (Recommended) | **Keep alive** — review often needs the original specialist to fix findings | Invoke `Skill("pact-harness:peer-review")`. `Skill("pact-harness:wrap-up")` on its end-session branch, or `Skill("pact-harness:pause")`, shuts the specialists down later. |
+| **Continue working** | **Keep alive** — apply Reuse vs. Spawn table for follow-up | Stay in this workflow; more work may follow via `Skill("pact-harness:comPACT")` or `Skill("pact-harness:orchestrate")`. |
 | **Pause work for now** | **Shut down after consolidation** — pause preserves knowledge | Invoke `Skill("pact-harness:pause")` — consolidates memory, persists state, shuts down teammates. Worktree persists; resume later. |
 
 **If blocker reported**:
@@ -501,13 +501,13 @@ Examples of blockers:
 When blocker is reported:
 1. Receive blocker report from specialist
 2. Invoke `Skill("pact-harness:imPACT")` to triage
-3. May escalate to `/pact-harness:orchestrate` if task exceeds self-contained scope
+3. May escalate to `Skill("pact-harness:orchestrate")` if task exceeds self-contained scope
 
 ---
 
 ## When to Escalate
 
-Recommend `/pact-harness:orchestrate` instead if:
+Recommend `Skill("pact-harness:orchestrate")` instead if:
 - Sub-tasks have shared-file dependencies requiring sequenced coordination
 - Task requires PREPARE or ARCHITECT phases (significant research or design decisions)
 - Architectural decisions affect multiple components
@@ -519,10 +519,10 @@ During comPACT execution, if you discover the task is more complex than expected
 
 | Discovery | Variety Signal | Action |
 |-----------|----------------|--------|
-| Sub-tasks have shared-file dependencies | Medium+ (7+) | Escalate to `/pact-harness:orchestrate` |
+| Sub-tasks have shared-file dependencies | Medium+ (7+) | Escalate to `Skill("pact-harness:orchestrate")` |
 | Significant ambiguity/uncertainty | High (11+) | Escalate; may need PREPARE phase |
 | Architectural decisions required | High (11+) | Escalate; need ARCHITECT phase |
-| Higher risk than expected | High (11+) | Consider `/pact-harness:plan-mode` first |
+| Higher risk than expected | High (11+) | Consider `Skill("pact-harness:plan-mode")` first |
 
 **Heuristic**: If re-assessing variety would now score Medium+ (7+), escalate.
 
