@@ -30,7 +30,7 @@ class NotImplementedAdapterError(NotImplementedError):
     """The adapter was named but is not part of this build."""
 
 
-_IMPLEMENTED = ("claude-code", "dsh", "mcp")
+_IMPLEMENTED = ("claude-code", "dsh", "kimi-code", "mcp")
 
 #: Ids accepted for an adapter whose canonical id is the value. An alias keeps a
 #: previously documented id resolving instead of failing as unimplemented.
@@ -63,6 +63,8 @@ def detect_adapter(env: Mapping[str, str] | None = None) -> str:
         return normalize_adapter_id(explicit)
     if (environ.get("DSH_SESSION_ID") or "").strip() or (environ.get("DSH_PROFILE") or "").strip():
         return "dsh"
+    if (environ.get("KIMI_PLUGIN_ROOT") or "").strip():
+        return "kimi-code"
     if (environ.get("CLAUDE_PLUGIN_ROOT") or "").strip():
         return "claude-code"
     return "mcp"
@@ -79,6 +81,10 @@ def get_adapter(adapter_id: str) -> PlatformAdapter:
         from .dsh import DshAdapter
 
         return DshAdapter()
+    if canonical == "kimi-code":
+        from .kimi_code import KimiCodeAdapter
+
+        return KimiCodeAdapter()
     if canonical == "mcp":
         from .portable import PortableAdapter
 

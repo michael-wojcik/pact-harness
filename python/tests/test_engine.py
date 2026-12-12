@@ -109,6 +109,19 @@ def test_fatal_guard_failure_refuses_on_a_veto_event() -> None:
     assert "guard unavailable" in (folded[0].reason or "")
 
 
+def test_fatal_guard_failure_refuses_an_agent_spawn() -> None:
+    run = run_of(
+        "acceptance_stall_launcher",
+        Directive.hook_error(
+            "acceptance_stall_launcher", stage="launch", message="missing", fatal=True
+        ),
+    )
+    folded = fold((run,), event_of("agent.spawn.pre"))
+    assert kinds(folded) == ["deny"]
+    assert folded[0].rule == "acceptance_stall_launcher"
+    assert "guard unavailable" in (folded[0].reason or "")
+
+
 def test_fatal_guard_failure_is_only_advice_where_a_veto_is_meaningless() -> None:
     run = run_of("peer_inject", Directive.hook_error("peer_inject", stage="launch", message="missing", fatal=True))
     folded = fold((run,), event_of("agent.start"))
