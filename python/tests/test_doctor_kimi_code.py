@@ -90,6 +90,15 @@ def test_missing_or_disabled_activation_is_an_error(tmp_path: Path) -> None:
     assert any("disabled" in error for error in payload["errors"])
 
 
+def test_missing_explicit_mcp_activation_is_an_error(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    result = install(tmp_path, source)
+    (result.kimi_home / "mcp.json").unlink()
+    payload = doctor(tmp_path)
+    assert payload["activation"]["mcp_config"]["present"] is False
+    assert any("explicit mcp.json" in error for error in payload["errors"])
+
+
 def test_changed_owned_asset_and_user_modified_asset_are_distinguished(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     result = install(tmp_path, source)
@@ -128,15 +137,10 @@ def test_malformed_user_config_and_invalid_hook_are_errors(tmp_path: Path) -> No
 def test_split_or_drifted_mcp_environment_is_an_error(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     result = install(tmp_path, source)
-    manifest_path = result.plugin_root / "kimi.plugin.json"
-    manifest = read_json(manifest_path)
-    manifest["mcpServers"]["pact"]["env"]["PACT_HOME"] = str(result.kimi_home)
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    ownership = read_json(result.manifest_path)
-    import hashlib
-
-    ownership["files"]["kimi.plugin.json"]["sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    result.manifest_path.write_text(json.dumps(ownership), encoding="utf-8")
+    mcp_path = result.kimi_home / "mcp.json"
+    mcp_config = read_json(mcp_path)
+    mcp_config["mcpServers"]["pact"]["env"]["PACT_HOME"] = str(result.kimi_home)
+    mcp_path.write_text(json.dumps(mcp_config), encoding="utf-8")
     payload = doctor(tmp_path)
     assert any("MCP environment" in error for error in payload["errors"])
 
@@ -164,6 +168,10 @@ def test_bare_or_drifted_hook_and_mcp_python_commands_are_errors(tmp_path: Path)
     for hook in manifest["hooks"]:
         hook["command"] = hook["command"].replace(absolute_python, "python3")
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    mcp_path = result.kimi_home / "mcp.json"
+    mcp_config = read_json(mcp_path)
+    mcp_config["mcpServers"]["pact"]["command"] = "python3"
+    mcp_path.write_text(json.dumps(mcp_config), encoding="utf-8")
     ownership = read_json(result.manifest_path)
     ownership["files"]["kimi.plugin.json"]["sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     ownership["python"] = "python3"

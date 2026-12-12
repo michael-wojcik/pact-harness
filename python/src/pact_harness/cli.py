@@ -2657,6 +2657,7 @@ def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
         print(f"Kimi home   : {result.kimi_home}")
         print(f"state root  : {result.state_root}")
         print(f"plugin root : {result.plugin_root}")
+        print(f"MCP config  : {result.mcp_config}")
         print(f"Python      : {result.python}")
         print(f"main agent  : {result.main_agent or 'host default'}")
         print(f"assets      : {result.installed} tracked")

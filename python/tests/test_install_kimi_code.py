@@ -148,7 +148,10 @@ def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Pa
     assert result.plugin_root == kimi / "plugins" / "managed" / "pact-harness"
     assert result.manifest_path.is_file()
     assert config.read_text(encoding="utf-8") == "default_permission_mode = 'manual'\n"
-    assert mcp.read_text(encoding="utf-8") == '{"mcpServers":{"user":{"command":"user-server"}}}\n'
+    mcp_activation = read_json(mcp)
+    assert mcp_activation["mcpServers"]["user"] == {"command": "user-server"}
+    assert mcp_activation["mcpServers"]["pact"]["command"] == sys.executable
+    assert result.mcp_config == mcp
     activation = read_json(kimi / "plugins" / "installed.json")
     assert activation["plugins"][0]["id"] == "other"
     own = next(entry for entry in activation["plugins"] if entry["id"] == "pact-harness")
@@ -173,6 +176,10 @@ def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Pa
     assert pact["env"]["KIMI_CODE_HOME"] == str(kimi)
     assert pact["env"]["PACT_KIMI_MODE"] == "shadow"
     assert pact["args"][:2] == ["-P", "-S"]
+    activated_pact = mcp_activation["mcpServers"]["pact"]
+    assert activated_pact["env"]["PACT_HOME"] == str(state)
+    assert activated_pact["env"]["KIMI_CODE_HOME"] == str(kimi)
+    assert activated_pact == pact
 
 
 def test_existing_state_root_is_secured_for_the_warm_worker(tmp_path: Path) -> None:
@@ -202,6 +209,10 @@ def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) 
     activation = read_json(activation_path)
     activation["plugins"].append({"id": "added-later", "root": "/later", "enabled": False})
     activation_path.write_text(json.dumps(activation), encoding="utf-8")
+    mcp_path = first.kimi_home / "mcp.json"
+    mcp_document = read_json(mcp_path)
+    mcp_document["mcpServers"]["user"] = {"command": "user-server", "args": ["--keep"]}
+    mcp_path.write_text(json.dumps(mcp_document), encoding="utf-8")
 
     second = install(tmp_path, source, mode="enforce")
 
@@ -212,6 +223,7 @@ def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) 
     assert extra.read_text(encoding="utf-8") == "user skill\n"
     assert user_hook.read_text(encoding="utf-8") == "# user hook\n"
     assert {entry["id"] for entry in read_json(activation_path)["plugins"]} == {"pact-harness", "added-later"}
+    assert read_json(mcp_path)["mcpServers"]["user"] == {"command": "user-server", "args": ["--keep"]}
     assert "PACT_KIMI_MODE=enforce" in read_json(second.plugin_root / "kimi.plugin.json")["hooks"][0]["command"]
 
     third = install(tmp_path, source)
@@ -231,7 +243,45 @@ def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) 
     assert not (second.plugin_root / "kimi.plugin.json").exists()
     assert "agents/pact-orchestrator.md" in removed.preserved
     assert read_json(activation_path)["plugins"] == [{"id": "added-later", "root": "/later", "enabled": False}]
+    assert read_json(mcp_path)["mcpServers"] == {"user": {"command": "user-server", "args": ["--keep"]}}
     assert not second.manifest_path.exists()
+
+
+def test_mcp_user_modification_is_sticky_and_survives_uninstall(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source)
+    mcp_path = first.kimi_home / "mcp.json"
+    modified = read_json(mcp_path)
+    modified["mcpServers"]["pact"]["startupTimeoutMs"] = 12345
+    mcp_path.write_text(json.dumps(modified), encoding="utf-8")
+
+    second = install(tmp_path, source)
+    third = install(tmp_path, source)
+
+    for result in (second, third):
+        current = read_json(mcp_path)
+        assert current["mcpServers"]["pact"]["startupTimeoutMs"] == 12345
+        assert read_json(result.manifest_path)["mcpServer"]["modified"] is True
+        assert any("mcp.json" in note for note in result.notes)
+    removed = kimi_code.uninstall_kimi_code(
+        kimi_home=first.kimi_home,
+        state_root=first.state_root,
+    )
+    assert read_json(mcp_path)["mcpServers"]["pact"]["startupTimeoutMs"] == 12345
+    assert "mcp.json:mcpServers.pact" in removed.preserved
+
+
+def test_foreign_mcp_pact_entry_is_refused_without_byte_changes(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    kimi.mkdir(parents=True)
+    mcp_path = kimi / "mcp.json"
+    original = b'{"mcpServers":{"pact":{"command":"foreign"},"other":{"command":"keep"}}}\n'
+    mcp_path.write_bytes(original)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="foreign pact"):
+        install(tmp_path, source)
+    assert mcp_path.read_bytes() == original
+    assert not (state / "pact-harness" / kimi_code.OWNERSHIP_NAME).exists()
 
 
 def test_main_agent_is_explicit_preserved_and_clearable(tmp_path: Path) -> None:
@@ -312,6 +362,7 @@ def test_uninstall_removes_an_unmodified_tree_and_is_safe_when_already_absent(tm
     removed = kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
     assert removed.removed > 0
     assert not result.plugin_root.exists()
+    assert not (result.kimi_home / "mcp.json").exists()
     assert read_json(result.kimi_home / "plugins" / "installed.json")["plugins"] == []
     again = kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
     assert again.removed == 0
@@ -369,6 +420,7 @@ def test_interrupted_reinstall_rolls_back_files_activation_and_manifest(tmp_path
     result = install(tmp_path, source)
     original_manifest = result.manifest_path.read_bytes()
     original_activation = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    original_mcp = (result.kimi_home / "mcp.json").read_bytes()
     original_agent = (result.plugin_root / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
     (source / "agents" / "pact-orchestrator.md").write_text("new version\n", encoding="utf-8")
     real_write = kimi_code._write_bytes
@@ -384,6 +436,7 @@ def test_interrupted_reinstall_rolls_back_files_activation_and_manifest(tmp_path
     monkeypatch.setattr(kimi_code, "_write_bytes", real_write)
     assert result.manifest_path.read_bytes() == original_manifest
     assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == original_activation
+    assert (result.kimi_home / "mcp.json").read_bytes() == original_mcp
     assert (result.plugin_root / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8") == original_agent
 
 
@@ -392,6 +445,7 @@ def test_interrupted_uninstall_restores_the_complete_install(tmp_path: Path, mon
     result = install(tmp_path, source)
     before = {path.relative_to(result.plugin_root): path.read_bytes() for path in result.plugin_root.rglob("*") if path.is_file()}
     activation_before = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    mcp_before = (result.kimi_home / "mcp.json").read_bytes()
     real_unlink = kimi_code._unlink
 
     def fail_manifest(root_fd, relative):
@@ -404,6 +458,7 @@ def test_interrupted_uninstall_restores_the_complete_install(tmp_path: Path, mon
         kimi_code.uninstall_kimi_code(kimi_home=result.kimi_home, state_root=result.state_root)
     assert result.manifest_path.is_file()
     assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == activation_before
+    assert (result.kimi_home / "mcp.json").read_bytes() == mcp_before
     after = {path.relative_to(result.plugin_root): path.read_bytes() for path in result.plugin_root.rglob("*") if path.is_file()}
     assert after == before
 

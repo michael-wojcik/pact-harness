@@ -1,4 +1,9 @@
-"""Reversible per-user installation for the native Kimi Code adapter."""
+"""Reversible per-user installation for the native Kimi Code adapter.
+
+Kimi 2.10.0 activates the PACT MCP server through KIMI_CODE_HOME/mcp.json.
+The installer owns only its pact entry, preserves every other server and user
+modification, and applies the same snapshot/rollback boundary to plugin files.
+"""
 
 from __future__ import annotations
 
@@ -65,6 +70,7 @@ class KimiInstallResult:
     python: str
     installed: int
     main_agent: str | None = None
+    mcp_config: Path | None = None
     preserved: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
 
@@ -79,6 +85,7 @@ class KimiInstallResult:
             "python": self.python,
             "installed": self.installed,
             "main_agent": self.main_agent,
+            "mcp_config": str(self.mcp_config) if self.mcp_config is not None else None,
             "preserved": list(self.preserved),
             "notes": list(self.notes),
         }
@@ -647,6 +654,61 @@ def _render_plugin_manifest(
     return rendered
 
 
+def _mcp_document(document: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if document is None:
+        return {"mcpServers": {}}, {}
+    if not isinstance(document, dict) or not isinstance(document.get("mcpServers"), dict):
+        raise KimiCodeInstallError("mcp.json must contain an mcpServers object")
+    return dict(document), dict(document["mcpServers"])
+
+
+def _server_hash(server: Any) -> str:
+    return _sha(_json_bytes(server))
+
+
+def _prepare_mcp_update(
+    kimi_fd: int,
+    old_ownership: Mapping[str, Any] | None,
+    rendered_server: Mapping[str, Any],
+) -> tuple[bytes | None, bytes, dict[str, Any], bool, bool]:
+    try:
+        old_bytes = _read_bytes(kimi_fd, "mcp.json", limit=MAX_JSON_BYTES)
+    except FileNotFoundError:
+        old_bytes = None
+    document, servers = _mcp_document(
+        json.loads(old_bytes) if old_bytes is not None else None
+    )
+    current = servers.get("pact")
+    if current is not None and not isinstance(current, dict):
+        raise KimiCodeInstallError("mcp.json pact entry must be an object")
+    old_entry = old_ownership.get("mcpServer") if old_ownership is not None else None
+    if old_entry is not None and not isinstance(old_entry, dict):
+        raise KimiCodeInstallError("ownership manifest has an invalid MCP entry")
+    modified = False
+    if current is not None:
+        if old_entry is None:
+            if _server_hash(current) != _server_hash(rendered_server):
+                raise KimiCodeInstallError(
+                    "mcp.json already contains a foreign pact server; move it to another name"
+                )
+        elif old_entry.get("modified") is True or _server_hash(current) != old_entry.get("sha256"):
+            modified = True
+    selected = current if modified else dict(rendered_server)
+    servers["pact"] = selected
+    document["mcpServers"] = servers
+    created = (
+        bool(old_ownership.get("mcpJsonCreated"))
+        if old_ownership is not None and "mcpJsonCreated" in old_ownership
+        else old_bytes is None
+    )
+    entry = {
+        "sha256": _server_hash(selected),
+        "sourceSha256": _server_hash(rendered_server),
+        "modified": modified,
+    }
+    return old_bytes, _json_bytes(document), entry, created, modified
+
+
 def _activation(document: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if document is None:
         return {"version": 1, "plugins": []}, []
@@ -747,10 +809,12 @@ def install_kimi_code(
     target_fd: int | None = None
     old_installed_bytes: bytes | None = None
     old_ownership_bytes: bytes | None = None
+    old_mcp_bytes: bytes | None = None
     swapped = False
     had_target = False
     installed_write_attempted = False
     ownership_write_attempted = False
+    mcp_write_attempted = False
     try:
         old_ownership = _read_ownership(state_fd)
         if old_ownership is not None:
@@ -803,6 +867,17 @@ def install_kimi_code(
         if not isinstance(source_manifest, Mapping):
             raise KimiCodeInstallError("kimi.plugin.json must contain an object")
         rendered_manifest = _render_plugin_manifest(source_manifest, environment)
+        (
+            old_mcp_bytes,
+            updated_mcp_bytes,
+            mcp_entry,
+            mcp_created,
+            mcp_modified,
+        ) = _prepare_mcp_update(
+            kimi_fd,
+            old_ownership,
+            rendered_manifest["mcpServers"]["pact"],
+        )
         source_bytes = {
             relative: (
                 _json_bytes(rendered_manifest)
@@ -892,6 +967,8 @@ def install_kimi_code(
         installed_document["plugins"] = updated_plugins
         installed_write_attempted = True
         _write_bytes(kimi_fd, installed_relative, _json_bytes(installed_document))
+        mcp_write_attempted = True
+        _write_bytes(kimi_fd, "mcp.json", updated_mcp_bytes)
         ownership = {
             "schemaVersion": OWNERSHIP_SCHEMA,
             "platform": "kimi-code",
@@ -904,6 +981,8 @@ def install_kimi_code(
             "pythonpath": str(pythonpath),
             "mode": mode,
             "mainAgent": main_agent,
+            "mcpServer": mcp_entry,
+            "mcpJsonCreated": mcp_created,
             "socket": environment["PACT_KIMI_SOCKET"],
             "source": str(source_root),
             "installedAt": old_ownership.get("installedAt", timestamp) if old_ownership else timestamp,
@@ -912,11 +991,15 @@ def install_kimi_code(
         }
         ownership_write_attempted = True
         _write_bytes(state_fd, ownership_relative, _json_bytes(ownership))
-        notes = ["restart Kimi Code or run /plugins reload to activate the managed plugin"]
+        notes = [
+            f"MCP activation is managed in {kimi / 'mcp.json'}; restart Kimi Code or run /plugins reload"
+        ]
         if had_target:
             _cleanup_backup(kimi_fd, f"{managed_relative}/{backup_name}", notes)
         if preserved:
             notes.append("user-modified plugin files were preserved; review them before relying on new behavior")
+        if mcp_modified:
+            notes.append("user-modified mcp.json pact entry was preserved; doctor checks its effective configuration")
         return KimiInstallResult(
             mode=mode,
             kimi_home=kimi,
@@ -926,6 +1009,7 @@ def install_kimi_code(
             python=runtime,
             installed=len(new_entries),
             main_agent=main_agent,
+            mcp_config=kimi / "mcp.json",
             preserved=tuple(sorted(preserved)),
             notes=tuple(notes),
         )
@@ -944,6 +1028,11 @@ def install_kimi_code(
                     _write_bytes(kimi_fd, installed_relative, old_installed_bytes)
                 else:
                     _unlink(kimi_fd, installed_relative)
+            if mcp_write_attempted:
+                if old_mcp_bytes is not None:
+                    _write_bytes(kimi_fd, "mcp.json", old_mcp_bytes)
+                else:
+                    _unlink(kimi_fd, "mcp.json")
             if ownership_write_attempted:
                 if old_ownership_bytes is not None:
                     _write_bytes(state_fd, ownership_relative, old_ownership_bytes)
@@ -991,6 +1080,8 @@ def uninstall_kimi_code(
     had_target = False
     old_installed_bytes: bytes | None = None
     ownership_bytes: bytes | None = None
+    old_mcp_bytes: bytes | None = None
+    mcp_write_attempted = False
     try:
         ownership = _read_ownership(state_fd)
         installed_document, plugins = _activation(_load_json(kimi_fd, installed_relative))
@@ -1007,6 +1098,24 @@ def uninstall_kimi_code(
         _validate_ownership_roots(ownership, kimi, state)
         old_installed_bytes = _read_bytes(kimi_fd, installed_relative, limit=MAX_JSON_BYTES)
         ownership_bytes = _read_bytes(state_fd, ownership_relative, limit=MAX_JSON_BYTES)
+        try:
+            old_mcp_bytes = _read_bytes(kimi_fd, "mcp.json", limit=MAX_JSON_BYTES)
+        except FileNotFoundError:
+            old_mcp_bytes = None
+        mcp_document, mcp_servers = _mcp_document(
+            json.loads(old_mcp_bytes) if old_mcp_bytes is not None else None
+        )
+        current_mcp = mcp_servers.get("pact")
+        if current_mcp is not None and not isinstance(current_mcp, dict):
+            raise KimiCodeInstallError("mcp.json pact entry must be an object")
+        mcp_entry = ownership.get("mcpServer")
+        if mcp_entry is not None and not isinstance(mcp_entry, dict):
+            raise KimiCodeInstallError("ownership manifest has an invalid MCP entry")
+        mcp_modified = current_mcp is not None and (
+            mcp_entry is None
+            or mcp_entry.get("modified") is True
+            or _server_hash(current_mcp) != mcp_entry.get("sha256")
+        )
         removed = 0
         preserved: list[str] = []
         if target_fd is not None:
@@ -1056,8 +1165,19 @@ def uninstall_kimi_code(
             swapped = True
         installed_document["plugins"] = [entry for entry in plugins if entry.get("id") != PLUGIN_ID]
         _write_bytes(kimi_fd, installed_relative, _json_bytes(installed_document))
-        _unlink(state_fd, ownership_relative)
         notes: list[str] = []
+        if current_mcp is not None and mcp_entry is not None and not mcp_modified:
+            mcp_servers.pop("pact", None)
+            mcp_write_attempted = True
+            if not mcp_servers and ownership.get("mcpJsonCreated") is True:
+                _unlink(kimi_fd, "mcp.json")
+            else:
+                mcp_document["mcpServers"] = mcp_servers
+                _write_bytes(kimi_fd, "mcp.json", _json_bytes(mcp_document))
+        elif mcp_modified:
+            preserved.append("mcp.json:mcpServers.pact")
+            notes.append("user-modified mcp.json pact entry was preserved")
+        _unlink(state_fd, ownership_relative)
         if had_target:
             _cleanup_backup(kimi_fd, f"{managed_relative}/{backup_name}", notes)
         return KimiUninstallResult(
@@ -1080,6 +1200,11 @@ def uninstall_kimi_code(
                     pass
                 os.rename(backup_name, PLUGIN_ID, src_dir_fd=managed_fd, dst_dir_fd=managed_fd)
                 _remove_tree(kimi_fd, f"{managed_relative}/{staging_name}")
+            if mcp_write_attempted:
+                if old_mcp_bytes is not None:
+                    _write_bytes(kimi_fd, "mcp.json", old_mcp_bytes)
+                else:
+                    _unlink(kimi_fd, "mcp.json")
             if old_installed_bytes is not None:
                 _write_bytes(kimi_fd, installed_relative, old_installed_bytes)
             if ownership_bytes is not None:
@@ -1194,6 +1319,12 @@ def _mcp_probe(plugin_root: Path, server: Mapping[str, Any], env: Mapping[str, s
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "pact_status", "arguments": {}},
+        },
     ]
     try:
         completed = subprocess.run(
@@ -1224,11 +1355,23 @@ def _mcp_probe(plugin_root: Path, server: Mapping[str, Any], env: Mapping[str, s
             listed = item["result"].get("tools")
             if isinstance(listed, list):
                 tools = [tool.get("name") for tool in listed if isinstance(tool, dict) and isinstance(tool.get("name"), str)]
-    ok = completed.returncode == 0 and initialized and bool(tools)
-    result: dict[str, Any] = {"ok": ok, "initialized": initialized, "tools": sorted(tools)}
+    call_ok = any(
+        item.get("id") == 3
+        and isinstance(item.get("result"), dict)
+        and item["result"].get("isError") is not True
+        and "error" not in item
+        for item in responses
+    )
+    ok = completed.returncode == 0 and initialized and bool(tools) and call_ok
+    result: dict[str, Any] = {
+        "ok": ok,
+        "initialized": initialized,
+        "tools": sorted(tools),
+        "tool_call": {"name": "pact_status", "ok": call_ok},
+    }
     if not ok:
         detail = " ".join(completed.stderr.split())[:240]
-        result["error"] = f"MCP initialize/tools/list failed: {detail or completed.returncode}"
+        result["error"] = f"MCP initialize/tools/list/tools/call failed: {detail or completed.returncode}"
     return result
 
 
@@ -1473,9 +1616,16 @@ def doctor_kimi_code(
                     "meets_floor": True,
                 }
             servers = manifest.get("mcpServers")
-            pact = servers.get("pact") if isinstance(servers, dict) else None
+            if not isinstance(servers, dict) or not isinstance(servers.get("pact"), dict):
+                _doctor_error(errors, "managed plugin manifest pact MCP server is missing")
+            _, mcp_servers = _mcp_document(_load_json(kimi_fd, "mcp.json"))
+            pact = mcp_servers.get("pact")
+            payload["activation"]["mcp_config"] = {
+                "path": str(kimi / "mcp.json"),
+                "present": isinstance(pact, dict),
+            }
             if not isinstance(pact, dict):
-                _doctor_error(errors, "pact MCP server is missing")
+                _doctor_error(errors, "explicit mcp.json pact activation is missing")
             else:
                 pact_python = pact.get("command")
                 if pact_python != python or not isinstance(pact_python, str) or not Path(pact_python).is_absolute():
