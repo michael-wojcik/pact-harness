@@ -47,7 +47,12 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
   const raw = typeof env.PACT_HOME === 'string' ? env.PACT_HOME.trim() : '';
   if (!raw) return path.join(String(home), '.pact');
   if (raw === '~') return String(home);
-  if (raw.startsWith('~/')) return path.join(String(home), raw.slice(2));
+  if (raw.startsWith('~/')) {
+    const remainder = raw.slice(2);
+    // Match pathlib: home / '/x' is '/x' (an absolute tail rebases), while
+    // path.join(home, '/x') would keep the home prefix under Node.
+    return remainder.startsWith('/') ? remainder : path.join(String(home), remainder);
+  }
   return raw;
 }
 

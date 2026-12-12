@@ -903,7 +903,15 @@ def _forge_display_text(raw: object, *, bound: int = 240) -> str:
     # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
     # controls does not remove it, and printing it raises. Replace, never crash.
     cleaned = _forge_scrub_surrogates(cleaned)
-    return " ".join(cleaned.split())
+    collapsed = " ".join(cleaned.split())
+    # The bound is the TOTAL: sanitize_directive_text may add a marker line,
+    # which must not push the display field past its nominal bound.
+    if len(collapsed) <= bound:
+        return collapsed
+    suffix = " [truncated]"
+    if bound <= len(suffix):
+        return collapsed[:bound]
+    return collapsed[: bound - len(suffix)] + suffix
 
 
 def _forge_clean_repository(raw: object) -> dict[str, str] | None:
@@ -1000,17 +1008,28 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         return payload
 
     try:
-        if path.stat().st_size > FORGE_RECORD_MAX_BYTES:
+        # Open once and byte-cap the read: a stat-then-read let the file grow or
+        # be replaced between the check and the read (TOCTOU).
+        with path.open("rb") as handle:
+            raw = handle.read(FORGE_RECORD_MAX_BYTES + 1)
+        if len(raw) > FORGE_RECORD_MAX_BYTES:
             return unreadable("record exceeds the 64 KiB read cap")
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        # A deeply nested (but valid) record can hit the C parser's recursion
+        # limit on 3.12; that is malformed evidence, never a doctor crash.
+        return unreadable("record nesting exceeds the parser depth")
     except (OSError, ValueError) as exc:
         return unreadable(f"record unreadable: {exc}")
     if not isinstance(loaded, dict):
         return unreadable("record is not a JSON object")
     # S2: a syntactically valid foreign record is not a forge readiness record.
+    schema_version = loaded.get("schemaVersion")
     if (
         loaded.get("kind") != FORGE_RECORD_MARKERS[0]
-        or loaded.get("schemaVersion") != FORGE_RECORD_MARKERS[1]
+        or not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version != FORGE_RECORD_MARKERS[1]
         or loaded.get("source") != FORGE_RECORD_MARKERS[2]
     ):
         return unreadable("record markers are not forge-readiness/schemaVersion 1/dsh-bridge")
@@ -1032,13 +1051,15 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         moment = datetime.fromisoformat(str(checked_at).replace("Z", "+00:00"))
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
+        # Normalization belongs inside the guard: astimezone() on a year-1 local
+        # time can overflow when converted to UTC (New-1).
+        normalized_checked = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         now = datetime.now(timezone.utc)
         if (moment - now).total_seconds() > FORGE_FUTURE_SKEW_SECONDS:
             return unreadable("record checkedAt is in the future")
         age_seconds: int = max(0, int((now - moment).total_seconds()))
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return unreadable("record has no valid checkedAt")
-    normalized_checked = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     stale = age_seconds > FORGE_READINESS_FRESH_SECONDS
 
     if not isinstance(record_status, str) or record_status not in FORGE_READINESS_STATES:

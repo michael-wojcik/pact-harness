@@ -225,12 +225,17 @@ test('W2: repository identity is fs-only, worktree-aware, origin-first', (t) => 
   );
   assert.equal(repositoryFromCwd(modulesWt, { env: {} }).remoteUrl, 'git@github.com:m/r.git');
 
-  const submodule = path.join(base, 'submodule');
-  fs.mkdirSync(submodule, { recursive: true });
+  // Realistic submodule: its gitdir has a valid config with a remote, so this
+  // negative control only holds if the .git/modules shape is detected.
+  const parent = path.join(base, 'parent');
+  fs.mkdirSync(path.join(parent, '.git', 'modules', 'sub'), { recursive: true });
   fs.writeFileSync(
-    path.join(submodule, '.git'),
-    'gitdir: ../.git/modules/submodule\n',
+    path.join(parent, '.git', 'modules', 'sub', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:s/sub.git\n',
   );
+  const submodule = path.join(parent, 'sub');
+  fs.mkdirSync(submodule, { recursive: true });
+  fs.writeFileSync(path.join(submodule, '.git'), 'gitdir: ../.git/modules/sub\n');
   assert.equal(repositoryFromCwd(submodule, { env: {} }), null);
   assert.equal(repositoryFromCwd(simple, { env: { GIT_DIR: '/elsewhere' } }), null);
 });
@@ -395,6 +400,9 @@ test('the bridge and Python resolve one state root from the same environment', (
     { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
+    // pathlib: home / '/x' is '/x'; Node's path.join would keep the home
+    // prefix, so the bridge resolver rebases the same way.
+    { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
   ];
   const python = process.env.PACT_DSH_PYTHON || 'python3';
   // F3a: a scrubbed child environment. Ambient PACT_HOME must not skew the

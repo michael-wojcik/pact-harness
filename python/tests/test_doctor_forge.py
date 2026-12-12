@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -91,7 +92,16 @@ def forge_warnings(payload: dict) -> list[str]:
     ]
 
 
-def run_text_doctor(state: Path) -> subprocess.CompletedProcess:
+def interpreters() -> list[str]:
+    """The active interpreter plus 3.12 when it exists (CI/bundled app runtime)."""
+    found = [sys.executable]
+    candidate = shutil.which("python3.12")
+    if candidate and candidate not in found:
+        found.append(candidate)
+    return found
+
+
+def run_text_doctor(state: Path, python: str | None = None) -> subprocess.CompletedProcess:
     """A real text-mode doctor process: a bad record must not crash the print."""
     env = dict(os.environ)
     env.update(
@@ -105,7 +115,7 @@ def run_text_doctor(state: Path) -> subprocess.CompletedProcess:
     for marker in ("CLAUDE_CONFIG_DIR", "PACT_ADAPTER", "DSH_SESSION_ID", "PACT_GH"):
         env.pop(marker, None)
     return subprocess.run(
-        [sys.executable, "-m", "pact_harness", "doctor", "--adapter", "dsh"],
+        [python or sys.executable, "-m", "pact_harness", "doctor", "--adapter", "dsh"],
         env=env,
         capture_output=True,
     )
@@ -442,6 +452,85 @@ def test_hostile_detail_and_repository_are_sanitized_everywhere(
     assert len(warnings) == 1
     assert chr(27) not in warnings[0]
     assert chr(7) not in warnings[0]
+
+
+def test_an_overflowing_checked_at_is_unknown_and_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """New-1: astimezone on a year-1 local time overflows; both modes must exit 0."""
+    state = isolate(tmp_path, monkeypatch)
+    write_record(state, record(checkedAt="0001-01-01T00:00:00+00:01"))
+
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0, payload["errors"]
+    assert forge["status"] == "unknown"
+    assert len(forge_warnings(payload)) == 1
+
+    for python in interpreters():
+        process = run_text_doctor(state, python)
+        assert process.returncode == 0, (python, process.stderr[-400:])
+        assert b"Traceback" not in process.stderr
+        assert process.stdout.decode("utf-8")
+
+
+def test_a_deeply_nested_record_is_unknown_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """New-2: ~10k nested arrays raise RecursionError on 3.12, not 3.14."""
+    state = isolate(tmp_path, monkeypatch)
+    nested = (
+        '{"schemaVersion": 1, "kind": "forge-readiness", "source": "dsh-bridge", '
+        '"checkedAt": "2026-12-12T00:00:00Z", "padding": '
+        + "[" * 10000
+        + "]" * 10000
+        + "}"
+    )
+    write_raw_record(state, nested)
+
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0, payload["errors"]
+    assert forge["status"] == "unknown"
+    assert len(forge_warnings(payload)) == 1
+
+    for python in interpreters():
+        process = run_text_doctor(state, python)
+        assert process.returncode == 0, (python, process.stderr[-400:])
+        assert b"Traceback" not in process.stderr
+
+
+def test_schema_version_must_be_the_integer_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    write_record(state, record(schemaVersion=True))
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert forge["status"] == "unknown"
+    assert len(forge_warnings(payload)) == 1
+
+
+def test_display_fields_are_bound_including_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = isolate(tmp_path, monkeypatch)
+    write_record(
+        state,
+        record(
+            status="not-applicable",
+            detail="detail-" + "x" * 600,
+            message="message-" + "y" * 600,
+        ),
+    )
+    code, payload = run_doctor(capsys)
+    forge = payload["forge_readiness"]
+    assert code == 0
+    assert len(forge["detail"]) <= 240
+    assert forge["detail"].endswith("[truncated]")
+    assert len(forge["message"]) <= 240
+    assert forge["message"].endswith("[truncated]")
 
 
 def test_non_dsh_adapters_omit_the_forge_row(
