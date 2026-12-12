@@ -18,6 +18,7 @@ required and its read failure is a doctor error.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -202,6 +203,51 @@ def read_bridge_inventory(
     return _inventory_from(payload, events_js, tools_js)
 
 
+#: Required empirical captures: SHA-256, raw records, and normalized EventV1 count.
+KIMI_REQUIRED_FIXTURES = {
+    "acp-lifecycle.jsonl": (
+        "4b5d33ec2ecd87fe58e2e70ef95169a2003357f3495c2c272812ba949c1838a2",
+        7,
+        6,
+    ),
+    "agent-resume.jsonl": (
+        "ce7e84f00b42e1168ebb7b82510dffd4e1d9442ce0c7ed2c145a6a93dfe83443",
+        12,
+        12,
+    ),
+    "background-task.jsonl": (
+        "a07c00d719b535573cdcb3b88bdff52d746c0d16dff87ff14ec8e8a292084743",
+        10,
+        8,
+    ),
+    "basic.jsonl": (
+        "22e5d64c77178de76ec77012dce6c9cefdfbe8e6d3a3a7a938d45302f7d3efdf",
+        5,
+        4,
+    ),
+    "compact.jsonl": (
+        "869c6b8ad75de44f99ec8711d3c7479b1b6cc2cb3b76abc612fb462faa048de9",
+        9,
+        8,
+    ),
+    "orchestrator-profile.jsonl": (
+        "de7551bbbb5a7bb3690f3f853262bf6b8c57a42ff79f4e6d32ddd7881ead85f1",
+        1,
+        1,
+    ),
+    "parallel-subagents.jsonl": (
+        "0ef5faeeaf546074f16f1467a2aec554fd12e48032c514b0518d2718192c49c4",
+        23,
+        20,
+    ),
+    "stop-failure.jsonl": (
+        "1e141c6f9e6d6e978c0d764da63188f191d089dcac660f6a83d3541ee68aafd9",
+        4,
+        2,
+    ),
+}
+
+
 _READ_KIMI_INVENTORY_PY = r'''
 import json
 import sys
@@ -278,6 +324,46 @@ print(json.dumps({
 '''
 
 
+def _validate_kimi_captures(host_root: Path) -> None:
+    fixture_root = host_root / "fixtures"
+    actual = {path.name: path for path in fixture_root.glob("*.jsonl")}
+    expected = KIMI_REQUIRED_FIXTURES
+    for name in sorted(set(expected) - set(actual)):
+        raise CoverageError(f"Kimi required capture missing: {name}")
+    for name in sorted(set(actual) - set(expected)):
+        raise CoverageError(f"Kimi unexpected capture: {name}")
+    for name, (digest, records, normalized) in expected.items():
+        if records <= 0 or normalized <= 0:
+            raise CoverageError(f"Kimi capture manifest requires nonzero evidence: {name}")
+        try:
+            content = actual[name].read_bytes()
+        except OSError as exc:
+            raise CoverageError(f"Kimi required capture unreadable: {name}: {exc}") from exc
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise CoverageError(f"Kimi capture manifest SHA-256 mismatch: {name}")
+        actual_records = len(content.splitlines())
+        if actual_records != records:
+            raise CoverageError(
+                f"Kimi capture record count mismatch: {name} "
+                f"expected {records}, got {actual_records}"
+            )
+
+
+def _validate_kimi_normalized_counts(evidence: list[str]) -> None:
+    actual: dict[str, int] = {}
+    for entry in evidence:
+        name, separator, count = entry.rpartition(":")
+        if not separator or name not in KIMI_REQUIRED_FIXTURES or not count.isdigit():
+            raise CoverageError(f"Kimi normalized capture evidence is malformed: {entry!r}")
+        actual[name] = int(count)
+    for name, (_digest, _records, normalized) in KIMI_REQUIRED_FIXTURES.items():
+        if actual.get(name) != normalized:
+            raise CoverageError(
+                f"Kimi normalized evidence count mismatch: {name} "
+                f"expected {normalized}, got {actual.get(name)}"
+            )
+
+
 def read_kimi_bridge_inventory(
     harness_root: Path, *, python: str | None = None
 ) -> BridgeInventory:
@@ -287,6 +373,7 @@ def read_kimi_bridge_inventory(
     for relative in ("pact_kimi/events.py", "kimi.plugin.json"):
         if not (host_root / relative).is_file():
             raise CoverageError(f"Kimi bridge evidence missing: {host_root / relative}")
+    _validate_kimi_captures(host_root)
     executable = python or sys.executable
     try:
         completed = subprocess.run(
@@ -337,6 +424,7 @@ def read_kimi_bridge_inventory(
         isinstance(item, str) for item in evidence_raw
     ):
         raise CoverageError("Kimi fixture evidence is malformed")
+    _validate_kimi_normalized_counts(evidence_raw)
     unsupported = _read_kimi_unsupported(root)
     return BridgeInventory(
         emitted=tuple(
@@ -650,6 +738,7 @@ __all__ = [
     "MATCHER_GAP",
     "NEVER_EMITTED",
     "UnsupportedDeclaration",
+    "KIMI_REQUIRED_FIXTURES",
     "bridge_inventory_paths",
     "evaluate_coverage",
     "read_bridge_inventory",

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +18,7 @@ from pact_harness import cli, paths
 from pact_harness.adapters.registry import get_adapter
 from pact_harness.conformance import catalog, claims, coverage, gates
 from pact_harness.install import kimi_code as kimi_install
+from pact_harness.runtime import worker_identity
 from pact_harness.runtime.registry import HookRegistry
 
 
@@ -167,24 +172,28 @@ def test_missing_native_emitter_fails_coverage_and_gate_witnesses(
     )
 
 
-def test_corrupt_declared_hook_capture_is_an_error(tmp_path: Path) -> None:
+def _copy_kimi_evidence(root: Path) -> Path:
     import shutil
 
-    root = harness_root()
-    host = tmp_path / "adapters" / "kimi-code"
-    shutil.copytree(root / "adapters" / "kimi-code", host)
-    (tmp_path / "docs" / "conformance").mkdir(parents=True)
+    source = harness_root()
+    shutil.copytree(source / "adapters" / "kimi-code", root / "adapters" / "kimi-code")
+    (root / "docs" / "conformance").mkdir(parents=True)
     shutil.copy2(
+        source / "docs" / "conformance" / "kimi-code-claim-matrix.json",
         root / "docs" / "conformance" / "kimi-code-claim-matrix.json",
-        tmp_path / "docs" / "conformance" / "kimi-code-claim-matrix.json",
     )
-    fixture = host / "fixtures" / "basic.jsonl"
+    return root
+
+
+def test_corrupt_declared_hook_capture_is_an_error(tmp_path: Path) -> None:
+    evidence_root = _copy_kimi_evidence(tmp_path)
+    fixture = evidence_root / "adapters" / "kimi-code" / "fixtures" / "basic.jsonl"
     records = [json.loads(line) for line in fixture.read_text().splitlines()]
     pre = next(record for record in records if record["payload"]["hook_event_name"] == "PreToolUse")
     del pre["payload"]["tool_call_id"]
     fixture.write_text("".join(json.dumps(record) + "\n" for record in records))
-    with pytest.raises(coverage.CoverageError, match="tool_call_id"):
-        coverage.read_kimi_bridge_inventory(tmp_path)
+    with pytest.raises(coverage.CoverageError, match="basic.jsonl"):
+        coverage.read_kimi_bridge_inventory(evidence_root)
 
 
 def test_missing_unsupported_event_matrix_is_an_error(tmp_path: Path) -> None:
@@ -258,6 +267,100 @@ def test_unsupported_claim_must_bind_kimi_document_and_sidecar() -> None:
     )
 
 
+def _socket_processes(socket_path: Path) -> list[tuple[int, str]]:
+    completed = subprocess.run(
+        ["ps", "-ww", "-ax", "-o", "pid=,command="],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    processes: list[tuple[int, str]] = []
+    for line in completed.stdout.splitlines():
+        pid_text, _space, command = line.strip().partition(" ")
+        if (
+            pid_text.isdigit()
+            and str(socket_path) in command
+            and "pact_harness" in command
+            and "serve" in command
+        ):
+            processes.append((int(pid_text), command))
+    return processes
+
+
+def _pid_running(pid: int) -> bool:
+    if not worker_identity._pid_alive(pid):
+        return False
+    completed = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "stat="],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    )
+    return not completed.stdout.strip().startswith("Z")
+
+
+def _wait_for_worker_exit(pid: int) -> None:
+    deadline = time.monotonic() + 10
+    while _pid_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if _pid_running(pid):
+        os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while _pid_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_running(pid), f"warm worker survived teardown: {pid}"
+
+
+def _stop_doctor_workers(doctor_root: Path) -> None:
+    state = (doctor_root / "state").resolve()
+    ownership_path = state / "pact-harness" / "kimi-code-install.json"
+    if not ownership_path.is_file():
+        assert worker_identity.worker_records(state) == []
+        return
+    ownership = json.loads(ownership_path.read_text(encoding="utf-8"))
+    assert ownership.get("stateRoot") == str(state)
+    assert ownership.get("pactPluginRoot") == str(plugin_root().resolve())
+    socket_path = Path(ownership["socket"])
+    assert socket_path.is_absolute()
+    socket_path.relative_to(state)
+    identity_path = worker_identity.identity_record_path(socket_path)
+    deadline = time.monotonic() + 20
+    while (
+        not identity_path.is_file()
+        and _socket_processes(socket_path)
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.05)
+
+    if identity_path.is_file():
+        record = json.loads(identity_path.read_text(encoding="utf-8"))
+        assert record.get("socket") == str(socket_path)
+        assert record.get("plugin_root") == str(plugin_root().resolve())
+        pid = record.get("pid")
+        assert isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+        assert worker_identity._pid_owns_record(record), (
+            f"identity record does not own warm worker PID {pid}"
+        )
+        os.kill(pid, signal.SIGTERM)
+        _wait_for_worker_exit(pid)
+        assert not identity_path.exists()
+        assert not socket_path.exists()
+    else:
+        for pid, command in _socket_processes(socket_path):
+            assert str(plugin_root().resolve()) in command
+            os.kill(pid, signal.SIGTERM)
+            _wait_for_worker_exit(pid)
+        assert not _socket_processes(socket_path), (
+            "warm worker had no validated identity record"
+        )
+
+    assert worker_identity.worker_records(state) == []
+    assert _socket_processes(socket_path) == []
+
+
 @pytest.fixture
 def doctor_root():
     import shutil
@@ -267,6 +370,7 @@ def doctor_root():
     try:
         yield root
     finally:
+        _stop_doctor_workers(root)
         shutil.rmtree(root)
 
 
@@ -441,3 +545,40 @@ def test_real_cli_doctor_rejects_broken_required_evidence(
     code, payload = run_doctor(capsys)
     assert code == 1
     assert any(expected in item for item in payload["errors"])
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "mutation"),
+    [
+        ("stop-failure.jsonl", "delete"),
+        ("orchestrator-profile.jsonl", "truncate"),
+    ],
+)
+def test_real_cli_doctor_rejects_missing_required_capture_evidence(
+    doctor_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fixture_name: str,
+    mutation: str,
+) -> None:
+    install_managed(doctor_root, monkeypatch, capsys, "shadow")
+    evidence_root = _copy_kimi_evidence(doctor_root / "evidence")
+    capture = evidence_root / "adapters" / "kimi-code" / "fixtures" / fixture_name
+    if mutation == "delete":
+        capture.unlink()
+    else:
+        capture.write_text("", encoding="utf-8")
+    real_inventory = coverage.read_kimi_bridge_inventory
+    monkeypatch.setattr(
+        coverage,
+        "read_kimi_bridge_inventory",
+        lambda root, **kwargs: real_inventory(evidence_root, **kwargs),
+    )
+    code, payload = run_doctor(capsys)
+    assert code == 1
+    assert any(
+        "event_coverage_load_failed" in item and fixture_name in item
+        for item in payload["errors"]
+    )
+    assert payload["kimi_code"]["tool_claims"]["ok"] is True
+    assert payload["kimi_code"]["warm"]["ok"] is True
