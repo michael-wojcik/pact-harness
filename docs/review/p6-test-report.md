@@ -208,3 +208,5 @@ env -u CLAUDE_CONFIG_DIR node --test adapters/dsh/test/native_ask.test.js adapte
   `adapters/dsh/lib/decisions.js` and `adapters/dsh/index.js`; every restore was
   diff-verified, no product edit remains, and no commit was created.
 - The class-C items in §4 are not evidence and must not be cited as such.
+
+2026-12-12 note: the recorded directory-form command was valid on Node 20; Node 24 requires the explicit glob (node --test test/*.test.js), which also executed any non-test file under test/ — see PR #56.

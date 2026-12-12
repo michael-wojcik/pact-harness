@@ -127,3 +127,5 @@ Coverage boundary of the merged artifact: the cold lane reviewed product code at
 - `g06-memory-lane` run [46355035823](https://github.com/michael-wojcik/pact-harness/actions/runs/46355035823): **21/21, 0 failed, 0 not run**, all job steps success, artifact `memory-lane-46355035823` retained.
 - In-child values parsed from the DSH tool result (no files written by the child): `LANE-BASH-PWD=<work>/scratch-repo`, `LANE-BASH-CLAUDE-CONFIG-DIR=<work>/state`, `LANE-BASH-RESOLVED=<work>/state/pact-sessions/scratch-repo/2a019fe7-...` — the resolved dir matches the lead session dir the lane harvests character for character.
 - This closes the CI leg of G-06 and G-30 on Linux; the lane's pre-fix red runs (46351086257, 46351621963, 46353734959, 46354608296) are the recorded progression.
+
+2026-12-12 note: the recorded directory-form command was valid on Node 20; Node 24 requires the explicit glob (node --test test/*.test.js), which also executed any non-test file under test/ — see PR #56.

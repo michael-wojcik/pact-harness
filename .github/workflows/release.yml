@@ -35,10 +35,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Use Node 20
+      - name: Use Node 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install the test runner and builder
         run: python -m pip install --upgrade pip pytest build
@@ -46,6 +46,7 @@ jobs:
       - name: The tag matches the version in every manifest
         run: |
           python - <<'PYEOF'
+          import ast
           import json
           import os
           import tomllib
@@ -54,16 +55,41 @@ jobs:
           tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
           version = tomllib.loads(Path("python/pyproject.toml").read_text())["project"]["version"]
           adapter = json.loads(Path("adapters/dsh/package.json").read_text())["version"]
-          if not (tag == version == adapter):
-              raise SystemExit(f"tag {tag}, harness {version}, bridge {adapter}")
-          print(f"version {version} agrees with tag {tag}")
+          package = None
+          module = ast.parse(Path("python/src/pact_harness/__init__.py").read_text())
+          for node in module.body:
+              if isinstance(node, ast.Assign):
+                  targets = [
+                      target.id
+                      for target in node.targets
+                      if isinstance(target, ast.Name)
+                  ]
+                  value = node.value
+              elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                  targets = [node.target.id]
+                  value = node.value
+              else:
+                  continue
+              if "__version__" not in targets or value is None:
+                  continue
+              try:
+                  package = ast.literal_eval(value)
+              except ValueError as error:
+                  raise SystemExit(
+                      f"__version__ is not a literal string: {error}"
+                  ) from error
+          if not (tag == version == adapter == package):
+              raise SystemExit(
+                  f"tag {tag}, harness {version}, bridge {adapter}, package {package}"
+              )
+          print(f"version {version} agrees with tag {tag} (bridge {adapter}, package {package})")
           PYEOF
 
       - name: Contract tests
         run: PYTHONPATH=python/src python -m pytest python/tests -q
 
       - name: Bridge tests
-        run: node --test adapters/dsh/test/
+        run: node --test adapters/dsh/test/*.test.js
 
       - name: Vendor pin invariant
         run: tools/check-vendor-pin.sh
@@ -76,8 +102,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$GITHUB_REF_NAME"
+          python - <<'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag.removeprefix("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          # A lookahead keeps the match end at the version so the heading LINE
+          # can be skipped whole (a bare heading must not eat the first body
+          # line, and the auto-bump colon form '## vX: upstream PACT' is valid).
+          heading = re.compile(
+              r"^## v" + re.escape(version) + r"(?=:|\s|$)", re.MULTILINE
+          )
+          match = heading.search(text)
+          notes = ""
+          if match:
+              # The body starts after the heading LINE, so the release notes do
+              # not begin with a dangling em-dash status fragment.
+              line_end = text.find("\n", match.end())
+              body_start = len(text) if line_end == -1 else line_end + 1
+              following = re.compile(r"^## ", re.MULTILINE).search(text, body_start)
+              end = following.start() if following else len(text)
+              notes = text[body_start:end].strip()
+          if notes:
+              print("release notes: CHANGELOG section for " + tag)
+          else:
+              notes = "pact-harness " + tag
+              print("release notes: stub fallback for " + tag)
+          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(
+              notes + "\n", encoding="utf-8"
+          )
+          PYEOF
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes "pact-harness $TAG"
+            gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
           for file in dist/*; do
