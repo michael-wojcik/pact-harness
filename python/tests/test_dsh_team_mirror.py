@@ -40,15 +40,36 @@ def run_hook(plugin: Path, hook: str, frame: dict, env: dict[str, str]) -> subpr
     )
 
 
-def test_the_dsh_team_mirror_unlocks_the_unmodified_marker_writer(tmp_path: Path) -> None:
+def test_the_dsh_team_mirror_unlocks_the_unmodified_marker_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     plugin = plugin_root()
     state = tmp_path / "state"
     project = tmp_path / "project"
-    state.mkdir()
-    project.mkdir()
-    env = dict(os.environ)
+    host_home = tmp_path / "host-home"
+    host_kimi = tmp_path / "host-kimi"
+    home = tmp_path / "home"
+    for directory in (state, project, host_home, host_kimi, home):
+        directory.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    monkeypatch.setenv("KIMI_CODE_HOME", str(host_kimi))
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("CLAUDE_")
+        and not key.startswith("PACT_")
+        and not key.startswith("KIMI_")
+    }
     env.update(
         {
+            "HOME": str(home),
+            "KIMI_CODE_HOME": str(tmp_path / "kimi-home"),
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+            "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            "XDG_DATA_HOME": str(tmp_path / "data"),
+            "XDG_STATE_HOME": str(tmp_path / "local-state"),
+            "HF_HOME": str(tmp_path / "huggingface"),
+            "PYTHONDONTWRITEBYTECODE": "1",
             "CLAUDE_CONFIG_DIR": str(state),
             "CLAUDE_PLUGIN_ROOT": str(plugin),
             "CLAUDE_PROJECT_DIR": str(project),
@@ -105,6 +126,8 @@ def test_the_dsh_team_mirror_unlocks_the_unmodified_marker_writer(tmp_path: Path
     markers = list(state.glob("pact-sessions/*/*/bootstrap-complete"))
     assert markers, "the marker writer did not stamp after the mirrored roster was present"
     assert markers[0].stat().st_size > 0
+    assert list(host_home.iterdir()) == []
+    assert list(host_kimi.iterdir()) == []
 
 
 def test_a_dsh_style_session_id_does_not_collapse_the_team_name() -> None:
