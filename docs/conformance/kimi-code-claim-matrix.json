@@ -127,7 +127,7 @@
     "native.task.board": {
       "declaredBy":"docs/platforms/kimi-code.md (Unsupported capability declarations)","rung":"CP1","evidenceClass":"A",
       "witnesses":["python/tests/test_docs_unsupported.py (Kimi non-claim and MCP replacement binding)","docs/platforms/kimi-code.md (native tasks/Tower are different surfaces)"],
-      "honestLimit":"No native Claude-style PACT board; M10 MCP replacement semantics await corrected-tip clean review, while native tasks/Tower remain separate and no native-board capability is inferred.","status":"declared-unsupported"
+      "honestLimit":"No native Claude-style PACT board; the M10 MCP replacement is independently reviewed clean at 909dda0 with 61 focused, 80 M4-host and 26 M8-state tests, while native tasks/Tower remain separate and no native-board capability is inferred.","status":"declared-unsupported"
     },
     "native.messaging": {
       "declaredBy":"docs/platforms/kimi-code.md (Unsupported capability declarations)","rung":"CP1","evidenceClass":"A",
@@ -147,7 +147,7 @@
     "native.subagents.named": {
       "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:88","rung":"CP3","evidenceClass":"A",
       "witnesses":["python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)","adapters/kimi-code/tests/test_identity.py (named custom specialist bound serially)"],
-      "honestLimit":"Custom named agents are native, but PACT specialists must be serialized and nested/parallel/background delegation is unsupported.","status":"claimed"
+      "honestLimit":"Custom named agents are native, but PACT specialists must be serialized and nested/parallel/background delegation is unsupported. Same-ID child resume is proven within a live ACP session; after ACP close/session-resume it can replay the old result, so reactivated members use fresh gated dispatches.","status":"claimed"
     },
     "native.transcript": {
       "declaredBy":"python/src/pact_harness/adapters/kimi_code.py:89","rung":"CP3","evidenceClass":"A",

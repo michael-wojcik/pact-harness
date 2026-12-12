@@ -149,6 +149,42 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
                 assert (root / witness).is_file(), (section, witness)
     assert matrix["openActionableGaps"] == []
     assert all(not row["status"].startswith("pending-") for row in matrix["workflows"])
+    assets = matrix["adapterAssets"]
+    assert assets["reviewedMarkdown"] == assets["reviewedMarkdownProvenance"]["integratedTree"] == 134
+    assert assets["reviewedMarkdownProvenance"]["m14SourceTree"] == 129
+    expected_routes = {"bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"}
+    assert set(assets["commandRoutes"]) == expected_routes
+    receipt_document = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-workflow-receipts.json").read_text(encoding="utf-8")
+    )
+    assert "fresh native Agents" in receipt_document["crossSessionAgentReplayBoundary"]["disposition"]
+    receipts = receipt_document["receipts"]
+    by_workflow = {receipt["workflow"]: receipt for receipt in receipts}
+    assert {"rePACT", "imPACT", "plan-mode", "pause", "refresh", "wrap-up"} <= by_workflow.keys()
+    for workflow, receipt in by_workflow.items():
+        assert receipt["returncode"] == 0, workflow
+        assert receipt["promptStop"] == "end_turn", workflow
+        assert receipt["postToolUseFailures"] == 0, workflow
+        assert receipt["leftoverWorkers"] == [], workflow
+        assert receipt["cleanCloseResponses"] >= 1, workflow
+        assert receipt["providerStderrEmpty"] and receipt["driverStderrEmpty"], workflow
+        assert f"pact-harness:{workflow}" in receipt["skillInvocations"], workflow
+        assert receipt["nativeAgentCalls"], workflow
+        assert receipt["mcpCalls"] > 0, workflow
+        assert len(receipt["sha256"]["provider"]) == 64, workflow
+    assert by_workflow["pause"]["resumeStop"] == "end_turn"
+    assert by_workflow["pause"]["cleanCloseResponses"] == 2
+    assert by_workflow["pause"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["resumeStop"] == "end_turn"
+    assert by_workflow["refresh"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["hookCounts"].get("PreCompact", 0) >= 1
+    assert by_workflow["refresh"]["hookCounts"].get("PostCompact", 0) >= 1
+    assert by_workflow["plan-mode"]["planArtifact"]["bytes"] > 0
+    assert "artifact_paths" in by_workflow["plan-mode"]["journalEventTypes"]
+    assert "session_paused" in by_workflow["pause"]["journalEventTypes"]
+    assert "session_refreshed" in by_workflow["refresh"]["journalEventTypes"]
+    assert "session_end" in by_workflow["wrap-up"]["journalEventTypes"]
+    assert by_workflow["wrap-up"]["cleanup"] == {"worktreeAbsent": True, "branchAbsent": True, "prState": "NONE"}
     readme = _page("README.md")
     assert "29 registered modules, 4 async" in _normalise(readme)
     assert "docs/platforms/kimi-code.md" in readme

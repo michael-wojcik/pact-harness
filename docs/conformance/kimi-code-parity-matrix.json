@@ -5,8 +5,9 @@
   "adapterAssets": {
     "flatCommandSkills": 14,
     "coreBehavioralMarkdown": 84,
-    "reviewedMarkdown": 129,
-    "commandRoutes": ["bootstrap", "orchestrate", "comPACT", "peer-review"]
+    "reviewedMarkdown": 134,
+    "reviewedMarkdownProvenance": {"m14SourceTree": 129, "integratedTree": 134},
+    "commandRoutes": ["bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"]
   },
   "upstream": {
     "version": "4.9.4",
@@ -46,7 +47,7 @@
     },
     "serial-identity": {
       "disposition": "adapt",
-      "mitigation": "Bind one pending/active Agent call by normalized call ID, type and prompt digest. Preserve last_finished across the next serial dispatch so late A frames cannot reactivate A or mutate B; third/later specialists and resume retain deterministic identity. Refuse overlap, nesting, unmatched or ambiguous frames; unknown roles inherit no privilege.",
+      "mitigation": "Bind one pending/active Agent call by normalized call ID, type and prompt digest. Preserve last_finished across the next serial dispatch so late A frames cannot reactivate A or mutate B; third/later specialists and same-session resume retain deterministic identity. After ACP close/session-resume, use fresh member-bound Agents because same-ID child resume can replay the prior result without executing the new prompt. Refuse overlap, nesting, unmatched or ambiguous frames; unknown roles inherit no privilege.",
       "witnesses": ["adapters/kimi-code/tests/test_identity.py", "adapters/kimi-code/fixtures/parallel-subagents.jsonl", "adapters/kimi-code/fixtures/literal-acp/driver.py"]
     },
     "deferred-stop": {
@@ -101,7 +102,7 @@
     },
     "command-skill": {
       "disposition": "adapt",
-      "mitigation": "Use the 14 self-contained flat command-as-Skill assets and invoke Skill(skill=\"pact-harness:<name>\") when ACP/headless slash expansion is unavailable. All four workflow routes have real ACP enforce receipts without bootstrap denial. Re-probe interactive TUI expansion after updates.",
+      "mitigation": "Use the 14 self-contained flat command-as-Skill assets and invoke Skill(skill=\"pact-harness:<name>\") when ACP/headless slash expansion is unavailable. All ten core workflow routes have real isolated ACP enforce receipts without bootstrap denial. Re-probe interactive TUI expansion after updates.",
       "witnesses": ["adapters/kimi-code/tests/test_command_assets.py", "adapters/kimi-code/tests/test_assets.py", "adapters/kimi-code/SYSTEM.md"]
     },
     "external-prerequisite": {
@@ -316,7 +317,7 @@
     {"workflow":"imPACT","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"diagnose board/journal evidence, create retry tasks and escalate at three cycles"},
     {"workflow":"plan-mode","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"serial planning consultants, synthesized plan and native user approval; no host plan-tool integration claim"},
     {"workflow":"peer-review","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"at least three fresh serial warm reviewers plus fresh anonymous diff-only taskless read-only cold reviewer; all finding dispositions and same-round re-check"},
-    {"workflow":"pause and resume","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/consolidate/pin before stop; preserve tasks/worktree and consume pause claim once"},
+    {"workflow":"pause and resume","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/consolidate/pin before stop; preserve tasks/worktree and consume pause claim once; after ACP close/session-resume reactivate members and use fresh Agents because same-ID child resume can replay the prior result"},
     {"workflow":"refresh and compact","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/read-only consolidation then real ACP/Desktop compact and bootstrap; no print-lifecycle claim"},
     {"workflow":"wrap-up and worktree cleanup","policy":"board-required","status":"implemented-with-integrated-acp-receipts","mitigation":"drain/harvest before any cleanup; preserve OPEN/CLOSED/UNKNOWN and require explicit merge/delete approval"},
     {"workflow":"backlog next","policy":"state-contract","status":"routed","mitigation":"home-pinned user-intent records, literal witnessed transcription and no deletion"},
@@ -363,12 +364,13 @@
     "refuses":["foreign roots","symlink or ancestor escapes","unmanifested deletion","ambient Python fallback"]
   },
   "integratedEvidence": {
-    "M4-R3": "8bb7e0d and M16 e911322 preserve directives, durable refusals, 70 behavioral contracts and late-specialist identity with fresh runtime reviews and real ACP receipts",
-    "M10-R5": "909dda0: focused 61, M4 80, M8 26 and full 1187 passed/1 skipped with exact 8MiB framing, deleted-work replacement and real team-lead drain/ack",
-    "M14": "4551d16 plus follow-up native asset conversions: 14 self-contained command skills, 84 core behavioral files and 134 reviewed Markdown files with all four ACP workflow routes and cold same-id resume",
-    "M15": "c00e564 plus 2c160a4: authoritative containment-safe projection into vendored team/task JSON with joined_at bounded to authenticated event.actor transitions, revision metadata and exact canonical/MCP equality",
-    "M16": "e911322 plus e35c5d6: last_finished survives next serial dispatch, late A frames cannot reactivate A or mutate B, third/later specialists and cold same-id resume pass repeated ACP",
-    "M12-INTEGRATION": "26bd337: M12 preserves mcp T0 by restricting matrices to dsh and kimi-code, with strict captures, cold shadow/enforce and no leftover workers; supported-adapter independent review clean"
+    "M4": "df6d2ca independent review clean: 80 host tests with 51 subtests against final M10, durable refusals, literal bootstrap and real ACP lifecycle receipts",
+    "M10": "909dda0 independent review clean: focused 61, M4 80, M8 26 and full 1187 passed/1 skipped with exact 8MiB framing, deleted-work replacement and real team-lead drain/ack",
+    "M14": "cead5b30 independent review clean: 14 self-contained command skills and 84 core behavioral files; the M14 source review scanned 129 Markdown files and the integrated tree contains 134, with 102 host/asset, 72 board/projection/MCP, 132 warm and 145 adapter tests",
+    "M15": "c00e564 independent review clean: 61 focused, 95 host and 39 state/conformance tests plus 9/9 and 34/34 state lanes; authoritative containment-safe projection preserves joined_at, revision metadata and exact canonical/MCP equality",
+    "M16": "e911322 independent review clean: 85 adapter tests with 145 subtests; last_finished survives the next serial dispatch, late A frames cannot reactivate A or mutate B, and repeated ACP lifecycles pass",
+    "M12-INTEGRATION": "26bd337: M12 preserves mcp T0 by restricting matrices to dsh and kimi-code, with strict captures, cold shadow/enforce and no leftover workers; supported-adapter independent review clean",
+    "M9-ACP": "docs/conformance/kimi-code-workflow-receipts.json: six fresh enforce-from-start ACP receipts cover rePACT, imPACT, plan-mode, pause/resume, refresh/compact and wrap-up/cleanup through actual M14 wrappers, serial native Agents and MCP with clean close and zero leftover workers"
   },
   "openActionableGaps": []
 }

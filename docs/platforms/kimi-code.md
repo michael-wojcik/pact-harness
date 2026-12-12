@@ -252,37 +252,50 @@ when exactly one binding matches; duplicates are an error. A drain or
 render failure leaves messages unacknowledged for retry and denies a blockable
 prompt in enforce mode. This does not invent TeammateIdle.
 
-**Review status:** M4 round-2 and M10 round-1 subsequently returned non-clean
-findings. The affected host/board/workflow rows are reopened pending corrected-tip
-clean reviews and integrated dogfood; the receipts below do not close those rows
-by themselves. M12's production doctor evidence is independent and does not
-supersede M4/M10 findings. Corrected-tip requirements include revision-current
-Task A acceptance before Task B, canonical Task-B-first variety resolution,
-member-specific drain/ack with unique-match omission and monotonic sequence,
-native Agent-resume wake (board inbox alone does not wake), bounded identity/board
-locks, Unicode-safe strict output, durable deferred refusal, required Agent
-description/team provisioning, managed helper availability, foreign-dependency
-denial, and canonical task_created/all-HANDOFF-revision JSONL harvest. M4 R3
-adds minimal optional-directive constructor coverage in both modes, durable
-PostToolUse/PostToolUseFailure refusal reasons until a later denial succeeds,
-and every-file behavioral assertions for MCP task_id, explicit teams and
-Agent-resume wakes. M10 R2 further requires lead-only completion_disputed,
-rename-stable Task A identity, high-variety precedence, host-supported team-lead
-inbox identity, and accepted/deleted immutability. Interim M10 evidence is 44
-focused tests green; final corrected SHAs and clean reviews remain required.
+**Final dependency status:** independent reviews are clean for M4 `df6d2ca`,
+M10 `909dda0`, M14 `cead5b30`, M15 `c00e564`, and M16 `e911322`. The
+M10 KIMIBOARD final receipt is 61 focused board/MCP tests, 80 M4 host tests
+with 51 subtests, 26 M8 state tests, and 1187 full-suite passes with one skip;
+its only full-suite
+failure is the base-owned P8 ledger drift. The integrated M14/M15/M16 receipt is
+102 host/asset tests, 72 board/legacy-projection/MCP tests, 132 warm/worker/
+contract/codec/decode tests, and 145 adapter/ABI/contract/codec/doctor tests.
+M16 also passed 85 adapter tests with 145 subtests. M15's own clean review adds
+61 focused projection tests, 95 host tests, 39 state/conformance tests, and
+9/9 plus 34/34 state-lane checks. These final receipts supersede the earlier
+interim counts and close the former corrected-tip review requirements.
 
-**Board and lifecycle receipts:** M10 KIMIBOARD passed 31 focused board/MCP tests
-and M9 independently reran its 17 board-only tests. M4's real isolated dogfood
-listed 19 tools, created a team/member/task/message, delivered the complete
-message in SessionStart additionalContext, then observed an empty inbox after
-acknowledgement. A separate enforce run showed an observation socket failure exit
-0 followed by a restored PreToolUse exit 2 with `PACT deferred refusal`. Its ACP
-session completed PreToolUse, PostToolUse, Stop and SessionEnd with `end_turn`
-and process 0. Final M4/M10 suites reported 66 host and 31 board/MCP tests green;
-M9 independently rehearsed 65 earlier host tests and both direct real-gate
-comparisons. These are scripted-provider real-host receipts, not a real-model or
-isolated-Desktop full-workflow claim. Mocked doctor tool names were not used as
-evidence.
+**Board and lifecycle receipts:** M4's real isolated dogfood listed 19 tools,
+created a team/member/task/message, delivered the complete message in
+SessionStart additionalContext, then observed an empty inbox after
+acknowledgement. A separate enforce run showed an observation socket failure
+exit 0 followed by a restored PreToolUse exit 2 with `PACT deferred refusal`.
+M10 independently proved exact 8 MiB newline framing, 34 real drain/context/ack
+cycles, overflow rejection with byte-identical state, and resend recovery. The
+final integrated ACP lifecycle completed four accepted specialist HANDOFFs,
+test-engineer revision 2, cold same-ID resume, Stop and SessionEnd with process
+0 and zero PostToolUseFailure events. These are scripted-provider real-host
+receipts, not a real-model or isolated-Desktop full-workflow claim. Mocked doctor
+tool names were not used as evidence.
+
+**Six workflow ACP receipts:** fresh enforce-from-start sessions now exercise the
+actual M14 wrappers for rePACT, imPACT, plan-mode, pause/resume, refresh/compact,
+and wrap-up/cleanup. rePACT completes four serial nested specialist lanes;
+imPACT resolves a canonical signal blocker through an architect retry; plan-mode
+completes two consultations, writes a nonempty plan, and drains consolidation.
+Pause performs a real ACP `session/resume` followed by fresh serial native Agents.
+Probe `session_02d9b895-c625-47ee-b3b8-80c630b9b508` at `/tmp/p9s.qjRh5h`
+found that same-ID Agent resume after ACP close/session-resume replayed the prior
+child result without executing the new prompt; fresh dispatch after member
+reactivation is the operational cross-session route, while M16 retains
+same-ID resume evidence within a live ACP session. Refresh captures native
+PreCompact/PostCompact before bootstrap and fresh serial Agents.
+Wrap-up drains before removing a disposable `.worktrees/m9-cleanup` worktree and
+safely deleting its merged local branch. Every accepted receipt has real MCP
+transitions, ACP close, zero PostToolUseFailure events, and no surviving worker.
+`docs/conformance/kimi-code-workflow-receipts.json` binds the session IDs, raw
+artifact roots, action counts, state outcomes, and log hashes. These remain
+scripted-provider adapter receipts, not real-model semantic approval.
 
 The MCP server also exposes event/gate evaluation, journal, memory and status
 surfaces. External n8n-mcp and browser/Playwright automation are not bundled;
@@ -338,7 +351,10 @@ are helpers, so none changes the 29-registration-module count.
 ## Assets and workflows
 
 The managed plugin contains real copies, not escaping symlinks: 13 agents, 14
-commands, 21 skills and 22 protocols. The parity matrix names every file.
+commands, 21 skills and 22 protocols. The parity matrix names every file. M14's
+`cead5b30` source review scanned 129 Markdown files; the unified M14/M15/M16
+integration contains 134 reviewed Markdown files. Those are distinct source and
+integrated provenance counts, with 84 core behavioral files in both views.
 
 - Agents: orchestrator, preparer, architect, backend coder, frontend coder,
   database engineer, DevOps engineer, n8n specialist, test engineer, security
