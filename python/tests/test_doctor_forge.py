@@ -403,6 +403,100 @@ def test_the_doctor_row_carries_session_attribution(
     assert forge_warnings(payload) == []
 
 
+def run_json_doctor_process(state: Path, timeout: float = 15) -> subprocess.CompletedProcess:
+    """A real JSON-mode doctor process with a hard timeout (FIFO regression)."""
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOME": str(state.parent / "home"),
+            "PACT_HOME": str(state),
+            "DSH_HOME": str(state.parent / "dsh"),
+            "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1]),
+        }
+    )
+    for marker in ("CLAUDE_CONFIG_DIR", "PACT_ADAPTER", "DSH_SESSION_ID", "PACT_GH"):
+        env.pop(marker, None)
+    return subprocess.run(
+        [sys.executable, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"],
+        env=env,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,expected_reasons",
+    [
+        ("fifo", ("regular file",)),
+        ("directory", ("regular file",)),
+        ("socket", ("regular file", "unreadable")),
+    ],
+)
+def test_non_regular_record_paths_render_unknown_without_hanging(
+    kind: str,
+    expected_reasons: tuple[str, ...],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """N1: an agent-writable path swapped for a FIFO/dir/socket must not block.
+
+    The old is_file()-then-open gate could pass on a regular file and then open
+    the FIFO forever, and the old assertion accepted "not reported" - which the
+    broken path also produced. The witness is now unconditional: unknown, the
+    type-guard reason, exactly one forge warning, exit 0, and a hard child
+    timeout so a regression is red instead of a hung suite.
+    """
+    import shutil
+    import socket as socket_module
+    import tempfile
+
+    state = isolate(tmp_path, monkeypatch)
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "forge-readiness.json"
+    bound_socket = None
+    short_root = None
+    try:
+        if kind == "fifo":
+            os.mkfifo(target)
+        elif kind == "directory":
+            target.mkdir()
+        else:
+            # A unix socket path has a tight length cap; bind in /tmp and expose
+            # it at the long record path through a symlink, which is also the
+            # realistic agent-writable shape.
+            short_root = Path(tempfile.mkdtemp(dir="/tmp", prefix="forge-sock-"))
+            short_socket = short_root / "record.sock"
+            bound_socket = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+            bound_socket.bind(str(short_socket))
+            target.symlink_to(short_socket)
+
+        try:
+            process = run_json_doctor_process(state, timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"the doctor blocked opening a {kind} record")
+        assert process.returncode == 0, process.stderr[-500:]
+        payload = json.loads(process.stdout)
+        forge = payload["forge_readiness"]
+        assert forge["status"] == "unknown", forge
+        assert any(reason in forge["reason"] for reason in expected_reasons), forge
+        warnings = [w for w in payload["warnings"] if w.startswith("forge readiness:")]
+        assert len(warnings) == 1, warnings
+        assert b"Traceback" not in process.stderr
+    finally:
+        if bound_socket is not None:
+            bound_socket.close()
+        try:
+            if target.is_dir():
+                target.rmdir()
+            else:
+                target.unlink()
+        except OSError:
+            pass
+        if short_root is not None:
+            shutil.rmtree(short_root, ignore_errors=True)
+
+
 def test_an_oversized_record_is_refused_without_crashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

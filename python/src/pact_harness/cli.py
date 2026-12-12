@@ -44,6 +44,7 @@ from .paths import (
     resolve_state_root,
 )
 from .runtime.decode import sanitize_directive_text
+from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
@@ -993,9 +994,6 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         "message": None,
         "detail": None,
     }
-    if not path.is_file():
-        return payload
-
     def unreadable(reason: str) -> dict[str, Any]:
         payload.update(
             {
@@ -1007,13 +1005,21 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
         )
         return payload
 
+    # Open the record ONCE, non-blocking, and type-check the HANDLE - never the
+    # path. An is_file() gate races an agent-writable path being swapped for a
+    # FIFO between the gate and the open; opening a FIFO for read would block
+    # the doctor forever. O_NONBLOCK makes a FIFO open return immediately, and
+    # fstat on the descriptor is the authoritative type decision.
     try:
-        # Open once and byte-cap the read: a stat-then-read let the file grow or
-        # be replaced between the check and the read (TOCTOU).
-        with path.open("rb") as handle:
-            raw = handle.read(FORGE_RECORD_MAX_BYTES + 1)
-        if len(raw) > FORGE_RECORD_MAX_BYTES:
-            return unreadable("record exceeds the 64 KiB read cap")
+        opened = read_regular_file(path, max_bytes=FORGE_RECORD_MAX_BYTES)
+    except RecordReadError as exc:
+        return unreadable(str(exc))
+    if opened is None:
+        return payload
+    raw, _ = opened
+    if len(raw) > FORGE_RECORD_MAX_BYTES:
+        return unreadable("record exceeds the 64 KiB read cap")
+    try:
         loaded = json.loads(raw.decode("utf-8"))
     except RecursionError:
         # A deeply nested (but valid) record can hit the C parser's recursion

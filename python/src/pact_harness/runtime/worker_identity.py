@@ -28,10 +28,14 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..errors import PactHarnessError
+from .record_read import RecordReadError, read_regular_file
 
 #: The state-root subdirectory the DSH bridge keeps its worker sockets in.
 #: Mirrors adapters/dsh/lib/worker.js; the two must stay one convention.
 WORKER_DIR = "pact-harness"
+
+#: Identity records are tiny; the same bounded, type-guarded read as the doctor.
+WORKER_RECORD_MAX_BYTES = 64 * 1024
 
 #: PACT's pin file, relative to the harness checkout that contains the tree.
 PIN_RELATIVE = Path("harness") / "pact-pin.json"
@@ -190,6 +194,62 @@ def identity_record_path(socket_path: Path) -> Path:
     return Path(str(socket_path) + ".identity.json")
 
 
+def _prune_dead_identity_records(socket_path: Path) -> None:
+    """Best-effort removal of identity records whose recorded pid is dead.
+
+    A SIGKILLed worker cannot run its own cleanup, so its record would otherwise
+    live forever. The next bridge write reaps dead-pid records; a live pid
+    (including a concurrently starting worker) is never touched. The doctor stays
+    read-only.
+
+    Every candidate is read through the same bounded, non-blocking, handle-typed
+    read the doctor uses. The whole body is guarded: a FIFO, a device symlink, a
+    deeply nested record (RecursionError on 3.12) or any other unreadable sibling
+    must never prevent the CURRENT record from landing. A candidate is unlinked
+    only when it is a readable dict with a provable int pid that is dead AND the
+    path still names the inode we read (a swapped-in live record survives).
+    """
+    directory = socket_path.parent
+    current = identity_record_path(socket_path)
+    try:
+        candidates = list(directory.glob("*.sock.identity.json"))
+    except OSError:
+        return
+    for path in candidates:
+        if path == current:
+            continue
+        try:
+            opened = read_regular_file(path, max_bytes=WORKER_RECORD_MAX_BYTES)
+            if opened is None:
+                continue
+            raw, info = opened
+            try:
+                record = json.loads(raw.decode("utf-8"))
+            except (RecursionError, ValueError, OSError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            pid = record.get("pid")
+            # S2: only a provable int pid counts; bool is an int subclass.
+            if not isinstance(pid, int) or isinstance(pid, bool):
+                continue
+            if _pid_alive(pid):
+                continue
+            # S3: a live writer may have replaced the path after our read.
+            try:
+                fresh = path.stat()
+            except OSError:
+                continue
+            if (fresh.st_dev, fresh.st_ino) != (info.st_dev, info.st_ino):
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                continue
+        except Exception:  # noqa: BLE001 - the reaper must never throw
+            continue
+
+
 def write_identity_record(
     socket_path: Path,
     plugin_root: Path,
@@ -212,6 +272,8 @@ def write_identity_record(
     )
     path = identity_record_path(socket_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
+    _prune_dead_identity_records(socket_path)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, path)
@@ -238,8 +300,15 @@ def worker_records(state_root: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for path in sorted(directory.glob("*.sock.identity.json")):
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            opened = read_regular_file(path, max_bytes=WORKER_RECORD_MAX_BYTES)
+        except (RecordReadError, OSError):
+            continue
+        if opened is None:
+            continue
+        raw, _ = opened
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError, OSError):
             continue
         if isinstance(record, dict):
             records.append(record)

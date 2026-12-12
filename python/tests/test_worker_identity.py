@@ -456,3 +456,230 @@ def test_a_record_write_failure_cleans_up_the_socket(
     finally:
         import shutil
         shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_a_dead_identity_record_is_pruned_by_the_next_write(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    # A reaped pid stands in for any worker that died without cleanup.
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_pid = proc.pid
+    proc.wait()
+
+    dead_socket = directory / "dead.sock"
+    dead_path = worker_identity.identity_record_path(dead_socket)
+    dead_path.write_text(
+        json.dumps({"pid": dead_pid, "socket": str(dead_socket)}), encoding="utf-8"
+    )
+    live_socket = directory / "live.sock"
+    live_path = worker_identity.identity_record_path(live_socket)
+    live_path.write_text(
+        json.dumps({"pid": os.getpid(), "socket": str(live_socket)}), encoding="utf-8"
+    )
+
+    current_socket = directory / "current.sock"
+    worker_identity.write_identity_record(current_socket, root)
+
+    assert not dead_path.exists(), "the dead-pid record must be reaped"
+    assert live_path.exists(), "a live-pid record must be kept"
+    assert worker_identity.identity_record_path(current_socket).is_file()
+
+
+def test_a_sigkilled_worker_record_is_reaped_on_the_next_write(tmp_path: Path) -> None:
+    import signal
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        old_socket = directory / "killed.sock"
+        old_path = worker_identity.identity_record_path(old_socket)
+        old_path.write_text(
+            json.dumps({"pid": worker.pid, "socket": str(old_socket)}), encoding="utf-8"
+        )
+        os.kill(worker.pid, signal.SIGKILL)
+        worker.wait(timeout=10)
+
+        # The killed worker can never run its own cleanup; the next spawn's write
+        # must reap the stale record.
+        worker_identity.write_identity_record(directory / "new.sock", root)
+        assert not old_path.exists()
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=10)
+
+
+def _child_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    return env
+
+
+def test_a_fifo_sibling_does_not_block_the_next_write(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from pact_harness.runtime import worker_identity\n"
+        "state = Path(sys.argv[1]); tree = Path(sys.argv[2])\n"
+        "directory = state / 'pact-harness'; directory.mkdir(parents=True, exist_ok=True)\n"
+        "os.mkfifo(directory / 'fifo.sock.identity.json')\n"
+        "worker_identity.write_identity_record(directory / 'current.sock', tree)\n"
+        "print('ok')\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script, str(state), str(root)],
+        env=_child_env(),
+        capture_output=True,
+        timeout=15,
+    )
+    assert process.returncode == 0, process.stderr[-500:]
+    assert b"ok" in process.stdout
+    assert (state / "pact-harness" / "current.sock.identity.json").is_file()
+
+
+def test_a_deeply_nested_sibling_does_not_break_the_next_write(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    python = shutil.which("python3.12") or sys.executable
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from pact_harness.runtime import worker_identity\n"
+        "state = Path(sys.argv[1]); tree = Path(sys.argv[2])\n"
+        "directory = state / 'pact-harness'; directory.mkdir(parents=True, exist_ok=True)\n"
+        "deep = '{\"pid\": 1, \"padding\": ' + '[' * 10000 + ']' * 10000 + '}'\n"
+        "(directory / 'deep.sock.identity.json').write_text(deep, encoding='utf-8')\n"
+        "worker_identity.write_identity_record(directory / 'current.sock', tree)\n"
+        "print('ok')\n"
+    )
+    process = subprocess.run(
+        [python, "-c", script, str(state), str(root)],
+        env=_child_env(),
+        capture_output=True,
+        timeout=20,
+    )
+    assert process.returncode == 0, process.stderr[-500:]
+    assert (state / "pact-harness" / "current.sock.identity.json").is_file()
+
+
+def test_an_unprovable_sibling_record_is_kept(tmp_path: Path) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    contents = [
+        "[1, 2]",
+        '{"socket": "no pid"}',
+        '{"pid": "123"}',
+        '{"pid": true}',
+    ]
+    keep = []
+    for index, text in enumerate(contents):
+        path = directory / f"keep-{index}.sock.identity.json"
+        path.write_text(text, encoding="utf-8")
+        keep.append(path)
+
+    worker_identity.write_identity_record(directory / "current.sock", root)
+    assert all(path.exists() for path in keep), "unprovable records must be kept"
+
+
+def test_a_read_failure_in_the_reaper_does_not_lose_the_current_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    (directory / "bad.sock.identity.json").write_text("{}", encoding="utf-8")
+
+    def boom(path: Path, *, max_bytes: int):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(worker_identity, "read_regular_file", boom)
+    worker_identity.write_identity_record(directory / "current.sock", root)
+    assert (directory / "current.sock.identity.json").is_file()
+
+
+def test_a_swapped_in_live_record_is_not_unlinked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_pid = proc.pid
+    proc.wait()
+    sibling = directory / "dead.sock"
+    sibling_path = worker_identity.identity_record_path(sibling)
+    sibling_path.write_text(
+        json.dumps({"pid": dead_pid, "socket": str(sibling)}), encoding="utf-8"
+    )
+
+    real = worker_identity.read_regular_file
+
+    def swapped(path: Path, *, max_bytes: int):
+        opened = real(path, max_bytes=max_bytes)
+        if opened is not None:
+            replacement = path.with_name(path.name + ".swap")
+            replacement.write_text(
+                json.dumps({"pid": os.getpid(), "socket": str(sibling)}), encoding="utf-8"
+            )
+            os.replace(replacement, path)
+        return opened
+
+    monkeypatch.setattr(worker_identity, "read_regular_file", swapped)
+    worker_identity.write_identity_record(directory / "current.sock", root)
+
+    assert sibling_path.exists(), "a swapped-in live record must survive"
+    assert json.loads(sibling_path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True)
+    os.mkfifo(directory / "fifo.sock.identity.json")
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from pact_harness.runtime import worker_identity\n"
+        "state = Path(sys.argv[1]); tree = Path(sys.argv[2])\n"
+        "print(len(worker_identity.worker_records(state)), len(worker_identity.stale_worker_findings(state, tree)))\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script, str(state), str(root)],
+        env=_child_env(),
+        capture_output=True,
+        timeout=15,
+    )
+    assert process.returncode == 0, process.stderr[-500:]
+    assert process.stdout.strip() == b"0 0"
+
