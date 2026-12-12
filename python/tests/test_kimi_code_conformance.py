@@ -582,3 +582,27 @@ def test_real_cli_doctor_rejects_missing_required_capture_evidence(
     )
     assert payload["kimi_code"]["tool_claims"]["ok"] is True
     assert payload["kimi_code"]["warm"]["ok"] is True
+
+
+@pytest.mark.parametrize("adapter_id", ["mcp", "claude-code", "cursor"])
+def test_doctor_does_not_enable_matrices_for_unsupported_adapters(
+    doctor_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    adapter_id: str,
+) -> None:
+    monkeypatch.setenv("HOME", str(doctor_root / "home"))
+    monkeypatch.setenv("PACT_HOME", str(doctor_root / "state"))
+    monkeypatch.setenv("DSH_HOME", str(doctor_root / "dsh"))
+    monkeypatch.setenv("PACT_GH", str(doctor_root / "missing-gh"))
+    monkeypatch.delenv("PACT_DEV_LINK", raising=False)
+    monkeypatch.delenv("PACT_PLUGIN_ROOT", raising=False)
+    code = cli.main(["doctor", "--adapter", adapter_id, "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0, payload["errors"]
+    assert payload["adapter"] == adapter_id
+    assert payload["event_coverage"] is None
+    assert payload["gates"] is None
+    assert payload["gate_matrix_error"] is None
+    assert payload["tool_catalog"] is None
+    assert payload["claim_matrix"] is None

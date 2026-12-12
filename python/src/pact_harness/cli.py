@@ -1032,15 +1032,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     adapter_definition = get_adapter(adapter) if implemented else None
     tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
     claim_declaration = getattr(adapter_definition, "claim_matrix", None)
-    conformance_enabled = implemented and (
-        adapter == "dsh"
-        or (
-            isinstance(tool_catalog_declaration, str)
-            and bool(tool_catalog_declaration.strip())
-            and isinstance(claim_declaration, str)
-            and bool(claim_declaration.strip())
-        )
-    )
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
 
     event_coverage_payload: dict[str, object] | None = None
     if adapter in {"dsh", "kimi-code"} and root is not None and plugin is not None:
