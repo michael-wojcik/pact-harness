@@ -180,6 +180,10 @@ def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) 
     assert {entry["id"] for entry in read_json(activation_path)["plugins"]} == {"pact-harness", "added-later"}
     assert "PACT_KIMI_MODE=enforce" in read_json(second.plugin_root / "kimi.plugin.json")["hooks"][0]["command"]
 
+    third = install(tmp_path, source)
+    assert "agents/pact-orchestrator.md" in third.preserved
+    assert modified.read_text(encoding="utf-8") == "user customized agent\n"
+
     removed = kimi_code.uninstall_kimi_code(
         kimi_home=second.kimi_home,
         state_root=second.state_root,
@@ -196,6 +200,43 @@ def test_reinstall_and_selective_uninstall_preserve_user_assets(tmp_path: Path) 
     assert not second.manifest_path.exists()
 
 
+def test_main_agent_is_explicit_preserved_and_clearable(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    first = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=kimi,
+        state_root=state,
+        main_agent="pact-orchestrator",
+        env=environment(tmp_path),
+    )
+    manifest = read_json(first.plugin_root / "kimi.plugin.json")
+    assert first.main_agent == "pact-orchestrator"
+    assert manifest["mcpServers"]["pact"]["env"]["PACT_KIMI_MAIN_AGENT"] == "pact-orchestrator"
+    assert "PACT_KIMI_MAIN_AGENT=pact-orchestrator" in manifest["hooks"][0]["command"]
+    assert kimi_code.doctor_kimi_code(kimi_home=kimi, state_root=state, probe_host=False)["errors"] == []
+
+    second = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=kimi,
+        state_root=state,
+        env=environment(tmp_path),
+    )
+    assert second.main_agent == "pact-orchestrator"
+    third = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=kimi,
+        state_root=state,
+        main_agent="",
+        env=environment(tmp_path),
+    )
+    cleared = read_json(third.plugin_root / "kimi.plugin.json")
+    assert third.main_agent is None
+    assert "PACT_KIMI_MAIN_AGENT" not in cleared["mcpServers"]["pact"]["env"]
+    assert "PACT_KIMI_MAIN_AGENT=" not in cleared["hooks"][0]["command"]
+    assert kimi_code.doctor_kimi_code(kimi_home=kimi, state_root=state, probe_host=False)["errors"] == []
+
+
 def test_plain_reinstall_preserves_enforce_mode(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     first = install(tmp_path, source, mode="enforce")
@@ -207,6 +248,28 @@ def test_plain_reinstall_preserves_enforce_mode(tmp_path: Path) -> None:
     )
     assert second.mode == "enforce"
     assert read_json(second.manifest_path)["mode"] == "enforce"
+
+
+def test_modified_file_stays_sticky_after_source_removal_and_later_reinstall(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source)
+    modified = first.plugin_root / "skills" / "pact-test" / "SKILL.md"
+    modified.write_text("user skill customization\n", encoding="utf-8")
+    install(tmp_path, source)
+    (source / "skills" / "pact-test" / "SKILL.md").unlink()
+
+    third = install(tmp_path, source)
+    fourth = install(tmp_path, source)
+
+    for result in (third, fourth):
+        assert "skills/pact-test/SKILL.md" in result.preserved
+        entry = read_json(result.manifest_path)["files"]["skills/pact-test/SKILL.md"]
+        assert entry["modified"] is True
+        assert entry["removedFromSource"] is True
+        assert modified.read_text(encoding="utf-8") == "user skill customization\n"
+    removed = kimi_code.uninstall_kimi_code(kimi_home=first.kimi_home, state_root=first.state_root)
+    assert "skills/pact-test/SKILL.md" in removed.preserved
+    assert modified.read_text(encoding="utf-8") == "user skill customization\n"
 
 
 def test_uninstall_removes_an_unmodified_tree_and_is_safe_when_already_absent(tmp_path: Path) -> None:
@@ -335,6 +398,112 @@ def test_nested_or_equal_state_roots_are_refused(tmp_path: Path) -> None:
         kimi_code.install_kimi_code(source=source, kimi_home=kimi, state_root=kimi, env=environment(tmp_path))
     with pytest.raises(kimi_code.KimiCodeInstallError, match="distinct"):
         kimi_code.install_kimi_code(source=source, kimi_home=kimi, state_root=kimi / "state", env=environment(tmp_path))
+
+
+def test_pre_snapshot_refusal_preserves_activation_and_ownership_bytes(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    kimi, state = roots(tmp_path)
+    activation = kimi / "plugins" / "installed.json"
+    activation.parent.mkdir(parents=True)
+    activation.write_bytes(b'{"version":1,"plugins":[{"id":"unrelated","enabled":true}]}\n')
+    ownership = state / "pact-harness" / kimi_code.OWNERSHIP_NAME
+    ownership.parent.mkdir(parents=True)
+    ownership.write_bytes(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "platform": "kimi-code",
+                "kimiHome": str(tmp_path / "different-kimi"),
+                "stateRoot": str(tmp_path / "different-state"),
+                "files": {},
+            }
+        ).encode("utf-8")
+    )
+    activation_before = activation.read_bytes()
+    ownership_before = ownership.read_bytes()
+
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="different"):
+        install(tmp_path, source)
+
+    assert activation.read_bytes() == activation_before
+    assert ownership.read_bytes() == ownership_before
+
+
+def test_ancestor_alias_is_refused_by_install_uninstall_and_doctor(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="symlink|safely|root"):
+        kimi_code.install_kimi_code(
+            source=source,
+            kimi_home=alias / "kimi",
+            state_root=tmp_path / "state",
+            env=environment(tmp_path),
+        )
+    assert list(outside.iterdir()) == []
+
+    real_kimi = tmp_path / "real" / "kimi"
+    real_state = tmp_path / "real-state"
+    result = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=real_kimi,
+        state_root=real_state,
+        env=environment(tmp_path),
+    )
+    real_alias = tmp_path / "real-alias"
+    real_alias.symlink_to(result.kimi_home.parent, target_is_directory=True)
+    activation_before = (result.kimi_home / "plugins" / "installed.json").read_bytes()
+    with pytest.raises(kimi_code.KimiCodeInstallError, match="symlink|safely|root"):
+        kimi_code.uninstall_kimi_code(
+            kimi_home=real_alias / "kimi",
+            state_root=result.state_root,
+            env=environment(tmp_path),
+        )
+    assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == activation_before
+    assert (result.plugin_root / "kimi.plugin.json").is_file()
+    payload = kimi_code.doctor_kimi_code(
+        kimi_home=real_alias / "kimi",
+        state_root=result.state_root,
+        env=environment(tmp_path),
+        probe_host=False,
+    )
+    assert payload["errors"]
+    assert (result.plugin_root / "kimi.plugin.json").is_file()
+
+
+def test_default_python_is_absolute_and_verified_under_env_i(tmp_path: Path) -> None:
+    import subprocess
+
+    source = make_source(tmp_path)
+    env = environment(tmp_path)
+    env["PACT_PYTHON"] = "python3"
+    kimi, state = roots(tmp_path)
+    result = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=kimi,
+        state_root=state,
+        env=env,
+    )
+    assert Path(result.python).is_absolute()
+    completed = subprocess.run(
+        [
+            "/usr/bin/env",
+            "-i",
+            result.python,
+            "-P",
+            "-S",
+            "-c",
+            "import sys; assert sys.version_info >= (3, 12)",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode()
+    manifest = read_json(result.plugin_root / "kimi.plugin.json")
+    assert Path(manifest["mcpServers"]["pact"]["command"]).is_absolute()
+    assert " python3 " not in manifest["hooks"][0]["command"]
 
 
 def test_invalid_mode_is_rejected_before_install(tmp_path: Path) -> None:

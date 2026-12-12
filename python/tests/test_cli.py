@@ -403,11 +403,14 @@ def test_kimi_install_and_uninstall_cli_round_trip(
         str(state),
         "--mode",
         "enforce",
+        "--main-agent",
+        "pact-orchestrator",
         "--json",
     ]
     assert cli.main(argv) == 0
     installed = json.loads(capsys.readouterr().out)
     assert installed["mode"] == "enforce"
+    assert installed["main_agent"] == "pact-orchestrator"
     assert installed["plugin_root"] == str(kimi / "plugins" / "managed" / "pact-harness")
     assert (kimi / "plugins" / "installed.json").is_file()
 
