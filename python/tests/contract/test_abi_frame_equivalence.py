@@ -26,7 +26,7 @@ from pact_harness.contract import ToolRef
 from pact_harness.runtime.env import build_hook_env
 from spec_only_host import SpecOnlyAdapter
 
-from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS, kimi_event
+from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS, kimi_agent_resume_event, kimi_event
 
 
 def plugin_root() -> Path:
@@ -135,6 +135,43 @@ def test_kimi_spawn_frame_bytes_use_only_normalized_call_identity(
     assert decoded.get("tool_use_id") == normalized_call_id
     assert "tool_call_id" not in decoded
     assert "normalized_call_id" not in decoded
+
+
+@pytest.mark.parametrize("resume", [None, "agent-0"], ids=["absent", "present"])
+def test_kimi_agent_resume_frame_bytes_match_the_ordered_neutral_contract(
+    resume: str | None,
+) -> None:
+    event = kimi_agent_resume_event(resume)
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+    tool_input = {"prompt": "M4-RESUME-SECOND", "description": "Second child"}
+    if resume is not None:
+        tool_input["resume"] = resume
+    expected_event = replace(
+        event,
+        kind="tool.pre",
+        tool=ToolRef(
+            canonical="Agent",
+            native="Agent",
+            input=tool_input,
+            call_id="toolu_agent_resume",
+        ),
+    )
+    expected_frame = json.loads(DshAdapter().legacy_stdin(expected_event).data)
+    if resume is not None:
+        expected_frame["resume"] = resume
+    expected_data = json.dumps(
+        expected_frame, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+
+    assert kimi_frame.data == expected_data
+    decoded = json.loads(kimi_frame.data)
+    assert list(decoded["tool_input"]) == list(tool_input)
+    assert "subagent_type" not in decoded["tool_input"]
+    assert decoded.get("resume") == resume
+    assert decoded["tool_use_id"] == "toolu_agent_resume"
+    assert "tool_call_id" not in decoded
+    assert b"call_agent_resume" not in kimi_frame.data
 
 
 def test_claude_env_uses_the_normalised_event_not_the_raw_frame(tmp_path: Path) -> None:

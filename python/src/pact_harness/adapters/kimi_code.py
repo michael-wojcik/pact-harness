@@ -54,6 +54,7 @@ _PAYLOAD_FIELDS = (
     "name",
     "description",
     "run_in_background",
+    "resume",
 )
 
 
@@ -124,7 +125,14 @@ class KimiCodeAdapter:
             frame["tool_name"] = "Agent"
             frame["tool_input"] = {
                 key: event.payload[key]
-                for key in ("subagent_type", "name", "prompt", "description", "run_in_background")
+                for key in (
+                    "subagent_type",
+                    "name",
+                    "prompt",
+                    "description",
+                    "run_in_background",
+                    "resume",
+                )
                 if key in event.payload
             }
             frame["tool_use_id"] = event.payload.get("normalized_call_id")

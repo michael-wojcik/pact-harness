@@ -238,6 +238,31 @@ def test_spawn_frame_is_a_canonical_agent_call() -> None:
     }
 
 
+@pytest.mark.parametrize("resume", [None, "agent-0"], ids=["absent", "present"])
+def test_agent_resume_frame_preserves_native_resume_input(resume: str | None) -> None:
+    payload = {
+        "description": "Second child",
+        "prompt": "M4-RESUME-SECOND",
+        "tool_call_id": "call_agent_resume",
+        "normalized_call_id": "toolu_agent_resume",
+    }
+    if resume is not None:
+        payload["resume"] = resume
+
+    frame = frame_of(event("agent.spawn.pre", payload=payload))
+
+    expected_input = {"prompt": "M4-RESUME-SECOND", "description": "Second child"}
+    if resume is not None:
+        expected_input["resume"] = resume
+    assert frame["tool_input"] == expected_input
+    assert list(frame["tool_input"]) == list(expected_input)
+    assert frame.get("resume") == resume
+    assert "subagent_type" not in frame["tool_input"]
+    assert frame["tool_use_id"] == "toolu_agent_resume"
+    assert "tool_call_id" not in frame
+    assert "call_agent_resume" not in json.dumps(frame)
+
+
 @pytest.mark.parametrize("normalized_call_id", [None, "toolu_normalized"], ids=["absent", "present"])
 def test_spawn_frame_uses_only_normalized_call_identity(normalized_call_id: str | None) -> None:
     payload = {

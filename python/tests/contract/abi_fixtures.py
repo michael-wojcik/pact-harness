@@ -215,6 +215,21 @@ def kimi_event(kind: str) -> EventV1:
     )
 
 
+def kimi_agent_resume_event(resume: str | None) -> EventV1:
+    """The successful native Agent resume call, with no subagent_type."""
+    payload: dict[str, Any] = {
+        "description": "Second child",
+        "prompt": "M4-RESUME-SECOND",
+    }
+    if resume is not None:
+        payload["resume"] = resume
+    payload.update(
+        tool_call_id="call_agent_resume",
+        normalized_call_id="toolu_agent_resume",
+    )
+    return replace(kimi_event("agent.spawn.pre"), payload=payload)
+
+
 KIMI_EVENTS: list[tuple[str, EventV1]] = [
     (kind, kimi_event(kind)) for kind in sorted(KIMI_NATIVE_HOOKS)
 ]
