@@ -75,8 +75,11 @@ evidence and corrupt claims. M9 independently ran the 16 production conformance
 tests green. A later committed-tip run with corrected M10 hit warm worker startup
 deadline failures in shadow doctor and live drift (14 passed/2 failed), so P6
 integration remains open until cold shadow/enforce doctor passes on the corrected
-M4/M10 tip. Claim rungs remain CP1/CP3 as recorded; CP6 is not inferred from
-this visibility alone.
+M4/M10 tip. Required named captures must also fail closed when deleted or emptied,
+with strict identity/count checks and CLI negative tests, and every real doctor
+run must prove no detached warm workers remain after its roots are removed.
+Final probes run serialized after fleet load and live sessions settle. Claim rungs
+remain CP1/CP3 as recorded; CP6 is not inferred from this visibility alone.
 
 Reinstall uses staged swaps and hash-selective preservation. A user-modified
 asset remains modified and produces a warning; unexpected modification of an

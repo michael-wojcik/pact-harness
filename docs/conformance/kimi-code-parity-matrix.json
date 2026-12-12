@@ -370,6 +370,11 @@
       "member_name-specific drain/ack; omission safe only for one match and duplicates error; payload defaults {} and sequence is monotonic",
       "numeric auto IDs skip explicit/deleted IDs; malformed state returns structured errors without ending stdio",
       "canonical per-project JSONL emits task_created and every HANDOFF revision with vendored schema/harvest validation and grouping"
+    ],
+    "M12-INTEGRATION": [
+      "required named captures cannot be deleted or truncated to zero records; identities and nonzero/count evidence fail closed with CLI negative tests",
+      "cold shadow/enforce doctor must pass with no detached warm workers or deleted-root process leaks after all probes",
+      "final doctor, state lane, full Python and Desktop/CLI dogfood must be serialized after fleet load and live sessions settle"
     ]
   },
   "openActionableGaps": [
