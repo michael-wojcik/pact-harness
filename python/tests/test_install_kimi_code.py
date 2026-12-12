@@ -92,6 +92,40 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def fail_backup_root_rmdir(monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    real_rmdir = kimi_code.os.rmdir
+
+    def fail(name, *, dir_fd=None):
+        if name.startswith(".pact-harness.backup-"):
+            raise OSError(errno.ENOTEMPTY, "simulated backup root cleanup failure")
+        return real_rmdir(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(kimi_code.os, "rmdir", fail)
+
+
+def customized_tree(result) -> dict[str, bytes]:
+    (result.plugin_root / "agents" / "pact-orchestrator.md").write_text(
+        "user customized agent\n", encoding="utf-8"
+    )
+    user_skill = result.plugin_root / "skills" / "user-skill" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True, exist_ok=True)
+    user_skill.write_text("user skill\n", encoding="utf-8")
+    user_test = result.plugin_root / "tests" / "user.txt"
+    user_test.parent.mkdir(parents=True, exist_ok=True)
+    user_test.write_text("user test\n", encoding="utf-8")
+    return tree_bytes(result.plugin_root)
+
+
 def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     kimi, state = roots(tmp_path)
@@ -372,6 +406,50 @@ def test_interrupted_uninstall_restores_the_complete_install(tmp_path: Path, mon
     assert (result.kimi_home / "plugins" / "installed.json").read_bytes() == activation_before
     after = {path.relative_to(result.plugin_root): path.read_bytes() for path in result.plugin_root.rglob("*") if path.is_file()}
     assert after == before
+
+
+def test_reinstall_cleanup_failure_preserves_complete_committed_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source)
+    before = customized_tree(first)
+    fail_backup_root_rmdir(monkeypatch)
+
+    second = install(tmp_path, source)
+
+    assert tree_bytes(second.plugin_root) == before
+    assert any("backup cleanup incomplete" in note for note in second.notes)
+    assert (second.plugin_root / "tests" / "user.txt").read_bytes() == b"user test\n"
+
+
+def test_uninstall_cleanup_failure_never_restores_gutted_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_source(tmp_path)
+    first = install(tmp_path, source)
+    before = customized_tree(first)
+    fail_backup_root_rmdir(monkeypatch)
+
+    removed = kimi_code.uninstall_kimi_code(
+        kimi_home=first.kimi_home,
+        state_root=first.state_root,
+    )
+
+    expected = {
+        relative: data
+        for relative, data in before.items()
+        if relative in {
+            "agents/pact-orchestrator.md",
+            "skills/user-skill/SKILL.md",
+            "tests/user.txt",
+        }
+    }
+    assert tree_bytes(first.plugin_root) == expected
+    assert not (first.plugin_root / "kimi.plugin.json").exists()
+    assert not first.manifest_path.exists()
+    assert read_json(first.kimi_home / "plugins" / "installed.json")["plugins"] == []
+    assert any("backup cleanup incomplete" in note for note in removed.notes)
 
 
 def test_dual_projects_have_independent_roots_modes_and_manifests(tmp_path: Path) -> None:
