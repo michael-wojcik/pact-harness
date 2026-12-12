@@ -109,7 +109,12 @@ class IdentityTest(unittest.TestCase):
             resumed_start["prompt"] = "<git-context status=\"unavailable\"/>\n\nPACT_BOARD_MEMBER=reviewer-1\nResume review"
             self.assertIsNone(store.resolve(resumed_start).issue)
             store.resolve(self.parallel[17])
-            store.resolve(self.parallel[21])
+            resumed_result = copy.deepcopy(self.parallel[21])
+            resumed_result["tool_call_id"] = "call_resume_early"
+            self.assertEqual(store.resolve(resumed_result).actor["role"], "lead")
+            self.assertIsNone(store.resolve(copy.deepcopy(self.parallel[18])).issue)
+            self.assertIsNone(store.resolve(copy.deepcopy(self.parallel[17])).issue)
+            self.assertEqual(store.resolve(early_tool).actor["role"], "lead")
 
     def test_real_agent_resume_capture_replays_across_processes(self) -> None:
         from pact_kimi.events import normalize

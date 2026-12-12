@@ -38,6 +38,16 @@ def json_value(raw):
             except Exception: pass
     return None
 
+def tool_failure(name, raw):
+    if not isinstance(raw, str): return False
+    if name in {'Skill', 'Agent'} and 'PACT bootstrap required' in raw: return True
+    if name == 'Skill' and 'not found in the current skill listing' in raw: return True
+    if TARGET.get('allow_test_failures'): return False
+    if name == 'Bash':
+        return bool(re.search(r'(?m)^<system>ERROR: Tool execution failed\.</system>$', raw) or re.search(r'(?m)^Command failed with exit code: \d+$', raw))
+    return '<system>ERROR: Tool execution failed.</system>' in raw
+
+
 def ingest(body):
     calls = {}
     for m in body.get('messages', []):
@@ -56,7 +66,7 @@ def ingest(body):
             messages = value.get('messages') or []
             for role in ROLES:
                 if role in raw: CTX['inbox'][role] = [x['id'] for x in messages if isinstance(x, dict) and x.get('id')]
-        if isinstance(raw, str) and ((name in {'Skill', 'Agent'} and 'PACT bootstrap required' in raw) or (name != 'Bash' and '<system>ERROR: Tool execution failed.</system>' in raw and not TARGET.get('allow_test_failures')) or (name == 'Skill' and 'not found in the current skill listing' in raw) or (name == 'Bash' and re.search(r'(?m)^Command failed with exit code: \d+$', raw) and not TARGET.get('allow_test_failures'))): CTX['error'] = str(name) + ': ' + raw[:500]
+        if tool_failure(name, raw): CTX['error'] = str(name) + ': ' + raw[:500]
         if name == 'Agent':
             match = re.search(r'agent_id:\s*(agent-[0-9]+)', raw)
             if match:

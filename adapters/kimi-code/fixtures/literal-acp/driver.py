@@ -44,6 +44,9 @@ try:
     response=wait_id(3,1500)
     if 'error' in response: raise RuntimeError(response['error'])
     if ABORT: raise RuntimeError(ABORT)
+    hook_log=ROOT/'artifacts'/'hooks.jsonl'
+    failures=[json.loads(line) for line in hook_log.read_text().splitlines() if line.strip() and json.loads(line).get('hook_event_name')=='PostToolUseFailure'] if hook_log.exists() else []
+    if failures and not TARGET.get('allow_test_failures'): raise RuntimeError('Unexpected PostToolUseFailure: '+str(len(failures)))
     send({'jsonrpc':'2.0','id':4,'method':'session/close','params':{'sessionId':session}})
     wait_id(4,60)
     proc.stdin.close(); proc.wait(timeout=30)

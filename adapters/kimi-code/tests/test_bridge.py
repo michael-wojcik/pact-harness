@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import io
 import json
 import os
@@ -376,6 +377,66 @@ class BridgeProcessTest(unittest.TestCase):
         self.assertEqual(evaluate["event"]["payload"]["name"], "secretary")
         self.assertNotIn("name", evaluate["event"]["raw"]["tool_input"])
         self.assertNotIn("name", secretary["tool_input"])
+
+    def test_literal_provider_rejects_native_bash_failure_shape(self) -> None:
+        target = {"tag": "test", "number": 1, "base": "base", "head": "head", "files": []}
+        with patch.dict(os.environ, {"PACT_ACP_ROOT": self.temporary.name, "PACT_ACP_TARGET": json.dumps(target)}):
+            spec = importlib.util.spec_from_file_location(
+                "literal_acp_provider_test",
+                PLUGIN_ROOT / "fixtures" / "literal-acp" / "provider.py",
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        native_error = "Wall time: 0.1 seconds\n<system>ERROR: Tool execution failed.</system>\nAF_UNIX path too long"
+        self.assertTrue(module.tool_failure("Bash", native_error))
+        diff_text = "+source: <system>ERROR: Tool execution failed.</system> and Command failed with exit code: 1"
+        self.assertFalse(module.tool_failure("Bash", diff_text))
+        module.TARGET["allow_test_failures"] = True
+        self.assertFalse(module.tool_failure("Bash", native_error))
+
+    def test_literal_driver_rejects_recorded_failure_despite_success_response(self) -> None:
+        root = Path(self.temporary.name) / "acp"
+        (root / "target").mkdir(parents=True)
+        (root / "artifacts").mkdir()
+        fake = root / "fake-kimi"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "for line in sys.stdin:\n"
+            "    request = json.loads(line)\n"
+            "    method = request.get('method')\n"
+            "    if method == 'initialize':\n"
+            "        result = {}\n"
+            "    elif method == 'session/new':\n"
+            "        result = {'sessionId': 'session_fake'}\n"
+            "    elif method == 'session/prompt':\n"
+            "        failure = {'hook_event_name': 'PostToolUseFailure', 'tool_name': 'Bash'}\n"
+            "        path = pathlib.Path.cwd().parent / 'artifacts' / 'hooks.jsonl'\n"
+            "        path.write_text(json.dumps(failure) + '\\n')\n"
+            "        result = {'stopReason': 'end_turn'}\n"
+            "    elif method == 'session/close':\n"
+            "        result = {}\n"
+            "    else:\n"
+            "        continue\n"
+            "    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+        env = self.env()
+        env.update({
+            "PACT_ACP_ROOT": str(root),
+            "PACT_ACP_TARGET": json.dumps({"number": 1}),
+            "PACT_ACP_KIMI": str(fake),
+        })
+        result = subprocess.run(
+            [sys.executable, str(PLUGIN_ROOT / "fixtures" / "literal-acp" / "driver.py")],
+            capture_output=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(b"Unexpected PostToolUseFailure: 1", result.stderr)
 
     def test_health_protocol(self) -> None:
         with FakeWorker(self.socket):
