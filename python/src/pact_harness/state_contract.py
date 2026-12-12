@@ -197,9 +197,9 @@ CONTRACT: tuple[ContractRow, ...] = (
     ),
     ContractRow(
         path="Kimi PACT board",
-        resolved_under="`PACT_HOME/kimi-code/board/projects/<sha256(canonical_project_dir)>/` (`state.json`, `state.lock`, transient `.state.*.tmp`)",
+        resolved_under="`PACT_HOME/kimi-code/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`)",
         owner=PACT_HOME,
-        mechanism="canonical-project keyed, locked atomic writes through dir_fd/O_NOFOLLOW",
+        mechanism="domain-separated SHA-256 of the canonical project dir; locked atomic writes through dir_fd/O_NOFOLLOW",
         evidence="`test_kimi_code_board.py` dual-project/stdio/symlink/mode/sentinel witnesses (M10)",
     ),
     ContractRow(
