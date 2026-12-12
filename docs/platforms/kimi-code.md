@@ -292,9 +292,9 @@ entry won.
 not manifest-only MCP. The direct server command and an explicit `mcp.json`
 registration exposed all 19 tools. Do not treat the plugin manifest alone as MCP
 activation evidence; the installer must implement or formally require the proven
-explicit registration path and pass fresh shadow/enforce host receipts. This
-activation gap remains open while M4 uses the isolated explicit configuration for
-its full-flow dogfood.
+explicit registration path with selective ownership/uninstall and pass fresh
+Desktop+CLI shadow/enforce receipts. This activation gap remains open while M4
+uses the isolated explicit configuration for its full-flow dogfood.
 
 ## Upstream inventory and event mapping
 
