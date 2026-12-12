@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -46,7 +48,7 @@ def test_doc_and_code_rows_match() -> None:
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
     names = [row.path for row in state_contract.CONTRACT]
-    assert len(names) == len(set(names)) == 20
+    assert len(names) == len(set(names)) == 22
     for row in state_contract.CONTRACT:
         assert row.owner in state_contract.OWNERS, row.path
 
@@ -107,6 +109,60 @@ def test_compat_writes_resolve_where_the_vendor_looks(tmp_path: Path) -> None:
     assert writes["agent-memory"].path == home / ".claude" / "agent-memory"
     assert writes["project-memory"].path == project / ".claude" / "CLAUDE.md"
     assert set(writes) == set(state_contract.COMPAT_WRITES)
+
+
+def test_vendored_filler_state_is_pact_home_owned_and_host_hermetic(tmp_path: Path) -> None:
+    plugin = artifact.parents[1] / "vendor" / "pact-plugin" / "pact-plugin"
+    if not (plugin / "hooks" / "wait_filler_gate.py").is_file():
+        pytest.skip("vendored submodule not checked out")
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    kimi = tmp_path / "kimi"
+    project = tmp_path / "project"
+    for directory in (state, home, kimi, project):
+        directory.mkdir()
+    env = {
+        "HOME": str(home),
+        "KIMI_CODE_HOME": str(kimi),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "CLAUDE_CONFIG_DIR": str(state),
+        "CLAUDE_PLUGIN_ROOT": str(plugin),
+        "CLAUDE_PROJECT_DIR": str(project),
+    }
+    frame = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "filler-contract",
+        "cwd": str(project),
+        "tool_name": "Bash",
+        "tool_input": {"command": "true"},
+    }
+    completed = subprocess.run(
+        [sys.executable, str(plugin / "hooks" / "wait_filler_gate.py")],
+        input=json.dumps(frame),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert completed.returncode == 2, completed.stderr
+    filler = state / "pact-filler-state" / "filler-contract.json"
+    assert filler.is_file() and not filler.is_symlink()
+    assert state_contract.resolve_row(
+        "filler + acceptance-wait state",
+        state_root=state,
+        env={},
+        home=home,
+        cwd=project,
+    ) == (state / "pact-filler-state",)
+    assert set(state_contract.resolved_compat_writes(env={}, home=home, cwd=project)) == {
+        "memory-db",
+        "project-memory",
+        "backlog",
+        "agent-memory",
+    }
+    assert list(home.iterdir()) == []
+    assert list(kimi.iterdir()) == []
 
 
 def test_test_memory_dir_and_project_dir_are_honoured(tmp_path: Path) -> None:
@@ -342,5 +398,5 @@ def test_doctor_reports_the_contract_payload(
     payload = json.loads(capsys.readouterr().out)
     assert "compat_root" in payload
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
-    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 20
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 22
     assert payload["contract_artifact"] == "docs/state-contract.md"
