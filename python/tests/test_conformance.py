@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -26,8 +28,35 @@ def plugin_root() -> Path:
 
 
 @pytest.fixture(scope="module")
-def report() -> ConformanceReport:
-    return run_conformance(plugin_root())
+def conformance_sandbox(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[ConformanceReport, Path, Path]:
+    sandbox = tmp_path_factory.mktemp("conformance-host-sentinel")
+    host_home = sandbox / "host-home"
+    host_kimi = sandbox / "host-kimi"
+    host_home.mkdir()
+    host_kimi.mkdir()
+    with patch.dict(
+        os.environ,
+        {"HOME": str(host_home), "KIMI_CODE_HOME": str(host_kimi)},
+    ):
+        report = run_conformance(plugin_root(), state_root=sandbox / "state")
+    return report, host_home, host_kimi
+
+
+@pytest.fixture(scope="module")
+def report(
+    conformance_sandbox: tuple[ConformanceReport, Path, Path],
+) -> ConformanceReport:
+    return conformance_sandbox[0]
+
+
+def test_the_corpus_does_not_touch_inherited_host_roots(
+    conformance_sandbox: tuple[ConformanceReport, Path, Path],
+) -> None:
+    _report, host_home, host_kimi = conformance_sandbox
+    assert list(host_home.iterdir()) == []
+    assert list(host_kimi.iterdir()) == []
 
 
 def run_of(
