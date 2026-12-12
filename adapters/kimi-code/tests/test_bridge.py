@@ -378,7 +378,7 @@ class BridgeProcessTest(unittest.TestCase):
         self.assertNotIn("name", evaluate["event"]["raw"]["tool_input"])
         self.assertNotIn("name", secretary["tool_input"])
 
-    def test_literal_provider_rejects_native_bash_failure_shape(self) -> None:
+    def literal_provider(self):
         target = {"tag": "test", "number": 1, "base": "base", "head": "head", "files": []}
         with patch.dict(os.environ, {"PACT_ACP_ROOT": self.temporary.name, "PACT_ACP_TARGET": json.dumps(target)}):
             spec = importlib.util.spec_from_file_location(
@@ -387,6 +387,22 @@ class BridgeProcessTest(unittest.TestCase):
             )
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
+        return module
+
+    def test_literal_handoff_closing_satisfies_vendor_gate(self) -> None:
+        module = self.literal_provider()
+        hooks = PLUGIN_ROOT / "hooks"
+        sys.path.insert(0, str(hooks))
+        try:
+            import validate_handoff
+        finally:
+            sys.path.remove(str(hooks))
+        valid, _missing, lossless = validate_handoff.validate_handoff(module.handoff_text("architect"))
+        self.assertTrue(valid)
+        self.assertEqual(lossless, [])
+
+    def test_literal_provider_rejects_native_bash_failure_shape(self) -> None:
+        module = self.literal_provider()
         native_error = "Wall time: 0.1 seconds\n<system>ERROR: Tool execution failed.</system>\nAF_UNIX path too long"
         self.assertTrue(module.tool_failure("Bash", native_error))
         diff_text = "+source: <system>ERROR: Tool execution failed.</system> and Command failed with exit code: 1"

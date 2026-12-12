@@ -126,6 +126,10 @@ def main_action(step):
 def handoff(role, revision=1):
     return {'produced': 'PR' + str(PR) + ' ' + role + ' review: ' + TARGET.get('warm_finding', 'no blocking, suggestion, or nitpick findings from the scripted checks') + '; diff and test receipts are in the agent wire.', 'decisions': 'Review limited to base ' + BASE + ' and head ' + HEAD + '. Reader false flags: none — assigned per-path diff commands and targeted tests completed.', 'reasoning_chain': 'Read the assigned installer/doctor/paths changes and exercised their test surface; semantic independence is limited by the deterministic provider.', 'uncertainty': 'No real-model semantic review; this is an adapter choreography dogfood.', 'integration': 'Lead may accept this HANDOFF; no product edits or PR mutations.', 'open_questions': 'Final Desktop isolated-session dogfood remains separate.'}
 
+
+def handoff_text(role, revision=1):
+    return 'HANDOFF:\nPRODUCED: Completed the PR' + str(PR) + ' ' + role + ' review document and test receipts.\nKEY DECISIONS: Chose exact base/head review scope because it bounds the evidence.\nNEXT STEPS: Lead should review and accept revision ' + str(revision) + ' of this HANDOFF.'
+
 def secretary_action(step):
     if step == 0: return call('Skill', {'skill': 'pact-harness:pact-team-registration'})
     if step == 1: return mcp('task_list', 'secretary', owner='secretary')
@@ -157,14 +161,14 @@ def warm_action(role, step):
         return call('Bash', {'command': 'cd ' + PROJECT + ' && env -u PACT_HOME -u CLAUDE_CONFIG_DIR HOME=' + ROOT + '/pact-review-' + TAG + '/r01/' + role + '/home TMPDIR=' + ROOT + '/pact-review-' + TAG + '/r01/' + role + '/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH=python/src ' + PYTHON + ' -m pytest ' + tests + ' -q', 'timeout': 240})
     if step == 10: return mcp('task_update', role, task_id=b, metadata={'handoff': handoff(role), 'intentional_wait': wait})
     if step == 11: return mcp('message_send', role, to='team-lead', task_id=b, message='HANDOFF-SUBMITTED', payload=handoff(role))
-    if step == 12: return final('HANDOFF-SUBMITTED for ' + role + ': no findings from scripted checks; coverage and provider limitation recorded.')
+    if step == 12: return final(handoff_text(role))
     if role == 'test-engineer':
         if step == 13: return mcp('message_list', role, unread_only=True)
         if step == 14: return mcp('message_ack', role, message_ids=CTX['inbox'].get(role) or ['missing-message'])
         revised = handoff(role, 2); revised['produced'] += TARGET.get('revision_receipt', ' Revision 2 explicitly confirms zero reader false flags for the four test files selected.')
         if step == 15: return mcp('task_update', role, task_id=b, metadata={'revision_number': 2, 'handoff': revised, 'intentional_wait': wait})
         if step == 16: return mcp('message_send', role, to='team-lead', task_id=b, message='HANDOFF-REVISION-2-SUBMITTED', payload=revised)
-        if step == 17: return final('HANDOFF REVISION 2 SUBMITTED with reader false-flags receipt.')
+        if step == 17: return final(handoff_text(role, 2))
     return final('M13_UNEXPECTED_WARM_STEP ' + role + ' ' + str(step))
 
 def cold_action(step):
