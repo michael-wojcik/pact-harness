@@ -35,7 +35,7 @@ const server = net.createServer((connection) => {
     if (newline === -1) return;
     const request = JSON.parse(data.slice(0, newline));
     if (first && mode === 'timeout') return;
-    if (first && mode === 'stale') {
+    if (first && mode === 'stale' && request.type === 'ping') {
       connection.end(
         JSON.stringify({
           type: 'ping',
