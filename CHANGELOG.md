@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.11.1 — prepared (not tagged; PR pending)
+## v0.11.1 — released (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist and a body generated from this section by the hardened lane, PyPI verified; npm publish job succeeded, registry propagation pending at close-out)
 
 Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
 doctor/worker-record guard; the rest is test, CI and release-lane hardening.
