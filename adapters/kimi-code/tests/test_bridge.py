@@ -72,6 +72,7 @@ class BridgeProcessTest(unittest.TestCase):
         pythonpath = str(PLUGIN_ROOT.parents[1] / "python" / "src")
         with patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
             for native in payloads:
+                native = {**native, "cwd": str(self.temporary.name)}
                 with self.subTest(event=native["hook_event_name"], call_id=native.get("tool_call_id")):
                     event_name = native["hook_event_name"]
                     event_kind = {

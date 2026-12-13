@@ -206,7 +206,10 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
         assert receipt["nativeAgentCalls"], workflow
         assert receipt["mcpCalls"] > 0, workflow
         assert len(receipt["sha256"]["provider"]) == 64, workflow
-        acp_path = Path(receipt["root"]) / "artifacts" / "acp-workflow.jsonl"
+        acp_path = Path(receipt["root"])
+        if not acp_path.is_absolute():
+            acp_path = root / acp_path
+        acp_path = acp_path / "artifacts" / "acp-workflow.jsonl"
         assert acp_path.is_file(), (workflow, acp_path)
         assert hashlib.sha256(acp_path.read_bytes()).hexdigest() == receipt["sha256"]["acp"], workflow
         assert receipt["nativeAgentCalls"] == _raw_native_agent_calls(acp_path), workflow
@@ -223,6 +226,29 @@ def _assert_kimi_parity_inventory(root: Path) -> None:
     assert "session_refreshed" in by_workflow["refresh"]["journalEventTypes"]
     assert "session_end" in by_workflow["wrap-up"]["journalEventTypes"]
     assert by_workflow["wrap-up"]["cleanup"] == {"worktreeAbsent": True, "branchAbsent": True, "prState": "NONE"}
+
+
+def test_workflow_receipts_have_no_credentials_or_host_local_paths() -> None:
+    root = harness_root()
+    sensitive_field = re.compile(
+        r'(?i)(?:\\?")[^"\n]*(?:token|secret|password|credential|authorization|api_?key|private_key)[^"\n]*(?:\\?")\s*:'
+    )
+    credential_material = re.compile(
+        r'Bearer\s+[A-Za-z0-9_.-]{8,}|sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|'
+        r'github_pat_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]+|xox[baprs]-[A-Za-z0-9-]+|'
+        r'BEGIN [A-Z ]*PRIVATE KEY'
+    )
+    host_local_path = re.compile(
+        r'(?:/private)?/tmp(?:/|\b)|/Users(?:/|\b)|/home(?:/|\b)|'
+        r'/var/folders(?:/|\b)|/opt/hostedtoolcache(?:/|\b)'
+    )
+    for path in sorted((root / "docs" / "conformance" / "kimi-code-workflow-receipts").rglob("*")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert not sensitive_field.search(text), path
+        assert not credential_material.search(text), path
+        assert not host_local_path.search(text), path
     readme = _page("README.md")
     assert "29 registered modules, 4 async" in _normalise(readme)
     assert "docs/platforms/kimi-code.md" in readme

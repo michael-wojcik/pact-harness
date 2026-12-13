@@ -206,7 +206,9 @@ def test_dsh_declares_the_enforced_tier(capsys: pytest.CaptureFixture[str]) -> N
 def test_paths_json_reports_separate_memory(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["paths", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["state_root"].endswith(".pact") or "CLAUDE_CONFIG_DIR" in payload["state_root_source"]
+    state = paths.resolve_state_root(adapter=payload["adapter"])
+    assert payload["state_root"] == str(state.path)
+    assert payload["state_root_source"] == state.source
     assert payload["memory_dir"].startswith(str(paths.Path.home()))
     assert "pact-memory" in payload["memory_dir"]
 
@@ -448,6 +450,16 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
         cli,
         "inspect_vendor",
         lambda *args: SimpleNamespace(exists=True, problems=(), to_dict=lambda: {"at_pin": True}),
+    )
+    root = paths.find_harness_root()
+    assert root is not None
+    vendored = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert vendored is not None
+    real_registry = cli.HookRegistry.from_plugin_root
+    monkeypatch.setattr(
+        cli.HookRegistry,
+        "from_plugin_root",
+        lambda _plugin: real_registry(vendored),
     )
     from pact_harness.install import kimi_code
 

@@ -150,7 +150,7 @@ def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Pa
     assert config.read_text(encoding="utf-8") == "default_permission_mode = 'manual'\n"
     mcp_activation = read_json(mcp)
     assert mcp_activation["mcpServers"]["user"] == {"command": "user-server"}
-    assert mcp_activation["mcpServers"]["pact"]["command"] == sys.executable
+    assert Path(mcp_activation["mcpServers"]["pact"]["command"]).resolve() == Path(sys.executable).resolve()
     assert result.mcp_config == mcp
     activation = read_json(kimi / "plugins" / "installed.json")
     assert activation["plugins"][0]["id"] == "other"
@@ -171,7 +171,7 @@ def test_install_is_managed_atomic_and_preserves_user_configuration(tmp_path: Pa
         assert "SECRET_TOKEN" not in command
         assert "-P" in command and "-S" in command
     pact = manifest["mcpServers"]["pact"]
-    assert pact["command"] == sys.executable
+    assert Path(pact["command"]).resolve() == Path(sys.executable).resolve()
     assert pact["env"]["PACT_HOME"] == str(state)
     assert pact["env"]["KIMI_CODE_HOME"] == str(kimi)
     assert pact["env"]["PACT_KIMI_MODE"] == "shadow"
