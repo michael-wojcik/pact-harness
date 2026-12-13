@@ -1,0 +1,505 @@
+/**
+ * G-58 forge readiness consumer — bridge witnesses (W1, W2, W5, W6 bridge side).
+ *
+ * The record is a doctor-visible availability signal, never authority. These
+ * tests drive the real module with a fake ctx/forge and a fixture git store:
+ * no network, no host app, no real forge service.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { buildForgeReadinessRecord } from '../lib/forge_readiness.js';
+import { normalizeConfig } from '../index.js';
+import {
+  MESSAGE_BOUND,
+  parseRemoteUrl,
+  probeAndRecordForgeReadiness,
+  recordForgeReadinessWhenReady,
+  repositoryFromCwd,
+  resolveStateRoot,
+  sanitizeMessage,
+} from '../lib/forge_readiness.js';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
+const SRC = path.join(REPO_ROOT, 'python', 'src');
+
+function scratch(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function gitRoot({ config, name = 'repo' } = {}) {
+  const root = path.join(scratch('forge-git-'), name);
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, '.git', 'config'),
+    config ?? '[remote "origin"]\n\turl = git@github.com:michael-wojcik/pact-harness.git\n',
+  );
+  return root;
+}
+
+function fakeForge({
+  state = 'ready',
+  message = null,
+  pluginVersion = '1.2.3',
+  repository = { forge: 'github', host: 'github.com', owner: 'michael-wojcik', name: 'pact-harness' },
+  throwError = null,
+} = {}) {
+  const calls = [];
+  const remoteCalls = [];
+  return {
+    calls,
+    remoteCalls,
+    pluginVersion,
+    repositoryFromRemote(url) {
+      remoteCalls.push(url);
+      return repository;
+    },
+    async readiness(repo, signal) {
+      calls.push({ repository: repo, signal });
+      if (throwError) throw throwError;
+      return { state, message };
+    },
+  };
+}
+
+function ctxFor(forge) {
+  return {
+    get(name) {
+      return name === 'forge' ? forge : undefined;
+    },
+  };
+}
+
+async function waitForFile(file, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(file)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the record was never written: ' + file);
+}
+
+function recordPath(stateRoot) {
+  return path.join(stateRoot, 'pact-harness', 'forge-readiness.json');
+}
+
+test('W1: the bridge probes ctx.forge.readiness once and writes the record', async (t) => {
+  const stateRoot = scratch('forge-w1-state-');
+  const cwd = gitRoot({ name: 'w1' });
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(path.dirname(cwd), { recursive: true, force: true });
+  });
+
+  const forge = fakeForge({ message: 'authenticated' });
+  recordForgeReadinessWhenReady({
+    ctx: ctxFor(forge),
+    settings: { stateRoot },
+    cwd,
+    sessionId: 'sess-w1',
+    env: {},
+    delayMs: 0,
+  });
+  await waitForFile(recordPath(stateRoot));
+  const record = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+
+  assert.equal(record.schemaVersion, 1);
+  assert.equal(record.kind, 'forge-readiness');
+  assert.equal(record.source, 'dsh-bridge');
+  assert.equal(record.status, 'ready');
+  assert.equal(record.service.mounted, true);
+  assert.equal(record.service.pluginVersion, '1.2.3');
+  assert.deepEqual(record.repository, {
+    forge: 'github',
+    host: 'github.com',
+    owner: 'michael-wojcik',
+    name: 'pact-harness',
+  });
+  assert.equal(record.repositorySource, 'git-config');
+  assert.match(record.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(record.message, 'authenticated');
+  assert.deepEqual(record.session, { id: 'sess-w1', cwd });
+  assert.deepEqual(forge.remoteCalls, ['git@github.com:michael-wojcik/pact-harness.git']);
+
+  assert.equal(forge.calls.length, 1, 'one readiness call per activation');
+  assert.ok(forge.calls[0].signal instanceof AbortSignal);
+  assert.deepEqual(forge.calls[0].repository, record.repository);
+});
+
+test('W1b: an absent forge service records not-applicable and never throws', async (t) => {
+  const stateRoot = scratch('forge-w1b-state-');
+  const cwd = gitRoot({ name: 'w1b' });
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(path.dirname(cwd), { recursive: true, force: true });
+  });
+
+  recordForgeReadinessWhenReady({
+    ctx: { get: () => undefined },
+    settings: { stateRoot },
+    cwd,
+    env: {},
+    delayMs: 0,
+  });
+  await waitForFile(recordPath(stateRoot));
+  const record = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+  assert.equal(record.status, 'not-applicable');
+  assert.equal(record.detail, 'forge-service-absent');
+  assert.equal(record.service.mounted, false);
+});
+
+test('W2: repository identity is fs-only, worktree-aware, origin-first', (t) => {
+  const base = scratch('forge-w2-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  const simple = path.join(base, 'simple');
+  fs.mkdirSync(path.join(simple, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(simple, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:o/n.git\n',
+  );
+  assert.deepEqual(repositoryFromCwd(simple, { env: {} }), {
+    remoteUrl: 'git@github.com:o/n.git',
+    repositorySource: 'git-config',
+  });
+
+  // Fallback to the first remote when origin is absent.
+  const first = path.join(base, 'first');
+  fs.mkdirSync(path.join(first, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(first, '.git', 'config'),
+    '[remote "upstream"]\n\turl = https://github.com/u/r.git\n',
+  );
+  assert.equal(repositoryFromCwd(first, { env: {} }).remoteUrl, 'https://github.com/u/r.git');
+
+  // Worktree: .git file -> gitdir -> commondir -> main config.
+  const main = path.join(base, 'main');
+  fs.mkdirSync(path.join(main, '.git', 'worktrees', 'wt'), { recursive: true });
+  fs.writeFileSync(
+    path.join(main, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:w/t.git\n',
+  );
+  fs.writeFileSync(path.join(main, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+  const worktree = path.join(base, 'wt');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.writeFileSync(
+    path.join(worktree, '.git'),
+    'gitdir: ' + path.join('..', 'main', '.git', 'worktrees', 'wt') + '\n',
+  );
+  assert.equal(repositoryFromCwd(worktree, { env: {} }).remoteUrl, 'git@github.com:w/t.git');
+
+  // No remote, submodule pointer and GIT_DIR override all degrade to null.
+  const empty = path.join(base, 'empty');
+  fs.mkdirSync(path.join(empty, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(empty, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n');
+  assert.equal(repositoryFromCwd(empty, { env: {} }), null);
+
+  // A bare repository is not the outer checkout's repo: do not walk past it.
+  const outer = gitRoot({ name: 'outer' });
+  const bare = path.join(outer, 'bare');
+  fs.mkdirSync(path.join(bare, 'objects'), { recursive: true });
+  fs.writeFileSync(path.join(bare, 'config'), '[core]\n\tbare = true\n');
+  fs.writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+  assert.equal(repositoryFromCwd(bare, { env: {} }), null);
+
+  // A legitimate worktree whose PATH contains a "modules" directory must still
+  // resolve; only the exact <parent>/.git/modules shape is a submodule.
+  const modulesMain = path.join(base, 'modules', 'repo');
+  fs.mkdirSync(path.join(modulesMain, '.git', 'worktrees', 'wt'), { recursive: true });
+  fs.writeFileSync(
+    path.join(modulesMain, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:m/r.git\n',
+  );
+  fs.writeFileSync(path.join(modulesMain, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+  const modulesWt = path.join(base, 'modules', 'wt');
+  fs.mkdirSync(modulesWt, { recursive: true });
+  fs.writeFileSync(
+    path.join(modulesWt, '.git'),
+    'gitdir: ' + path.join('..', 'repo', '.git', 'worktrees', 'wt') + '\n',
+  );
+  assert.equal(repositoryFromCwd(modulesWt, { env: {} }).remoteUrl, 'git@github.com:m/r.git');
+
+  // Realistic submodule: its gitdir has a valid config with a remote, so this
+  // negative control only holds if the .git/modules shape is detected.
+  const parent = path.join(base, 'parent');
+  fs.mkdirSync(path.join(parent, '.git', 'modules', 'sub'), { recursive: true });
+  fs.writeFileSync(
+    path.join(parent, '.git', 'modules', 'sub', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:s/sub.git\n',
+  );
+  const submodule = path.join(parent, 'sub');
+  fs.mkdirSync(submodule, { recursive: true });
+  fs.writeFileSync(path.join(submodule, '.git'), 'gitdir: ../.git/modules/sub\n');
+  assert.equal(repositoryFromCwd(submodule, { env: {} }), null);
+  assert.equal(repositoryFromCwd(simple, { env: { GIT_DIR: '/elsewhere' } }), null);
+});
+
+test('W2b: the identity path imports no process API and spawns nothing', () => {
+  const modulePath = path.join(import.meta.dirname, '..', 'lib', 'forge_readiness.js');
+  const source = fs.readFileSync(modulePath, 'utf8');
+  const imports = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);
+  assert.deepEqual(imports.sort(), ['node:fs', 'node:os', 'node:path']);
+  assert.equal(source.includes('child_process'), false);
+  assert.equal(parseRemoteUrl('[remote "origin"]\nurl = x\n'), 'x');
+
+  // Behavioural no-spawn: a preload patches every child_process entry point,
+  // then imports the resolver and runs it; any spawn attempt bumps the counter
+  // (and throws) instead of being visible only in the import list.
+  const root = scratch('forge-nospawn-');
+  const spyFile = path.join(root, 'spawn-count');
+  const spyPath = path.join(root, 'spy.cjs');
+  const childPath = path.join(root, 'child.cjs');
+  fs.writeFileSync(
+    spyPath,
+    [
+      "const cp = require('node:child_process');",
+      "const fs = require('node:fs');",
+      'const state = { spawned: 0 };',
+      "for (const key of ['spawn','exec','execFile','execSync','execFileSync','spawnSync','fork']) {",
+      "  if (typeof cp[key] === 'function') cp[key] = () => { state.spawned += 1; throw new Error('spawn attempt'); };",
+      '}',
+      "process.on('exit', () => { try { fs.writeFileSync(process.env.SPY_FILE, String(state.spawned)); } catch {} });",
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    childPath,
+    [
+      "const { pathToFileURL } = require('node:url');",
+      '(async () => {',
+      '  const { repositoryFromCwd } = await import(pathToFileURL(process.env.FORGE_MODULE).href);',
+      '  const result = repositoryFromCwd(process.env.FORGE_CWD, { env: {} });',
+      '  process.exit(result ? 0 : 3);',
+      '})();',
+    ].join('\n'),
+  );
+  try {
+    const fixture = gitRoot({ name: 'nospawn' });
+    execFileSync(process.execPath, ['--require', spyPath, childPath], {
+      env: {
+        ...process.env,
+        SPY_FILE: spyFile,
+        FORGE_MODULE: modulePath,
+        FORGE_CWD: fixture,
+      },
+      stdio: 'ignore',
+    });
+    assert.equal(fs.readFileSync(spyFile, 'utf8'), '0', 'the resolver spawned a process');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => {
+  const stateRoot = scratch('forge-w5-state-');
+  const cwd = gitRoot({ name: 'w5' });
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(path.dirname(cwd), { recursive: true, force: true });
+  });
+
+  const hostile =
+    '\u001b[31mred\u001b[0m\u001b]0;title\u0007 ' +
+    'ghp_' + 'A'.repeat(30) + ' ' + 'x'.repeat(400);
+  const forge = fakeForge({
+    state: 'unauthenticated',
+    message: hostile,
+    repository: {
+      forge: 'github',
+      host: 'github.com',
+      owner: '\u001b[31mowner\u0007',
+      name: 'pact-harness',
+    },
+  });
+  await probeAndRecordForgeReadiness({ stateRoot, forge, cwd, env: {} });
+
+  const file = recordPath(stateRoot);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(record.status, 'unauthenticated');
+  assert.equal(record.message.includes('\u001b'), false);
+  assert.equal(record.message.includes('\u0007'), false);
+  assert.ok(record.message.length <= MESSAGE_BOUND, 'the TOTAL bound includes the suffix');
+  assert.ok(record.message.includes('[redacted]'));
+  assert.equal(/gh[pousr]_[A-Za-z0-9]{20,}/.test(record.message), false);
+  assert.equal(JSON.stringify(record).includes('ghp_'), false);
+  assert.equal(record.repository.owner, 'owner');
+  assert.equal(JSON.stringify(record).includes('\u001b'), false);
+  assert.equal(JSON.stringify(record).includes('\u0007'), false);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+
+  // A second write replaces the record atomically and leaves no temp file.
+  await probeAndRecordForgeReadiness({
+    stateRoot,
+    forge: fakeForge({ state: 'ready', message: 'ok' }),
+    cwd,
+    env: {},
+  });
+  const again = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(again.status, 'ready');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+
+  // N1: a temp left by a crashed writer is cleaned when it is old, and a fresh
+  // write still leaves only the record.
+  const staleTemp = path.join(path.dirname(file), '.forge-readiness.crashed.tmp');
+  fs.writeFileSync(staleTemp, '{}');
+  const ancient = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  fs.utimesSync(staleTemp, ancient, ancient);
+  await probeAndRecordForgeReadiness({
+    stateRoot,
+    forge: fakeForge({ state: 'ready', message: 'ok' }),
+    cwd,
+    env: {},
+  });
+  assert.equal(fs.existsSync(staleTemp), false, 'a stale temp must be cleaned');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+
+  // B2: the bound slices by code point; a split surrogate pair would write a
+  // lone surrogate the Python doctor cannot print.
+  const emoji = String.fromCodePoint(0x1f600);
+  const boundedEmoji = sanitizeMessage('a'.repeat(10) + emoji + 'tail', 11);
+  assert.equal(boundedEmoji, 'a'.repeat(10) + emoji);
+  assert.equal(
+    Array.from(boundedEmoji).every((char) => {
+      const code = char.codePointAt(0);
+      return code < 0xd800 || code > 0xdfff;
+    }),
+    true,
+  );
+
+  // Every display sink is untrusted text at the write, not just message.
+  const hostileRecord = buildForgeReadinessRecord({
+    service: { pluginVersion: 'ver\u001b]0;x\u0007sion' },
+    repository: { forge: 'github', host: 'h', owner: '\u001b[31mowner\u0007', name: 'n' },
+    repositorySource: 'git-config',
+    status: 'unknown',
+    message: 'm',
+    detail: 'before\u001b]0;x\u0007after',
+  });
+  assert.equal(hostileRecord.repository.owner, 'owner');
+  assert.equal(hostileRecord.detail, 'beforeafter');
+  assert.equal(hostileRecord.service.pluginVersion, 'version');
+  assert.equal(JSON.stringify(hostileRecord).includes('\u001b'), false);
+});
+
+test('the bridge and Python resolve one state root from the same environment', (t) => {
+  const home = scratch('forge-home-');
+  const custom = scratch('forge-custom-');
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(custom, { recursive: true, force: true });
+  });
+
+  const cases = [
+    { label: 'absent', env: {} },
+    { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
+    { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
+    { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
+    // pathlib: home / '/x' is '/x'; Node's path.join would keep the home
+    // prefix, so the bridge resolver rebases the same way.
+    { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
+  ];
+  const python = process.env.PACT_DSH_PYTHON || 'python3';
+  // F3a: a scrubbed child environment. Ambient PACT_HOME must not skew the
+  // comparison; only the case env plus the interpreter path is inherited.
+  const baseChildEnv = { PATH: process.env.PATH || '', PYTHONPATH: SRC, HOME: home };
+  const previousPactHome = process.env.PACT_HOME;
+  process.env.PACT_HOME = '/tmp/ambient-decoy-must-not-be-read';
+  const script =
+    "import json, sys\n" +
+    'from pathlib import Path\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1]), home=Path(sys.argv[2])).path)";
+  try {
+    for (const item of cases) {
+      const expected = execFileSync(python, ['-c', script, JSON.stringify(item.env), home], {
+        encoding: 'utf8',
+        env: { ...baseChildEnv, ...item.env },
+      }).trim();
+      assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
+    }
+  } finally {
+    if (previousPactHome === undefined) delete process.env.PACT_HOME;
+    else process.env.PACT_HOME = previousPactHome;
+  }
+
+  // F4: a null config value is absent, not an error; it falls back to PACT_HOME
+  // and then the adapter default (base f01bbb1 behaviour).
+  assert.equal(normalizeConfig({ stateRoot: null }, { PACT_HOME: custom }).stateRoot, custom);
+  assert.equal(
+    normalizeConfig({ stateRoot: null }, {}).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.throws(() => normalizeConfig({ stateRoot: 123 }, {}), TypeError);
+
+  // A '..' segment folds lexically in JS but the OS resolves symlinks first, so
+  // the bridge refuses rather than writing a record the doctor would not read.
+  assert.throws(
+    () => resolveStateRoot({ env: { PACT_HOME: '~/../x' }, home }),
+    /\.\./,
+  );
+  assert.throws(
+    () => normalizeConfig({ stateRoot: '/tmp/a/../b' }, {}),
+    /\.\./,
+  );
+
+  // F3b: an explicit config.stateRoot has no Python twin. The witness above
+  // covers env-derived resolution only; a deployment using the config override
+  // must give the doctor the same PACT_HOME, or the doctor reads elsewhere.
+});
+
+test('W6: the record is written for the doctor and read by nothing else', () => {
+  const bridgeRoot = path.resolve(import.meta.dirname, '..');
+  const allowed = new Set(['lib/forge_readiness.js', 'index.js']);
+  const writers = [];
+  const indexSource = fs.readFileSync(path.join(bridgeRoot, 'index.js'), 'utf8');
+  if (
+    indexSource.includes('forge-readiness.json') ||
+    indexSource.includes('recordForgeReadinessWhenReady') ||
+    indexSource.includes('forge_readiness')
+  ) {
+    writers.push('index.js');
+  }
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.js')) {
+        const text = fs.readFileSync(full, 'utf8');
+        if (
+          text.includes('forge-readiness.json') ||
+          text.includes('recordForgeReadinessWhenReady') ||
+          text.includes('forge_readiness')
+        ) {
+          writers.push(path.relative(bridgeRoot, full).split(path.sep).join('/'));
+        }
+      }
+    }
+  };
+  walk(path.join(bridgeRoot, 'lib'));
+  assert.deepEqual(writers.sort(), [...allowed].sort());
+
+  // No OTHER module may even name forge: that covers a decision, a worker, a
+  // tool, and any future module that opens the record by another path.
+  for (const entry of fs.readdirSync(path.join(bridgeRoot, 'lib'))) {
+    if (!entry.endsWith('.js') || entry === 'forge_readiness.js') continue;
+    const text = fs.readFileSync(path.join(bridgeRoot, 'lib', entry), 'utf8');
+    assert.equal(/\bforge\b/i.test(text), false, 'only the writer may name forge: ' + entry);
+  }
+  assert.equal(
+    fs.readFileSync(path.join(bridgeRoot, 'index.js'), 'utf8').includes('pact_forge_status'),
+    false,
+  );
+
+  // The plain sanitizer keeps its bounded, control-free contract.
+  assert.equal(sanitizeMessage('a'.repeat(10), 5), 'aaaaa');
+  const bounded = sanitizeMessage('x'.repeat(400));
+  assert.ok(bounded.length <= MESSAGE_BOUND);
+  assert.ok(bounded.endsWith(' [truncated]'));
+});

@@ -45,6 +45,7 @@ from .paths import (
     resolve_state_root,
 )
 from .runtime.decode import sanitize_directive_text
+from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
@@ -595,10 +596,11 @@ def _journal_summary_entry(journal: Mapping[str, object]) -> str | None:
 
 # --- GitHub readiness -------------------------------------------------------
 #
-# The doctor's one forge-adjacent signal, and the answer to "is this ref missing,
-# or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated: this is a
-# warning-class diagnostic, never a bridge decision and never a substitute for a
-# forge consumer -- the adapter still never consults forge. The probe is a
+# The doctor's GitHub availability signal, and the answer to "is this ref
+# missing, or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated:
+# this is a warning-class diagnostic, never a bridge decision and never a gate
+# input. It is not the forge consumer: the BRIDGE calls ctx.forge.readiness and
+# writes the forge readiness record this doctor reads separately; this row is a
 # short-timeout `gh` subprocess (no HTTP client, no dependency). At most two
 # calls: the auth probe, then one reachability/readiness probe (the branches are
 # mutually exclusive, so 2 x 5 s is the worst case). PACT_GH overrides the command
@@ -860,6 +862,306 @@ def _bundle_state(value: object) -> str:
     return "not probed by this record"
 
 
+#: The G-58 forge row's freshness bound: older than this is stale.
+FORGE_READINESS_FRESH_SECONDS = 24 * 3600
+#: Every record state this doctor recognizes; anything else is unknown.
+FORGE_READINESS_STATES = frozenset(
+    {"ready", "unauthenticated", "unavailable", "not-applicable", "unknown"}
+)
+
+
+def _forge_age_text(seconds: int | None) -> str:
+    if seconds is None:
+        return "unknown age"
+    if seconds < 60:
+        return f"{seconds}s ago"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+#: A record larger than this is not read; the bridge's own record is tiny.
+FORGE_RECORD_MAX_BYTES = 64 * 1024
+#: A checkedAt more than this far in the future is untrusted clock data.
+FORGE_FUTURE_SKEW_SECONDS = 300
+#: The only record markers this doctor accepts.
+FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
+
+
+def _forge_scrub_surrogates(text: str) -> str:
+    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
+    )
+
+
+def _forge_display_text(raw: object, *, bound: int = 240) -> str:
+    """One sanitized, bounded display line of unparseable record text."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = sanitize_directive_text(raw, bound=bound)
+    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
+    # controls does not remove it, and printing it raises. Replace, never crash.
+    cleaned = _forge_scrub_surrogates(cleaned)
+    collapsed = " ".join(cleaned.split())
+    # The bound is the TOTAL: sanitize_directive_text may add a marker line,
+    # which must not push the display field past its nominal bound.
+    if len(collapsed) <= bound:
+        return collapsed
+    suffix = " [truncated]"
+    if bound <= len(suffix):
+        return collapsed[:bound]
+    return collapsed[: bound - len(suffix)] + suffix
+
+
+def _forge_clean_repository(raw: object) -> dict[str, str] | None:
+    """Whitelist the four identity fields; every value is untrusted text."""
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key in ("forge", "host", "owner", "name"):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=120)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_clean_service(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, object] = {}
+    if isinstance(raw.get("mounted"), bool):
+        cleaned["mounted"] = raw["mounted"]
+    if isinstance(raw.get("pluginVersion"), str):
+        rendered = _forge_display_text(raw["pluginVersion"], bound=80)
+        if rendered:
+            cleaned["pluginVersion"] = rendered
+    return cleaned or None
+
+
+def _forge_clean_session(raw: object) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key, bound in (("id", 200), ("cwd", 400)):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=bound)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_attribution(session: Mapping[str, str] | None) -> str:
+    if not session:
+        return ""
+    id_text = session.get("id")
+    cwd_text = session.get("cwd")
+    if id_text and cwd_text:
+        return f"; session {id_text} @ {cwd_text}"
+    if id_text:
+        return f"; session {id_text}"
+    if cwd_text:
+        return f"; cwd {cwd_text}"
+    return ""
+
+
+def _forge_readiness(path: Path) -> dict[str, Any]:
+    """Read the bridge's forge readiness record; never green on doubt.
+
+    The record is untrusted text and reported evidence, not authority. Every
+    record-derived string is sanitized and bounded before it reaches a display
+    sink; an absent record is its own 'not reported' state (never green); a
+    record with foreign markers, a corrupt shape, a mounted-less provider
+    state, a future checkedAt or stale age can never render ready. Consumer-side
+    states stay distinct from provider states, so "no forge bundle in this
+    profile" never reads as "GitHub is down".
+    """
+    payload: dict[str, Any] = {
+        "status": "not-reported",
+        "record_status": None,
+        "display": "not reported (no bridge record)",
+        "reason": None,
+        "checkedAt": None,
+        "ageSeconds": None,
+        "stale": False,
+        "service": None,
+        "repository": None,
+        "session": None,
+        "message": None,
+        "detail": None,
+    }
+    def unreadable(reason: str) -> dict[str, Any]:
+        payload.update(
+            {
+                "status": "unknown",
+                "display": "unknown (record unreadable)",
+                "reason": _forge_display_text(reason),
+                "stale": False,
+            }
+        )
+        return payload
+
+    # Open the record ONCE, non-blocking, and type-check the HANDLE - never the
+    # path. An is_file() gate races an agent-writable path being swapped for a
+    # FIFO between the gate and the open; opening a FIFO for read would block
+    # the doctor forever. O_NONBLOCK makes a FIFO open return immediately, and
+    # fstat on the descriptor is the authoritative type decision.
+    try:
+        opened = read_regular_file(path, max_bytes=FORGE_RECORD_MAX_BYTES)
+    except RecordReadError as exc:
+        return unreadable(str(exc))
+    if opened is None:
+        return payload
+    raw, _ = opened
+    if len(raw) > FORGE_RECORD_MAX_BYTES:
+        return unreadable("record exceeds the 64 KiB read cap")
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        # A deeply nested (but valid) record can hit the C parser's recursion
+        # limit on 3.12; that is malformed evidence, never a doctor crash.
+        return unreadable("record nesting exceeds the parser depth")
+    except (OSError, ValueError) as exc:
+        return unreadable(f"record unreadable: {exc}")
+    if not isinstance(loaded, dict):
+        return unreadable("record is not a JSON object")
+    # S2: a syntactically valid foreign record is not a forge readiness record.
+    schema_version = loaded.get("schemaVersion")
+    if (
+        loaded.get("kind") != FORGE_RECORD_MARKERS[0]
+        or not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version != FORGE_RECORD_MARKERS[1]
+        or loaded.get("source") != FORGE_RECORD_MARKERS[2]
+    ):
+        return unreadable("record markers are not forge-readiness/schemaVersion 1/dsh-bridge")
+
+    record_status = loaded.get("status")
+    service = _forge_clean_service(loaded.get("service"))
+    repository = _forge_clean_repository(loaded.get("repository"))
+    session = _forge_clean_session(loaded.get("session"))
+    message_text = _forge_display_text(loaded.get("message"))
+    detail = _forge_display_text(loaded.get("detail")) or None
+    host = repository.get("host") if repository else None
+    owner = repository.get("owner") if repository else None
+    name = repository.get("name") if repository else None
+    has_repository = all(isinstance(value, str) and value for value in (host, owner, name))
+    attribution = _forge_attribution(session)
+
+    checked_at = loaded.get("checkedAt")
+    try:
+        moment = datetime.fromisoformat(str(checked_at).replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        # Normalization belongs inside the guard: astimezone() on a year-1 local
+        # time can overflow when converted to UTC (New-1).
+        normalized_checked = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        now = datetime.now(timezone.utc)
+        if (moment - now).total_seconds() > FORGE_FUTURE_SKEW_SECONDS:
+            return unreadable("record checkedAt is in the future")
+        age_seconds: int = max(0, int((now - moment).total_seconds()))
+    except (OverflowError, TypeError, ValueError):
+        return unreadable("record has no valid checkedAt")
+    stale = age_seconds > FORGE_READINESS_FRESH_SECONDS
+
+    if not isinstance(record_status, str) or record_status not in FORGE_READINESS_STATES:
+        # Never echo the untrusted value: it would reach the warning line.
+        return unreadable("record status is not a recognized readiness state")
+
+    payload.update(
+        {
+            "record_status": record_status,
+            "checkedAt": normalized_checked,
+            "ageSeconds": age_seconds,
+            "stale": stale,
+            "service": service,
+            "repository": repository,
+            "session": session,
+            "message": message_text or None,
+            "detail": detail,
+        }
+    )
+
+    # Lead ruling: staleness applies to EVERY record state except absent. An
+    # old not-applicable or unknown record is not current evidence.
+    if stale:
+        payload.update(
+            {
+                "status": "stale",
+                "display": (
+                    f"stale (checked {_forge_age_text(age_seconds)}); "
+                    f"last state {record_status}{attribution}"
+                ),
+                "reason": f"record older than {FORGE_READINESS_FRESH_SECONDS // 3600}h",
+            }
+        )
+        return payload
+
+    if record_status == "ready":
+        if not (
+            isinstance(service, dict)
+            and service.get("mounted") is True
+            and has_repository
+        ):
+            return unreadable("ready record without a mounted service and repository")
+        payload.update(
+            {
+                "status": "ready",
+                "display": (
+                    f"ready ({host}/{owner}/{name}, checked "
+                    f"{_forge_age_text(age_seconds)}){attribution}"
+                ),
+            }
+        )
+        return payload
+
+    if record_status in ("unauthenticated", "unavailable"):
+        if not (isinstance(service, dict) and service.get("mounted") is True):
+            return unreadable(f"{record_status} record without a mounted service")
+        where = (
+            f" ({host}/{owner}/{name}, checked {_forge_age_text(age_seconds)})"
+            if has_repository
+            else f" (checked {_forge_age_text(age_seconds)})"
+        )
+        suffix = f": {message_text}" if message_text else ""
+        payload.update(
+            {
+                "status": record_status,
+                "display": record_status + where + suffix + attribution,
+                "reason": (
+                    f"the host's forge service reported {record_status}" + suffix
+                ),
+            }
+        )
+        return payload
+
+    if record_status == "not-applicable":
+        reason = detail or "no reason recorded"
+        payload.update(
+            {
+                "status": "not-applicable",
+                "display": f"not applicable ({reason}){attribution}",
+                "reason": reason,
+            }
+        )
+        return payload
+
+    reason_text = message_text or detail or "no reason recorded"
+    payload.update(
+        {
+            "status": "unknown",
+            "display": f"unknown ({reason_text}){attribution}",
+            "reason": reason_text,
+        }
+    )
+    return payload
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-17: normalise before the implemented check, so `--adapter generic` and
     # `--adapter mcp` report the same platform rather than one claiming the
@@ -1029,28 +1331,34 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except PactHarnessError:
             applicability_payload = None
 
+    adapter_definition = get_adapter(adapter) if implemented else None
+    tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
+    claim_declaration = getattr(adapter_definition, "claim_matrix", None)
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
+
     event_coverage_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and plugin is not None:
+    if adapter in {"dsh", "kimi-code"} and root is not None and plugin is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
             read_bridge_inventory,
+            read_kimi_bridge_inventory,
             summarize,
         )
 
-        events_js, tools_js = bridge_inventory_paths(root)
         try:
-            report = evaluate_coverage(
-                plugin, adapter, read_bridge_inventory(events_js, tools_js)
-            )
-        except CoverageError as exc:
-            # An installed wheel need not ship adapters/dsh, and node may be
-            # absent: the evidence is unreadable, not the platform broken. One
-            # warning keeps the doctor usable while saying the check did not run.
-            warnings.append(f"event coverage unavailable: {exc}")
-        except PactHarnessError as exc:
-            warnings.append(f"event coverage unavailable: {exc}")
+            if adapter == "dsh":
+                events_js, tools_js = bridge_inventory_paths(root)
+                inventory = read_bridge_inventory(events_js, tools_js)
+            else:
+                inventory = read_kimi_bridge_inventory(root)
+            report = evaluate_coverage(plugin, adapter, inventory)
+        except (CoverageError, PactHarnessError) as exc:
+            if adapter == "dsh":
+                warnings.append(f"event coverage unavailable: {exc}")
+            else:
+                errors.append(f"event_coverage_load_failed: {exc}")
         else:
             event_coverage_payload = summarize(report)
             for declaration in report.unsupported:
@@ -1059,7 +1367,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     matrix_obj: Any = None
     matrix_error: str | None = None
-    if adapter == "dsh":
+    if conformance_enabled:
         from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
         if root is None:
@@ -1067,11 +1375,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             warnings.append(f"gate matrix unavailable: {matrix_error}")
         else:
             try:
-                matrix_obj = load_matrix(harness_matrix_path(root))
+                matrix_path = (
+                    harness_matrix_path(root)
+                    if adapter == "dsh"
+                    else harness_matrix_path(root, adapter)
+                )
+                matrix_obj = load_matrix(matrix_path)
             except GateMatrixError as exc:
-                # In a checkout an unreadable/corrupt matrix is a broken SSOT,
-                # not a missing optional: the doctor fails (S3). The wheel path
-                # above stays warning-only.
                 matrix_error = str(exc)
                 errors.append(f"gate_matrix_load_failed: {exc}")
 
@@ -1084,6 +1394,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
         except (OSError, ValueError) as exc:
             activation_error = f"cannot read {activation_path}: {exc}"
+    elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
+        managed_gates = kimi_code_payload.get("gates")
+        if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
+            activation_payload = {
+                "mode": managed_gates["mode"],
+                "activatedAt": "validated managed-plugin configuration",
+            }
 
     profile_settings: Mapping[str, Any] | None = None
     if matrix_obj is not None:
@@ -1109,6 +1426,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"gate_profile_ambiguous: multiple pact-harness profiles found ({names}); "
                 "gate drift is not compared -- pass --profile to pact mode"
             )
+    if adapter == "kimi-code" and isinstance(activation_payload, dict):
+        profile_settings = {"mode": activation_payload.get("mode")}
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -1155,54 +1474,81 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             profile=profile_settings,
             activation=activation_payload,
             env=gate_env,
+            adapter_id=adapter,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)
         warnings.extend(gates_report.warnings)
 
     tool_catalog_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
+    if conformance_enabled and root is not None:
         from .conformance.catalog import ToolCatalogError, evaluate_catalog_path
         from .conformance.catalog import summarize as summarize_catalog
 
-        declaration = getattr(get_adapter(adapter), "tool_catalog", None)
-        if not isinstance(declaration, str) or not declaration.strip():
+        if not isinstance(tool_catalog_declaration, str) or not tool_catalog_declaration.strip():
             warnings.append("tool catalog unavailable: the adapter declares no tool catalog")
         else:
-            catalog_file = Path(declaration)
+            catalog_file = Path(tool_catalog_declaration)
             if not catalog_file.is_absolute():
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
             live_scope: str | None = None
-            if isinstance(activation_payload, dict):
+            if adapter == "dsh" and isinstance(activation_payload, dict):
                 tools_record = activation_payload.get("tools")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
                     live_tools = [str(name) for name in tools_record["names"]]
                     scope_value = tools_record.get("scope")
-                    # P6 §2.6: a legacy record has no scope field; None keeps
-                    # the old per-row drift behaviour plus a provenance note.
                     live_scope = scope_value if isinstance(scope_value, str) else None
+            elif isinstance(kimi_code_payload, dict):
+                tools_record = kimi_code_payload.get("tool_claims")
+                if isinstance(tools_record, dict) and isinstance(tools_record.get("tools"), list):
+                    live_tools = [
+                        f"mcp__pact__{name}"
+                        for name in tools_record["tools"]
+                        if isinstance(name, str)
+                    ]
+            observed_tools = (
+                event_coverage_payload.get("native_tools")
+                if isinstance(event_coverage_payload, dict)
+                else None
+            )
+            observed_names = (
+                [str(name) for name in observed_tools]
+                if isinstance(observed_tools, list)
+                else None
+            )
             try:
                 catalog_report = evaluate_catalog_path(
                     catalog_file,
                     matrix=matrix_obj,
                     live_tools=live_tools,
                     live_scope=live_scope,
+                    adapter_id=adapter,
+                    observed_tools=observed_names,
+                    live_channel="bridge" if adapter == "kimi-code" else None,
+                    live_drift_is_error=adapter == "kimi-code",
                 )
             except ToolCatalogError as exc:
-                warnings.append(f"tool catalog unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"tool catalog unavailable: {exc}")
+                else:
+                    errors.append(f"tool_catalog_load_failed: {exc}")
             else:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
                 warnings.extend(catalog_report.warnings)
 
     claim_matrix_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
-        from .conformance.claims import ClaimMatrixError, evaluate_claim_matrix
-        from .conformance.claims import read_claim_matrix
+    if conformance_enabled and root is not None:
+        from .conformance.claims import (
+            ClaimMatrixError,
+            evaluate_claim_matrix,
+            read_claim_matrix,
+            unsupported_declaration_path,
+            witness_bindings_path,
+        )
         from .conformance.claims import summarize as summarize_claims
 
-        claim_declaration = getattr(get_adapter(adapter), "claim_matrix", None)
         if not isinstance(claim_declaration, str) or not claim_declaration.strip():
             warnings.append("claim matrix unavailable: the adapter declares no claim matrix")
         else:
@@ -1215,10 +1561,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     capability.value
                     for capability in get_adapter(adapter).capabilities.capabilities
                 ]
-                unsupported_file = root / "docs" / "platforms" / "unsupported.md"
+                unsupported_file = unsupported_declaration_path(root, adapter)
                 try:
                     unsupported_doc = unsupported_file.read_text(encoding="utf-8")
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     unsupported_doc = ""
                     warnings.append(
                         f"claim matrix unsupported declaration unavailable: {unsupported_file}"
@@ -1229,9 +1575,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     repo_root=root,
                     unsupported_doc=unsupported_doc,
                     adapter_id=adapter,
+                    witness_bindings_relative=witness_bindings_path(
+                        root, adapter
+                    ).relative_to(root),
                 )
             except ClaimMatrixError as exc:
-                warnings.append(f"claim matrix unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"claim matrix unavailable: {exc}")
+                else:
+                    errors.append(f"claim_matrix_load_failed: {exc}")
             else:
                 claim_matrix_payload = summarize_claims(claim_report)
                 errors.extend(claim_report.failures)
@@ -1317,6 +1669,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if github["state"] != "ready":
         warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
 
+    # G-58 forge readiness: a record-reading, warning-class row for the DSH
+    # adapter only. It reports what the host's forge service saw (never a
+    # doctor-side shell probe), is never an error or a tier input, and can
+    # never render ready from an absent, corrupt or stale record. No bridge
+    # decision consults it; this row is the whole consumer.
+    forge: dict[str, Any] | None = None
+    if adapter == "dsh":
+        forge = _forge_readiness(state.path / "pact-harness" / "forge-readiness.json")
+        if forge["status"] in ("unauthenticated", "unavailable", "unknown", "stale"):
+            warnings.append(f"forge readiness: {forge['status']} -- {forge['reason']}")
+
     if args.require_tier:
         try:
             required = Tier(args.require_tier)
@@ -1379,6 +1742,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "warnings": warnings,
         "notes": notes,
     }
+    if forge is not None:
+        payload["forge_readiness"] = forge
 
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -1629,6 +1994,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             + ("; warm available" if warm_supported() else "; warm unavailable on this platform")
         )
         print(f"github       : {github['state']} ({github['reason']})")
+        if forge is not None:
+            print(f"forge        : {forge['display']}")
         print(
             f"checks       : {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} note(s)"
         )

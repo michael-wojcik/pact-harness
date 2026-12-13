@@ -44,6 +44,59 @@ harmless Bash execution. M6's real shadow/enforce doctor runs reported zero
 errors and its post-uninstall doctor failed as expected. Neither receipt proves
 an uncaptured Desktop lifecycle or a complete PACT workflow.
 
+## M17 unified integration closeout
+
+The unified closeout is bound to `origin/main` `a0b9da1`. The verified
+integration is `d48490d` on `feat/kimicloseout-verify-unified-adapter-end`,
+with code parent `3fa7f9e`; later closeout documentation commits do not change
+that integration identity. It restores the reviewed M12 production evaluator/conformance files
+that the unified merge had omitted, retains current-main forge-readiness and
+record-safety behavior, accepts a valid custom `PACT_HOME` exactly as resolved,
+and re-pins the current tree at 1,323 collected tests with 105 skip sites and
+zero xfail. The immutable P7/P8 released ledgers were not rewritten.
+
+| Lane | Final receipt |
+|---|---|
+| Python 3.12, hermetic roots | 1,322 passed + 1 default skip; empty HOME and KIMI_CODE_HOME sentinels |
+| Kimi stdlib host | 104/104 tests |
+| DSH Node with Python 3.12 pinned | 283/283 tests, zero skips |
+| Zero-PyYAML ABI/import/frame | 91/91 tests |
+| Vendor pin and state contract | PACT v4.9.4 pin OK; 34/34 checks, zero failed/not-run, at most four declared compat writes |
+| Shadow and enforce install/doctor | Both errors=[]; 19 real MCP tools, real `pact_status`, warm health, CLI 2.10.0 and Desktop 1.7.0 |
+| Live isolation | No closeout-owned workers or crash handlers remain; live Desktop was not forwarded and live config metadata is unchanged |
+| Linux CI portability | Full unprivileged Python 3.12.16: 1,322 passed + 1 skip; host 104/104; targeted installer 25 + bridge 25, including all seven former ACP failures |
+
+The portability correction compares canonical interpreter paths and binds every
+captured ACP frame to its real temporary project directory, so symlinked Python
+installations and CI hosts without earlier M3 capture directories execute the
+same assertions. The six workflow ACP logs, their cross-session replay and the
+plan artifact are committed under `docs/conformance/kimi-code-workflow-receipts/`
+with credential fields and host-local paths removed, rebound SHA-256 values and
+intact native Agent sequences, so clean CI needs no machine-local evidence.
+
+The unified ACP review at
+`/tmp/pact-m17-review/artifacts` used session
+`session_fc711552-1de0-4aa5-ae4d-e2015ffcf642`: fresh serial architect,
+backend-coder, test-engineer and security-engineer lanes, board
+teachback/HANDOFF acceptance, test revision 2, all 342 changed paths in the cold
+lane, and same-round native resume of cold `agent-5`. Its session has zero
+PostToolUseFailure events. Earlier failed setup attempts share the appended
+hook log; the final receipt is filtered by this session ID, not by the driver's
+stale-log count. This is scripted-provider adapter choreography with real tool,
+MCP and native-Agent transitions, not real-model semantic approval.
+
+Two real Desktop 1.7.0 sandboxes, `/tmp/pact-m17-desktop10-close` and
+`/tmp/pact-m17-desktop11`, ran separately with no forwarding to the live app.
+Sessions `session_860feb94-894a-4dde-b2c6-7e264b7c0a91` and
+`session_3cd7e852-de4e-49e6-9642-240586dda4a5` each completed one permitted
+`coder` specialist and real MCP team/member/status calls with zero failure
+hooks. Native archive/disposal emitted SessionEnd before normal process exit.
+The host policy permitted one child per default main session, so the serial
+receipt uses two independent sessions rather than claiming two children in one
+main. The mock provider supplied deterministic diff checks, not model-backed
+semantic review. Raw wire, hook and provider logs plus the assertion receipts
+in `/tmp/pact-m17-closeout` preserve these boundaries.
+
 ## Install, doctor and uninstall
 
 From a checkout with the vendored submodule initialized, use distinct fresh roots
@@ -284,7 +337,7 @@ and wrap-up/cleanup. rePACT completes four serial nested specialist lanes;
 imPACT resolves a canonical signal blocker through an architect retry; plan-mode
 completes two consultations, writes a nonempty plan, and drains consolidation.
 Pause performs a real ACP `session/resume` followed by fresh serial native Agents.
-Probe `session_02d9b895-c625-47ee-b3b8-80c630b9b508` at `/tmp/p9s.qjRh5h`
+Probe `session_02d9b895-c625-47ee-b3b8-80c630b9b508` at `docs/conformance/kimi-code-workflow-receipts/cross-session-replay/artifacts/acp-workflow.jsonl`
 found that same-ID Agent resume after ACP close/session-resume replayed the prior
 child result without executing the new prompt; fresh dispatch after member
 reactivation is the operational cross-session route, while M16 retains

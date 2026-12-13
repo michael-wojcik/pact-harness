@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
-Status: canonical planning document. Last updated 2026-12-10.
-Current release: v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`).
+Status: canonical planning document. Last updated 2026-12-12.
+Current release: v0.11.0 (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag). Pinned PACT plugin: v4.9.4 (`25030f89`).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | latest released: `v0.10.1` (PR #41 → `fa04977`; tag `v0.10.1`; release workflow on the tag); main `fa04977`; `v0.9.0` (PR #37 → `1f60bbf`) is history. |
+| Repo/release | latest released: `v0.11.0` (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag); main `30a97da`; `v0.10.1` (PR #41 → `fa04977`) is history. |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | tier T2; 35/35 registrations emitted or declared unsupported (PreCompact declared); task-file mirror + `pact_task_metadata` (P1); P6 merged and released as `v0.8.0` (claim-matrix SSOT 30 rows, catalog 64 = 51 live / 9 packaged / 4 bridge, G-16 native-ask defer, C9 two-listener witness, plan-mode evidence lane) |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |
@@ -151,9 +151,11 @@ carries a read-only `github readiness` row (`ready` / `unauthenticated` /
 injectable command path (`PACT_GH`), warning-class and doctor-only. It is the
 GitHub *availability* signal the doctor was missing — it answers "is GitHub/auth
 temporarily broken, or is the ref genuinely absent?" — and it is not the
-non-advisory forge consumer G-58 requires: the adapter still never consults
-forge and no bridge decision reads the row, so the gap remains OPEN (gated) on
-the same entry criteria.
+non-advisory forge consumer G-58 requires. That consumer now exists as the
+bridge-written forge readiness record read by the doctor row (PR #54): the
+BRIDGE calls `ctx.forge.readiness` read-only at lead activation, no bridge
+decision reads the record, and the live reachability witness (W7) is still
+pending, so the gap remains OPEN (gated) on the same entry criteria.
 
 Done (do not redo): terminal_send gating (v0.1.9); AskUserQuestion normalization for the merge guard (v0.1.8); subagent role classification and child-mirror suppression (v0.1.8); request-service registration via ctx.inject; direct ToolDefinition for pact_agent; interpreter pinning; bootstrap ritual proven keyless and with a real model; v0.1.6-v0.1.9 releases; GUI proof in the desktop profile; lifecycle diagnosis of the memory chain.
 
@@ -267,7 +269,7 @@ Use this as the first message of any new session:
 | 2026-12-08 | v0.9.0 (in preparation) | P7 evidence integrity (G-54..G-57): committed witness-identity sidecar + evaluator binding (G-54), class-C evidence ledger re-pinned at `4cab773` with the U2 desktop capture record and U4's green Linux lane runs (G-55), catalog capture decision recorded with no catalog value edited (G-56), bounded hook-stderr diagnostics + journal lifecycle checker (G-57) | Python 821 / Node 247 / conformance 48/0 measured at `4cab773`; p6-host-lane runs 48123952830 (`922e89e`) and 48116878465 (`f3cea0b`) green; capture sha256 `ba90840d…`; evidence record `docs/review/p7-evidence-ledger.md` | G-54..G-57 IN PROGRESS in this slice; G-58/G-59 registered and gated (not promoted); G-60..G-62 registered OPEN |
 | 2026-12-08 | v0.9.0 (prepared) | P7 review remediation + release prep: cycle-1 exact-status/identity binding (B1), cycle-2 row-bound artifact/date/path binding + allowed-path set, dispatch-time prepare measurement (pre-slice 821 / +22 / 843 passed / release line `v0.9.0`, no sha pin), superseded by the delivered tuple in `docs/review/p7-evidence-ledger.md` §3, G-62 registration (untrusted hook stderr), roadmap/progress precision; manifests bumped to `0.9.0`, CHANGELOG prepared, G-54..G-57 flipped DONE; PR #37 pending merge | Dispatch-time prepare tree: Python 843 passed (+22 over the 821 pre-slice pin), Node 247, conformance 48/0, class-B lane 16/16, superseded by the delivered tuple; no commit/tag/push made by the prepare dispatch | G-54..G-57 DONE (P7; PR #37); G-58/G-59 registered and gated; G-60/G-61 registered OPEN; G-62 DONE; G-63 registered OPEN |
 | 2026-12-09 | v0.9.0 | P7 evidence integrity (G-54..G-57), released: witness-identity sidecar binding, class-C ledger re-pin, catalog capture decision, and hook diagnostics + journal lifecycle monitor; the 13-round review line (record: `docs/review/p7-integration-review.md`) closed every blocking finding with a witness — exact-status/identity ledger binding, committed-sidecar completeness, sanitized/labelled/bounded stderr with the bare `problem` preserved, source-aware and any-close journal rules, the anchored live leg — plus U8-row rejection and a literal 2,000-character stderr bound | Python 866 collected / 865 passed + 1 skipped (opt-in live leg 866), Node 247, conformance 48/0, doctor 0 errors; PR #37 → `1f60bbf`; tag `v0.9.0`; release workflow green; verified GitHub, PyPI and npm | G-54..G-57 DONE; G-58/G-59 registered and gated; G-60/G-61/G-63/G-64/G-65/G-66 OPEN; G-62 DONE |
-| 2026-12-10 | v0.10.0 | P8 residual close-out: G-60 claim-level binding, G-61 journal consumer + strict lane, G-63 diagnostic scanner, G-64 two-tier measurement + counted skip registry + frozen 93-site inventory, G-66 payload directive boundary, G-67 registered (execution compliance); PR #39 → `e0006f2`; tag `v0.10.0` | Delivered tuple (pre-slice 866; slice +48 collected tests; 914 collected / 913 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 914 passed; release line `v0.10.0`); Python 914 collected / 913 passed + 1 skipped, Node 247/247, conformance 48/0, doctor exit 0 (0 errors), lifecycle lane 36 checks / 0 failed / 0 not run; evidence record `docs/review/p8-evidence-ledger.md` | G-60/G-61/G-63/G-64/G-66 DONE (P8; PR #39, v0.10.0); G-68 registered OPEN (skip-conversion detection and census alias/param/marker halves); G-69 registered OPEN (journal-monitor real-data adjudication); G-67 REGISTERED/OPEN; G-65 excluded |
+| 2026-12-10 | v0.10.0 | P8 residual close-out: G-60 claim-level binding, G-61 journal consumer + strict lane, G-63 diagnostic scanner, G-64 two-tier measurement + counted skip registry + frozen 93-site inventory, G-66 payload directive boundary, G-67 registered (execution compliance); PR #39 → `e0006f2`; tag `v0.10.0` | Delivered tuple (pre-slice 866; slice +48 collected tests; 914 collected / 913 passed + 1 skipped by default; opt-in live journal leg `PACT_JOURNAL_LIVE_STORE=1` → 914 passed; release line `v0.10.0`); Python 914 collected / 913 passed + 1 skipped, Node 247/247, conformance 48/0, doctor exit 0 (0 errors), lifecycle lane 36 checks / 0 failed / 0 not run; evidence record `docs/review/p8-evidence-ledger.md` | G-60/G-61/G-63/G-64/G-66 DONE (P8; PR #39, v0.10.0); G-68 registered OPEN (skip-conversion detection and census alias/param/marker halves); G-69 registered OPEN (journal-monitor real-data adjudication); G-67 REGISTERED/OPEN; G-65 excluded — 2026-12-11 closure note: the OPEN pointers above are historical; G-68 is DONE (PR #42, merge ce67e906) and G-69 is DONE (PR #44, merge 3ebc029); the current gap register and docs closure PR #46 (merge f01bbb1) carry the closure. G-67 and G-65 are unchanged. |
 
 ---
 

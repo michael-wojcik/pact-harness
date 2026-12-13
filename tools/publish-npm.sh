@@ -40,6 +40,6 @@ if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
 fi
 
 echo "publish-npm: $NAME@$VERSION as $ACCOUNT"
-node --test test/
+node --test test/*.test.js
 npm publish --access public
 echo "publish-npm: published https://www.npmjs.com/package/$NAME/v/$VERSION"

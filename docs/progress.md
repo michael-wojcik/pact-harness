@@ -138,6 +138,26 @@ reads this and [plan.md](plan.md) before touching code.
   skipped by default; Node 247/247; conformance 48/0; doctor exit 0; lifecycle
   lane 36 checks / 0 failed / 0 not run. Evidence record:
   `docs/review/p8-evidence-ledger.md`.
+- **M17 — unified Kimi adapter closeout complete.** Rebased the unified branch
+  onto `origin/main` `a0b9da1`; verified integration `d48490d` has code parent
+  `3fa7f9e`. The integration restored the reviewed M12 production files lost
+  by the integration merge while retaining current-main doctor fixes, corrected
+  custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,323 collected
+  tests / 105 skip sites / zero xfail. Final verification: Python 3.12 1,322
+  passed + 1 default skip; Kimi host 104/104; DSH Node 283/283; zero-PyYAML
+  ABI/import/frame 91/91; vendor pin OK; state-contract 34/34 with at most four
+  compat writes; shadow and enforce doctors both errors=[] with 19 real MCP
+  tools and warm health. The unified ACP review completed four fresh serial warm
+  lanes, revision 2, all 342 cold paths and same-ID native resume with zero
+  failures in its successful session. Two independent real Desktop 1.7.0
+  sandboxes each completed one permitted specialist and real MCP calls with
+  zero failure hooks and native SessionEnd. These are scripted-provider adapter
+  receipts, not real-model semantic approval. No closeout-owned workers remain
+  and live config metadata is unchanged. Clean unprivileged Linux Python 3.12.16
+  also passes 1,322 tests + 1 skip and all 104 host tests, including the seven
+  former ACP CI failures, with repo-relative sanitized workflow receipts,
+  rebound hashes and no machine-local evidence dependency. Full evidence and session IDs are in
+  [docs/platforms/kimi-code.md](platforms/kimi-code.md#m17-unified-integration-closeout).
 
 ### DSH end-to-end evidence (current)
 
@@ -224,12 +244,13 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.8.0 with both
-artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
+license is in the repository; the current release line is v0.11.0 with both
+artifacts (PyPI and npm), preceded by v0.10.1/v0.10.0/v0.9.0/v0.8.0/v0.7.1/v0.7.0/
+v0.6.2/v0.6.1/v0.5.1/v0.5.0/v0.4.1/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
 PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
-residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm). The PACT 4.9.4 absorption is released as v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; the npm publish step succeeded, registry propagation unconfirmed at close-out).
+residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm). The PACT 4.9.4 absorption is released as v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; the npm publish step succeeded, registry propagation unconfirmed at close-out). The v0.11.0 release is released as v0.11.0 (PR #55 → `73445c6`; tag `v0.11.0`; GitHub release published 2026-12-12 with wheel and sdist, PyPI verified, npm verified — the registry serves 0.11.0 as latest).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such

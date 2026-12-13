@@ -5,8 +5,8 @@ matrix is the one place that claim is written down, and the doctor plus the
 conformance test read the same file. Two rules keep it honest:
 
 * the matrix is the DECLARED baseline, not the runtime truth. Runtime mode lives
-  in the profile patch block and in the bridge's activation record; the doctor
-  compares the two and warns on drift (design A4);
+  in the DSH profile patch and activation record, or Kimi's validated managed
+  global mode; the doctor compares the two and warns on drift (design A4);
 * a row may say `enforce` only with `parity: proven` and at least one witness.
   A row that is not proven is not promotable, and names the specific predicate
   it still fails in `promotion.blockedBy`.
@@ -249,9 +249,16 @@ class GateReport:
         }
 
 
-def harness_matrix_path(harness_root: Path) -> Path:
-    """The matrix path inside one harness checkout."""
-    return Path(harness_root) / GATE_MATRIX_RELATIVE
+def harness_matrix_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
+    """The matrix path for one adapter inside a harness checkout."""
+    if adapter_id == "dsh":
+        return Path(harness_root) / GATE_MATRIX_RELATIVE
+    return (
+        Path(harness_root)
+        / "docs"
+        / "conformance"
+        / f"{adapter_id}-gate-matrix.json"
+    )
 
 
 def load_matrix(path: Path) -> GateMatrix:
@@ -267,7 +274,7 @@ def load_matrix(path: Path) -> GateMatrix:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise GateMatrixError(f"gate matrix missing: {path}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise GateMatrixError(f"gate matrix unreadable: {path}: {exc}") from exc
     return matrix_from_dict(raw, source=path)
 
@@ -633,6 +640,7 @@ def evaluate_matrix(
     profile: Mapping[str, Any] | None = None,
     activation: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
+    adapter_id: str = "dsh",
 ) -> GateReport:
     """Check the matrix's claims against the registry, the bridge and the runtime.
 
@@ -708,9 +716,14 @@ def evaluate_matrix(
         if kinds:
             for emitter in row.emitters:
                 if emitter.kind not in kinds:
+                    bridge = (
+                        "adapters/dsh/lib/events.js"
+                        if adapter_id == "dsh"
+                        else f"the {adapter_id} host bridge and captured fixtures"
+                    )
                     failures.append(
                         f"gate_emitter_unwitnessed: {row.gate} kind {emitter.kind} "
-                        "is not declared in adapters/dsh/lib/events.js"
+                        f"is not declared in {bridge}"
                     )
         # S8: the declared DSH hook point must be the one conformance/coverage.py
         # read from events.js for that kind -- a row keyed on a stale hook would
