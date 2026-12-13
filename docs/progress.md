@@ -139,7 +139,8 @@ reads this and [plan.md](plan.md) before touching code.
   lane 36 checks / 0 failed / 0 not run. Evidence record:
   `docs/review/p8-evidence-ledger.md`.
 - **M17 — unified Kimi adapter closeout complete.** Rebased the unified branch
-  onto `origin/main` `0be6fc2`, restored the reviewed M12 production files lost
+  onto `origin/main` `a0b9da1`; verified integration `d48490d` has code parent
+  `3fa7f9e`. The integration restored the reviewed M12 production files lost
   by the integration merge while retaining current-main doctor fixes, corrected
   custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,323 collected
   tests / 105 skip sites / zero xfail. Final verification: Python 3.12 1,322

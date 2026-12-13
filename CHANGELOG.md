@@ -8,7 +8,7 @@
   `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,323
   collected tests with 105 skip sites and zero xfail. Immutable released
   evidence remains unchanged.
-- **Verification closed.** Python 3.12: 1,321 passed + 1 default skip with empty
+- **Verification closed.** Python 3.12: 1,322 passed + 1 default skip with empty
   hermetic sentinels; Kimi host 104/104; DSH Node 283/283; zero-PyYAML
   ABI/import/frame 91/91; vendor pin OK; state-contract 34/34 with at most four
   compat writes; isolated shadow/enforce doctors both errors=[] with 19 real

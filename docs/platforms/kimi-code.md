@@ -46,8 +46,10 @@ an uncaptured Desktop lifecycle or a complete PACT workflow.
 
 ## M17 unified integration closeout
 
-The unified closeout is bound to `origin/main` `fab8360` and code/evidence
-head `6e6f929`. It restores the reviewed M12 production evaluator/conformance files
+The unified closeout is bound to `origin/main` `a0b9da1`. The verified
+integration is `d48490d` on `feat/kimicloseout-verify-unified-adapter-end`,
+with code parent `3fa7f9e`; later closeout documentation commits do not change
+that integration identity. It restores the reviewed M12 production evaluator/conformance files
 that the unified merge had omitted, retains current-main forge-readiness and
 record-safety behavior, accepts a valid custom `PACT_HOME` exactly as resolved,
 and re-pins the current tree at 1,323 collected tests with 105 skip sites and
