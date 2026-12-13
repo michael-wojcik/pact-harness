@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | latest released: `v0.11.0` (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag); main `30a97da`; `v0.10.1` (PR #41 → `fa04977`) is history. |
+| Repo/release | latest released: `v0.11.0` (PR #55 → `73445c6`; tag `v0.11.0`; release workflow on the tag); main `a0b9da1`; `v0.10.1` (PR #41 → `fa04977`) is history. |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | tier T2; 35/35 registrations emitted or declared unsupported (PreCompact declared); task-file mirror + `pact_task_metadata` (P1); P6 merged and released as `v0.8.0` (claim-matrix SSOT 30 rows, catalog 64 = 51 live / 9 packaged / 4 bridge, G-16 native-ask defer, C9 two-listener witness, plan-mode evidence lane) |
 | Generic/MCP adapter | T0 advisory only; plan says T1 — mismatch open |

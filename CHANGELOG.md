@@ -3,8 +3,7 @@
 ## v0.11.1 — prepared (not tagged; PR pending)
 
 Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
-doctor/worker-record guard; the rest is test, CI and release-lane hardening. Prepared on
-`release/v0.11.1`; the tag and the release-close commit are a separate user decision.
+doctor/worker-record guard; the rest is test, CI and release-lane hardening.
 
 ### Product
 
@@ -14,8 +13,8 @@ doctor/worker-record guard; the rest is test, CI and release-lane hardening. Pre
 
 ### Test / CI / release-lane hardening
 
-- **Node 24 unification + hardened release lane (PR #56, merged `8e346af`).** The release lane, the PR
-  contract lane, `npm test` and `publish-npm.sh` all run Node 24 with the explicit `*.test.js` glob;
+- **Node 24 unification + hardened release lane (PR #56, merged `8e346af`).** The release and PR
+  contract workflows run Node 24; `npm test` and `publish-npm.sh` use the explicit `*.test.js` glob;
   the tag gate now covers all three version surfaces (pyproject, adapter and `__init__.__version__`),
   release notes come from the CHANGELOG section for the tag (colon and bare headings and `AnnAssign`
   forms accepted, computed values fail closed), and the README and dated records were aligned.
