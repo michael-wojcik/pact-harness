@@ -252,8 +252,16 @@ def test_dsh_v495_contract_docs_state_the_corrected_limits() -> None:
         "in the vendored fail-safe form",
         "The state root is an explicit non-empty `stateRoot` config, else non-empty",
         "resolves its state root as an explicit non-empty `stateRoot` config, else",
+        # Withdrawn F3 claim: without a leading 'and' or capital, this substring
+        # catches both its former lowercase continuation and a capitalized
+        # standalone sentence once matching is case-insensitive.
+        "a teammate's roster arrives through `session_init` at spawn",
     ]
-    assert [phrase for phrase in forbidden if phrase in flat] == []
+    # Compare normalized, casefolded forms on both sides so reflowed text or a
+    # changed initial capital cannot evade a withdrawn-claim control.
+    folded_flat = flat.casefold()
+    hits = [phrase for phrase in forbidden if _normalise(phrase).casefold() in folded_flat]
+    assert hits == [], f"docs/platforms/dsh.md contains withdrawn v4.9.5 claims: {hits}"
 
 
 def test_roadmap_v495_gaps_are_open_with_the_corrected_scope() -> None:
