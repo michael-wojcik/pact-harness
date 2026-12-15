@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1106  # re-measured on the final tree: origin/main's 1040 (with #42) plus this branch's 66 record-safety witnesses (doctor row, shared reader, worker-record reaper)
+P8_COLLECTED = 1110  # re-measured on the final tree: previous 1106 plus the four v4.9.5 DSH platform-note tests (team config path, boundary-drain witness, peer-wait alarm timing, compiled placeholder/JSON publication)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

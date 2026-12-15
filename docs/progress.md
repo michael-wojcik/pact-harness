@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.9.4.json` (53 cells, 29 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.5.json` (53 cells, 29 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 35
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.9.4).
+  (the pin now follows upstream's latest, 4.9.5).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -247,7 +247,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.9.4 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.5 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -291,15 +291,39 @@ parser artifacts (`^(Agent`, `Write)$`) that the shared matcher parser removed;
 73 is the measured count. The absorbed gate gets a gate-matrix row at
 `mode: shadow` with promotion blocked pending a DSH-frame parity witness, and
 `tools/sync-upstream.sh` exits 3 on the added-only corpus delta by design; the
-reviewed completion harvests the new baseline. The 4.9.4 **verdict** corpus is
-committed at `harness/corpus/pact-4.9.4.json` (53 cells); the **upstream parity
-corpus is a CI/recorder artifact not committed for this pin**
+reviewed completion harvests the new baseline. The 4.9.4 **verdict** corpus was
+harvested and committed at that pin (53 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for that pin**
 (`harness/corpus/upstream/` has no `pact-4.9.4.json`), with G-53 covering the
 sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors,
 conformance exercises 35/35 registrations, and replay shows 0 changed cells
-against the new baseline. The PACT 4.9.4 absorption is prepared on this branch;
-it is not released, and the tag and release-close remain a separate user
-decision.
+against the 4.9.4 baseline. The PACT 4.9.4 absorption was released as v0.10.1
+(PR #41 → `fa04977`; tag `v0.10.1`), as recorded in the release history above.
+
+v4.9.5 is an L2 surface change with 15 classified differences: three changed
+modules and twelve artifact texts. Only `hooks/missed_wake_scan.py` changes
+behavior (the single-waiter peer-wait alarm: `awaiting_peer_response` waits,
+keyed dedup on `(task_id, since, reason)`, and a `covers_since`-anchored
+staleness clock); `hooks/peer_inject.py` is docstring-only, and
+`hooks/shared/session_journal.py` is comments plus a behavior-equivalent
+timezone-guard refactor. The twelve prose artifacts cover peer discovery, the
+split consultation cap (`update:` is one message per peer per task, capped;
+`question:` exchanges are uncapped), the who-to-ask table,
+`awaiting_peer_response` waits, the single-waiter missed-wake alarm, and
+dispatches naming peers and the team-config path. No new registry, matcher,
+environment-read, event or artifact surface appears (35 registrations, 73
+artifacts, 29 hook modules); `pact upstream verify` reports 0 errors,
+conformance exercises 35/35 registrations across 24 frames (53 checks) with 0
+failures, and verdicts are unchanged from 4.9.4. The 4.9.5 **verdict** corpus is
+committed at `harness/corpus/pact-4.9.5.json` (53 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for this pin**
+(`harness/corpus/upstream/` has no `pact-4.9.5.json`), with G-53 covering the
+sync pipeline's corpus-harvest gap. The playbook compiles with unchanged counts
+— 13 commands, 13 personas, 22 protocols, 3 references, 21 skills, with
+`telegram-setup` the one excluded command, warnings `[]`, and the prose
+declaration counts still `ToolSearch`=15 and `python3`=135. The PACT 4.9.5
+absorption is prepared on this branch; it is not released, and the tag and
+release-close remain a separate user decision.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static
