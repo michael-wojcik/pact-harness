@@ -43,10 +43,10 @@
       "sha256": "ec7229b08178c7c7e04425a0af9144ed8da9044c6004b084db13b3a2ff0d4f7d"
     },
     {
-      "bytes": 90470,
+      "bytes": 92478,
       "kind": "agents",
       "path": "agents/pact-orchestrator.md",
-      "sha256": "605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b"
+      "sha256": "32085ae7ab10d9240063894116b0919ed29e43cba2eddb91ce4a8b6242bb48f0"
     },
     {
       "bytes": 8775,
@@ -79,16 +79,16 @@
       "sha256": "4a815fbaf6f59d03491cf7dc8204ee721617429a41b58071a727a57d6fd21652"
     },
     {
-      "bytes": 15107,
+      "bytes": 15833,
       "kind": "commands",
       "path": "commands/bootstrap.md",
-      "sha256": "d664a288ee26beb6ebf44103e6571add8f93d8b1d388a7f1fe7e3a175001e128"
+      "sha256": "58b28588bb2a4f48506be82f6332c84944b803dc901726d2ecb7980c2b1a70d6"
     },
     {
-      "bytes": 40056,
+      "bytes": 40544,
       "kind": "commands",
       "path": "commands/comPACT.md",
-      "sha256": "c229de52765b41ab7a88a9c50a1784baa26bc0405b053063e3b7453ddaea1178"
+      "sha256": "6eb213f96ce0c5a951dece8860ea1ba04aa667631ad4a9b2df0977d8d34d3f04"
     },
     {
       "bytes": 11617,
@@ -103,10 +103,10 @@
       "sha256": "5114f5866c97d2d19ad0f897a3f549a2582c99c3bce03250415914f2fcfad465"
     },
     {
-      "bytes": 78040,
+      "bytes": 78985,
       "kind": "commands",
       "path": "commands/orchestrate.md",
-      "sha256": "c57c82bd403b38f5bea06ca638d7feb408f7d71cd8d2f0002b4f3a9513df854d"
+      "sha256": "a17898b8ae9d67ffb94ce963bdfa315f8316e67328f200416338268b24807fba"
     },
     {
       "bytes": 8543,
@@ -115,10 +115,10 @@
       "sha256": "0b89ad18474e7bae319960baeab8011c4641ed2744f8847203bd35c0facb0192"
     },
     {
-      "bytes": 81185,
+      "bytes": 81923,
       "kind": "commands",
       "path": "commands/peer-review.md",
-      "sha256": "2945f6b7608ee8d32d8839727fa75f4121c2437ed781b9c077c13b049ab7006e"
+      "sha256": "8c1b84773a1dfbcefb34702b255140f538efd657f7e90fd4cf3589c358fb9251"
     },
     {
       "bytes": 8601,
@@ -127,10 +127,10 @@
       "sha256": "970cbd9a0ac02b923036f18e0940df2624245c1acfca508d23cecd58c428d586"
     },
     {
-      "bytes": 32066,
+      "bytes": 32310,
       "kind": "commands",
       "path": "commands/plan-mode.md",
-      "sha256": "de8a18362fd08897048b21f2d5d2de2e2f30e086235145e9e7eb4b6c197c815f"
+      "sha256": "e2a6d5382e0bc6a323b52de2de6c8c87134f58c7445444b1df8c1c7c9d2ec743"
     },
     {
       "bytes": 30356,
@@ -139,10 +139,10 @@
       "sha256": "030cd29b5e8030dffd9c9efba69852fb812d782553aedf7d4d010062f2ca5cc4"
     },
     {
-      "bytes": 25542,
+      "bytes": 25786,
       "kind": "commands",
       "path": "commands/rePACT.md",
-      "sha256": "c18a68eeab76328526331d52e837f384eeb6a354adfa76a66242c0f6915b7520"
+      "sha256": "2d15034c75967e7b6a4709e0a872a749cfedb094cab68d3745224c94ed0a75bd"
     },
     {
       "bytes": 11615,
@@ -181,10 +181,10 @@
       "sha256": "12283236d136c8647a718a219b94689665bc8825ce4893c906176389575eb13c"
     },
     {
-      "bytes": 13512,
+      "bytes": 13810,
       "kind": "protocols",
       "path": "protocols/pact-communication-charter.md",
-      "sha256": "4e36888c50740288bceabdffc76dadeab6d9b18a6dc5f00881685c85988ec2a4"
+      "sha256": "64a5e1660796fe07f21abcc0b8c1fb73f1376e1711b2ca64e746967fc867847a"
     },
     {
       "bytes": 3489,
@@ -211,10 +211,10 @@
       "sha256": "a9880867cbbab0264760b7cb39b6d2f11753151309ae0004fd023e7ab4cc227f"
     },
     {
-      "bytes": 193133,
+      "bytes": 193212,
       "kind": "protocols",
       "path": "protocols/pact-protocols.md",
-      "sha256": "d48f8492603a41cecd67f8c8c4f4eda154149cdba3933da860212aebb340aaf3"
+      "sha256": "75d43ae54f0d26ea4a827f0c911bdb8f55419e85628194b5cd15399c21df734e"
     },
     {
       "bytes": 3245,
@@ -253,10 +253,10 @@
       "sha256": "57159c6d911691fbf724b59ad82686d64fd3916f12f366be4a59bcf76de1c83d"
     },
     {
-      "bytes": 9772,
+      "bytes": 9851,
       "kind": "protocols",
       "path": "protocols/pact-scope-contract.md",
-      "sha256": "1bcf547123023d9ce7e705446a6d78354c8b074f046239b602bf5ac76e82bf98"
+      "sha256": "ec986f3eefb59717b02a535235eb1dab3f21ffb30eedaf4780eb512fa99c0914"
     },
     {
       "bytes": 8017,
@@ -355,10 +355,10 @@
       "sha256": "e4d16a16db4723b35f81f8e4146b0310b87961ad9fe4f1bdef619a19604670d5"
     },
     {
-      "bytes": 63874,
+      "bytes": 68971,
       "kind": "skills",
       "path": "skills/pact-agent-teams/SKILL.md",
-      "sha256": "ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839"
+      "sha256": "9660e764d47fd4556574448a8a2b7d1d6f79a2f44902aa13c3e92f99cd1ba779"
     },
     {
       "bytes": 11915,
@@ -397,10 +397,10 @@
       "sha256": "9ea97c15e4cc03c8854691dc45661562eac6414352973e9498ff329308cf711b"
     },
     {
-      "bytes": 18847,
+      "bytes": 18874,
       "kind": "skills",
       "path": "skills/pact-teachback/SKILL.md",
-      "sha256": "4c94467ad1b42056e28a3f019e517bdb15384cbe2fdfbb24865eec851a25f384"
+      "sha256": "501a55897d078fbcc844a71ca4e5de5a7b4c0c1662f378e2381e665cc936d00f"
     },
     {
       "bytes": 758,
@@ -586,7 +586,7 @@
     },
     {
       "path": "hooks/missed_wake_scan.py",
-      "sha256": "5b67e9c58efd24bc52b3ddaac6c211f14be6cc7f57e53b96cf1d2a2e73ba9fc9"
+      "sha256": "77a5b8808d6e62e309a4354a07dc7da8ff93f68d3366167b2e153133046f3bce"
     },
     {
       "path": "hooks/pact_wait.py",
@@ -594,7 +594,7 @@
     },
     {
       "path": "hooks/peer_inject.py",
-      "sha256": "27c3ba2e63e19b98a45a62690696f25fe0dcc8f100cdd677aba1b33d79acc518"
+      "sha256": "367fa6eb5959085460e946f6c076bcc09d3e41b3cf0da5162c7a48da2b4858a3"
     },
     {
       "path": "hooks/pin_caps.py",
@@ -822,7 +822,7 @@
     },
     {
       "path": "hooks/shared/session_journal.py",
-      "sha256": "bba58e3f37a0811d38f9b8eec5219fbed463b85fdd8c70db3e4ed949d511ce77"
+      "sha256": "a408d97ff439a0a2c37e3258be2a70a2bcfedf50d17de8cbae6d336335d25166"
     },
     {
       "path": "hooks/shared/session_registry.py",
@@ -898,9 +898,9 @@
     }
   ],
   "pact": {
-    "commit": "25030f89b95bc7575e80eb5fa68b39c1e29017db",
-    "tag": "v4.9.4",
-    "version": "4.9.4"
+    "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "tag": "v4.9.5",
+    "version": "4.9.5"
   },
   "plugin_root": "<plugin>",
   "registry": {

@@ -442,8 +442,11 @@ and the vendored integrity check through a declared read-only shim, then
 switches the pinned path atomically; `--rollback BACKUP_DIR` restores it).
 The `state-contract` CI lane audits a fresh-HOME run with a self-test and
 fails any durable write outside `PACT_HOME` except the four classes; it also
-drives the migration leg on a 100 MB-shaped store. In production the bridge
-exports only `CLAUDE_CONFIG_DIR=PACT_HOME`; the user's `HOME` is untouched. The
+drives the migration leg on a 100 MB-shaped store. The bridge resolves its
+state root as an explicit non-empty `stateRoot` config, else non-empty
+`PACT_HOME`, else `$HOME/.pact`; it exports that root as `CLAUDE_CONFIG_DIR`
+only when the variable is unset, leaves an operator-set value alone and logs a
+mismatch warning without correcting it. The user's `HOME` is untouched. The
 full `HOME` redirect is a test-only device (D-G), used by that lane to sandbox
 every home-derived writer.
 
@@ -608,6 +611,42 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   only [a-f0-9-] from the first eight characters, so the prefix used to collapse
   every session to the same team. The bridge strips the prefix before
   synthesising the Claude frame, which restores uniqueness.
+
+### Peer consultation, team config and boundary drain (PACT v4.9.5)
+
+PACT v4.9.5 introduces peer consultation prose: teammates can discover peers,
+send `update:` and `question:` messages, and wait on `awaiting_peer_response`,
+whose missed-wake alarm is the vendored `missed_wake_scan` hook. On DSH this is
+the current adapter contract with an interim mitigation in the generated
+orchestrator note, not bridge enforcement.
+
+- **Team config path.** Compiled v4.9.5 prose keeps the `{team_config_path}`
+  placeholder literal because DSH has no template engine. The lead substitutes
+  `<state-root>/teams/<team_name>/config.json` manually when a team config
+  exists, omits the `Team config: ...` sentence when none exists, never
+  hardcodes `~/.claude`, and never assumes a fixed member count: `members[]` is
+  a snapshot. The state root is an explicit non-empty `stateRoot` config, else
+  non-empty `PACT_HOME`, else `$HOME/.pact`.
+- **Lead-only delivery.** The generated DSH platform note is appended only to
+  the orchestrator prompt (`registerPersona`); teammates see only their persona
+  body. The lead therefore carries the concrete `Team config: <path>` line, the
+  live-roster `Your peers: ...` line, and the boundary-drain instruction in
+  every dispatch's task text (the Task B description), and keeps the bootstrap
+  secretary spawn's `Team config: <path>` substituted too.
+- **Mirrored inbox (G-70).** The `inboxes/<name>.json` files under the team
+  directory are existence witnesses only and are never populated from native
+  DSH messages. A teammate who sees a static empty stub must not report
+  `boundary-drain: inbox empty`; in the vendored fail-safe form they report
+  `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages`
+  and proceed without blocking. This is not a real drain; the lead's
+  Directive-Reflection Check remains the backstop.
+- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs
+  on `UserPromptSubmit` and `SessionStart`. DSH delivers its output at the
+  lead's next prompt and at startup/resume, not at the compaction instant:
+  `PostCompact` directives and the `SubagentStart` `peer_inject` output are
+  discarded. A stale wait can therefore arrive deferred at the next
+  prompt/startup, and a teammate's roster arrives through `session_init` at
+  spawn. Compaction-time alarm or roster refresh is not promised.
 
 **Known Claude-only prose is declared, not silently rewritten (P5, G-15,
 landed).** The compiled playbook carries 15 ToolSearch mentions and 135 direct

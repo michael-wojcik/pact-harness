@@ -114,3 +114,87 @@ def test_auto_preset_coexistence_caveat_is_stated(dsh_notes: str) -> None:
     assert "PACT's deny still wins over a reviewer allow" in dsh_notes
     assert "approval-policy `never` returns before the bridge" in dsh_notes
     assert "root run_code is exempted from the reviewer" in dsh_notes
+
+
+def test_v495_team_config_path_is_derived_from_the_dsh_state_root(dsh_notes: str) -> None:
+    # v4.9.5 prose references `{team_config_path}`; the lead-only platform note
+    # tells the orchestrator how to derive and substitute it, without assuming
+    # a fixed roster or a ~/.claude default.
+    assert "`<state-root>/teams/<team_name>/config.json`" in dsh_notes
+    assert "`stateRoot` config when set" in dsh_notes
+    assert "non-empty `PACT_HOME`" in dsh_notes
+    assert "`$HOME/.pact`" in dsh_notes
+    assert "exports it as `CLAUDE_CONFIG_DIR` when that variable is unset" in dsh_notes
+    assert "leaves an operator-set value alone" in dsh_notes
+    assert "never hardcode `~/.claude`" in dsh_notes
+    assert "omit the `Team config: ...` sentence" in dsh_notes
+    assert "never assume a fixed member list or count" in dsh_notes
+    assert "`members[]` is a snapshot" in dsh_notes
+    assert "platform notes reach only your orchestrator persona" in dsh_notes
+    assert "teammates receive their persona body, not this note" in dsh_notes
+    assert "`Team config: <path>` line" in dsh_notes
+    assert "`Your peers: ...` line from your live roster" in dsh_notes
+    assert "task text (the Task B description)" in dsh_notes
+    assert (
+        "keep the bootstrap secretary spawn's `Team config: <path>` substituted too"
+        in dsh_notes
+    )
+
+
+def test_v495_boundary_drain_mirrored_inbox_is_only_a_witness(dsh_notes: str) -> None:
+    # G-70: the mirrored inbox is a static existence witness, never populated
+    # from native DSH messages; the note declares the vendored fail-safe form
+    # and forbids reporting the readable stub as an empty drain.
+    assert "`inboxes/<name>.json`" in dsh_notes
+    assert "existence witnesses only" in dsh_notes
+    assert "no bridge code ever populates them from DSH's native messages" in dsh_notes
+    assert "treat the mirrored inbox as unavailable, never empty" in dsh_notes
+    assert (
+        "`boundary-drain: unavailable — mirrored inbox is an existence witness only, "
+        "not populated from native DSH messages`"
+    ) in dsh_notes
+    assert "do not report `boundary-drain: inbox empty`" in dsh_notes
+    assert "`unavailable — <reason>` form" in dsh_notes
+    assert "fail-safe" in dsh_notes
+    assert "backstop" in dsh_notes
+    assert "never mark directives reconciled from the stub" in dsh_notes
+
+
+def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
+    # G-71: the vendored missed_wake_scan alarm reaches the lead at the next
+    # prompt or at startup/resume, not at the compaction instant; roster data
+    # arrives through session_init at spawn.
+    assert "`missed_wake_scan` hook surfaces a stale `awaiting_peer_response` wait" in dsh_notes
+    assert "`UserPromptSubmit` and `SessionStart`" in dsh_notes
+    assert "at its next prompt and at startup/resume" in dsh_notes
+    assert "does not deliver hook directives at the compaction instant" in dsh_notes
+    assert "PostCompact directives" in dsh_notes
+    assert "`peer_inject` `SubagentStart` output are discarded" in dsh_notes
+    assert "never promise a compaction-time alarm or roster refresh" in dsh_notes
+    assert "`session_init` at spawn" in dsh_notes
+    assert "task-text `Your peers:` line" in dsh_notes
+
+
+def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_notes(pin) -> None:
+    # Compiled output publishes the three v4.9.5 notes in the JSON payload while
+    # the v4.9.5 template placeholder survives literally: DSH has no template
+    # engine, so substitution is the lead's manual step.
+    playbook = compile_playbook(
+        plugin_root(), pact_version=pin.pact_version, commit=pin.commit
+    )
+    notes = playbook.to_dict()["platform_notes"]
+    assert "Team contract (PACT v4.9.5)" in notes
+    assert "Boundary drain (PACT v4.9.5)" in notes
+    assert "Peer-wait alarms (PACT v4.9.5)" in notes
+    assert (
+        "`boundary-drain: unavailable — mirrored inbox is an existence witness only, "
+        "not populated from native DSH messages`"
+    ) in notes
+    bootstrap = next(
+        command for command in playbook.commands if command.name == "pact-bootstrap"
+    )
+    assert "Team config: {team_config_path}." in bootstrap.body
+    assert "Team config: /" not in bootstrap.body
+    assert "Team config: ~" not in bootstrap.body
+    assert "Team config: <" not in bootstrap.body
+    assert "Team config: {" in bootstrap.body
