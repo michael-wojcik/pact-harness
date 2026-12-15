@@ -211,3 +211,103 @@ Neither F1 nor F2 is a product defect and neither should block the pin absorptio
 | F3 | **MEDIUM — merge-blocking** | OPEN at commit `99e336f` | False claim that a DSH teammate's peer roster arrives through `session_init` at spawn; present in generated orchestrator notes, live docs, test oracle, roadmap G-71, and architecture/preparation artifacts. All locations in section 7.2; fix in section 7.5 |
 
 No BLOCKING, HIGH, LOW or NIT findings were found in the commit scope. The only other observed issues are the pre-existing environmental test failures F1/F2 above, which are not regressions of `99e336f`.
+
+
+---
+
+## Final verification addendum — 2026-12-15
+
+Status: **PASS — F3 and F4 both RESOLVED; zero open commit-scoped findings**
+Verified HEAD: `99a5f1b8d2a22f2dc1532e914cd0bee5fa7ab0af` (`docs: correct v4.9.5 DSH roster contract (F3, F4)`)
+Parent: `c00a1d25638b6f32d66e98eeea905a10b3e82efa` (`docs(test): independent test report for v4.9.5 absorb (F3 open)`)
+Superseded F3-only commit (old SHA): `7befc746a9e036f2cea56616c1cae06c4bbc7023`
+Branch: `feat/absorb-upstream-v4.9.5`; worktree clean at verification; HEAD is contained in no remote-tracking branch and was not pushed
+Reviewer: test-engineer-2 (final verify-only at the amended HEAD; every result below was measured in this session)
+
+This addendum supersedes only the merge verdict and finding statuses in the original report above. The original report body (42,481 bytes, 213 lines, SHA-256 `ac9c271c5e5ded65aef0e5ab4421f45a5bf3c8c85111bf6dc29f8633069112ff`) is preserved byte-for-byte as the audit history of `99e336f`; its verdict was **FAIL** because of F3. The final amended tree at `99a5f1b` is **PASS** to merge: F3 is resolved and F4, discovered by TEST during verify-only on the intermediate F3-only commit, is also resolved. No BLOCKING, HIGH, MEDIUM, LOW or NIT finding remains open in the commit scope. F1/F2 remain pre-existing environmental test-suite issues (section 8), not regressions of this work and out of scope for this commit.
+
+### A.1 Scope of the final amendment
+
+`git diff --name-status c00a1d2..HEAD` contains exactly six files; `git diff --shortstat c00a1d2..HEAD` is **6 files changed, 70 insertions(+), 30 deletions(-)**. No product runtime, adapter, vendor gitlink, manifest, corpus, ledger constant or progress record changed in the fix.
+
+| File | + | - | Final change |
+|---|---:|---:|---|
+| `docs/architecture/absorb-upstream-v4.9.5.md` | 17 | 15 | Binding F3 roster-contract amendment |
+| `docs/platforms/dsh.md` | 10 | 7 | Corrected DSH roster/lifecycle subsection; F4 orphan removal |
+| `docs/preparation/absorb-upstream-v4.9.5.md` | 2 | 0 | Dated withdrawal/correction block; historical narrative retained explicitly withdrawn |
+| `docs/roadmap.md` | 1 | 1 | G-71 row corrected to actual DSH behavior; remains OPEN |
+| `python/src/pact_harness/playbook/compile.py` | 6 | 3 | Corrected third v4.9.5 platform-note bullet |
+| `python/tests/test_playbook_dsh_notes.py` | 34 | 4 | F3 truth assertions + F4 docs regression assertions in existing test |
+
+The delta from the superseded F3-only commit `7befc746..HEAD` is only `docs/platforms/dsh.md` **0 insertions / 1 deletion** (the orphan old line) and `python/tests/test_playbook_dsh_notes.py` **23 insertions / 0 deletions** (the F4 regression assertions). `git diff --check c00a1d2..HEAD` exits 0. `docs/progress.md` is untouched by the fix.
+
+### A.2 F3 verification — resolved
+
+- **Generated guidance corrected.** `python/src/pact_harness/playbook/compile.py:121-131` now ends the Peer-wait alarms bullet with the truthful contract: a teammate's roster does not arrive through spawn-time `session_init` on DSH — the hook runs under the child session id and resolves no lead-derived mirrored team config — so the lead's dispatch task-text `Your peers:` line from the live roster is the only roster channel and must be repeated in every Task B description. The preliminary wording in `compile.py` was replaced, not supplemented with a contradictory promise.
+- **Runtime compiled output verified at final HEAD.** `playbook build --platform dsh --json` exits 0 at `99a5f1b`. Output counts are commands 13, personas 13, protocols 22, references 3, skills 21; warnings `[]`; notes `['excluded commands/telegram-setup.md: not applicable off Claude Code']`; `platform_notes` is 6,428 characters and contains a single Peer-wait alarms v4.9.5 bullet. Direct substring checks confirm the compiled notes contain “does not arrive through spawn-time `session_init` on DSH”, `resolves no lead-derived mirrored team config`, and `only roster channel`, and do not contain the old false sentence. The same factual clauses were confirmed earlier in the session's runtime `session_init` witness: with the DSH mirror layout under `teams/session-11111111/config.json` and a teammate frame carrying child session `22222222-...`, `session_init.py` exits 0 with no peer block; copying the same config under `teams/session-22222222/config.json` makes the positive-control peer block appear. The final amendment changes only docs and a test after `7befc746`; it does not change the vendored hook or DSH adapter that witness exercises.
+- **Docs/contract corrected everywhere flagged by F3.** Architecture sections cited in 7.2 now state the child-session/no-config limitation and the lead's Task B message as the only working channel; the preparation document retains its original narrative only as historical text explicitly withdrawn by a dated correction block at line 93; `docs/platforms/dsh.md:648-652` and the roadmap G-71 row match the amendment. A repository-wide search finds the old positive roster claim only in this report's historical failure record, the withdrawn preparation history, and the test's negative-control literal.
+- **Tests address the positive truth, not only absence.** `python/tests/test_playbook_dsh_notes.py:175` asserts the generated note contains the positive child-session truth; line 182 asserts the old false sentence is absent. Both were shown effective under mutation (A.4). The F3 status is **RESOLVED** at `99a5f1b`.
+
+### A.3 F4 verification — resolved
+
+- **History.** During verify-only on the intermediate F3-only commit `7befc746` (then at `docs/platforms/dsh.md:643`), TEST found an orphaned old first line, ``- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs``, immediately above the corrected alarm bullet. It left a malformed duplicate heading fragment visible in shipped documentation. TEST reported it immediately; lead registered it as merge-blocking and the fix was folded into the amended commit `99a5f1b`, replacing the intermediate commit on the branch.
+- **Final shape.** `docs/platforms/dsh.md:643-652` now has exactly one Peer-wait alarm bullet: line 643 starts `- **Peer-wait alarm timing and teammate roster (G-71).** The vendored`; lines 644-647 keep the verified `UserPromptSubmit`/`SessionStart` deferred alarm timing and the discarded `PostCompact`/`SubagentStart` directive behavior; lines 648-650 state “A teammate's roster does not arrive through spawn-time `session_init` on DSH”, explain the child-session-id / no-lead-derived-config mismatch, and say no peer list is injected; lines 651-652 name the lead's dispatch `Your peers:` line as the only roster channel and promise no compaction-time roster refresh. No truncated old lead-in or duplicate fragment remains in active wording.
+- **Newlines and neighbouring facts preserved.** `docs/platforms/dsh.md` is 50,382 bytes, ends with the bytes `\nper-send frame can represent.` and still has no trailing newline, exactly as at the base. `docs/roadmap.md:147` G-70 and `:148` G-71 are both still `OPEN`; G-71's target and acceptance require the corrected behavior/machine-visible declaration. `docs/progress.md` is unchanged. ToolSearch/python3 counts and other pre-existing docs text were not disturbed.
+- **Regression coverage is live-repo, in place.** `python/tests/test_playbook_dsh_notes.py:163-205` remains the same single test function `test_v495_peer_wait_alarm_timing_is_stated_honestly`; no test function or skip site was added. Lines 183-205 obtain `paths.find_harness_root()` (which walks upward from the imported module path to the directory containing `harness/pact-pin.json`), read the actual `docs/platforms/dsh.md` from that root — not a fixture — assert exactly one line starts with the alarm heading prefix, assert the corrected heading, assert the old orphan prefix is absent, then whitespace-normalize the live document and assert the positive truth phrases “does not arrive through spawn-time `session_init` on DSH”, `resolves no lead-derived mirrored team config`, and `only roster channel`.
+- **Sensitivity proved on the real old blob.** The witness below ran the committed corrected test against the actual `7befc746:docs/platforms/dsh.md` blob in a disposable copy and failed at the single-bullet assertion (`assert 2 == 1`, listing both the orphan heading and the corrected heading). It also fails when the orphan line is reinserted, and fails when the positive truth wording is weakened. The F4 status is **RESOLVED** at `99a5f1b`.
+
+### A.4 Independent mutation witnesses at final HEAD
+
+All mutations were made only in a disposable copy under `/tmp` (verified to import `pact_harness` from that copy); the real worktree was never edited for mutations. The temp copy was removed afterward.
+
+| Arm | Predicted | Observed (exit / assertion) |
+|---|---|---|
+| Committed `99a5f1b` docs + test against corrected notes | pass | exit 0, 1 passed, 1 warning (0.74 s) |
+| F4-A: actual old `7befc746:docs/platforms/dsh.md` blob replaces final doc | fail | exit 1; `test_playbook_dsh_notes.py:194`: `assert len(alarm_bullets) == 1` → `assert 2 == 1` (orphan + corrected heading) |
+| F4-B: final doc with old orphan lead-in reinserted above line 643 | fail | exit 1; same line 194 `assert 2 == 1` |
+| F4-C: final doc weakened `the only roster channel` → `one roster channel` | fail | exit 1; line 205: `assert 'only roster channel' in normalized_doc` fails |
+| F3-A: pre-F3 `c00a1d2:python/src/pact_harness/playbook/compile.py` generates notes | fail | exit 1; line 175: positive “does not arrive through spawn-time `session_init` on DSH” assertion fails; old notes end with the false roster-at-spawn clause |
+| F3-B: corrected compile plus appended old false sentence | fail | exit 1; line 182: negative-control assertion that the old phrase is not in generated notes fails (old phrase shown contained) |
+| Restored compile.py from HEAD, positive control | pass | exit 0, 1 passed, 1 warning (0.02 s); restored compile/test/docs hashes match the real worktree |
+
+**Honest scope of the prose guard (not an open defect):** these tests are natural-language contract guards, not an exhaustive prose validator. The F4 assertions catch the observed defect class — a second/orphan alarm heading matching the bullet prefix, the corrected heading requirement, the exact old orphan fragment, and three positive truth phrases in the normalized doc. They would not catch every hypothetical mutation that avoids those prefixes/phrases. Inspection of active final wording found no such residual fragment, and generated-note assertions independently pin the alarm-timing and roster truths. No residual defect was observed at `99a5f1b`.
+
+### A.5 Final measurements on clean committed `99a5f1b`
+
+Python environment: `/Users/mj/.pyenv/versions/3.14.6/bin/python` (Python 3.14.6), `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:$PATH`, `PYTHONPATH=python/src`, host `CLAUDE_CONFIG_DIR=/Users/mj/.pact`, `HOME=/Users/mj`, `PACT_HOME` unset. Node environments as listed. Worktree status was clean before and after.
+
+| Check | Command | Exit | Measured result |
+|---|---|---:|---|
+| Targeted playbook/docs suite | `PYTHONPATH=python/src python -m pytest python/tests/test_playbook_dsh_notes.py python/tests/test_playbook.py python/tests/test_install_dsh.py python/tests/test_docs_claims.py python/tests/test_docs_evidence_ledger.py python/tests/test_gate_matrix.py python/tests/test_tier_declarations.py -q` | 0 | **161 passed**, 1 warning (anyio pytest plugin), 4.05 s |
+| Collection count | `PYTHONPATH=python/src python -m pytest python/tests --collect-only -q` | 0 | **1,110 tests collected** in 0.17 s; 1,110 node ids with `::`; `P8_COLLECTED = 1110` unchanged; no new test functions or skip sites |
+| Full Python suite | `PYTHONPATH=python/src python -m pytest python/tests -q` | 1 | **2 failed, 1,107 passed, 1 skipped**, 1 warning, 104.92 s; failures only F1 and F2 below |
+| Node on PATH | `env -u CLAUDE_CONFIG_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` (v26.13.1) | 0 | tests 283, pass 283, fail 0, cancelled 0, skipped 0, todo 0, duration_ms 15679.048625 |
+| DSH bundled Node | same with `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node` (v24.22.3) | 0 | tests 283, pass 283, fail 0, cancelled 0, skipped 0, todo 0, duration_ms 15100.085625 |
+| Vendor pin | `bash tools/check-vendor-pin.sh` | 0 | `check-vendor-pin: OK  PACT v4.9.5 v4.9.5 edfea49920a2` |
+| Upstream manifest check | `PYTHONPATH=python/src python -m pact_harness.cli upstream verify` | 0 | registrations 35, env reads 14, artifacts agents 13 / commands 14 / protocols 22 / reference 3 / skills 21, errors 0 |
+| Conformance | `PYTHONPATH=python/src python -m pact_harness.cli conformance` | 0 | 53 checks across 24 frames, registrations 35/35 exercised, failures 0 |
+| DSH playbook build | `PYTHONPATH=python/src python -m pact_harness.cli playbook build --platform dsh --out <temp> --json` | 0 | counts 13/13/22/3/21; warnings `[]`; notes exclude `telegram-setup.md`; `platform_notes` 6,428 chars; F3 truth assertions true; old false phrase absent; one Peer-wait alarms bullet |
+
+Full-suite failures at final HEAD are exactly the two pre-existing environmental failures already investigated and attributed in section 8: `python/tests/test_doctor_github.py::test_a_post_auth_timeout_is_unreachable` (F1: 0.2 s cold-exec timeout assumption) and `python/tests/test_event_coverage.py::test_the_unsupported_warning_reaches_the_doctor` (F2: reads the live `~/.pact` activation record). Both also reproduced on the untouched parent baseline `8ba2224` and on earlier HEADs in this session, while isolated F2 passes with a clean environment. The final delta changes only Python playbook note text, documentation and one test assertion; no product code path implicated by F1/F2 was changed. They are not regressions of `99e336f` or `99a5f1b`, are not commit-scoped findings, and remain recorded test-hygiene backlog items.
+
+Evidence logs retained under `/tmp`: `/tmp/te2-final-targeted.txt`, `/tmp/te2-final-collect.txt`, `/tmp/te2-final-full-pytest.txt`, `/tmp/te2-final-node26.txt`, `/tmp/te2-final-node24.txt`, `/tmp/te2-final-upstream-verify.txt`, `/tmp/te2-final-conformance.txt`, `/tmp/te2-final-playbook.json`, `/tmp/te2-final-f4-baseline.txt`, `/tmp/te2-final-f4-oldblob.txt`, `/tmp/te2-final-f4-orphan.txt`, `/tmp/te2-final-f4-positive.txt`, `/tmp/te2-final-f3-precompile.txt`, `/tmp/te2-final-f3-negctrl.txt`, `/tmp/te2-final-f3-restored.txt`, plus earlier witness logs `/tmp/te2-v2-witness.txt` and `/tmp/te2-v2-build.json`. All disposable worktrees, temp copies and temp playbook outputs were removed; the real worktree is clean.
+
+### A.6 Final checklist and findings status
+
+| Architecture §8 commit acceptance item | Final status | Evidence |
+|---|---|---|
+| 1. Pin/surface/corpus unchanged and matching | **PASS** | Untouched by fix; final vendor pin check, upstream verify, conformance and playbook build agree |
+| 2. Exactly three lead-phrased DSH notes; old notes/counts untouched | **PASS** | `compile.py` only corrects the third v4.9.5 bullet; final build shows correct counts and warnings `[]` |
+| 3. Four new tests + extension, no new skips; literal placeholder in compiled output | **PASS** | Test list unchanged, only existing fixture skips; corrected F3 truths and in-place F4 live-doc assertions all pass and mutate red as predicted |
+| 4. `P8_COLLECTED` measured 1,110; frozen constants untouched | **PASS** | Collect-only measured 1,110; final test count unchanged; test extension adds no function |
+| 5. DSH docs truthful state root, placeholder, lead-only delivery, G-70/G-71 limits | **PASS** | Corrected final bullet at `docs/platforms/dsh.md:643-652`; orphan removed; G-70/G-71 rows accurate and OPEN |
+| 6. Progress claims/corpus references truthful; prepared not released | **PASS** | `docs/progress.md` verified earlier and untouched by fix |
+| 7. Roadmap pin and G-70/G-71 rows | **PASS** | Pin line unchanged; G-71 row now truthful, OPEN; G-70 OPEN |
+| 8. Target/full suites green or honestly attributed; HANDOFF fields | **PASS (commit-scoped)** | Targeted 161 passed; Node both versions 283 passed; full Python only two pre-existing environmental F1/F2 failures, unchanged from baseline; HANDOFF records all fields |
+
+| ID | Severity | Final status | Summary |
+|---|---|---|---|
+| F3 | MEDIUM — was merge-blocking at `99e336f` | **RESOLVED at `99a5f1b`** | False DSH roster-at-spawn claim corrected in generated guidance, docs, architecture, preparation record, roadmap and tests; positive truth and negative control proved by mutation |
+| F4 | MEDIUM — was merge-blocking at intermediate `7befc746` | **RESOLVED at `99a5f1b`** | Orphan old alarm-bullet lead-in in `docs/platforms/dsh.md:643` removed in amended commit; live-doc regression guard proven against actual old blob, orphan reinsertion and weakened positive wording |
+
+**Final conclusion: PASS at `99a5f1b8d2a22f2dc1532e914cd0bee5fa7ab0af`.** F3 and F4 are both resolved; zero open BLOCKING, HIGH, MEDIUM, LOW or NIT findings remain in the commit scope. F1/F2 are pre-existing environmental test-hygiene issues outside this commit's scope, not regressions. The verified mechanical absorption and the corrected truthful DSH guidance are acceptable to merge.
