@@ -337,13 +337,15 @@ conformance exercises 35/35 registrations across 24 frames (53 checks) with 0
 failures, and verdicts are unchanged from 4.9.4. The 4.9.5 **verdict** corpus is
 committed at `harness/corpus/pact-4.9.5.json` (53 cells); the **upstream parity
 corpus is a CI/recorder artifact not committed for this pin**
-(`harness/corpus/upstream/` has no `pact-4.9.5.json`), with G-53 covering the
-sync pipeline's corpus-harvest gap. The playbook compiles with unchanged counts
+(`harness/corpus/upstream/` has no `pact-4.9.5.json`): G-53 (DONE, PR #23)
+already harvests the upstream parity corpus when the optional
+`PACT_UPSTREAM_REPO` is set, and that variable was unset during this sync, so
+the recorder skipped it. The playbook compiles with unchanged counts
 — 13 commands, 13 personas, 22 protocols, 3 references, 21 skills, with
 `telegram-setup` the one excluded command, warnings `[]`, and the prose
 declaration counts still `ToolSearch`=15 and `python3`=135. The PACT 4.9.5
-absorption is prepared on this branch; it is not released, and the tag and
-release-close remain a separate user decision.
+absorption is not released; the tag and release-close remain a separate user
+decision.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static

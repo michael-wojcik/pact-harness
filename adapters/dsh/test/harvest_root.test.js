@@ -73,3 +73,37 @@ test('an explicit CLAUDE_CONFIG_DIR is preserved and an empty root is a no-op', 
 test('the vendored resolver is missing from the repo only if the plugin is not vendored', () => {
   assert.equal(fs.existsSync(harvestScript), true, 'expected the vendored pact_harvest.py at ' + harvestScript);
 });
+
+test('a mismatched operator CLAUDE_CONFIG_DIR is preserved with a loud warning, not corrected', () => {
+  const messages = [];
+  const logger = { info: (text) => messages.push(['info', text]), warn: (text) => messages.push(['warn', text]) };
+  const mismatchEnv = { CLAUDE_CONFIG_DIR: '/tmp/operator-root' };
+  const kept = exportHarvestRoot({ stateRoot: '/tmp/harness-root' }, mismatchEnv, logger);
+  assert.equal(kept.set, false);
+  assert.equal(kept.value, '/tmp/operator-root');
+  assert.equal(mismatchEnv.CLAUDE_CONFIG_DIR, '/tmp/operator-root', 'the operator value is left alone');
+  assert.deepEqual(messages, [[
+    'warn',
+    'pact-dsh: CLAUDE_CONFIG_DIR is /tmp/operator-root, not the harness state root /tmp/harness-root; leaving it alone',
+  ]]);
+
+  const equalMessages = [];
+  const equalEnv = { CLAUDE_CONFIG_DIR: '/tmp/harness-root' };
+  const equal = exportHarvestRoot({ stateRoot: '/tmp/harness-root' }, equalEnv, {
+    info: (text) => equalMessages.push(['info', text]),
+    warn: (text) => equalMessages.push(['warn', text]),
+  });
+  assert.equal(equal.set, false);
+  assert.equal(equalEnv.CLAUDE_CONFIG_DIR, '/tmp/harness-root');
+  assert.deepEqual(equalMessages, [], 'an already-correct value needs no warning');
+
+  const missingMessages = [];
+  const missingEnv = {};
+  const missing = exportHarvestRoot({ stateRoot: '' }, missingEnv, {
+    info() {},
+    warn: (text) => missingMessages.push(['warn', text]),
+  });
+  assert.equal(missing.set, false);
+  assert.equal(missingEnv.CLAUDE_CONFIG_DIR, undefined);
+  assert.deepEqual(missingMessages, [['warn', 'pact-dsh: no state root to export as CLAUDE_CONFIG_DIR']]);
+});
