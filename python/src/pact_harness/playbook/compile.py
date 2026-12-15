@@ -123,9 +123,12 @@ _PLATFORM_NOTES = {
         "delivers to the lead at its next prompt and at startup/resume. DSH does not deliver "
         "hook directives at the compaction instant (PostCompact directives and the `peer_inject` "
         "`SubagentStart` output are discarded), so never promise a compaction-time alarm or "
-        "roster refresh: an already-stale wait surfaces at the next prompt or startup, and a "
-        "teammate's roster arrives through `session_init` at spawn and the task-text `Your "
-        "peers:` line."
+        "roster refresh: an already-stale wait surfaces at the next prompt or startup. A "
+        "teammate's roster does not arrive through spawn-time `session_init` on DSH — "
+        "the hook runs under the child session id and resolves no lead-derived mirrored "
+        "team config — so the lead's dispatch task-text `Your peers:` line from your live "
+        "roster is the only roster channel and must be repeated in every Task B "
+        "description."
     )
 }
 

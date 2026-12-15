@@ -640,13 +640,16 @@ orchestrator note, not bridge enforcement.
   `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages`
   and proceed without blocking. This is not a real drain; the lead's
   Directive-Reflection Check remains the backstop.
-- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs
-  on `UserPromptSubmit` and `SessionStart`. DSH delivers its output at the
-  lead's next prompt and at startup/resume, not at the compaction instant:
-  `PostCompact` directives and the `SubagentStart` `peer_inject` output are
-  discarded. A stale wait can therefore arrive deferred at the next
-  prompt/startup, and a teammate's roster arrives through `session_init` at
-  spawn. Compaction-time alarm or roster refresh is not promised.
+- **Peer-wait alarm timing and teammate roster (G-71).** The vendored
+  `missed_wake_scan` hook runs on `UserPromptSubmit` and `SessionStart`. DSH
+  delivers its output at the lead's next prompt and at startup/resume, not at
+  the compaction instant: `PostCompact` directives and the `SubagentStart`
+  `peer_inject` output are discarded. A stale wait can therefore arrive deferred
+  at the next prompt/startup. A teammate's roster does not arrive through
+  spawn-time `session_init` on DSH: the hook runs under the child session id and
+  resolves no lead-derived mirrored team config, so no peer list is injected.
+  The lead's dispatch task-text `Your peers: ...` line from the live roster is
+  the only roster channel, and no compaction-time roster refresh is promised.
 
 **Known Claude-only prose is declared, not silently rewritten (P5, G-15,
 landed).** The compiled playbook carries 15 ToolSearch mentions and 135 direct

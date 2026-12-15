@@ -161,9 +161,10 @@ def test_v495_boundary_drain_mirrored_inbox_is_only_a_witness(dsh_notes: str) ->
 
 
 def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
-    # G-71: the vendored missed_wake_scan alarm reaches the lead at the next
-    # prompt or at startup/resume, not at the compaction instant; roster data
-    # arrives through session_init at spawn.
+    # F3/G-71: the vendored missed_wake_scan alarm reaches the lead at the next
+    # prompt or at startup/resume, not at the compaction instant. On DSH a
+    # teammate's spawn-time session_init runs under the child session id and
+    # injects no peer roster, so the lead's dispatch task text is the only channel.
     assert "`missed_wake_scan` hook surfaces a stale `awaiting_peer_response` wait" in dsh_notes
     assert "`UserPromptSubmit` and `SessionStart`" in dsh_notes
     assert "at its next prompt and at startup/resume" in dsh_notes
@@ -171,8 +172,37 @@ def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
     assert "PostCompact directives" in dsh_notes
     assert "`peer_inject` `SubagentStart` output are discarded" in dsh_notes
     assert "never promise a compaction-time alarm or roster refresh" in dsh_notes
-    assert "`session_init` at spawn" in dsh_notes
+    assert "does not arrive through spawn-time `session_init` on DSH" in dsh_notes
+    assert "hook runs under the child session id" in dsh_notes
+    assert "resolves no lead-derived mirrored team config" in dsh_notes
+    assert "only roster channel" in dsh_notes
+    assert "must be repeated in every Task B description" in dsh_notes
     assert "task-text `Your peers:` line" in dsh_notes
+    # Negative control: the false pre-F3 roster claim must be absent.
+    assert "a teammate's roster arrives through `session_init` at spawn" not in dsh_notes
+    # F4: the active DSH doc also carries the corrected roster contract, and
+    # only once. The pre-F3 bullet's first line survived a botched F3 patch as
+    # an orphan above the corrected bullet; pin both the single heading and
+    # the absence of that truncated remnant.
+    root = paths.find_harness_root()
+    assert root is not None
+    dsh_doc = (root / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")
+    doc_lines = dsh_doc.splitlines()
+    alarm_bullets = [
+        line for line in doc_lines if line.startswith("- **Peer-wait alarm timing")
+    ]
+    assert len(alarm_bullets) == 1
+    assert alarm_bullets[0].startswith(
+        "- **Peer-wait alarm timing and teammate roster (G-71).**"
+    )
+    orphan = (
+        "- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs"
+    )
+    assert not any(line.startswith(orphan) for line in doc_lines)
+    normalized_doc = " ".join(dsh_doc.split())
+    assert "does not arrive through spawn-time `session_init` on DSH" in normalized_doc
+    assert "resolves no lead-derived mirrored team config" in normalized_doc
+    assert "only roster channel" in normalized_doc
 
 
 def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_notes(pin) -> None:
