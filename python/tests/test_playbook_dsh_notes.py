@@ -117,34 +117,52 @@ def test_auto_preset_coexistence_caveat_is_stated(dsh_notes: str) -> None:
 
 
 def test_v495_team_config_path_is_derived_from_the_dsh_state_root(dsh_notes: str) -> None:
-    # v4.9.5 prose references `{team_config_path}`; the lead-only platform note
-    # tells the orchestrator how to derive and substitute it, without assuming
-    # a fixed roster or a ~/.claude default.
+    """Documentation-snapshot guard for the compiled v4.9.5 DSH notes.
+
+    This pins prose in the generated notes, not runtime behavior. The runtime
+    state-root and export rules are witnessed by the Node adapter tests
+    (forge_readiness.test.js, harvest_root.test.js), and hook-child env override
+    by python/tests/test_runtime_env.py.
+    """
+    # The notes are static and inherited by teammates too, but hold no resolved
+    # path or live roster; the lead carries those in every Task B description.
     assert "`<state-root>/teams/<team_name>/config.json`" in dsh_notes
-    assert "`stateRoot` config when set" in dsh_notes
-    assert "non-empty `PACT_HOME`" in dsh_notes
+    assert "`stateRoot` config that is present must be a non-empty string without `..` segments" in dsh_notes
+    assert "empty, whitespace or non-string value throws" in dsh_notes
+    assert "the bridge does not activate (there is no fallback)" in dsh_notes
+    assert "Only an omitted or null `stateRoot` falls back to non-empty `PACT_HOME`" in dsh_notes
     assert "`$HOME/.pact`" in dsh_notes
-    assert "exports it as `CLAUDE_CONFIG_DIR` when that variable is unset" in dsh_notes
+    assert "exports that root as `CLAUDE_CONFIG_DIR` only in the host process when that variable is unset" in dsh_notes
     assert "leaves an operator-set value alone" in dsh_notes
+    assert "hook children are always given the active state root instead" in dsh_notes
+    assert "never assume the shell's `CLAUDE_CONFIG_DIR` equals it" in dsh_notes
     assert "never hardcode `~/.claude`" in dsh_notes
     assert "omit the `Team config: ...` sentence" in dsh_notes
     assert "never assume a fixed member list or count" in dsh_notes
     assert "`members[]` is a snapshot" in dsh_notes
-    assert "platform notes reach only your orchestrator persona" in dsh_notes
-    assert "teammates receive their persona body, not this note" in dsh_notes
+    assert "generated platform notes are static" in dsh_notes
+    assert "inherited as system prompt by your orchestrator persona and by spawned DSH teammates" in dsh_notes
+    assert "they contain no resolved team-config path and no live roster" in dsh_notes
     assert "`Team config: <path>` line" in dsh_notes
     assert "`Your peers: ...` line from your live roster" in dsh_notes
     assert "task text (the Task B description)" in dsh_notes
-    assert (
-        "keep the bootstrap secretary spawn's `Team config: <path>` substituted too"
-        in dsh_notes
-    )
+    assert "keep the bootstrap secretary spawn's `Team config: <path>` substituted too" in dsh_notes
+    # Negative controls: the withdrawn claims must not come back.
+    assert "platform notes reach only your orchestrator persona" not in dsh_notes
+    assert "teammates receive their persona body, not this note" not in dsh_notes
+    assert "the `stateRoot` config when set" not in dsh_notes
+    assert "`stateRoot` config when set" not in dsh_notes
 
 
 def test_v495_boundary_drain_mirrored_inbox_is_only_a_witness(dsh_notes: str) -> None:
-    # G-70: the mirrored inbox is a static existence witness, never populated
-    # from native DSH messages; the note declares the vendored fail-safe form
-    # and forbids reporting the readable stub as an empty drain.
+    """Documentation-snapshot guard for the compiled v4.9.5 DSH boundary note.
+
+    G-70: the mirrored inbox is a static existence witness, never populated
+    from native DSH messages. The marker string is unchanged; the note calls
+    its reason a deliberate DSH-specific extension of the vendored template,
+    not an enumerated vendored case. The behavioral witness lives in the Node
+    team-mirror tests; this test pins the prose and the exact marker.
+    """
     assert "`inboxes/<name>.json`" in dsh_notes
     assert "existence witnesses only" in dsh_notes
     assert "no bridge code ever populates them from DSH's native messages" in dsh_notes
@@ -154,17 +172,28 @@ def test_v495_boundary_drain_mirrored_inbox_is_only_a_witness(dsh_notes: str) ->
         "not populated from native DSH messages`"
     ) in dsh_notes
     assert "do not report `boundary-drain: inbox empty`" in dsh_notes
-    assert "`unavailable — <reason>` form" in dsh_notes
+    assert "deliberate DSH-specific extension of the vendored `unavailable — <reason>` template" in dsh_notes
+    assert "not one of the vendored enumeration's listed cases" in dsh_notes
+    assert "(no team-config path, missing file, read error)" in dsh_notes
+    assert "no hook parses boundary-drain" in dsh_notes
+    assert "breaks no runtime parser" in dsh_notes
     assert "fail-safe" in dsh_notes
     assert "backstop" in dsh_notes
     assert "never mark directives reconciled from the stub" in dsh_notes
+    # Negative control: the old claim that this is the enumerated vendored form.
+    assert "That is the vendored `unavailable — <reason>` form" not in dsh_notes
 
 
 def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
-    # F3/G-71: the vendored missed_wake_scan alarm reaches the lead at the next
-    # prompt or at startup/resume, not at the compaction instant. On DSH a
-    # teammate's spawn-time session_init runs under the child session id and
-    # injects no peer roster, so the lead's dispatch task text is the only channel.
+    """Documentation-snapshot guard for the compiled v4.9.5 DSH alarm note.
+
+    F3/G-71: the generated note states when the alarm arrives, that it does not
+    arrive at the compaction instant, that vendored spawn-time session_init
+    injects no peer roster on DSH, and that native DSH list_agents remains
+    available — the lead's task-text line is a PACT dispatch convention, not
+    the only roster channel. This test reads generated notes only; the live
+    documentation guard lives in test_docs_claims.py.
+    """
     assert "`missed_wake_scan` hook surfaces a stale `awaiting_peer_response` wait" in dsh_notes
     assert "`UserPromptSubmit` and `SessionStart`" in dsh_notes
     assert "at its next prompt and at startup/resume" in dsh_notes
@@ -172,43 +201,30 @@ def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
     assert "PostCompact directives" in dsh_notes
     assert "`peer_inject` `SubagentStart` output are discarded" in dsh_notes
     assert "never promise a compaction-time alarm or roster refresh" in dsh_notes
-    assert "does not arrive through spawn-time `session_init` on DSH" in dsh_notes
+    assert "PACT's vendored spawn-time `session_init` injects no peer roster on DSH" in dsh_notes
     assert "hook runs under the child session id" in dsh_notes
     assert "resolves no lead-derived mirrored team config" in dsh_notes
-    assert "only roster channel" in dsh_notes
-    assert "must be repeated in every Task B description" in dsh_notes
-    assert "task-text `Your peers:` line" in dsh_notes
-    # Negative control: the false pre-F3 roster claim must be absent.
+    assert "`SubagentStart` `peer_inject` output is discarded" in dsh_notes
+    assert "DSH's native `list_agents` tool remains available to a teammate for peer discovery" in dsh_notes
+    assert "it is not PACT roster delivery" in dsh_notes
+    assert "PACT dispatch convention repeated in every Task B description" in dsh_notes
+    assert "task-text `Your peers:` line from the live roster" in dsh_notes
+    # Negative controls: withdrawn false claims must be absent.
     assert "a teammate's roster arrives through `session_init` at spawn" not in dsh_notes
-    # F4: the active DSH doc also carries the corrected roster contract, and
-    # only once. The pre-F3 bullet's first line survived a botched F3 patch as
-    # an orphan above the corrected bullet; pin both the single heading and
-    # the absence of that truncated remnant.
-    root = paths.find_harness_root()
-    assert root is not None
-    dsh_doc = (root / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")
-    doc_lines = dsh_doc.splitlines()
-    alarm_bullets = [
-        line for line in doc_lines if line.startswith("- **Peer-wait alarm timing")
-    ]
-    assert len(alarm_bullets) == 1
-    assert alarm_bullets[0].startswith(
-        "- **Peer-wait alarm timing and teammate roster (G-71).**"
-    )
-    orphan = (
-        "- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs"
-    )
-    assert not any(line.startswith(orphan) for line in doc_lines)
-    normalized_doc = " ".join(dsh_doc.split())
-    assert "does not arrive through spawn-time `session_init` on DSH" in normalized_doc
-    assert "resolves no lead-derived mirrored team config" in normalized_doc
-    assert "only roster channel" in normalized_doc
+    assert "only roster channel" not in dsh_notes
+    assert "the lead's dispatch task-text `Your peers:` line from your live roster is the only" not in dsh_notes
 
 
 def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_notes(pin) -> None:
-    # Compiled output publishes the three v4.9.5 notes in the JSON payload while
-    # the v4.9.5 template placeholder survives literally: DSH has no template
-    # engine, so substitution is the lead's manual step.
+    """Documentation-snapshot guard for the compiled JSON and bootstrap prompt.
+
+    Compiled output publishes the three v4.9.5 notes in the JSON payload while
+    the v4.9.5 template placeholder survives literally: DSH has no template
+    engine, so substitution is the lead's manual step. The bootstrap assertion
+    targets the actual secretary spawn prompt fragment, not the command's own
+    placeholder instructions, so substituting a concrete path in the spawn
+    prompt fails even though the instruction prose still names the placeholder.
+    """
     playbook = compile_playbook(
         plugin_root(), pact_version=pin.pact_version, commit=pin.commit
     )
@@ -223,8 +239,17 @@ def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_note
     bootstrap = next(
         command for command in playbook.commands if command.name == "pact-bootstrap"
     )
-    assert "Team config: {team_config_path}." in bootstrap.body
-    assert "Team config: /" not in bootstrap.body
-    assert "Team config: ~" not in bootstrap.body
-    assert "Team config: <" not in bootstrap.body
-    assert "Team config: {" in bootstrap.body
+    spawn_lines = [line for line in bootstrap.body.splitlines() if 'Agent(name="secretary"' in line]
+    assert len(spawn_lines) == 1
+    spawn_line = spawn_lines[0]
+    prompt_prefix = (
+        'prompt="YOUR PACT ROLE: teammate (secretary).\\n\\n'
+        "You are joining team {team_name}. Send messages for your lead to `{lead_address}`. "
+        "Team config: {team_config_path}."
+    )
+    assert prompt_prefix in spawn_line
+    assert "Team config: {team_config_path}." in spawn_line
+    assert "Team config: /" not in spawn_line
+    assert "Team config: ~" not in spawn_line
+    assert "Team config: <" not in spawn_line
+    assert "Team config: {" in spawn_line

@@ -495,6 +495,46 @@ test('a successful send to a team member lands a dispatch row, and a running sta
 });
 
 
+test('a successful send_message is wake-ledgered without populating the mirrored inbox witness (G-70)', async () => {
+  // What this witness can and cannot prove: the DSH host owns native message
+  // delivery and is not running here. The test feeds the bridge the successful
+  // tools/post-execute result the host would deliver for a native send_message,
+  // then checks the bridge's own observable effects. It proves the bridge
+  // records the dispatch in the wake ledger while leaving the mirrored inbox
+  // witness byte-for-byte at its static empty shape; it does not simulate the
+  // host's delivery path or a live session's inbox.
+  const stateRoot = fixture();
+  try {
+    seedTeam(stateRoot, ['architect']);
+    const witness = path.join(stateRoot, 'teams', TEAM, 'inboxes', 'architect.json');
+    const seededBytes = JSON.stringify({ name: 'architect', team: TEAM, messages: [] }, null, 2) + '\n';
+    assert.equal(fs.readFileSync(witness, 'utf8'), seededBytes, 'the witness starts as the static empty mirror');
+
+    const ctx = fakeCtx({ subagents: { rootOf: (agent) => agent } });
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    const exec = {
+      callId: 'g70-send-1',
+      name: 'send_message',
+      arguments: { agent: 'architect', message: 'first native message' },
+      agent: leadAgent(),
+    };
+    await ctx.emit('tools/post-execute', exec, { isError: false, value: { messageId: 'native-msg-1' } }, nextAllow);
+    const rows = lifecycle.readWakeLedger(stateRoot, TEAM);
+    assert.equal(rows.length, 1, 'the accepted native send lands a wake-ledger dispatch row');
+    assert.equal(rows[0].to, 'architect');
+    assert.equal(rows[0].messageId, 'native-msg-1');
+    assert.equal(fs.readFileSync(witness, 'utf8'), seededBytes, 'the mirrored inbox witness is never populated by the bridge');
+    assert.deepEqual(JSON.parse(fs.readFileSync(witness, 'utf8')).messages, []);
+
+    const second = { ...exec, callId: 'g70-send-2', arguments: { agent: 'architect', message: 'second native message' } };
+    await ctx.emit('tools/post-execute', second, { isError: false, value: { messageId: 'native-msg-2' } }, nextAllow);
+    assert.equal(lifecycle.readWakeLedger(stateRoot, TEAM).length, 2, 'a second accepted send adds another ledger row');
+    assert.equal(fs.readFileSync(witness, 'utf8'), seededBytes, 'the witness still holds no messages after repeated native sends');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('unconfirmedWakes matches consumption like the doctor: exact messageId or target+time', () => {
   const stateRoot = fixture();
   const other = fixture();
@@ -1152,4 +1192,3 @@ test('a spawned specialist is provisioned and told its compat-#4 address', async
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });
-

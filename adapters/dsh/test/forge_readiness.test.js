@@ -453,6 +453,35 @@ test('the bridge and Python resolve one state root from the same environment', (
   // must give the doctor the same PACT_HOME, or the doctor reads elsewhere.
 });
 
+test('an explicit empty or non-string stateRoot is refused, never falling back to PACT_HOME', (t) => {
+  // docs/platforms/dsh.md and the generated DSH notes state the precedence:
+  // only an omitted/null stateRoot falls back to PACT_HOME, then ~/.pact. An
+  // explicit non-null value must be a non-empty string; an empty string is not
+  // silently treated as absent. These assertions drive the real functions.
+  const home = scratch('forge-state-root-home-');
+  const decoy = scratch('forge-state-root-pact-home-');
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(decoy, { recursive: true, force: true });
+  });
+  const env = { PACT_HOME: decoy };
+  for (const value of ['', '   ', 123, false, {}, []]) {
+    assert.throws(
+      () => normalizeConfig({ stateRoot: value }, env),
+      TypeError,
+      'normalizeConfig must refuse an explicit stateRoot of ' + JSON.stringify(value),
+    );
+    assert.throws(
+      () => resolveStateRoot({ configStateRoot: value, env, home }),
+      TypeError,
+      'resolveStateRoot must refuse an explicit stateRoot of ' + JSON.stringify(value),
+    );
+  }
+  assert.equal(normalizeConfig({ stateRoot: null }, env).stateRoot, decoy);
+  assert.equal(normalizeConfig({}, env).stateRoot, decoy);
+  assert.equal(resolveStateRoot({ configStateRoot: '/tmp/explicit-root', env, home }), '/tmp/explicit-root');
+});
+
 test('W6: the record is written for the doctor and read by nothing else', () => {
   const bridgeRoot = path.resolve(import.meta.dirname, '..');
   const allowed = new Set(['lib/forge_readiness.js', 'index.js']);

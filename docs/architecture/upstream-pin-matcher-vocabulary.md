@@ -5,7 +5,7 @@ Branch: `upstream-pin-maintenance`. Worktree: `/Users/mj/Sites/pact-harness/.wor
 Head at design time: `29e91ee` — the approved plan plus the 2026-12-10 correction that settles the `tools.js` row and the `MUTATING_TOOLS` ruling.
 Vendored PACT at this head: v4.9.1 (`664a0e33`). This document changes no product code, adds no tests, and edits no vendored file.
 
-Current pin after PR B: v4.9.4 (`25030f89`). The §3.4 surface binding is implemented and green (`test_upstream.py::test_the_pinned_surface_is_bound_to_the_gate_vocabulary`) and W-B2 runs against the real launcher; the design-time facts above describe PR A at `29e91ee`.
+Pin after PR B when this contract was written: v4.9.4 (`25030f89`); that is historical, and the current pin of record is `harness/pact-pin.json`. The §3.4 surface binding is implemented and green (`test_upstream.py::test_the_pinned_surface_is_bound_to_the_gate_vocabulary`) and W-B2 runs against the real launcher; the design-time facts above describe PR A at `29e91ee`.
 
 Inputs: `docs/plans/upstream-pin-maintenance-plan.md` at `29e91ee`; the six plan-mode consultations (handoffs on tasks #3, #5, #7, #9, #11, #13 in the session task mirror); the measured code sites named per contract below. Where plan text and measured code disagree, measured behaviour wins and the disagreement is recorded in §8.3.
 
