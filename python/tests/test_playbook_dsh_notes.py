@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
 from pact_harness import paths
 from pact_harness.playbook.compile import compile_playbook
+
+
+def _normalise_for_negative_control(text: str) -> str:
+    """Collapse reflowed whitespace and case for negative prose controls."""
+    return re.sub(r"\s+", " ", text).strip().casefold()
 
 
 def plugin_root() -> Path:
@@ -192,7 +198,9 @@ def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
     injects no peer roster on DSH, and that native DSH list_agents remains
     available — the lead's task-text line is a PACT dispatch convention, not
     the only roster channel. This test reads generated notes only; the live
-    documentation guard lives in test_docs_claims.py.
+    documentation guard lives in test_docs_claims.py. Negative controls are
+    whitespace-normalized and casefolded; positive assertions above remain
+    exact prose snapshots.
     """
     assert "`missed_wake_scan` hook surfaces a stale `awaiting_peer_response` wait" in dsh_notes
     assert "`UserPromptSubmit` and `SessionStart`" in dsh_notes
@@ -209,10 +217,20 @@ def test_v495_peer_wait_alarm_timing_is_stated_honestly(dsh_notes: str) -> None:
     assert "it is not PACT roster delivery" in dsh_notes
     assert "PACT dispatch convention repeated in every Task B description" in dsh_notes
     assert "task-text `Your peers:` line from the live roster" in dsh_notes
-    # Negative controls: withdrawn false claims must be absent.
-    assert "a teammate's roster arrives through `session_init` at spawn" not in dsh_notes
-    assert "only roster channel" not in dsh_notes
-    assert "the lead's dispatch task-text `Your peers:` line from your live roster is the only" not in dsh_notes
+    # Negative controls: withdrawn false claims must be absent even when
+    # re-capitalized or rewrapped.
+    folded_notes = _normalise_for_negative_control(dsh_notes)
+    withdrawn_claims = [
+        "a teammate's roster arrives through `session_init` at spawn",
+        "only roster channel",
+        "the lead's dispatch task-text `Your peers:` line from your live roster is the only",
+    ]
+    hits = [
+        claim
+        for claim in withdrawn_claims
+        if _normalise_for_negative_control(claim) in folded_notes
+    ]
+    assert hits == [], f"generated DSH notes carry withdrawn v4.9.5 claims: {hits}"
 
 
 def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_notes(pin) -> None:
