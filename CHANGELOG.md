@@ -36,7 +36,7 @@ doctor/worker-record guard; the rest is test, CI and release-lane hardening.
 - **Integration restored and measured.** Rebased onto current main, restored the
   reviewed M12 production evaluator/conformance files omitted by the unified
   merge, retained current-main doctor behavior, corrected valid custom
-  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,323
+  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,331
   collected tests with 105 skip sites and zero xfail. Immutable released
   evidence remains unchanged.
 - **Verification closed.** Python 3.12: 1,322 passed + 1 default skip with empty

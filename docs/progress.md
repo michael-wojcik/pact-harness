@@ -142,7 +142,7 @@ reads this and [plan.md](plan.md) before touching code.
   onto `origin/main` `a0b9da1`; verified integration `d48490d` has code parent
   `3fa7f9e`. The integration restored the reviewed M12 production files lost
   by the integration merge while retaining current-main doctor fixes, corrected
-  custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,323 collected
+  custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,331 collected
   tests / 105 skip sites / zero xfail. Final verification: Python 3.12 1,322
   passed + 1 default skip; Kimi host 104/104; DSH Node 283/283; zero-PyYAML
   ABI/import/frame 91/91; vendor pin OK; state-contract 34/34 with at most four

@@ -52,7 +52,7 @@ with code parent `3fa7f9e`; later closeout documentation commits do not change
 that integration identity. It restores the reviewed M12 production evaluator/conformance files
 that the unified merge had omitted, retains current-main forge-readiness and
 record-safety behavior, accepts a valid custom `PACT_HOME` exactly as resolved,
-and re-pins the current tree at 1,323 collected tests with 105 skip sites and
+and re-pins the current tree at 1,331 collected tests with 105 skip sites and
 zero xfail. The immutable P7/P8 released ledgers were not rewritten.
 
 | Lane | Final receipt |
