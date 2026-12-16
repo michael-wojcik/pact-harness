@@ -123,6 +123,7 @@ def test_compilation_is_deterministic(pin) -> None:
 def test_platform_notes_explain_the_substitutions(playbook) -> None:
     assert "ToolSearch does not exist" in playbook.platform_notes
     assert "{arguments}" in playbook.platform_notes
+    assert "{team_config_path}" in playbook.platform_notes
 
 
 def test_the_document_serialises(playbook, pin) -> None:
