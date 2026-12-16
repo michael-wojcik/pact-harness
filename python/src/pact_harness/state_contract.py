@@ -98,6 +98,13 @@ CONTRACT: tuple[ContractRow, ...] = (
         evidence="vendor `config.py` docstring: the tracker reads `CLAUDE_CONFIG_DIR`",
     ),
     ContractRow(
+        path="filler + acceptance-wait state",
+        resolved_under="`PACT_HOME/pact-filler-state/`",
+        owner=PACT_HOME,
+        mechanism="`CLAUDE_CONFIG_DIR=PACT_HOME` redirect; per-session counters and watcher locks",
+        evidence="vendor `wait_filler_gate.py:61,129`; `acceptance_stall_gate.py:1504,1863`; `pact_wait.py:250`; `session_end.py:1367-1402`",
+    ),
+    ContractRow(
         path="memory DB data",
         resolved_under="`PACT_HOME/memory/memory.db`",
         owner=PACT_HOME,
@@ -189,6 +196,20 @@ CONTRACT: tuple[ContractRow, ...] = (
         evidence="`pact doctor` `wake_ledger`; lifecycle lane `wake-ledger-dispatch-consumed`",
     ),
     ContractRow(
+        path="Kimi PACT board",
+        resolved_under="`PACT_HOME/kimi-code/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`)",
+        owner=PACT_HOME,
+        mechanism="domain-separated SHA-256 of the canonical project dir; locked atomic writes through dir_fd/O_NOFOLLOW",
+        evidence="`test_kimi_code_board.py` dual-project/stdio/symlink/mode/sentinel witnesses (M10)",
+    ),
+    ContractRow(
+        path="Kimi canonical HANDOFF journal",
+        resolved_under="`PACT_HOME/kimi-code/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl`",
+        owner=PACT_HOME,
+        mechanism="state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW; event_id dedup recovers pending_journal after crashes",
+        evidence="`test_kimi_code_board.py` vendored schema/harvest revision and crash/dedup recovery witnesses (M10)",
+    ),
+    ContractRow(
         path="xdg config root",
         resolved_under="`PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox)",
         owner=PACT_HOME,
@@ -227,9 +248,11 @@ AUDITOR_ALLOWED_TOP: tuple[str, ...] = (
     "config",
     "agents",
     "pact-memory",
+    "pact-filler-state",
     "protocols",
     "dsh",
     "pact-harness",
+    "kimi-code",
 )
 
 #: The home compat classes the auditor allows under claude-compat/home/.claude.
@@ -372,6 +395,7 @@ def resolve_row(
         "teams + roster": lambda: (state / "teams",),
         "tasks": lambda: (state / "tasks",),
         "session tracking": lambda: (state / "pact-memory" / "session-tracking",),
+        "filler + acceptance-wait state": lambda: (state / "pact-filler-state",),
         "memory DB data": lambda: (state / "memory" / "memory.db",),
         "memory DB pinned path": lambda: (
             resolve_memory_dir(home=resolved_home) / "memory.db",
@@ -389,6 +413,10 @@ def resolve_row(
         "protocols link": lambda: (state / "protocols",),
         "bridge activation + worker socket": lambda: (state / "pact-harness",),
         "wake ledger": lambda: (state / "pact-harness",),
+        "Kimi PACT board": lambda: (state / "kimi-code" / "board" / "projects",),
+        "Kimi canonical HANDOFF journal": lambda: (
+            state / "kimi-code" / "board" / "projects",
+        ),
         "xdg config root": lambda: (state / "config",),
         "DSH profile (host config)": lambda: (dsh_home / "profiles",),
     }

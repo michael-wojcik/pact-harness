@@ -146,7 +146,12 @@ def test_the_d2_guard_refuses_the_test_override_outside_a_temp_root() -> None:
     from pact_harness.memory import require_temp_root_for_test_override
 
     with pytest.raises(MemoryBackendError) as caught:
-        require_temp_root_for_test_override({"PACT_TEST_MEMORY_DIR": "/tmp/pact-mem"})
+        require_temp_root_for_test_override(
+            {
+                "PACT_TEST_MEMORY_DIR": "/tmp/pact-mem",
+                "PACT_HOME": "/pact-harness-durable-state",
+            }
+        )
     assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in str(caught.value)
 
 
@@ -256,7 +261,9 @@ def test_the_d2_guard_honours_an_explicit_state_root(tmp_path: Path) -> None:
     state = resolve_state_root(adapter="claude-code", env=env, home=tmp_path)
     require_temp_root_for_test_override(env, state.path)  # allowed: a temp root
     with pytest.raises(MemoryBackendError):
-        require_temp_root_for_test_override(env)  # no adapter: ~/.pact, durable
+        require_temp_root_for_test_override(
+            dict(env, PACT_HOME="/pact-harness-durable-state")
+        )
 
 
 def test_inspect_copy_handles_uri_special_characters(tmp_path: Path) -> None:

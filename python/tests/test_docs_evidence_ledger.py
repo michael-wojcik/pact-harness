@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1114  # re-measured on the final tree: 1110 plus four round-1 remediation witnesses (two corrected-limits docs guards in test_docs_claims.py; two hook-env CLAUDE_CONFIG_DIR tests in test_runtime_env.py)
+P8_COLLECTED = 1331  # re-measured after rebasing onto current main
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -272,6 +272,8 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
     "python/tests/test_journal.py::plugin_root[skip_call#0]",
     "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_kimi_code_conformance.py::harness_root[skip_call#0]",
+    "python/tests/test_kimi_code_conformance.py::plugin_root[skip_call#0]",
     "python/tests/test_matcher_bridge_witness.py::test_the_real_stall_gate_receives_agent_and_write[skip_call#0]",
     "python/tests/test_matchers.py::plugin_root[skip_call#0]",
     "python/tests/test_matchers.py::plugin_root[skip_call#1]",
@@ -293,6 +295,7 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#0]",
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#1]",
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#2]",
+    "python/tests/test_state_contract.py::test_vendored_filler_state_is_pact_home_owned_and_host_hermetic[skip_call#0]",
     "python/tests/test_sync_upstream.py::harness_root[skip_call#0]",
     "python/tests/test_sync_upstream.py::plugin_root[skip_call#0]",
     "python/tests/test_task_gate_vocabulary.py::harness_root[skip_call#0]",
@@ -1328,9 +1331,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 102, (
-        "the frozen inventory must hold the tree census: 101 skip calls + 1 "
-        "module-level pytestmark = 102 (architecture section 3.1 erratum)"
+    assert len(inventory) == 105, (
+        "the frozen inventory must hold the tree census: 104 skip calls + 1 "
+        "module-level pytestmark = 105 (architecture section 3.1 erratum)"
     )
     assert tree == inventory, (
         "skip inventory drift: "
@@ -1362,7 +1365,7 @@ def test_the_default_skip_registry_is_counted_and_resolvable(
     """G-64: the counted registry is the environment's skip set and resolves.
 
     Both directions are asserted. The DEFAULT environment must still produce
-    exactly the pinned 1 entry (and the 898 / 1 split); an OPT-IN environment
+    exactly the pinned 1 entry (and the collected-minus-one / 1 split); an OPT-IN environment
     produces 0 counted entries while the pin still describes the default run.
     Only an inconsistency between the environment, the registry and the pin
     fails -- "whatever the environment says" is not a pass.

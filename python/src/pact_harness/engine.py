@@ -31,7 +31,9 @@ from .runtime.transport import DEFAULT_TRANSPORT, HookTransport
 from .runtime.vocabulary import inject_target_for
 
 #: Events where a refusal is meaningful. Elsewhere a gate failure is advice.
-VETO_CAPABLE: frozenset[str] = frozenset({"tool.pre", "prompt.submit", "turn.stop"})
+VETO_CAPABLE: frozenset[str] = frozenset(
+    {"tool.pre", "agent.spawn.pre", "prompt.submit", "turn.stop"}
+)
 
 #: Directives that must survive the fold even when a refusal is present.
 _ADDITIVE = frozenset({"inject", "notify", "compact_instructions"})

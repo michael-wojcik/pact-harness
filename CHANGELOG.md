@@ -31,6 +31,40 @@ doctor/worker-record guard; the rest is test, CI and release-lane hardening.
   manifests 0.11.1 across `python/pyproject.toml`, `adapters/dsh/package.json` and
   `python/src/pact_harness/__init__.py`.
 
+## Unreleased — unified native Kimi adapter closeout (PR #47)
+
+- **Integration restored and measured.** Rebased onto current main, restored the
+  reviewed M12 production evaluator/conformance files omitted by the unified
+  merge, retained current-main doctor behavior, corrected valid custom
+  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,331
+  collected tests with 105 skip sites and zero xfail. Immutable released
+  evidence remains unchanged.
+- **Current PACT 4.9.5 verification.** Two hermetic macOS Python 3.12.7 runs of
+  all 1,331 tests each produced 1,329 passed + 1 default skip + 1 failure:
+  `test_a_post_auth_timeout_is_unreachable` timed out its immediate fake-`gh`
+  auth probe at the test's 0.2-second limit before the intended post-auth leg.
+  The focused witness passed on rerun; the current 4.9.5 vendor pin is OK.
+  Unprivileged Linux Docker Python 3.12.16 produced 1,329 passed + 1 default
+  skip + 1 failure when `test_real_m4_exact_8mib_framed_drain_ack_and_resend`
+  exceeded its board-worker deadline; the focused Linux witness passed in
+  16.48 seconds on rerun.
+- **Historical PACT 4.9.4 verification.** Python 3.12: 1,322 passed + 1 default
+  skip with empty hermetic sentinels; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
+  compat writes; isolated shadow/enforce doctors both errors=[] with 19 real
+  MCP tools and warm health. Clean unprivileged Linux Python 3.12.16 passed
+  1,322 tests + 1 skip and all 104 host tests, including the seven former ACP
+  CI failures; workflow receipts were repo-relative and sanitized, with rebound
+  hashes and no machine-local evidence dependency. No closeout-owned workers
+  remained and live config metadata was unchanged.
+- **Historical PACT 4.9.4 native review and Desktop dogfood.** The unified ACP review completed four
+  fresh serial warm lanes, revision 2, all 342 cold paths and same-round native
+  resume with zero failures in its successful session. Two independent real
+  Desktop 1.7.0 sandboxes each completed one permitted specialist and real MCP
+  calls with zero failure hooks and native SessionEnd. These are
+  scripted-provider adapter receipts, not real-model semantic approval; session
+  IDs and boundaries are recorded in `docs/platforms/kimi-code.md`.
+
 ## v0.11.0 — released (PR #55 → `73445c6`; tag `v0.11.0`; GitHub release published 2026-12-12 with wheel and sdist, PyPI verified, npm verified — the registry serves 0.11.0 as latest)
 
 Released from the merge commit `73445c6`; this close-out commit is the released-state record.
