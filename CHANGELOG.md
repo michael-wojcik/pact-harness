@@ -1,23 +1,63 @@
 # Changelog
 
+## v0.11.1 — released (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist and a body generated from this section by the hardened lane, PyPI verified; npm publish job succeeded, registry propagation pending at close-out)
+
+Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
+doctor/worker-record guard; the rest is test, CI and release-lane hardening.
+
+### Product
+
+- **Guarded record read + dead-worker-record reaper (PR #57, merged `30a97da`).** The doctor's record
+  read is handle-guarded, closing the FIFO/3.12 crash class, and the reaper removes dead worker
+  records; these are the only product surfaces this patch changes.
+
+### Test / CI / release-lane hardening
+
+- **Node 24 unification + hardened release lane (PR #56, merged `8e346af`).** The release and PR
+  contract workflows run Node 24; `npm test` and `publish-npm.sh` use the explicit `*.test.js` glob;
+  the tag gate now covers all three version surfaces (pyproject, adapter and `__init__.__version__`),
+  release notes come from the CHANGELOG section for the tag (colon and bare headings and `AnnAssign`
+  forms accepted, computed values fail closed), and the README and dated records were aligned.
+- **Actionlint SC2337 (PR #58, merged `fab8360`).** The release asset-upload loop uses a herestring
+  instead of `printf | grep -q`, removing the pipefail/SIGPIPE race; actionlint 1.7.12 is clean.
+- **Worker startup-timeout witness deflake (PR #59, merged `a0b9da1`).** The startup witnesses bind
+  to the stale branch and a bounded retry budget, with a ping-gated stale fixture, so the lane no
+  longer flakes.
+
+### Evidence
+
+- Python 1105 passed + 1 skipped (1106 collected, re-measured), node 283/283,
+  `pact doctor --require-tier T0` exit 0, upstream verify on the pinned v4.9.4 tree 0 errors;
+  manifests 0.11.1 across `python/pyproject.toml`, `adapters/dsh/package.json` and
+  `python/src/pact_harness/__init__.py`.
+
 ## Unreleased — unified native Kimi adapter closeout (PR #47)
 
 - **Integration restored and measured.** Rebased onto current main, restored the
   reviewed M12 production evaluator/conformance files omitted by the unified
   merge, retained current-main doctor behavior, corrected valid custom
-  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,323
+  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,331
   collected tests with 105 skip sites and zero xfail. Immutable released
   evidence remains unchanged.
-- **Verification closed.** Python 3.12: 1,322 passed + 1 default skip with empty
-  hermetic sentinels; Kimi host 104/104; DSH Node 283/283; zero-PyYAML
-  ABI/import/frame 91/91; vendor pin OK; state-contract 34/34 with at most four
+- **Current PACT 4.9.5 verification.** Two hermetic macOS Python 3.12.7 runs of
+  all 1,331 tests each produced 1,329 passed + 1 default skip + 1 failure:
+  `test_a_post_auth_timeout_is_unreachable` timed out its immediate fake-`gh`
+  auth probe at the test's 0.2-second limit before the intended post-auth leg.
+  The focused witness passed on rerun; the current 4.9.5 vendor pin is OK.
+  Unprivileged Linux Docker Python 3.12.16 produced 1,329 passed + 1 default
+  skip + 1 failure when `test_real_m4_exact_8mib_framed_drain_ack_and_resend`
+  exceeded its board-worker deadline; the focused Linux witness passed in
+  16.48 seconds on rerun.
+- **Historical PACT 4.9.4 verification.** Python 3.12: 1,322 passed + 1 default
+  skip with empty hermetic sentinels; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
   compat writes; isolated shadow/enforce doctors both errors=[] with 19 real
-  MCP tools and warm health. Clean unprivileged Linux Python 3.12.16 passes
+  MCP tools and warm health. Clean unprivileged Linux Python 3.12.16 passed
   1,322 tests + 1 skip and all 104 host tests, including the seven former ACP
-  CI failures; workflow receipts are repo-relative and sanitized, with rebound
+  CI failures; workflow receipts were repo-relative and sanitized, with rebound
   hashes and no machine-local evidence dependency. No closeout-owned workers
-  remain and live config metadata is unchanged.
-- **Native review and Desktop dogfood.** The unified ACP review completed four
+  remained and live config metadata was unchanged.
+- **Historical PACT 4.9.4 native review and Desktop dogfood.** The unified ACP review completed four
   fresh serial warm lanes, revision 2, all 342 cold paths and same-round native
   resume with zero failures in its successful session. Two independent real
   Desktop 1.7.0 sandboxes each completed one permitted specialist and real MCP

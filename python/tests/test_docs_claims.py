@@ -330,11 +330,25 @@ def test_the_upstream_parity_corpus_state_is_honest() -> None:
     claims = [
         "upstream parity corpus is a CI/recorder artifact not committed for this pin",
         f"`harness/corpus/upstream/` has no `pact-{pin.pact_version}.json`",
-        "G-53 covering the sync pipeline's corpus-harvest gap",
+        # G-53 is DONE (PR #23): the real cause of the absent current-pin
+        # parity corpus is the unset optional PACT_UPSTREAM_REPO during sync.
+        "G-53 (DONE, PR #23) already harvests the upstream parity corpus when the optional `PACT_UPSTREAM_REPO` is set",
+        "that variable was unset during this sync, so the recorder skipped it",
     ]
     assert _missing(page, claims) == [], (
         f"progress.md no longer states the honest upstream-corpus state: {_missing(page, claims)}"
     )
+    # Only the current-pin paragraph carries this release-state wording; an
+    # earlier historical paragraph cannot mask a regression here.
+    start = page.index("The 4.9.5 **verdict** corpus")
+    end = page.index("Pin-dependent tests and the corpus baseline filename", start)
+    current_pin = page[start:end]
+    assert "The PACT 4.9.5 absorption is prepared on this branch" not in current_pin
+    assert "G-53 covering the sync pipeline's corpus-harvest gap" not in current_pin
+    assert (
+        "The PACT 4.9.5 absorption is not released; the tag and release-close "
+        "remain a separate user decision."
+    ) in current_pin
 
 
 def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
@@ -386,6 +400,96 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
             f"progress.md no longer states the PACT {pin.pact_version} absorption is "
             f"released as {tag}; the pin has a release line"
         )
+
+
+def test_dsh_v495_contract_docs_state_the_corrected_limits() -> None:
+    """Live-documentation drift guard for docs/platforms/dsh.md (v4.9.5).
+
+    Requires the harness checkout. These are prose snapshot assertions, not
+    runtime witnesses: the state-root/export/hook-env claims are witnessed by
+    the Node adapter and Python runtime-env tests.
+    """
+    doc = _page("docs/platforms/dsh.md")
+    flat = _normalise(doc)
+    lines = doc.splitlines()
+    # F4: one corrected roster/alarm bullet, no orphan truncated remnant.
+    alarm_bullets = [line for line in lines if line.startswith("- **Peer-wait alarm timing")]
+    assert len(alarm_bullets) == 1
+    assert alarm_bullets[0].startswith(
+        "- **Peer-wait alarm timing and teammate roster (G-71).**"
+    )
+    orphan = (
+        "- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs"
+    )
+    assert not any(line.startswith(orphan) for line in lines)
+    claims = [
+        # State root: present-but-invalid throws, no fallback; only omitted/null falls through.
+        "The bridge resolves its state root from an explicit `stateRoot` config when present (not null): it must be a non-empty string without `..` segments, otherwise a `TypeError` is thrown and the bridge does not activate — there is no fallback.",
+        "Only an omitted or null `stateRoot` falls through to `PACT_HOME`",
+        # Export is host-process-only when unset; hook children are always overridden.
+        "The bridge exports the active root as `CLAUDE_CONFIG_DIR` only in the host process when the variable is unset",
+        "Hook children are different: `runtime/env.py` `build_hook_env` always sets `CLAUDE_CONFIG_DIR` to the active state root, overriding any inherited operator value.",
+        "derive `Team config` paths and PACT state from the active state root, never assume the shell's `CLAUDE_CONFIG_DIR` equals it",
+        # Notes are inherited by spawned teammates, but static; lead carries details.
+        "**Static notes, lead-carried dispatch details.**",
+        "a spawned DSH teammate inherits the parent's prompt section, so teammates do see the generated notes",
+        "The notes are static: they contain the literal placeholder and no resolved team-config path and no live roster.",
+        # Boundary reason is a DSH-specific extension of the template.
+        "they report the deliberate DSH-specific reason `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages` and proceed without blocking",
+        "That reason extends the vendored `unavailable — <reason>` template/shape; it is not one of the vendored enumeration's listed cases (no team-config path, missing file, read error), and no hook parses `boundary-drain`, so the extension breaks no runtime parser.",
+        # Roster: no PACT spawn injection, but native list_agents remains available.
+        "PACT's vendored spawn-time `session_init` injects no peer roster on DSH",
+        "hook runs under the child session id and resolves no lead-derived mirrored team config, so no peer list is injected at spawn, and no compaction-time roster refresh is promised",
+        "DSH's native `list_agents` tool remains available to a PACT teammate for peer discovery, but it is not PACT roster delivery",
+        "the lead's dispatch task-text `Your peers: ...` line from the live roster is a PACT dispatch convention that must be repeated in every Task B description",
+    ]
+    missing = _missing(doc, claims)
+    assert missing == [], f"docs/platforms/dsh.md lost corrected v4.9.5 truths: {missing}"
+    forbidden = [
+        "**Lead-only delivery.**",
+        "teammates see only their persona body",
+        "platform notes reach only your orchestrator persona",
+        "only roster channel",
+        "in the vendored fail-safe form",
+        "The state root is an explicit non-empty `stateRoot` config, else non-empty",
+        "resolves its state root as an explicit non-empty `stateRoot` config, else",
+        # Withdrawn F3 claim: without a leading 'and' or capital, this substring
+        # catches both its former lowercase continuation and a capitalized
+        # standalone sentence once matching is case-insensitive.
+        "a teammate's roster arrives through `session_init` at spawn",
+    ]
+    # Compare normalized, casefolded forms on both sides so reflowed text or a
+    # changed initial capital cannot evade a withdrawn-claim control.
+    folded_flat = flat.casefold()
+    hits = [phrase for phrase in forbidden if _normalise(phrase).casefold() in folded_flat]
+    assert hits == [], f"docs/platforms/dsh.md contains withdrawn v4.9.5 claims: {hits}"
+
+
+def test_roadmap_v495_gaps_are_open_with_the_corrected_scope() -> None:
+    """Live-documentation drift guard for G-70/G-71 in docs/roadmap.md."""
+    rows = _page("docs/roadmap.md").splitlines()
+    g70 = [row for row in rows if row.startswith("| G-70 |")]
+    g71 = [row for row in rows if row.startswith("| G-71 |")]
+    assert len(g70) == 1 and len(g71) == 1
+    assert g70[0].rstrip().endswith("| OPEN |")
+    assert g71[0].rstrip().endswith("| OPEN |")
+    assert "deliberate DSH-specific extension reason" in g70[0]
+    assert "not one of the vendored enumeration's listed cases" in g70[0]
+    assert "boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages" in g70[0]
+    # G-71 names the missing vendored PACT spawn/refresh delivery, the deferred
+    # alarm timing, and explicitly distinguishes native DSH list_agents.
+    for phrase in [
+        "PACT's vendored spawn-time `session_init` runs under the child session id and resolves no lead-derived mirrored team config, so PACT injects no peer roster at spawn or refresh at compaction",
+        "DSH's native `list_agents` tool remains available to a PACT teammate and exposes the live roster",
+        "restore vendored PACT peer roster delivery at spawn",
+        "distinguish this from native DSH peer discovery (`list_agents`), which already works",
+    ]:
+        assert phrase in g71[0], f"G-71 lost corrected scope phrase: {phrase}"
+    assert "only roster channel" not in "".join(g70 + g71)
+    # Require the corrected non-exclusivity wording and forbid the old
+    # exclusivity overclaim it replaced.
+    assert "not the only discovery channel" in g71[0]
+    assert "is the only discovery channel" not in g71[0]
 
 
 def test_the_progress_page_names_the_acceptance_lanes_and_their_scripts_exist() -> None:
