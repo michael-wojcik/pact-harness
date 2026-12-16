@@ -143,9 +143,16 @@ reads this and [plan.md](plan.md) before touching code.
   `3fa7f9e`. The integration restored the reviewed M12 production files lost
   by the integration merge while retaining current-main doctor fixes, corrected
   custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,331 collected
-  tests / 105 skip sites / zero xfail. Final verification: Python 3.12 1,322
-  passed + 1 default skip; Kimi host 104/104; DSH Node 283/283; zero-PyYAML
-  ABI/import/frame 91/91; vendor pin OK; state-contract 34/34 with at most four
+  tests / 105 skip sites / zero xfail. Current PACT 4.9.5 verification: two
+  hermetic macOS Python 3.12.7 full runs each produced 1,329 passed + 1 default
+  skip + 1 failure when the post-auth timeout witness timed out its immediate
+  fake-`gh` auth probe at 0.2 seconds; the focused witness passed on rerun, and
+  the current vendor pin is OK. Unprivileged Linux Docker Python 3.12.16 produced
+  1,329 passed + 1 default skip + 1 failure when the real 8 MiB board drain/ack
+  witness exceeded its worker deadline; its focused Linux rerun passed in 16.48
+  seconds. Historical PACT 4.9.4 verification: Python 3.12
+  1,322 passed + 1 default skip; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
   compat writes; shadow and enforce doctors both errors=[] with 19 real MCP
   tools and warm health. The unified ACP review completed four fresh serial warm
   lanes, revision 2, all 342 cold paths and same-ID native resume with zero
