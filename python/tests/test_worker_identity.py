@@ -682,4 +682,3 @@ def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     )
     assert process.returncode == 0, process.stderr[-500:]
     assert process.stdout.strip() == b"0 0"
-
