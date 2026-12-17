@@ -446,17 +446,20 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def serve(socket_path: Path, plugin_root: Path) -> None:
+def serve(socket_path: Path, plugin_root: Path, *, strict_parent: bool = True) -> None:
     """Run the warm worker until interrupted."""
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
 
-    # The socket directory is adapter-owned private state: validate it before
-    # importing hooks or binding anything. The validated spelling is kept for
+    # Validate the socket directory before importing hooks or binding anything.
+    # Operator/CLI paths are strict by default: an existing parent must already
+    # be real, owned and exact 0700 and is never chmod'd; missing directories are
+    # created 0700. Adapter-owned callers may pass strict_parent=False for the
+    # legacy private repair used by spawn_worker's default. The validated spelling is kept for
     # bind() so a platform alias such as macOS /var does not lengthen the
     # path past the AF_UNIX sun_path limit; the helper already proved the
     # final component is a real owned 0700 directory, never a symlink.
-    ensure_private_dir(socket_path.parent)
+    ensure_private_dir(socket_path.parent, strict_existing=strict_parent)
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
@@ -498,7 +501,9 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
         # describes the tree the worker actually imported. Reusing it (instead
         # of a second read) also keeps a failure inside the cleanup below.
         try:
-            write_identity_record(socket_path, plugin_root, identity=started)
+            write_identity_record(
+                socket_path, plugin_root, identity=started, strict_parent=strict_parent
+            )
         except TreeUnstableError as exc:
             raise WarmTransportError(
                 f"identity record could not be written: {exc}"
@@ -946,11 +951,14 @@ def spawn_worker(
     socket_path: Path,
     base_env: Mapping[str, str] | None = None,
     start_timeout_s: float = WORKER_START_TIMEOUT_S,
+    strict_parent: bool = False,
 ) -> WarmWorkerProcess:
     """Start a warm worker and wait until it accepts a connection."""
-    # Validate/repair the private parent before spawning so both the socket
-    # and the identity record live in a real, owned 0700 directory.
-    ensure_private_dir(socket_path.parent)
+    # Validate the private parent before spawning so both the socket and the
+    # identity record live in a real, owned 0700 directory. The default is
+    # adapter-owned legacy repair; operator-configured callers pass
+    # strict_parent=True so an existing non-0700 parent is refused unchanged.
+    ensure_private_dir(socket_path.parent, strict_existing=strict_parent)
     env = dict(os.environ if base_env is None else base_env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     # A worker started from a checkout must find the package it is asked to

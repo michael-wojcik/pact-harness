@@ -585,3 +585,100 @@ test('real_two_process_startups_one_coherent_owner', async (t) => {
     for (const c of children) { try { c.child.kill('SIGKILL'); } catch {} }
   }
 });
+
+test('real_pinned_resolver_paired_checkouts_share_foreign_owner_evidence', async (t) => {
+  // Two distinct project roots resolved by the real pinned Python resolver
+  // produce sibling per-slug session directories under one shared container.
+  // The foreign managed owner lives only in checkout A's slug; B must find it.
+  for (const mode of ['ended', 'live']) {
+    const fx = scratch(t);
+    const projectB = path.join(fx.root, 'checkout-b');
+    fs.mkdirSync(path.join(projectB, '.claude'), { recursive: true });
+    const worker = new HarnessWorker({
+      python: 'python3', pluginRoot: PLUGIN, stateRoot: fx.stateRoot,
+      env: { ...process.env, PYTHONPATH: PY_SRC, PACT_PLUGIN_ROOT: PLUGIN }, timeoutMs: 30000,
+    });
+    t.after(() => worker.stop());
+    try {
+      const rpcA = await worker.resolveProjectMemory({ cwd: fx.project, projectDir: fx.project, sessionId: OWNER_A.sid, stateRoot: fx.stateRoot, teamName: OWNER_A.team });
+      let rpcB = await worker.resolveProjectMemory({ cwd: projectB, projectDir: projectB, sessionId: OWNER_B.sid, stateRoot: fx.stateRoot, teamName: OWNER_B.team });
+      assert.equal(rpcA.status, 'ok', JSON.stringify(rpcA));
+      assert.equal(rpcB.status, 'ok', JSON.stringify(rpcB));
+      const sessionsA = path.dirname(rpcA.baselinePath);
+      const sessionsB = path.dirname(rpcB.baselinePath);
+      assert.notEqual(sessionsA, sessionsB, mode + ': paired checkouts have distinct per-slug roots');
+      assert.equal(path.dirname(sessionsA), path.dirname(sessionsB), mode + ': paired checkouts share one sessions container');
+      assert.equal(path.basename(rpcA.baselinePath), 'claude-md-baseline.json');
+      assert.equal(path.basename(rpcB.baselinePath), 'claude-md-baseline.json');
+      const sessionDirA = path.join(sessionsA, OWNER_A.sid);
+      assert.equal(path.resolve(rpcA.sessionDir), sessionDirA);
+      fs.mkdirSync(sessionDirA, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(sessionDirA, 'pact-session-context.json'), JSON.stringify({
+        team_name: OWNER_A.team, session_id: OWNER_A.sid, project_dir: fs.realpathSync(fx.project),
+        started_at: '2026-12-17T00:00:00Z', process_key: process.pid + ':fixture',
+      }));
+      fs.writeFileSync(path.join(sessionDirA, 'session-journal.jsonl'), mode === 'ended'
+        ? '{"type":"session_start"}\n{"type":"session_end"}\n'
+        : '{"type":"session_start"}\n');
+      const hostPrefix = '# Paired checkout host memory\n\nHost note before the managed block.\n';
+      const hostSuffix = '\nHost-owned trailing note.\n';
+      const blockA = makeBlock({ owner: OWNER_A, sessionDir: sessionDirA });
+      const initialDoc = hostPrefix + blockA + hostSuffix;
+      fs.writeFileSync(rpcB.target.path, initialDoc, { mode: 0o640 });
+      fs.chmodSync(rpcB.target.path, 0o640);
+      const initialBaseline = guard.computeBaseline({ document: initialDoc, base: rpcB.target.base, path: rpcB.target.path, prior: { count: null, state: 'not_found' } });
+      fs.mkdirSync(path.dirname(rpcB.baselinePath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(rpcB.baselinePath, JSON.stringify(initialBaseline) + '\n', { mode: 0o600 });
+      fs.chmodSync(rpcB.baselinePath, 0o600);
+      // Resolve again after the foreign document exists: this is the real
+      // startup RPC result the guard sees (exists:true for checkout B).
+      rpcB = await worker.resolveProjectMemory({ cwd: projectB, projectDir: projectB, sessionId: OWNER_B.sid, stateRoot: fx.stateRoot, teamName: OWNER_B.team });
+      assert.equal(rpcB.status, 'ok', JSON.stringify(rpcB));
+      assert.equal(rpcB.target.exists, true, mode + ': resolver reports the seeded document exists');
+      assert.equal(path.dirname(rpcB.baselinePath), sessionsB);
+      assert.equal(fs.existsSync(rpcA.target.path), false, mode + ': checkout A document was never created by the resolver');
+      const fxB = { ...fx, project: projectB, target: rpcB.target.path, sessionsRoot: sessionsB, baselinePath: rpcB.baselinePath };
+      const calls = [];
+      let observedRequest = null;
+      const h = makeHarness(t, {
+        fx: fxB, owner: OWNER_B,
+        worker: { resolveProjectMemory: async (request) => { observedRequest = request; return rpcB; } },
+        evaluate: upstreamFor(fxB, OWNER_B, { calls }),
+      });
+      await h.emit();
+      assert.equal(observedRequest.projectDir, projectB, mode + ': guard RPC used the trusted checkout B root');
+      assert.equal(calls.length, 1, mode + ': upstream ran once warnings=' + JSON.stringify(h.ctx.warnings) + ' texts=' + JSON.stringify(h.texts()));
+      const finalDoc = fs.readFileSync(rpcB.target.path, 'utf8');
+      const parsed = guard.parseManagedOwnership(finalDoc);
+      assert.equal(parsed.ok, true);
+      const baseline = JSON.parse(fs.readFileSync(rpcB.baselinePath, 'utf8'));
+      assert.equal(baseline.hash, guard.sha256Hex(finalDoc));
+      assert.equal(baseline.path, rpcB.target.path);
+      assert.equal(baseline.base, rpcB.target.base);
+      if (mode === 'ended') {
+        // The alive-PID owner's terminal journal lives in the OTHER slug root.
+        // Cross-slug evidence allows normal takeover; nothing is preserved as foreign.
+        assert.equal(parsed.team, OWNER_B.team, JSON.stringify(parsed.metadata));
+        assert.equal(parsed.sessionId, OWNER_B.sid);
+        assert.ok(finalDoc.startsWith(hostPrefix) && finalDoc.endsWith(hostSuffix));
+        assert.equal(h.ctx.warnings.some((w) => w.includes('PACT_PROJECT_MEMORY_CONFLICT')), false, JSON.stringify(h.ctx.warnings));
+        assert.equal(h.ctx.warnings.some((w) => w.includes('PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE')), false, JSON.stringify(h.ctx.warnings));
+        assert.ok(h.texts().some((text) => text.includes('bootstrap context for ' + OWNER_B.team)));
+        assert.ok(fs.existsSync(path.join(sessionsB, OWNER_B.sid, 'pact-session-context.json')));
+        assert.equal(JSON.parse(fs.readFileSync(path.join(sessionDirA, 'pact-session-context.json'), 'utf8')).session_id, OWNER_A.sid);
+      } else {
+        // The open live owner in the other slug is discovered and preserved.
+        assert.equal(finalDoc, initialDoc, 'A exact block and all host bytes survive B startup');
+        assert.equal(parsed.block, blockA);
+        assert.equal(parsed.team, OWNER_A.team);
+        assert.equal(parsed.sessionId, OWNER_A.sid);
+        const conflict = warningPayload(h.ctx.warnings, 'PACT_PROJECT_MEMORY_CONFLICT');
+        assert.equal(conflict.action, 'preserved_foreign_owner');
+        assert.deepEqual(conflict.preservedOwner, { team: OWNER_A.team, sessionId: OWNER_A.sid });
+        assert.ok(fs.existsSync(path.join(sessionsB, OWNER_B.sid, 'session-journal.jsonl')), 'B artifacts were still produced under the lock');
+      }
+    } finally {
+      await worker.stop();
+    }
+  }
+});

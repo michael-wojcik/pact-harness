@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -248,3 +249,113 @@ def test_identity_write_failure_cleans_temp_and_keeps_previous_record(
     assert len(temps) == 1
     assert not temps[0].exists()
     assert sorted(p.name for p in record_path.parent.iterdir()) == [record_path.name]
+
+
+def test_strict_existing_validation_never_chmods_and_requires_exact_0700(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = tmp_path / "already-private"
+    private.mkdir()
+    os.chmod(private, 0o700)
+    before = os.lstat(private)
+    calls: list[tuple[object, ...]] = []
+    real_chmod = os.chmod
+    real_fchmod = os.fchmod
+
+    def forbidden_chmod(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("strict existing-directory validation must not call chmod/fchmod")
+
+    monkeypatch.setattr(os, "chmod", forbidden_chmod)
+    monkeypatch.setattr(os, "fchmod", forbidden_chmod)
+    result = ensure_private_dir(private, strict_existing=True)
+    assert result == private.resolve()
+    assert calls == [], "an existing 0700 configured parent must be accepted without chmod"
+    after = os.lstat(private)
+    assert stat.S_IMODE(after.st_mode) == 0o700
+    assert after.st_ino == before.st_ino and after.st_ctime_ns == before.st_ctime_ns
+    monkeypatch.setattr(os, "chmod", real_chmod)
+    monkeypatch.setattr(os, "fchmod", real_fchmod)
+
+    # Writing the identity record into an existing strict parent keeps the
+    # parent's exact mode/inode and produces an 0600 record, not a broader temp.
+    socket = private / "worker.sock"
+    record = write_identity_record(socket, tmp_path, identity={"digest": "strict"}, strict_parent=True)
+    assert record == identity_record_path(socket)
+    assert mode(private) == 0o700 and os.lstat(private).st_ino == before.st_ino
+    assert mode(record) == 0o600
+    assert [p.name for p in private.iterdir() if ".tmp-" in p.name] == []
+
+    for bits in (0o755, 0o777, 0o750, 0o600, 0o500, 0o000):
+        broad = tmp_path / f"not-private-{bits:o}"
+        broad.mkdir()
+        os.chmod(broad, bits)
+        snapshot = os.lstat(broad)
+        with pytest.raises(PrivateDirError) as info:
+            ensure_private_dir(broad, strict_existing=True)
+        message = str(info.value)
+        assert "existing directory is not private" in message
+        assert f"mode {bits:04o}, expected 0700" in message
+        assert "refusing to chmod it" in message
+        assert "choose or create a private directory with mode 0700" in message
+        current = os.lstat(broad)
+        assert stat.S_IMODE(current.st_mode) == bits, "strict refusal left the directory mode unchanged"
+        assert current.st_ctime_ns == snapshot.st_ctime_ns, "strict refusal never chmod'd the directory"
+        assert current.st_ino == snapshot.st_ino
+
+    # A strict identity write refuses a broad existing parent before creating a
+    # temp file or replacing any prior record.
+    shared = tmp_path / "shared-broad"
+    shared.mkdir()
+    os.chmod(shared, 0o755)
+    strict_socket = shared / "worker.sock"
+    strict_record = identity_record_path(strict_socket)
+    strict_record.write_text("{\"old\": true}\n", encoding="utf-8")
+    os.chmod(strict_record, 0o644)
+    before_record = strict_record.read_bytes()
+    before_shared = os.lstat(shared)
+    with pytest.raises(PrivateDirError, match="refusing to chmod it"):
+        write_identity_record(strict_socket, tmp_path, identity={"digest": "x"}, strict_parent=True)
+    assert mode(shared) == 0o755 and os.lstat(shared).st_ctime_ns == before_shared.st_ctime_ns
+    assert strict_record.read_bytes() == before_record and mode(strict_record) == 0o644
+    assert sorted(p.name for p in shared.iterdir()) == [strict_record.name]
+
+
+def test_strict_missing_directories_created_0700_without_touching_operator_parent(
+    tmp_path: Path,
+) -> None:
+    operator = tmp_path / "operator-shared"
+    operator.mkdir()
+    os.chmod(operator, 0o755)
+    before = os.lstat(operator)
+    old = os.umask(0o000)
+    try:
+        target = operator / "created" / "nested"
+        assert ensure_private_dir(target, strict_existing=True) == target.resolve()
+    finally:
+        os.umask(old)
+    assert mode(operator / "created") == 0o700
+    assert mode(target) == 0o700
+    after = os.lstat(operator)
+    assert stat.S_IMODE(after.st_mode) == 0o755
+    assert after.st_ino == before.st_ino
+
+    # Root-owned platform aliases are allowed; a symlink in the configured
+    # chain (including a user-owned root alias) is refused without following.
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    os.chmod(victim, 0o700)
+    link = tmp_path / "user-owned-link"
+    link.symlink_to(victim, target_is_directory=True)
+    for candidate in (link, link / "child"):
+        with pytest.raises(PrivateDirError, match="symlink"):
+            ensure_private_dir(candidate, strict_existing=True)
+    assert list(victim.iterdir()) == [] and mode(victim) == 0o700
+    # On macOS /tmp is a root-owned platform alias; strict validation may
+    # accept that alias but still proves the canonical directory is private.
+    platform_alias = Path(tempfile.mkdtemp(dir="/tmp", prefix="p176-alias-"))
+    try:
+        os.chmod(platform_alias, 0o700)
+        assert ensure_private_dir(platform_alias, strict_existing=True) == Path(os.path.realpath(platform_alias))
+    finally:
+        os.rmdir(platform_alias)

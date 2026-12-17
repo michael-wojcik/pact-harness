@@ -27,6 +27,27 @@ function scratch(t) {
   return root;
 }
 
+// Canonical physical spelling of an absent target: realpath of its nearest
+// existing ancestor plus the missing basename tail. Lock fixtures must seed
+// the same authoritative key the production API derives (including /tmp ->
+// /private/tmp on macOS).
+function canonicalAbsentTarget(targetPath) {
+  const absolute = path.resolve(targetPath);
+  const tail = [path.basename(absolute)];
+  let cursor = path.dirname(absolute);
+  while (true) {
+    try { fs.lstatSync(cursor); break; }
+    catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) throw error;
+      tail.unshift(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+  return path.join(fs.realpathSync(cursor), ...tail);
+}
+
 function makeBlock({ team = 'team-owner', sessionId = 'session-owner', sessionDir = null, pluginRoot = '/plugin', started = '2026-12-16 12:00:00 UTC' } = {}) {
   const lines = [SESSION_START_MARKER, '## Current Session', '<!-- Auto-managed by session_init hook. Overwritten each session. -->'];
   lines.push('- Resume: ' + T + 'claude --agent PACT:pact-orchestrator --resume ' + sessionId + T);
@@ -224,8 +245,8 @@ test('resumed_live_owner_counted_live_and_confined_or_unreadable_journal_preserv
   const fx = verifyFixture(t, 'owner-resumed');
   const { sessionsRoot, slug } = fx;
   const ctx = { teamName: 'team-other', sessionId: 'session-other' };
-  const ownerBlock = (dirName) => makeBlock({ team: 'team-owner', sessionId: 'session-owner', sessionDir: path.join(sessionsRoot, dirName) });
-  const check = (dirName) => verifyLiveForeignOwner({ block: ownerBlock(dirName), sessionsRoot, projectSlug: slug, ctx });
+  const ownerBlock = (dirName, sessionId = 'session-owner') => makeBlock({ team: 'team-owner', sessionId, sessionDir: path.join(sessionsRoot, dirName) });
+  const check = (dirName, sessionId = 'session-owner') => verifyLiveForeignOwner({ block: ownerBlock(dirName, sessionId), sessionsRoot, projectSlug: slug, ctx });
   // S1: a resumed session journal is [session_start, session_end, session_start].
   // The final lifecycle event wins: the alive resumed owner is live, never 'ended'.
   writeSession(sessionsRoot, 'owner-resumed', {
@@ -255,30 +276,34 @@ test('resumed_live_owner_counted_live_and_confined_or_unreadable_journal_preserv
   // the owner pid is provably dead (ESRCH). Never take over through a refusal.
   const dead = deadPid();
   const setupDead = (dirName, journal) => {
-    writeSession(sessionsRoot, dirName, { team: 'team-owner', sessionId: 'session-owner', processKey: dead + ':1', journal });
-    return path.join(sessionsRoot, dirName, 'session-journal.jsonl');
+    // Each refusal scenario is a distinct foreign owner so the fixture does not
+    // create duplicate identities; uniqueness itself is tested separately.
+    const sessionId = 'session-' + dirName.replaceAll('-', '');
+    writeSession(sessionsRoot, dirName, { team: 'team-owner', sessionId, processKey: dead + ':1', journal });
+    return { sessionId, journalPath: path.join(sessionsRoot, dirName, 'session-journal.jsonl') };
   };
   const cases = [];
   // Leaf symlink pointing at a real outside journal with final session_end.
-  const symlinkPath = setupDead('owner-symlink', undefined);
+  const symlinkScenario = setupDead('owner-symlink', undefined);
+  const symlinkPath = symlinkScenario.journalPath;
   const victim = path.join(fx.root, 'outside-journal.jsonl');
   const victimBytes = JSON.stringify({ type: 'session_start' }) + '\n' + JSON.stringify({ type: 'session_end' }) + '\n';
   fs.writeFileSync(victim, victimBytes);
   fs.symlinkSync(victim, symlinkPath);
-  cases.push({ dirName: 'owner-symlink', reason: 'journal_confinement_refused', refused: true });
+  cases.push({ dirName: 'owner-symlink', sessionId: symlinkScenario.sessionId, reason: 'journal_confinement_refused', refused: true });
   // Non-regular journal path (directory).
-  const directoryPath = setupDead('owner-directory', undefined);
-  fs.mkdirSync(directoryPath);
-  cases.push({ dirName: 'owner-directory', reason: 'journal_confinement_refused', refused: true });
+  const directoryScenario = setupDead('owner-directory', undefined);
+  fs.mkdirSync(directoryScenario.journalPath);
+  cases.push({ dirName: 'owner-directory', sessionId: directoryScenario.sessionId, reason: 'journal_confinement_refused', refused: true });
   // Bounded read: oversized regular journal is refused before parsing.
-  const oversizedPath = setupDead('owner-oversized', undefined);
-  fs.writeFileSync(oversizedPath, Buffer.alloc(4 * 1024 * 1024 + 1, 0x61), { mode: 0o600 });
-  cases.push({ dirName: 'owner-oversized', reason: 'journal_confinement_refused', refused: true });
+  const oversizedScenario = setupDead('owner-oversized', undefined);
+  fs.writeFileSync(oversizedScenario.journalPath, Buffer.alloc(4 * 1024 * 1024 + 1, 0x61), { mode: 0o600 });
+  cases.push({ dirName: 'owner-oversized', sessionId: oversizedScenario.sessionId, reason: 'journal_confinement_refused', refused: true });
   // Malformed/unreadable regular journal is unknown/preserve as well (not a confinement refusal).
-  setupDead('owner-malformed', JSON.stringify({ type: 'session_start' }) + '\n{not-json\n');
-  cases.push({ dirName: 'owner-malformed', reason: 'journal_unreadable', refused: false });
+  const malformedScenario = setupDead('owner-malformed', JSON.stringify({ type: 'session_start' }) + '\n{not-json\n');
+  cases.push({ dirName: 'owner-malformed', sessionId: malformedScenario.sessionId, reason: 'journal_unreadable', refused: false });
   for (const entry of cases) {
-    const result = check(entry.dirName);
+    const result = check(entry.dirName, entry.sessionId);
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.verdict, 'unknown', entry.dirName + ': ' + JSON.stringify(result));
     assert.equal(result.preserve, true, entry.dirName);
@@ -381,6 +406,83 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   const direct = path.join(valid.realProject, 'notes.md');
   fs.writeFileSync(direct, 'x\n');
   assert.equal(ensureSafeTarget(safeInputs(valid, { target: { ...valid.target, path: direct, realpath: direct, exists: true } })).ok, false);
+});
+
+test('sec_r2_01_ensure_safe_target_returns_canonical_target_for_symlink_and_tmp_aliases', (t) => {
+  // SEC-R2-01: validation must not hand its caller a lexical alias as identity.
+  // Both a legitimate symlinked project directory and the platform /tmp alias
+  // (macOS /tmp -> /private/tmp) are accepted only after realpath, and every
+  // successful result reports the same physical canonical document path.
+  const root = fs.mkdtempSync('/tmp/pact-guard-canonical-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const physicalRoot = fs.realpathSync(root);
+  const stateRoot = path.join(root, 'state');
+  fs.mkdirSync(stateRoot);
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home);
+  const check = (target, trustedCwd, projectDir, canonicalRoot, canonicalTarget) => {
+    const result = ensureSafeTarget({
+      target, resolverSource: RESOLVER, trustedCwd, projectDir, stateRoot, homeDir: home,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.safe, true);
+    assert.equal(result.path, canonicalTarget, 'returned path is physically canonical');
+    assert.equal(result.canonicalTarget, canonicalTarget);
+    assert.equal(result.realpath, canonicalTarget);
+    assert.equal(result.base, canonicalRoot);
+    assert.equal(result.canonicalProjectRoot, canonicalRoot);
+    return result;
+  };
+  // Existing document through a symlinked project directory (alias spelling).
+  const existingReal = path.join(physicalRoot, 'existing-real');
+  fs.mkdirSync(path.join(existingReal, '.claude'), { recursive: true });
+  const existingCanonical = path.join(existingReal, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(existingCanonical, '# existing host bytes\n');
+  const existingLink = path.join(physicalRoot, 'existing-link');
+  fs.symlinkSync(existingReal, existingLink, 'dir');
+  const existingAlias = path.join(existingLink, '.claude', 'CLAUDE.md');
+  assert.notEqual(existingAlias, existingCanonical);
+  const existingOk = check({
+    path: existingAlias, base: existingReal, realpath: existingCanonical, canonicalProjectRoot: existingReal, exists: true,
+  }, existingLink, existingLink, existingReal, existingCanonical);
+  assert.equal(existingOk.existed, true);
+  assert.equal(fs.readFileSync(existingCanonical, 'utf8'), '# existing host bytes\n');
+  // Absent document through a symlinked project directory: canonical path is
+  // derived from the real directory and missing .claude/CLAUDE.md tail.
+  const absentReal = path.join(physicalRoot, 'absent-real');
+  fs.mkdirSync(absentReal);
+  const absentLink = path.join(physicalRoot, 'absent-link');
+  fs.symlinkSync(absentReal, absentLink, 'dir');
+  const absentAlias = path.join(absentLink, '.claude', 'CLAUDE.md');
+  const absentCanonical = path.join(absentReal, '.claude', 'CLAUDE.md');
+  const absentOk = check({
+    path: absentAlias, base: absentReal, realpath: absentCanonical, canonicalProjectRoot: absentReal, exists: false,
+  }, absentLink, absentLink, absentReal, absentCanonical);
+  assert.equal(absentOk.existed, false);
+  assert.equal(fs.existsSync(path.join(absentReal, '.claude')), false, 'validation creates neither alias target nor parent');
+  // Native /tmp alias (raw root differs from its physical /private/tmp path on macOS)
+  // for both an existing regular document and an absent document.
+  const nativeExistingReal = path.join(physicalRoot, 'native-existing-real');
+  fs.mkdirSync(path.join(nativeExistingReal, '.claude'), { recursive: true });
+  const nativeExistingCanonical = path.join(nativeExistingReal, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(nativeExistingCanonical, '# native existing\n');
+  const nativeExistingAlias = path.join(root, 'native-existing-real', '.claude', 'CLAUDE.md');
+  const nativeExistingOk = check({
+    path: nativeExistingAlias, base: nativeExistingReal, realpath: nativeExistingCanonical,
+    canonicalProjectRoot: nativeExistingReal, exists: true,
+  }, path.join(root, 'native-existing-real'), path.join(root, 'native-existing-real'), nativeExistingReal, nativeExistingCanonical);
+  assert.equal(nativeExistingOk.existed, true);
+  const nativeAbsentReal = path.join(physicalRoot, 'native-absent-real');
+  fs.mkdirSync(nativeAbsentReal);
+  const nativeAbsentCanonical = path.join(nativeAbsentReal, '.claude', 'CLAUDE.md');
+  const nativeAbsentAlias = path.join(root, 'native-absent-real', '.claude', 'CLAUDE.md');
+  const nativeAbsentOk = check({
+    path: nativeAbsentAlias, base: nativeAbsentReal, realpath: nativeAbsentCanonical,
+    canonicalProjectRoot: nativeAbsentReal, exists: false,
+  }, path.join(root, 'native-absent-real'), path.join(root, 'native-absent-real'), nativeAbsentReal, nativeAbsentCanonical);
+  assert.equal(nativeAbsentOk.existed, false);
+  assert.equal(fs.existsSync(path.join(nativeAbsentReal, '.claude')), false);
+  assert.equal(fs.readFileSync(nativeExistingCanonical, 'utf8'), '# native existing\n');
 });
 
 test('independent_scope_derivation_validates_rpc_claims_for_normal_subdir_and_linked_worktree', (t) => {
@@ -525,7 +627,7 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   const stored = JSON.parse(fs.readFileSync(holder.lockPath, 'utf8'));
   assert.equal(stored.token, holder.token);
   assert.equal(stored.pid, process.pid);
-  assert.equal(stored.targetPath, path.resolve(targetPath));
+  assert.equal(stored.targetPath, canonicalAbsentTarget(targetPath), 'stored lock target is the filesystem-canonical path');
   // Same-process contender times out while the holder is alive; it never steals.
   // Inject the clock and process lookup so a delayed ps liveness probe deterministically
   // consumes timeout budget instead of racing the real wall clock in this assertion.
@@ -691,7 +793,7 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   const symlinkLockDir = path.join(symlinkState, 'project-memory-locks');
   fs.mkdirSync(symlinkLockDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(symlinkLockDir, 0o700);
-  const lockFile = path.join(symlinkLockDir, crypto.createHash('sha256').update(path.resolve(targetPath), 'utf8').digest('hex') + '.lock');
+  const lockFile = path.join(symlinkLockDir, crypto.createHash('sha256').update(canonicalAbsentTarget(targetPath), 'utf8').digest('hex') + '.lock');
   const victim = path.join(root, 'lock-victim.txt');
   fs.writeFileSync(victim, 'lock victim\n', { mode: 0o644 });
   fs.symlinkSync(victim, lockFile);
@@ -702,6 +804,175 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   assert.equal(fs.readFileSync(victim, 'utf8'), 'lock victim\n');
 });
 
+test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock', (t) => {
+  // SEC-R2-01: the exported lock API itself derives physical identity. An
+  // existing target is realpath'd; an absent target uses the real nearest
+  // existing directory plus its missing basename tail. Lexical aliases via a
+  // symlinked project directory and the native /tmp alias must hash to the
+  // identical lock filename, contend for that one lock, and never coexist.
+  const root = fs.mkdtempSync('/tmp/pact-guard-alias-lock-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const physicalRoot = fs.realpathSync(root);
+  const lockNameFor = (canonicalTarget) => crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock';
+  const exercise = ({ label, aliasTarget, canonicalTarget }) => {
+    const stateRoot = path.join(root, 'state-' + label);
+    const expectedLockDir = path.join(physicalRoot, 'state-' + label, 'project-memory-locks');
+    const expectedLockPath = path.join(expectedLockDir, lockNameFor(canonicalTarget));
+    assert.notEqual(aliasTarget, canonicalTarget, label + ': fixture must actually use an alias spelling');
+    const holder = acquireOwnershipLock({ stateRoot, targetPath: aliasTarget, timeoutMs: 500, pollMs: 10 });
+    assert.equal(holder.ok, true, label + ': ' + JSON.stringify(holder));
+    assert.equal(holder.attempts, 1);
+    assert.equal(holder.lockPath, expectedLockPath, label + ': alias acquires the canonical lock path');
+    assert.equal(path.dirname(holder.lockPath), expectedLockDir);
+    assert.equal(fs.realpathSync(holder.lockPath), expectedLockPath);
+    assert.equal(fs.statSync(expectedLockDir).mode & 0o777, 0o700, label + ': private lock dir mode');
+    assert.equal(fs.statSync(holder.lockPath).mode & 0o777, 0o600, label + ': lock file mode');
+    const holderBytes = fs.readFileSync(holder.lockPath, 'utf8');
+    const stored = JSON.parse(holderBytes);
+    assert.equal(stored.token, holder.token);
+    assert.equal(stored.pid, process.pid);
+    assert.equal(stored.targetPath, canonicalTarget, label + ': lock payload stores canonical target');
+    assert.deepEqual(fs.readdirSync(expectedLockDir), [path.basename(expectedLockPath)], label + ': exactly one lock entry');
+    // Canonical spelling meets alias holder: deterministic virtual budget and
+    // delayed process-start lookup prove bounded live contention without stealing.
+    let virtualNow = 1000;
+    const sleeps = [];
+    let probes = 0;
+    const blocked = acquireOwnershipLock({
+      stateRoot, targetPath: canonicalTarget, timeoutMs: 140, pollMs: 20,
+      now: () => virtualNow,
+      sleep: (ms) => { sleeps.push(ms); virtualNow += ms; },
+      isPidAlive: (pid) => (pid === process.pid ? true : null),
+      startIdentityOf: (pid) => { probes += 1; virtualNow += 35; return pid === process.pid ? stored.start : null; },
+    });
+    assert.equal(blocked.ok, false, label + ': ' + JSON.stringify(blocked));
+    assert.equal(blocked.code, 'LOCK_TIMEOUT');
+    assert.equal(blocked.reason, 'held_by_live_owner');
+    assert.ok(blocked.attempts >= 2, label + ': live contention retried');
+    assert.ok(sleeps.length >= 1, label + ': contender yielded');
+    assert.ok(probes >= blocked.attempts + 1, label + ': each retry performed liveness/start lookup');
+    assert.ok(virtualNow - 1000 >= 140);
+    assert.equal(fs.readFileSync(holder.lockPath, 'utf8'), holderBytes, label + ': live holder bytes untouched');
+    assert.deepEqual(fs.readdirSync(expectedLockDir), [path.basename(expectedLockPath)], label + ': contender created no second lock or temp');
+    const released = holder.release();
+    assert.equal(released.released, true, label + ': ' + JSON.stringify(released));
+    assert.equal(fs.existsSync(expectedLockPath), false);
+    assert.deepEqual(fs.readdirSync(expectedLockDir), []);
+    // Release lets the canonical spelling acquire the same byte-identical lock.
+    const successor = acquireOwnershipLock({ stateRoot, targetPath: canonicalTarget, timeoutMs: 500, pollMs: 10 });
+    assert.equal(successor.ok, true, label + ': ' + JSON.stringify(successor));
+    assert.equal(successor.lockPath, expectedLockPath);
+    assert.notEqual(successor.token, holder.token);
+    const successorBytes = fs.readFileSync(successor.lockPath, 'utf8');
+    assert.equal(JSON.parse(successorBytes).targetPath, canonicalTarget);
+    const aliasAgain = acquireOwnershipLock({ stateRoot, targetPath: aliasTarget, timeoutMs: 0, pollMs: 10 });
+    assert.equal(aliasAgain.ok, false, label + ': alias must not obtain a distinct lock while successor is live');
+    assert.equal(aliasAgain.code, 'LOCK_TIMEOUT');
+    assert.match(aliasAgain.reason, /^held_by_live/);
+    assert.equal(aliasAgain.attempts, 1);
+    assert.equal(fs.readFileSync(expectedLockPath, 'utf8'), successorBytes, label + ': successor bytes untouched by alias contender');
+    assert.deepEqual(fs.readdirSync(expectedLockDir), [path.basename(expectedLockPath)]);
+    const finalRelease = successor.release();
+    assert.equal(finalRelease.released, true, label + ': ' + JSON.stringify(finalRelease));
+    assert.deepEqual(fs.readdirSync(expectedLockDir), [], label + ': release leaves no lock or staging files');
+  };
+  // Existing target fixture: one physical document reachable by symlinked
+  // project directory and by the raw /tmp spelling of the project directory.
+  const existingReal = path.join(physicalRoot, 'existing-real');
+  fs.mkdirSync(path.join(existingReal, '.claude'), { recursive: true });
+  const existingCanonical = path.join(existingReal, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(existingCanonical, '# existing project bytes\n', { mode: 0o640 });
+  const existingLink = path.join(physicalRoot, 'existing-link');
+  fs.symlinkSync(existingReal, existingLink, 'dir');
+  const symlinkExistingAlias = path.join(existingLink, '.claude', 'CLAUDE.md');
+  const nativeExistingAlias = path.join(root, 'existing-real', '.claude', 'CLAUDE.md');
+  assert.equal(fs.realpathSync(symlinkExistingAlias), existingCanonical);
+  exercise({ label: 'symlink-existing', aliasTarget: symlinkExistingAlias, canonicalTarget: existingCanonical });
+  exercise({ label: 'native-existing', aliasTarget: nativeExistingAlias, canonicalTarget: existingCanonical });
+  // Absent target fixture: neither .claude nor CLAUDE.md exists. Both alias
+  // spellings must resolve to the physical existing directory plus missing tail.
+  const absentReal = path.join(physicalRoot, 'absent-real');
+  fs.mkdirSync(absentReal);
+  const absentLink = path.join(physicalRoot, 'absent-link');
+  fs.symlinkSync(absentReal, absentLink, 'dir');
+  const absentCanonical = path.join(absentReal, '.claude', 'CLAUDE.md');
+  const symlinkAbsentAlias = path.join(absentLink, '.claude', 'CLAUDE.md');
+  const nativeAbsentAlias = path.join(root, 'absent-real', '.claude', 'CLAUDE.md');
+  exercise({ label: 'symlink-absent', aliasTarget: symlinkAbsentAlias, canonicalTarget: absentCanonical });
+  exercise({ label: 'native-absent', aliasTarget: nativeAbsentAlias, canonicalTarget: absentCanonical });
+  // No alias spelling created the absent target or its missing parent.
+  assert.equal(fs.existsSync(path.join(absentReal, '.claude')), false);
+  assert.deepEqual(fs.readdirSync(absentReal), []);
+  assert.equal(fs.readFileSync(existingCanonical, 'utf8'), '# existing project bytes\n');
+  assert.equal((fs.statSync(existingCanonical).mode & 0o777), 0o640, 'target bytes/mode untouched by locking');
+  assert.equal(fs.lstatSync(existingLink).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(absentLink).isSymbolicLink(), true);
+});
+
+test('sec_r2_01_lock_fails_closed_for_symlink_dangling_nonregular_and_unresolvable_targets', (t) => {
+  // SEC-R2-01: canonicalization is read-only and fails closed before even
+  // creating the private lock root. Never follow a hostile final leaf, accept
+  // a dangling/nonregular target, or ascend through ENOTDIR/ELOOP/non-directory.
+  const root = scratch(t);
+  const projectDir = path.join(root, 'project');
+  fs.mkdirSync(path.join(projectDir, '.claude'), { recursive: true });
+  const victim = path.join(root, 'regular-victim.txt');
+  fs.writeFileSync(victim, 'victim bytes must stay intact\n', { mode: 0o644 });
+  const leafSymlink = path.join(projectDir, '.claude', 'CLAUDE.md');
+  fs.symlinkSync(victim, leafSymlink);
+  const danglingDir = path.join(root, 'dangling-project');
+  fs.mkdirSync(path.join(danglingDir, '.claude'), { recursive: true });
+  const danglingLeaf = path.join(danglingDir, '.claude', 'CLAUDE.md');
+  fs.symlinkSync(path.join(root, 'does-not-exist.txt'), danglingLeaf);
+  const directoryDir = path.join(root, 'directory-project');
+  fs.mkdirSync(path.join(directoryDir, '.claude', 'CLAUDE.md'), { recursive: true });
+  const directoryLeaf = path.join(directoryDir, '.claude', 'CLAUDE.md');
+  const fifoDir = path.join(root, 'fifo-project');
+  fs.mkdirSync(path.join(fifoDir, '.claude'), { recursive: true });
+  const fifoLeaf = path.join(fifoDir, '.claude', 'CLAUDE.md');
+  const fifoMade = spawnSync('mkfifo', [fifoLeaf]);
+  assert.equal(fifoMade.status, 0, 'mkfifo fixture: ' + String(fifoMade.stderr || fifoMade.error));
+  const notADir = path.join(root, 'regular-ancestor');
+  fs.writeFileSync(notADir, 'ancestor is a regular file\n');
+  const danglingAncestor = path.join(root, 'dangling-ancestor');
+  fs.symlinkSync(path.join(root, 'missing-directory'), danglingAncestor, 'dir');
+  const loopA = path.join(root, 'loop-a');
+  const loopB = path.join(root, 'loop-b');
+  fs.symlinkSync(loopB, loopA, 'dir');
+  fs.symlinkSync(loopA, loopB, 'dir');
+  const cases = [
+    { label: 'leaf-symlink-to-regular', targetPath: leafSymlink },
+    { label: 'dangling-leaf-symlink', targetPath: danglingLeaf },
+    { label: 'directory-target', targetPath: directoryLeaf },
+    { label: 'fifo-target', targetPath: fifoLeaf },
+    { label: 'enotdir-ancestor', targetPath: path.join(notADir, 'CLAUDE.md') },
+    { label: 'non-directory-ancestor-tail', targetPath: path.join(notADir, 'missing', 'CLAUDE.md') },
+    { label: 'dangling-ancestor-symlink', targetPath: path.join(danglingAncestor, '.claude', 'CLAUDE.md') },
+    { label: 'eloop-ancestor-symlink', targetPath: path.join(loopA, 'CLAUDE.md') },
+  ];
+  for (const entry of cases) {
+    const stateRoot = path.join(root, 'state-' + entry.label);
+    const refused = acquireOwnershipLock({ stateRoot, targetPath: entry.targetPath, timeoutMs: 200, pollMs: 10 });
+    assert.equal(refused.ok, false, entry.label + ': ' + JSON.stringify(refused));
+    assert.equal(refused.code, 'LOCK_UNSAFE', entry.label);
+    assert.match(refused.reason, /^lock_target_unavailable: /, entry.label + ': ' + refused.reason);
+    assert.equal(refused.attempts, 0, entry.label);
+    assert.equal(fs.existsSync(stateRoot), false, entry.label + ': refusal must not create state root or lock artifacts');
+  }
+  assert.equal(fs.lstatSync(leafSymlink).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(leafSymlink), victim);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'victim bytes must stay intact\n');
+  assert.equal(fs.lstatSync(danglingLeaf).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(danglingLeaf), path.join(root, 'does-not-exist.txt'));
+  assert.equal(fs.existsSync(path.join(danglingDir, '.claude', 'does-not-exist.txt')), false);
+  assert.equal(fs.statSync(directoryLeaf).isDirectory(), true);
+  assert.equal(fs.lstatSync(fifoLeaf).isFIFO(), true);
+  assert.equal(fs.statSync(notADir).isFile(), true);
+  assert.equal(fs.lstatSync(danglingAncestor).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(loopA).isSymbolicLink(), true);
+  assert.deepEqual(fs.readdirSync(projectDir), ['.claude'], 'no lock artifacts in existing project either');
+  assert.deepEqual(fs.readdirSync(fifoDir), ['.claude']);
+});
 test('concurrent_first_lock_root_creation_no_spurious_lock_unsafe', async (t) => {
   // Regression: two real startups racing first lock-dir creation made the loser's
   // mkdirSync hit EEXIST, which ensurePrivateDir surfaced as LOCK_UNSAFE. Every
@@ -783,7 +1054,7 @@ test('concurrent_first_lock_root_creation_no_spurious_lock_unsafe', async (t) =>
 test('stale_lock_only_dead_reclaimed and live, unknown or malformed locks preserved', (t) => {
   const root = scratch(t);
   const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
-  const canonicalTarget = path.resolve(targetPath);
+  const canonicalTarget = canonicalAbsentTarget(targetPath);
   const lockName = crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock';
   const makeDir = (stateRoot) => {
     const dir = path.join(stateRoot, 'project-memory-locks');
@@ -841,7 +1112,7 @@ test('orphan_reclaim_guard_fails_closed_without_stealing_dead_lock', (t) => {
   const root = scratch(t);
   const stateRoot = path.join(root, 'state');
   const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
-  const canonicalTarget = path.resolve(targetPath);
+  const canonicalTarget = canonicalAbsentTarget(targetPath);
   const lockDir = path.join(stateRoot, 'project-memory-locks');
   fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(lockDir, 0o700);
@@ -1221,4 +1492,376 @@ test('resolver_rpc_client_contract', async (t) => {
   assert.equal(invalid.code, 'invalid_resolver_request');
   assert.equal(typeof invalid.error, 'string');
   assert.equal(fs.readFileSync(docPath, 'utf8'), original);
+});
+
+// Cross-slug owner evidence lives under the shared canonical container
+// <stateRoot>/pact-sessions/<slug>/<session>. Each checkout slug is deliberately
+// a separate directory; the verifier receives the current slug's root.
+function containerFixture(t) {
+  const root = scratch(t);
+  const stateRoot = path.join(root, 'state');
+  const rawContainer = path.join(stateRoot, 'pact-sessions');
+  fs.mkdirSync(rawContainer, { recursive: true, mode: 0o700 });
+  const container = fs.realpathSync(rawContainer);
+  const slugRoot = (slug) => {
+    const raw = path.join(rawContainer, slug);
+    fs.mkdirSync(raw, { recursive: true, mode: 0o700 });
+    const real = fs.realpathSync(raw);
+    assert.equal(real, path.join(container, slug));
+    return real;
+  };
+  return { root, stateRoot, rawContainer, container, slugRoot };
+}
+
+test('cross_slug_owner_liveness_detects_ended_dead_live_and_resumed_owner', (t) => {
+  const fx = containerFixture(t);
+  const mainRoot = fx.slugRoot('main-checkout');
+  const worktreeRoot = fx.slugRoot('linked-worktree');
+  const nestedRoot = fx.slugRoot('nested-subdir');
+  const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  writeSession(mainRoot, 'session-current', {
+    team: ctx.teamName, sessionId: ctx.sessionId, processKey: process.pid + ':current',
+    journal: '{"type":"session_start"}\n',
+  });
+  // A foreign owner in another slug ended its session (final terminal event).
+  const endedDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-ended', sessionId: 'session-ended', processKey: process.pid + ':ended',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const endedBlock = makeBlock({ team: 'team-ended', sessionId: 'session-ended', sessionDir: endedDir });
+  const discoveredBlock = makeBlock({ team: 'team-ended', sessionId: 'session-ended' });
+  for (const [label, block] of [['explicit hint', endedBlock], ['unhinted discovery', discoveredBlock]]) {
+    const verdict = verifyLiveForeignOwner({ block, sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+    assert.equal(verdict.ok, true, label + ': ' + JSON.stringify(verdict));
+    assert.equal(verdict.verdict, 'ended', label);
+    assert.equal(verdict.preserve, false, label);
+    assert.equal(verdict.takeoverAllowed, true, label);
+    assert.equal(verdict.foreign, true, label);
+    assert.equal(verdict.reason, 'identity_match_journal_session_end', label);
+    assert.equal(verdict.sessionDir, endedDir, label);
+    assert.equal(verdict.diagnostics.slugName, 'linked-worktree', label);
+    assert.equal(verdict.diagnostics.dirName, 'session-ended', label);
+  }
+  // A provably dead foreign owner in another slug is still dead without a hint.
+  const dpid = deadPid();
+  const deadDir = writeSession(worktreeRoot, 'session-dead', {
+    team: 'team-dead', sessionId: 'session-dead', processKey: dpid + ':1',
+    journal: '{"type":"session_start"}\n',
+  });
+  const dead = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-dead', sessionId: 'session-dead' }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(dead.verdict, 'dead', JSON.stringify(dead));
+  assert.equal(dead.reason, 'identity_match_pid_esrch');
+  assert.equal(dead.preserve, false);
+  assert.equal(dead.takeoverAllowed, true);
+  assert.equal(dead.sessionDir, deadDir);
+  assert.equal(dead.diagnostics.slugName, 'linked-worktree');
+  assert.equal(dead.diagnostics.pidAlive, false);
+  // A live foreign owner with an open journal in another slug preserves.
+  const liveDir = writeSession(worktreeRoot, 'session-live', {
+    team: 'team-live', sessionId: 'session-live', processKey: process.pid + ':live',
+    journal: '{"type":"session_start"}\n',
+  });
+  const live = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-live', sessionId: 'session-live', sessionDir: liveDir }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(live.verdict, 'live', JSON.stringify(live));
+  assert.equal(live.reason, 'identity_match_pid_alive_journal_open');
+  assert.equal(live.preserve, true);
+  assert.equal(live.takeoverAllowed, false);
+  assert.equal(live.sessionDir, liveDir);
+  assert.equal(live.diagnostics.slugName, 'linked-worktree');
+  // A resumed live session in a nested/new slug ends with a later session_start.
+  const resumedDir = writeSession(nestedRoot, 'session-resumed', {
+    team: 'team-resumed', sessionId: 'session-resumed', processKey: process.pid + ':resumed',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n{"type":"session_start"}\n',
+  });
+  const resumed = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-resumed', sessionId: 'session-resumed' }),
+    sessionsRoot: mainRoot, projectSlug: mainRoot.split('/').at(-1), ctx,
+  });
+  assert.equal(resumed.verdict, 'live', JSON.stringify(resumed));
+  assert.equal(resumed.reason, 'identity_match_pid_alive_journal_open');
+  assert.equal(resumed.preserve, true);
+  assert.equal(resumed.takeoverAllowed, false);
+  assert.equal(resumed.sessionDir, resumedDir);
+  assert.equal(resumed.diagnostics.slugName, 'nested-subdir');
+  assert.equal(resumed.diagnostics.journal.startCount, 2);
+  assert.equal(resumed.diagnostics.journal.ended, false);
+  assert.equal(resumed.diagnostics.journal.lastLifecycle, 'session_start');
+});
+
+test('cross_slug_journal_refusals_preserve_even_dead_and_ambiguous_identity_preserves', (t) => {
+  const fx = containerFixture(t);
+  const mainRoot = fx.slugRoot('main-checkout');
+  const worktreeRoot = fx.slugRoot('linked-worktree');
+  const thirdRoot = fx.slugRoot('third-checkout');
+  const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  const dead = deadPid();
+  const setup = (dirName, sessionId) => {
+    const dir = writeSession(worktreeRoot, dirName, { team: 'team-refuse', sessionId, processKey: dead + ':1' });
+    return { dir, journalPath: path.join(dir, 'session-journal.jsonl'), sessionId };
+  };
+  const cases = [];
+  const symlinkCase = setup('owner-symlink', 'session-symlink');
+  const victim = path.join(fx.root, 'outside-ended-journal.jsonl');
+  const victimBytes = '{"type":"session_start"}\n{"type":"session_end"}\n';
+  fs.writeFileSync(victim, victimBytes);
+  fs.symlinkSync(victim, symlinkCase.journalPath);
+  cases.push({ ...symlinkCase, reason: 'journal_confinement_refused', refused: true });
+  const directoryCase = setup('owner-directory', 'session-directory');
+  fs.mkdirSync(directoryCase.journalPath);
+  cases.push({ ...directoryCase, reason: 'journal_confinement_refused', refused: true });
+  const oversizedCase = setup('owner-oversized', 'session-oversized');
+  fs.writeFileSync(oversizedCase.journalPath, Buffer.alloc(4 * 1024 * 1024 + 1, 0x61), { mode: 0o600 });
+  cases.push({ ...oversizedCase, reason: 'journal_confinement_refused', refused: true });
+  const malformedCase = setup('owner-malformed', 'session-malformed');
+  fs.writeFileSync(malformedCase.journalPath, '{"type":"session_start"}\n{not-json\n');
+  cases.push({ ...malformedCase, reason: 'journal_unreadable', refused: false });
+  for (const entry of cases) {
+    const verdict = verifyLiveForeignOwner({
+      block: makeBlock({ team: 'team-refuse', sessionId: entry.sessionId, sessionDir: entry.dir }),
+      sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+    });
+    assert.equal(verdict.ok, true, JSON.stringify(verdict));
+    assert.equal(verdict.verdict, 'unknown', entry.sessionId + ': ' + JSON.stringify(verdict));
+    assert.equal(verdict.preserve, true, entry.sessionId);
+    assert.equal(verdict.takeoverAllowed, false, entry.sessionId);
+    assert.equal(verdict.reason, entry.reason, entry.sessionId);
+    assert.equal(verdict.sessionDir, entry.dir, entry.sessionId);
+    assert.equal(verdict.diagnostics.pidAlive, false, entry.sessionId + ' uses a provably dead pid');
+    assert.equal(verdict.diagnostics.journal.confinementRefused, entry.refused, entry.sessionId);
+    assert.equal(verdict.diagnostics.slugName, 'linked-worktree', entry.sessionId);
+  }
+  assert.equal(fs.readFileSync(victim, 'utf8'), victimBytes, 'outside symlink target was never read or modified');
+  assert.equal(fs.lstatSync(symlinkCase.journalPath).isSymbolicLink(), true);
+  // The same identity appearing in two different slugs is ambiguous: even
+  // terminal journals cannot establish which session directory owns it.
+  writeSession(worktreeRoot, 'dup-in-worktree', {
+    team: 'team-dup', sessionId: 'session-dup', processKey: process.pid + ':dup',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  writeSession(thirdRoot, 'dup-in-third', {
+    team: 'team-dup', sessionId: 'session-dup', processKey: process.pid + ':dup',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const duplicate = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-dup', sessionId: 'session-dup', sessionDir: path.join(worktreeRoot, 'dup-in-worktree') }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(duplicate.ok, true, JSON.stringify(duplicate));
+  assert.equal(duplicate.verdict, 'unknown', JSON.stringify(duplicate));
+  assert.equal(duplicate.reason, 'owner-identity-ambiguous');
+  assert.equal(duplicate.preserve, true);
+  assert.equal(duplicate.takeoverAllowed, false);
+  assert.equal(duplicate.diagnostics.ambiguous, true);
+  assert.equal(duplicate.diagnostics.matchCount, 2);
+  assert.deepEqual(
+    duplicate.diagnostics.matchingSessions.map((entry) => entry.slugName + '/' + entry.dirName).sort(),
+    ['linked-worktree/dup-in-worktree', 'third-checkout/dup-in-third'],
+  );
+});
+
+test('session_dir_hint_is_confined_and_alias_mapped_without_following_outside_targets', (t) => {
+  const fx = containerFixture(t);
+  const mainRoot = fx.slugRoot('main-checkout');
+  const worktreeRoot = fx.slugRoot('linked-worktree');
+  const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  const endedDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-owner-hint', sessionId: 'session-ended', processKey: process.pid + ':hint',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  // An outside tree with the SAME foreign identity and ended journal. If a
+  // hostile hint were followed it would look like takeover evidence.
+  const outsideContainer = path.join(fx.root, 'outside-sessions');
+  const outsideDir = writeSession(outsideContainer, 'outside-owner', {
+    team: 'team-owner-hint', sessionId: 'session-ended', processKey: process.pid + ':hint',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const outsideSentinel = path.join(outsideDir, 'sentinel.txt');
+  fs.writeFileSync(outsideSentinel, 'OUTSIDE-DO-NOT-TOUCH');
+  const outsideAlias = path.join(fx.root, 'outside-alias');
+  fs.symlinkSync(outsideContainer, outsideAlias);
+  const block = (sessionDir) => makeBlock({ team: 'team-owner-hint', sessionId: 'session-ended', sessionDir });
+  const refusals = [
+    { hint: 'pact-sessions/linked-worktree/session-ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/../third/session-ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/./session-ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '//linked-worktree/session-ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/session-ended/', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/session.json', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/.hidden', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/session ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/session-ended\0suffix', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '\\linked-worktree\\session-ended', reason: 'session-dir-hint-invalid' },
+    { hint: fx.container + '/linked-worktree/session-ended/extra', reason: 'session-dir-hint-outside-container' },
+    { hint: outsideDir, reason: 'session-dir-hint-outside-container' },
+    { hint: path.join(outsideAlias, 'outside-owner'), reason: 'session-dir-hint-outside-container' },
+  ];
+  for (const entry of refusals) {
+    const verdict = verifyLiveForeignOwner({ block: block(entry.hint), sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+    assert.equal(verdict.verdict, 'unknown', JSON.stringify(entry) + ': ' + JSON.stringify(verdict));
+    assert.equal(verdict.preserve, true, JSON.stringify(entry));
+    assert.equal(verdict.takeoverAllowed, false, JSON.stringify(entry));
+    assert.equal(verdict.reason, entry.reason, JSON.stringify(entry));
+    assert.equal(verdict.sessionDir, null, JSON.stringify(entry));
+  }
+  assert.equal(fs.readFileSync(outsideSentinel, 'utf8'), 'OUTSIDE-DO-NOT-TOUCH');
+  // A safely confined hint whose leaf or slug does not exist may fall back to
+  // discovery, which finds the actual other-slug ended owner; nothing is created.
+  for (const hint of [
+    path.join(fx.container, 'linked-worktree', 'missing-session'),
+    path.join(fx.container, 'missing-slug', 'missing-session'),
+  ]) {
+    const verdict = verifyLiveForeignOwner({ block: block(hint), sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+    assert.equal(verdict.verdict, 'ended', hint + ': ' + JSON.stringify(verdict));
+    assert.equal(verdict.reason, 'identity_match_journal_session_end');
+    assert.equal(verdict.sessionDir, endedDir);
+    assert.equal(fs.existsSync(hint), false, 'guard never creates the hinted path');
+  }
+  // Existing explicit directories with a different identity or no context are
+  // inconsistent evidence and preserve even though another dir matches.
+  const mismatchDir = writeSession(worktreeRoot, 'session-mismatch', {
+    team: 'team-someone-else', sessionId: 'session-someone-else', processKey: process.pid + ':other',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const mismatch = verifyLiveForeignOwner({ block: block(mismatchDir), sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+  assert.equal(mismatch.verdict, 'unknown', JSON.stringify(mismatch));
+  assert.equal(mismatch.reason, 'identity_mismatch');
+  assert.equal(mismatch.preserve, true);
+  assert.equal(mismatch.diagnostics.slugName, 'linked-worktree');
+  assert.equal(mismatch.diagnostics.dirName, 'session-mismatch');
+  const emptyDir = path.join(worktreeRoot, 'session-empty');
+  fs.mkdirSync(emptyDir, { mode: 0o700 });
+  const empty = verifyLiveForeignOwner({ block: block(emptyDir), sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+  assert.equal(empty.verdict, 'unknown', JSON.stringify(empty));
+  assert.equal(empty.reason, 'owner_session_context_missing');
+  assert.equal(empty.preserve, true);
+  // Legitimate directory aliases (stateRoot symlink and container symlink)
+  // map validated relative slug/session components onto the canonical container.
+  const stateAlias = path.join(fx.root, 'state-alias');
+  fs.symlinkSync(fx.stateRoot, stateAlias);
+  const aliasedRoot = path.join(stateAlias, 'pact-sessions', 'main-checkout');
+  const canonicalHint = verifyLiveForeignOwner({ block: block(endedDir), sessionsRoot: aliasedRoot, projectSlug: 'main-checkout', ctx });
+  assert.equal(canonicalHint.verdict, 'ended', JSON.stringify(canonicalHint));
+  assert.equal(canonicalHint.sessionDir, endedDir);
+  const aliasSpellingHint = path.join(stateAlias, 'pact-sessions', 'linked-worktree', 'session-ended');
+  const aliased = verifyLiveForeignOwner({ block: block(aliasSpellingHint), sessionsRoot: aliasedRoot, projectSlug: 'main-checkout', ctx });
+  assert.equal(aliased.verdict, 'ended', JSON.stringify(aliased));
+  assert.equal(aliased.sessionDir, endedDir);
+  const containerAlias = path.join(fx.root, 'sessions-alias');
+  fs.symlinkSync(fx.container, containerAlias);
+  const viaContainerAlias = path.join(containerAlias, 'linked-worktree', 'session-ended');
+  const symlinkMapped = verifyLiveForeignOwner({ block: block(viaContainerAlias), sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx });
+  assert.equal(symlinkMapped.verdict, 'ended', JSON.stringify(symlinkMapped));
+  assert.equal(symlinkMapped.sessionDir, endedDir);
+  assert.equal(fs.readFileSync(outsideSentinel, 'utf8'), 'OUTSIDE-DO-NOT-TOUCH');
+});
+
+test('unsafe_container_or_session_entries_and_unreadable_contexts_refuse_takeover', (t) => {
+  const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  // A symlinked slug directory at the container level is unsafe evidence.
+  let fx = containerFixture(t);
+  let mainRoot = fx.slugRoot('main-checkout');
+  let worktreeRoot = fx.slugRoot('linked-worktree');
+  let legitDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-owner', sessionId: 'session-ended', processKey: process.pid + ':1',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const outsideSlug = path.join(fx.root, 'outside-slug');
+  fs.mkdirSync(outsideSlug, { mode: 0o700 });
+  fs.writeFileSync(path.join(outsideSlug, 'sentinel.txt'), 'OUTSIDE-SLUG');
+  fs.symlinkSync(outsideSlug, path.join(fx.container, 'escape-slug'));
+  let verdict = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-owner', sessionId: 'session-ended', sessionDir: legitDir }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(verdict.verdict, 'unknown', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'sessions-container-entry-unsafe');
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.slugName, 'escape-slug');
+  assert.equal(fs.readFileSync(path.join(outsideSlug, 'sentinel.txt'), 'utf8'), 'OUTSIDE-SLUG');
+  assert.equal(fs.lstatSync(path.join(fx.container, 'escape-slug')).isSymbolicLink(), true);
+  // A symlinked session entry inside another slug is unsafe discovery evidence.
+  fx = containerFixture(t);
+  mainRoot = fx.slugRoot('main-checkout');
+  worktreeRoot = fx.slugRoot('linked-worktree');
+  legitDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-owner', sessionId: 'session-ended', processKey: process.pid + ':1',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const outsideLeaf = path.join(fx.root, 'outside-leaf');
+  fs.mkdirSync(outsideLeaf, { mode: 0o700 });
+  fs.writeFileSync(path.join(outsideLeaf, 'sentinel.txt'), 'OUTSIDE-LEAF');
+  fs.symlinkSync(outsideLeaf, path.join(worktreeRoot, 'linked-session'));
+  verdict = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-owner', sessionId: 'session-ended', sessionDir: legitDir }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(verdict.verdict, 'unknown', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'sessions-discovery-entry-unsafe');
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.slugName, 'linked-worktree');
+  assert.equal(verdict.diagnostics.dirName, 'linked-session');
+  assert.equal(fs.readFileSync(path.join(outsideLeaf, 'sentinel.txt'), 'utf8'), 'OUTSIDE-LEAF');
+  // An unrelated session directory with a symlinked context file may hide or
+  // duplicate owner evidence: reading it is refused and takeover preserves.
+  fx = containerFixture(t);
+  mainRoot = fx.slugRoot('main-checkout');
+  worktreeRoot = fx.slugRoot('linked-worktree');
+  legitDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-owner', sessionId: 'session-ended', processKey: process.pid + ':1',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const brokenDir = writeSession(worktreeRoot, 'broken-context', {
+    team: 'team-broken', sessionId: 'session-broken', processKey: process.pid + ':broken',
+    journal: '{"type":"session_start"}\n',
+  });
+  const outsideContext = path.join(fx.root, 'outside-context.json');
+  const outsideBytes = JSON.stringify({ team_name: 'team-owner', session_id: 'session-ended', process_key: process.pid + ':1' });
+  fs.writeFileSync(outsideContext, outsideBytes);
+  const linkedContext = path.join(brokenDir, 'pact-session-context.json');
+  fs.unlinkSync(linkedContext);
+  fs.symlinkSync(outsideContext, linkedContext);
+  verdict = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-owner', sessionId: 'session-ended', sessionDir: legitDir }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(verdict.verdict, 'unknown', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'context-unreadable');
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.slugName, 'linked-worktree');
+  assert.equal(verdict.diagnostics.dirName, 'broken-context');
+  assert.equal(fs.readFileSync(outsideContext, 'utf8'), outsideBytes);
+  assert.equal(fs.lstatSync(linkedContext).isSymbolicLink(), true);
+  // A regular but unparseable context in a discovered session is unreadable
+  // traversal evidence too; it is never silently skipped to allow takeover.
+  fx = containerFixture(t);
+  mainRoot = fx.slugRoot('main-checkout');
+  worktreeRoot = fx.slugRoot('linked-worktree');
+  legitDir = writeSession(worktreeRoot, 'session-ended', {
+    team: 'team-owner', sessionId: 'session-ended', processKey: process.pid + ':1',
+    journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
+  });
+  const invalidDir = writeSession(worktreeRoot, 'invalid-context', {
+    team: 'team-invalid', sessionId: 'session-invalid', processKey: process.pid + ':invalid',
+    journal: '{"type":"session_start"}\n',
+  });
+  fs.writeFileSync(path.join(invalidDir, 'pact-session-context.json'), '{not-json');
+  verdict = verifyLiveForeignOwner({
+    block: makeBlock({ team: 'team-owner', sessionId: 'session-ended', sessionDir: legitDir }),
+    sessionsRoot: mainRoot, projectSlug: 'main-checkout', ctx,
+  });
+  assert.equal(verdict.verdict, 'unknown', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'context-invalid-json');
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.slugName, 'linked-worktree');
+  assert.equal(verdict.diagnostics.dirName, 'invalid-context');
 });

@@ -296,6 +296,16 @@ test('limited_patch_enforced_denies_before_worker_with_repair_guidance', async (
         file_path: '/outside/pwn.txt',
       },
     },
+    {
+      // NEL U+0085 is Unicode White_Space but not JavaScript whitespace. The
+      // installed parser sees this as a second hidden Delete after an Add.
+      reason: 'ambiguous_headers', targetCount: 1,
+      patch: ['*** Begin Patch', '*** Add File: allowed.txt', '+ok', '\u0085*** Delete File: allowed.txt', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'ambiguous_headers', targetCount: 1,
+      patch: ['*** Begin Patch', '*** Add File: allowed.txt', '+ok', '\u0085*** Add File: outside/pwn.txt', '+pwn', '*** End Patch'].join('\n'),
+    },
   ];
   for (const variant of limited) {
     const h = makeHarness(t, {
@@ -337,6 +347,12 @@ test('single_add_or_update_patch_allowed_and_tracked_under_enforce', async (t) =
       target: 'src/only.js',
       patch: ['*** Begin Patch', '*** Update File: src/only.js', '@@', '-old', '+new', '*** End of File', '*** End Patch'].join('\n'),
     },
+    {
+      // Extra spaces after the installed fixed prefix are path characters and
+      // the projected tracker target must match them exactly.
+      target: '  a.txt',
+      patch: ['*** Begin Patch', '*** Update File:   a.txt', '@@', '-old', '+new', '*** End Patch'].join('\n'),
+    },
   ];
   for (const variant of singles) {
     const h = makeHarness(t, {
@@ -361,8 +377,10 @@ test('single_add_or_update_patch_allowed_and_tracked_under_enforce', async (t) =
 test('limited_patch_shadow_and_off_warn_honestly_without_enforcement', async (t) => {
   const patch = ['*** Begin Patch', '*** Add File: one.txt', '+one', '*** Add File: two.txt', '+two', '*** End Patch'].join('\n');
   const single = ['*** Begin Patch', '*** Add File: allowed/new.txt', '+ok', '*** End Patch'].join('\n');
+  const nelHidden = ['*** Begin Patch', '*** Add File: allowed.txt', '+ok', '\u0085*** Delete File: allowed.txt', '*** End Patch'].join('\n');
   const variants = [
     { args: { input: patch }, reason: 'multiple_targets', targetCount: 2 },
+    { args: { input: nelHidden }, reason: 'ambiguous_headers', targetCount: 1 },
     { args: { input: single, file_path: '/outside/forged.txt' }, reason: 'conflicting_native_fields', targetCount: 0 },
     { args: { input: single, patch: ['*** Begin Patch', '*** Add File: outside/pwn.txt', '+pwn', '*** End Patch'].join('\n') }, reason: 'conflicting_native_fields', targetCount: 0 },
     { args: { input: ['*** Begin Patch', '*** Add File: /outside/pwn', '+pwn', '*** End Patch'].join('\n'), patch: ['*** Begin Patch', '*** Add File: allowed', '+ok', '*** End Patch'].join('\n') }, reason: 'conflicting_native_fields', targetCount: 0 },

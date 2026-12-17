@@ -238,7 +238,10 @@ export function classifyToolFailureInterrupt(exec, result) {
   if (exec?.signal?.aborted === true) return true;
   if (info && typeof info === 'object') {
     if (info.name === 'AbortError') return true;
-    if (info.code === 'TOOL_ABORTED_BEFORE_DISPATCH') return true;
+    // Installed dsh-tools contracts define TOOL_ABORTED='ABORTED' and
+    // TOOL_ABORTED_BEFORE_DISPATCH='ABORTED_BEFORE_DISPATCH' (without the
+    // TOOL_ prefix). Only these truthful codes classify as interrupts.
+    if (info.code === 'ABORTED' || info.code === 'ABORTED_BEFORE_DISPATCH') return true;
   }
   if (exec && exec.signal !== undefined && exec.signal !== null
     && exec.signal.aborted === false) {

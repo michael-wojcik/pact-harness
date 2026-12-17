@@ -114,6 +114,38 @@ function mapFsError(error, targetPath, what = 'path component') {
   );
 }
 
+function nonPrivateDirectoryRefusal(targetPath, actualMode, requiredMode) {
+  const actual = (actualMode & 0o777).toString(8).padStart(4, '0');
+  const required = (requiredMode & 0o777).toString(8).padStart(4, '0');
+  return unsafePath(
+    targetPath,
+    `existing directory is not private (mode ${actual}, expected ${required}); refusing to chmod it; choose or create a private directory with mode ${required}`,
+  );
+}
+
+// Strict mode is for operator-configured socket parents. Platform aliases
+// such as /tmp and /var are root-owned symlinks on macOS; any symlink created
+// by this user in the configured chain is refused rather than followed.
+function refuseUserOwnedSymlinkAncestors(absolutePath) {
+  const parsed = path.parse(absolutePath);
+  let current = parsed.root;
+  const components = absolutePath.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  const euid = typeof process.geteuid === 'function' ? process.geteuid() : null;
+  for (const component of components) {
+    current = path.join(current, component);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return;
+      throw mapFsError(error, current, 'directory');
+    }
+    if (!stat.isSymbolicLink()) continue;
+    if (euid !== null && euid !== 0 && stat.uid === 0) continue;
+    throw symlinkRefusal(current, 'configured socket parent directory');
+  }
+}
+
 function sameUid(stat) {
   return typeof process.getuid === 'function' ? stat.uid === process.getuid() : true;
 }
@@ -266,17 +298,25 @@ function prepareSegments(segments, { leaf = true } = {}) {
 /**
  * Ensure an adapter-owned directory chain exists, is real/owned and has
  * explicit modes independent of umask. Missing directories are created one at
- * a time and chmod'd to 0700; the final directory is always chmod'd to `mode`
- * (repairing pre-existing wider modes or restrictive-umask bits). Returns the
+ * a time and chmod'd to 0700. By default the final directory is chmod'd to
+ * `mode` (repairing pre-existing wider modes or restrictive-umask bits) for
+ * adapter-owned state. With `strictExisting: true` (operator-configured
+ * socket parents), a pre-existing final directory is never chmod'd: it must
+ * already be a real owned directory with exactly `mode`, otherwise a typed
+ * STATE_PATH_UNSAFE refusal explains how to choose/create a private directory.
+ * Missing directories are still created 0700 in both modes. Returns the
  * canonical final directory path.
  */
 // Create a missing private directory, or accept one that a concurrent owner
 // just created between our lstat and mkdir. EEXIST is never treated as proof
 // of safety on its own: the winner is re-inspected with lstat and must be a
-// real directory owned by this uid before its mode is tightened to 0700.
-function createOrValidatePrivateDir(target) {
+// real directory owned by this uid, and already 0700 when strictExisting forbids
+// repairing an operator-owned directory.
+function createOrValidatePrivateDir(target, { repairExisting = true } = {}) {
+  let created = false;
   try {
     mkdirSync(target, { mode: DIR_MODE });
+    created = true;
   } catch (error) {
     if (!error || error.code !== 'EEXIST') throw mapFsError(error, target, 'directory');
   }
@@ -285,6 +325,19 @@ function createOrValidatePrivateDir(target) {
   if (stat.isSymbolicLink()) throw symlinkRefusal(target, 'directory');
   if (!stat.isDirectory()) throw unsafePath(target, 'state path component is not a directory');
   if (!sameUid(stat)) throw unsafePath(target, 'state path component is not owned by this user');
+  if (!repairExisting && !created) {
+    if ((stat.mode & 0o777) !== DIR_MODE) {
+      throw nonPrivateDirectoryRefusal(target, stat.mode, DIR_MODE);
+    }
+    const existing = lstatSync(target);
+    if (existing.isSymbolicLink()) throw symlinkRefusal(target, 'directory');
+    if (!existing.isDirectory()) throw unsafePath(target, 'state path component is not a directory');
+    if (!sameUid(existing)) throw unsafePath(target, 'state path component is not owned by this user');
+    if ((existing.mode & 0o777) !== DIR_MODE) {
+      throw nonPrivateDirectoryRefusal(target, existing.mode, DIR_MODE);
+    }
+    return;
+  }
   try { chmodSync(target, DIR_MODE); } catch (error) { throw mapFsError(error, target, 'directory'); }
   const checked = lstatSync(target);
   if (checked.isSymbolicLink()) throw symlinkRefusal(target, 'directory');
@@ -293,10 +346,17 @@ function createOrValidatePrivateDir(target) {
   if ((checked.mode & 0o777) !== DIR_MODE) throw unsafePath(target, 'directory mode could not be verified');
 }
 
-export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } = {}) {
+export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE, strictExisting = false } = {}) {
   if (!Array.isArray(segments)) throw new TypeError('pact-dsh: state path segments must be an array');
   if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new TypeError('pact-dsh: invalid private directory mode');
+  if (typeof strictExisting !== 'boolean') throw new TypeError('pact-dsh: strictExisting must be a boolean');
   const dirs = segments.map((value, index) => validateComponent(value, `state path component[${index}]`));
+  if (strictExisting) {
+    const rawRoot = String(stateRoot ?? '');
+    if (rawRoot.trim() && !rawRoot.includes('\0')) {
+      refuseUserOwnedSymlinkAncestors(path.resolve(rawRoot));
+    }
+  }
   const canonicalRoot = resolveStateRoot(stateRoot);
   const parsed = path.parse(canonicalRoot);
   const anchor = parsed.root;
@@ -306,7 +366,7 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } =
   for (const component of components) {
     current = path.join(current, component);
     if (creating) {
-      createOrValidatePrivateDir(current);
+      createOrValidatePrivateDir(current, { repairExisting: !strictExisting });
       continue;
     }
     let stat;
@@ -315,7 +375,7 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } =
     } catch (error) {
       if (error && error.code === 'ENOENT') {
         creating = true;
-        createOrValidatePrivateDir(current);
+        createOrValidatePrivateDir(current, { repairExisting: !strictExisting });
         continue;
       }
       throw mapFsError(error, current, 'directory');
@@ -330,6 +390,12 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } =
   if (!sameUid(rootStat)) throw unsafePath(canonicalRoot, 'state root is not owned by this user');
   let target = canonicalRoot;
   if (dirs.length === 0) {
+    if (strictExisting) {
+      if ((rootStat.mode & 0o777) !== mode) {
+        throw nonPrivateDirectoryRefusal(target, rootStat.mode, mode);
+      }
+      return target;
+    }
     chmodSync(target, mode);
     const checked = lstatSync(target);
     if (!checked.isDirectory() || (checked.mode & 0o777) !== mode) throw unsafePath(target, 'directory mode could not be verified');
@@ -340,7 +406,8 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } =
     const isFinal = index === dirs.length - 1;
     let stat = lstatOrNull(target);
     if (stat === null) {
-      createOrValidatePrivateDir(target);
+      createOrValidatePrivateDir(target, { repairExisting: !strictExisting });
+      try { stat = lstatSync(target); } catch (error) { throw mapFsError(error, target, 'directory'); }
     } else {
       if (stat.isSymbolicLink()) throw symlinkRefusal(target, 'directory');
       if (!stat.isDirectory()) throw unsafePath(target, 'state path component is not a directory');
@@ -350,6 +417,12 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE } =
     try { resolved = realpathSync(target); } catch (error) { throw mapFsError(error, target, 'directory'); }
     if (resolved !== target) throw symlinkRefusal(target, 'directory');
     if (isFinal) {
+      if (strictExisting) {
+        if ((stat.mode & 0o777) !== mode) {
+          throw nonPrivateDirectoryRefusal(target, stat.mode, mode);
+        }
+        continue;
+      }
       chmodSync(target, mode);
       const checked = lstatSync(target);
       if (!checked.isDirectory() || (checked.mode & 0o777) !== mode) throw unsafePath(target, 'directory mode could not be verified');

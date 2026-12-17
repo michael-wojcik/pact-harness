@@ -96,7 +96,46 @@ def _validate_private_dir_fd(path: Path, expected_uid: int) -> None:
         raise _private_dir_error(path, str(exc), exc) from exc
 
 
-def ensure_private_dir(path: Path) -> Path:
+def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
+    """Validate an existing final directory at exact 0700 without chmod."""
+    def refuse_mode(mode: int) -> PrivateDirError:
+        actual = mode & 0o777
+        return _private_dir_error(
+            path,
+            f"existing directory is not private (mode {actual:04o}, expected 0700); "
+            "refusing to chmod it; choose or create a private directory with mode 0700",
+        )
+
+    try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise _private_dir_error(path, "not a real directory")
+        if st.st_uid != expected_uid:
+            raise _private_dir_error(path, "directory is owned by another user")
+        if (st.st_mode & 0o777) != 0o700:
+            raise refuse_mode(st.st_mode)
+        flags = os.O_RDONLY
+        flags |= getattr(os, "O_DIRECTORY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise _private_dir_error(path, "not a directory")
+            if info.st_uid != expected_uid:
+                raise _private_dir_error(path, "directory is owned by another user")
+            if (info.st_mode & 0o777) != 0o700:
+                raise refuse_mode(info.st_mode)
+        finally:
+            os.close(fd)
+    except PrivateDirError:
+        raise
+    except OSError as exc:
+        raise _private_dir_error(path, str(exc), exc) from exc
+
+
+def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
     """Create or validate a private worker directory and return its real path.
 
     Missing components are created one at a time and set to mode 0700
@@ -105,10 +144,17 @@ def ensure_private_dir(path: Path) -> Path:
     root-owned platform alias ancestors (for example /tmp or /var on macOS),
     which are canonicalised once and are never chmod'd. Existing owned
     intermediate directories are left at their existing mode; newly created
-    components and the final directory are set exactly to 0700. An existing
-    final directory is repaired to exactly 0700. The final directory must be
-    owned by the current effective uid and a real (non-symlink) directory.
+    components and the final directory are set exactly to 0700. By default
+    (adapter-owned paths) an existing final directory is repaired to exactly
+    0700. With strict_existing=True (operator-configured paths) an existing
+    final directory is never chmod'd: it must already be real, owned by the
+    current effective uid and mode 0700, else PrivateDirError explains how to
+    choose or create a private directory. Missing components are still created
+    0700 independent of umask. The final directory must be real, owned and
+    non-symlink in both modes.
     """
+    if not isinstance(strict_existing, bool):
+        raise TypeError("strict_existing must be a bool")
     try:
         raw = os.fspath(path)
     except TypeError as exc:
@@ -181,7 +227,10 @@ def ensure_private_dir(path: Path) -> Path:
         elif is_final:
             if os.path.realpath(candidate, strict=True) != str(candidate):
                 raise _private_dir_error(candidate, "directory realpath differs from the validated path")
-            _validate_private_dir_fd(candidate, euid)
+            if strict_existing:
+                _validate_existing_private_dir_fd(candidate, euid)
+            else:
+                _validate_private_dir_fd(candidate, euid)
         else:
             # Existing intermediate owned directories are realpath-checked but
             # not chmod'd (they may be shared parents such as the user's home).
@@ -410,6 +459,7 @@ def write_identity_record(
     plugin_root: Path,
     *,
     identity: Mapping[str, Any] | None = None,
+    strict_parent: bool = False,
 ) -> Path:
     """Record this process's identity for the doctor to compare later.
 
@@ -426,8 +476,10 @@ def write_identity_record(
         }
     )
     path = identity_record_path(socket_path)
-    # Validate/repair the private parent before creating any temp in it.
-    ensure_private_dir(path.parent)
+    # Validate the private parent before creating any temp in it. Adapter-owned
+    # callers keep the legacy repair default; operator-configured paths opt in
+    # to strict validation that never chmods an existing directory.
+    ensure_private_dir(path.parent, strict_existing=strict_parent)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
     data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")

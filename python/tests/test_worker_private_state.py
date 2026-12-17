@@ -51,7 +51,9 @@ def short_root(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(dir="/tmp", prefix=prefix))
 
 
-def spawn(socket_path: Path, mask: int | None = None) -> warm.WarmWorkerProcess:
+def spawn(
+    socket_path: Path, mask: int | None = None, *, strict_parent: bool = False
+) -> warm.WarmWorkerProcess:
     previous = os.umask(mask) if mask is not None else None
     try:
         handle = warm.spawn_worker(
@@ -59,6 +61,7 @@ def spawn(socket_path: Path, mask: int | None = None) -> warm.WarmWorkerProcess:
             plugin_root=plugin_root(),
             socket_path=socket_path,
             base_env=package_env(),
+            strict_parent=strict_parent,
         )
         try:
             wait_until_ready(handle, socket_path)
@@ -396,5 +399,182 @@ def test_cleanup_removes_state() -> None:
         parent_names = [entry.name for entry in socket.parent.iterdir()]
         assert parent_names == [], f"worker state leaked: {parent_names}"
         assert mode(socket.parent) == 0o700
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_strict_spawn_accepts_existing_0700_parent_without_repair() -> None:
+    root = short_root("pwstrict-")
+    try:
+        state = root / "state"
+        state.mkdir()
+        os.chmod(state, 0o700)
+        parent = root / "operator-private"
+        parent.mkdir()
+        os.chmod(parent, 0o700)
+        before = os.lstat(parent)
+        socket = parent / "worker.sock"
+        handle = spawn(socket, mask=0o000, strict_parent=True)
+        try:
+            record = assert_worker_state(socket, state, handle.process.pid)
+            after = os.lstat(parent)
+            assert mode(parent) == 0o700
+            assert after.st_ino == before.st_ino
+            assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode)
+            assert mode(socket) == 0o600 and mode(record) == 0o600
+        finally:
+            handle.stop()
+        assert not socket.exists() and not record.exists()
+        assert mode(parent) == 0o700
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_strict_configured_parent_refuses_broad_directory_unchanged() -> None:
+    root = short_root("pwref-")
+    try:
+        for bits in (0o755, 0o777, 0o750):
+            parent = root / f"broad-{bits:o}"
+            parent.mkdir()
+            os.chmod(parent, bits)
+            sentinel = parent / "operator-sentinel.txt"
+            sentinel.write_text("leave me alone", encoding="utf-8")
+            os.chmod(sentinel, 0o640)
+            socket = parent / "worker.sock"
+            record = identity_record_path(socket)
+            record.write_text('{"old": true}\n', encoding="utf-8")
+            os.chmod(record, 0o644)
+            before = os.lstat(parent)
+            before_record = record.read_bytes()
+            with pytest.raises(PrivateDirError, match="existing directory is not private") as refusal:
+                spawn(socket, mask=0o000, strict_parent=True)
+            assert "expected 0700" in str(refusal.value)
+            assert "refusing to chmod it" in str(refusal.value)
+            assert "choose or create a private directory" in str(refusal.value)
+            after = os.lstat(parent)
+            assert stat.S_IMODE(after.st_mode) == bits, "refusal must not change the configured parent mode"
+            assert after.st_ctime_ns == before.st_ctime_ns, "refusal must not chmod or touch the parent"
+            assert after.st_ino == before.st_ino
+            assert mode(sentinel) == 0o640
+            assert sentinel.read_text(encoding="utf-8") == "leave me alone"
+            assert record.read_bytes() == before_record and mode(record) == 0o644
+            assert not socket.exists(), "refusal must happen before binding a socket"
+            assert sorted(entry.name for entry in parent.iterdir()) == ["operator-sentinel.txt", record.name]
+            # The low-level legacy entry point still repairs when explicitly used for
+            # adapter-owned paths; only its default remains in force for spawn_worker.
+            with pytest.raises(PrivateDirError, match="refusing to chmod it"):
+                warm.serve(socket, plugin_root(), strict_parent=True)
+            assert not socket.exists() and record.read_bytes() == before_record
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_direct_cli_strict_parent_accepts_0700_and_refuses_broad() -> None:
+    root = short_root("pwcli-")
+    try:
+        state = root / "state"
+        state.mkdir()
+        os.chmod(state, 0o700)
+        private = root / "operator-private"
+        private.mkdir()
+        os.chmod(private, 0o700)
+        socket = private / "worker.sock"
+        record = identity_record_path(socket)
+
+        def set_umask() -> None:
+            os.umask(0o000)
+
+        command = [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "serve",
+            "--socket",
+            str(socket),
+            "--plugin-root",
+            str(plugin_root()),
+        ]
+        process = subprocess.Popen(
+            command,
+            env=package_env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            preexec_fn=set_umask,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not (socket.exists() and record.is_file()):
+                if process.poll() is not None:
+                    stderr = (process.stderr.read() if process.stderr else b"").decode("utf-8", "replace")
+                    raise AssertionError(f"direct strict serve exited during startup: {stderr}")
+                time.sleep(0.05)
+            assert socket.exists() and record.is_file(), "CLI strict serve did not become ready on an existing 0700 parent"
+            assert_worker_state(socket, state, process.pid)
+            assert mode(private) == 0o700
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+        assert not socket.exists() and not record.exists()
+
+        broad = root / "operator-broad"
+        broad.mkdir()
+        os.chmod(broad, 0o755)
+        refused_socket = broad / "worker.sock"
+        refused_record = identity_record_path(refused_socket)
+        before = os.lstat(broad)
+        refused = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pact_harness",
+                "serve",
+                "--socket",
+                str(refused_socket),
+                "--plugin-root",
+                str(plugin_root()),
+            ],
+            env=package_env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+            preexec_fn=set_umask,
+        )
+        assert refused.returncode != 0, "CLI serve must fail on an existing non-private configured parent"
+        for needle in ("existing directory is not private", "expected 0700", "refusing to chmod it", "choose or create a private directory"):
+            assert needle in refused.stderr, refused.stderr
+        after = os.lstat(broad)
+        assert mode(broad) == 0o755 and after.st_ctime_ns == before.st_ctime_ns and after.st_ino == before.st_ino
+        assert list(broad.iterdir()) == []
+        assert not refused_socket.exists() and not refused_record.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_strict_missing_parents_created_0700_under_both_umasks() -> None:
+    root = short_root("pwnew-")
+    try:
+        for mask in (0o022, 0o000):
+            operator = root / f"operator-{mask:o}"
+            operator.mkdir()
+            os.chmod(operator, 0o755)
+            operator_inode = os.lstat(operator).st_ino
+            state = root / f"state-{mask:o}"
+            state.mkdir()
+            os.chmod(state, 0o700)
+            socket = operator / "configured" / "nested" / "worker.sock"
+            handle = spawn(socket, mask=mask, strict_parent=True)
+            try:
+                record = assert_worker_state(socket, state, handle.process.pid)
+                assert mode(operator / "configured") == 0o700
+                assert mode(socket.parent) == 0o700
+                assert os.lstat(operator).st_ino == operator_inode
+                assert mode(operator) == 0o755, "existing operator directory was not chmod'd"
+                assert mode(socket) == 0o600 and mode(record) == 0o600
+            finally:
+                handle.stop()
+            assert not socket.exists() and not record.exists()
+            assert mode(socket.parent) == 0o700
     finally:
         shutil.rmtree(root, ignore_errors=True)

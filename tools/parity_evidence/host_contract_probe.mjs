@@ -251,15 +251,19 @@ async function f04Control() {
   // profile and the real worker is the pinned Python worker run under scratch.
   const installedJobs = [
     { id: 'bash-running', kind: 'bash', label: 'npm test --watch', owner: SESSION, status: 'running', output: 'PRIVATE_JOB_OUTPUT_SENTINEL' },
+    { id: 'bash-stopping', kind: 'bash', label: 'stopping shell job', owner: SESSION, status: 'stopping' },
+    { id: 'pwsh-stopping', kind: 'pwsh', label: 'stopping pwsh build', owner: SESSION, status: 'stopping' },
+    { id: 'pty-send-stopping', kind: 'pty-send', label: 'stopping interactive pty session', owner: SESSION, status: 'stopping' },
     { id: 'pwsh-running', kind: 'pwsh', label: 'pwsh -File build.ps1', owner: SESSION, status: 'running', output: 'PRIVATE_JOB_OUTPUT_SENTINEL' },
     { id: 'pty-send-running', kind: 'pty-send', label: 'interactive pty session', owner: SESSION, status: 'running', output: 'PRIVATE_JOB_OUTPUT_SENTINEL' },
     { id: 'workflow-running', kind: 'workflow', label: 'release workflow', owner: SESSION, status: 'running', output: 'PRIVATE_JOB_OUTPUT_SENTINEL' },
-    { id: 'upstream-shell', kind: 'shell', label: 'upstream shell command', owner: SESSION, status: 'running' },
+    { id: 'workflow-stopping', kind: 'workflow', label: 'stopping workflow job', owner: SESSION, status: 'stopping' },
+    { id: 'upstream-shell', kind: 'shell', label: 'upstream shell command', owner: SESSION, status: 'stopping' },
     { id: 'upstream-subagent', kind: 'subagent', label: 'upstream subagent job', owner: SESSION, status: 'running' },
     { id: 'upstream-monitor', kind: 'monitor', label: 'upstream monitor job', owner: SESSION, status: 'running' },
     { id: 'upstream-mcp-task', kind: 'MCP task', label: 'upstream MCP task job', owner: SESSION, status: 'running' },
     { id: 'unknown-custom', kind: 'custom-job', label: 'unknown custom job', owner: SESSION, status: 'running' },
-    { id: 'bash-stopping', kind: 'bash', label: 'stopping shell job', owner: SESSION, status: 'stopping' },
+    { id: 'unknown-stopping', kind: 'custom-job', label: 'stopping custom job', owner: SESSION, status: 'stopping' },
     { id: 'bash-queued', kind: 'bash', label: 'unknown future status shell', owner: SESSION, status: 'queued' },
     { id: 'bash-completed', kind: 'bash', label: 'finished build', owner: SESSION, status: 'completed' },
     { id: 'pwsh-killed', kind: 'pwsh', label: 'killed build', owner: SESSION, status: 'killed' },
@@ -269,22 +273,36 @@ async function f04Control() {
   ];
   const expectedMappedJobs = [
     { id: 'bash-running', type: 'shell', status: 'running', command: 'npm test --watch' },
+    { id: 'bash-stopping', type: 'shell', status: 'running', command: 'stopping shell job' },
+    { id: 'pwsh-stopping', type: 'shell', status: 'running', command: 'stopping pwsh build' },
+    { id: 'pty-send-stopping', type: 'shell', status: 'running', command: 'stopping interactive pty session' },
     { id: 'pwsh-running', type: 'shell', status: 'running', command: 'pwsh -File build.ps1' },
     { id: 'pty-send-running', type: 'shell', status: 'running', command: 'interactive pty session' },
     { id: 'workflow-running', type: 'workflow', status: 'running', command: 'release workflow' },
-    { id: 'upstream-shell', type: 'shell', status: 'running', command: 'upstream shell command' },
+    { id: 'workflow-stopping', type: 'workflow', status: 'running', command: 'stopping workflow job' },
+    { id: 'upstream-shell', type: 'shell', status: 'stopping', command: 'upstream shell command' },
     { id: 'upstream-subagent', type: 'subagent', status: 'running', command: 'upstream subagent job' },
     { id: 'upstream-monitor', type: 'monitor', status: 'running', command: 'upstream monitor job' },
     { id: 'upstream-mcp-task', type: 'MCP task', status: 'running', command: 'upstream MCP task job' },
     { id: 'unknown-custom', type: 'custom-job', status: 'running', command: 'unknown custom job' },
-    { id: 'bash-stopping', type: 'shell', status: 'stopping', command: 'stopping shell job' },
+    { id: 'unknown-stopping', type: 'custom-job', status: 'stopping', command: 'stopping custom job' },
     { id: 'bash-queued', type: 'shell', status: 'queued', command: 'unknown future status shell' },
   ];
-  const workflowOnlyJob = { id: 'workflow-only', kind: 'workflow', label: 'release workflow', owner: SESSION, status: 'running' };
-  const unknownOnlyJob = { id: 'unknown-only', kind: 'custom-job', label: 'custom background work', owner: SESSION, status: 'running' };
+  const workflowOnlyJob = { id: 'workflow-only', kind: 'workflow', label: 'release workflow', owner: SESSION, status: 'stopping' };
+  const unknownOnlyJob = { id: 'unknown-only', kind: 'custom-job', label: 'custom background work', owner: SESSION, status: 'stopping' };
   const expectedWorkflowOnly = [{ id: 'workflow-only', type: 'workflow', status: 'running', command: 'release workflow' }];
-  const expectedUnknownOnly = [{ id: 'unknown-only', type: 'custom-job', status: 'running', command: 'custom background work' }];
+  const expectedUnknownOnly = [{ id: 'unknown-only', type: 'custom-job', status: 'stopping', command: 'custom background work' }];
+  const timing = {
+    clock: 'performance.now() monotonic milliseconds',
+    elapsedMsScope: 'single agent/turn-stopping ctx.emit per case after explicit await worker.start() readiness resolved; excludes cold worker spawn/readiness',
+    workerStartupMsScope: 'explicit worker.start() spawn plus Python worker readiness/ping before emit timing begins',
+    coldStartupIncludedInElapsedMs: false,
+    adapterJobsListTimeoutMs: 1000,
+    hangingElapsedMsBoundsMs: { lowerInclusive: 900, upperExclusive: 2500 },
+    liveHostTimingMeasured: false,
+  };
   const equalJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const roundMs = (value) => Math.round(value * 1000) / 1000;
 
   function seedLeadTurnContext(stateRoot, project) {
     const teamName = 'session-' + SESSION.replace(/[^a-f0-9-]/g, '').slice(0, 8);
@@ -298,6 +316,7 @@ async function f04Control() {
     seedLeadTurnContext(stateRoot, project);
     const workerWarnings = [];
     const worker = makeWorker(stateRoot, workerWarnings);
+    const rawFixtureSnapshot = jobsFixture.map((job) => JSON.stringify(job));
     // The adapter's jobs timeout is unref()'d. This probe owns a referenced
     // harness timer only while awaiting the handler, so an unresolved fixture
     // list still reaches the adapter's real bounded timeout instead of letting
@@ -305,6 +324,13 @@ async function f04Control() {
     let keepAlive = null;
     try {
       keepAlive = setInterval(() => {}, 1000);
+      // Production evaluate() awaits worker.start() itself. Prestarting here
+      // moves the one-time interpreter spawn/readiness ping out of the timed
+      // emit window so elapsedMs measures the emit path, not cold process load.
+      const workerStartupStarted = performance.now();
+      await worker.start();
+      const workerReadyBeforeMeasure = true;
+      const workerStartupMs = roundMs(performance.now() - workerStartupStarted);
       const seen = [];
       const services = {};
       if (listMode === 'present') services.jobs = { async list(caller) { seen.push(caller); return jobsFixture; } };
@@ -319,9 +345,10 @@ async function f04Control() {
       await adapter.wire(ctx, settings, deps);
       const steered = [];
       const agent = { session: { id: SESSION, header: { cwd: project, origin: 'root' } }, name: 'lead', steer: async (msg) => { steered.push({ role: msg?.role ?? null, text: String(msg?.content?.[0]?.text ?? '') }); } };
-      const started = Date.now();
+      const started = performance.now();
       const outcomes = await ctx.emit('agent/turn-stopping', { agent, turn: 'probe-turn-' + name, signal: new AbortController().signal });
-      const elapsedMs = Date.now() - started;
+      const elapsedMs = roundMs(performance.now() - started);
+      const rawServiceFixturesUnchanged = jobsFixture.length === rawFixtureSnapshot.length && jobsFixture.every((job, index) => JSON.stringify(job) === rawFixtureSnapshot[index]);
       const turnRecord = evaluations.find((e) => e.event?.kind === 'turn.stop') || null;
       const turnEvent = turnRecord?.event || null;
       const payload = turnEvent?.payload || null;
@@ -329,7 +356,7 @@ async function f04Control() {
       const directives = turnRecord?.envelope?.directives || [];
       return {
         name, controlKind: 'controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker',
-        callerSeen: [...seen], elapsedMs, warnings: logs.warn.slice(), jobsDiagnostics: diagnostics,
+        callerSeen: [...seen], elapsedMs, workerReadyBeforeMeasure, workerStartupMs, rawServiceFixturesUnchanged, warnings: logs.warn.slice(), jobsDiagnostics: diagnostics,
         evaluatedKinds: evaluations.map((e) => e.event?.kind), evaluatedPayload: payload,
         payloadOwnKeys: payload ? Object.keys(payload).sort() : [], backgroundTasks: payload?.background_tasks ?? null,
         envelope: turnRecord?.envelope ?? null, envelopeDirectiveKinds: directives.map((d) => d.kind),
@@ -353,6 +380,9 @@ async function f04Control() {
   const present = cases.present;
   const presentText = present.steeredTexts.map((s) => s.text).join('\n');
   const successfulPayloadCases = [present, cases.workflowOnly, cases.unknownOnly];
+  const installedStoppingShellIds = ['bash-stopping', 'pwsh-stopping', 'pty-send-stopping'];
+  const rawStatusExpectations = [['upstream-shell', 'shell', 'stopping'], ['unknown-custom', 'custom-job', 'running'], ['unknown-stopping', 'custom-job', 'stopping'], ['bash-queued', 'shell', 'queued']];
+  const firstFiveCountableShellJobs = ['bash-running', 'bash-stopping', 'pwsh-stopping', 'pty-send-stopping', 'pwsh-running'];
   const checks = {
     presentListsCallerSessionExactly: equalJson(present.callerSeen, [SESSION]),
     presentMapsInstalledAndUpstreamKindsExactly: equalJson(present.backgroundTasks, expectedMappedJobs),
@@ -362,13 +392,16 @@ async function f04Control() {
     installedWorkflowMapsToWorkflowPreserved: byJob(present, 'workflow-running')?.type === 'workflow',
     upstreamVocabularyPreservedUnchanged: ['upstream-shell:shell', 'upstream-subagent:subagent', 'upstream-monitor:monitor', 'upstream-mcp-task:MCP task'].every((pair) => { const [id, kind] = pair.split(':'); return byJob(present, id)?.type === kind; }),
     unknownKindKeptRawNoFabricatedCountableKind: byJob(present, 'unknown-custom')?.type === 'custom-job' && byJob(cases.unknownOnly, 'unknown-only')?.type === 'custom-job',
-    activeStoppingAndUnknownStatusesPreserved: byJob(present, 'bash-stopping')?.status === 'stopping' && byJob(present, 'bash-queued')?.status === 'queued',
+    installedStoppingShellKindsNormalizeToPinnedShellRunning: installedStoppingShellIds.every((id) => byJob(present, id)?.type === 'shell' && byJob(present, id)?.status === 'running'),
+    installedWorkflowStoppingNormalizesRunningAndKeepsWorkflowType: byJob(present, 'workflow-stopping')?.type === 'workflow' && byJob(present, 'workflow-stopping')?.status === 'running',
+    upstreamUnknownAndQueuedStatusesRemainRaw: rawStatusExpectations.every(([id, type, status]) => byJob(present, id)?.type === type && byJob(present, id)?.status === status),
+    rawServiceFixturesRemainUnchanged: Object.values(cases).every((c) => c.rawServiceFixturesUnchanged === true),
     terminalForeignAndUnownedExcluded: present.backgroundTasks?.length === expectedMappedJobs.length && ['bash-completed', 'pwsh-killed', 'pty-send-failed', 'foreign-bash', 'unowned-pwsh'].every((id) => byJob(present, id) === null),
     mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak: present.backgroundTasks?.every((j) => equalJson(Object.keys(j).sort(), ['command', 'id', 'status', 'type'])) && !JSON.stringify(present.backgroundTasks).includes('PRIVATE_JOB_OUTPUT_SENTINEL') && !JSON.stringify(present.evaluatedPayload).includes('PRIVATE_JOB_OUTPUT_SENTINEL'),
     noSessionCronsSynthesized: successfulPayloadCases.every((c) => !c.payloadOwnKeys.includes('session_crons')),
     presentEnvelopeCarriesPinnedBlockDirective: present.envelopeDirectiveKinds.includes('block') && present.envelopeBlockReasons.some((r) => /Background work|still running/i.test(r)),
     realPinnedWorkerSteersOnceForMappedShellKinds: present.steeredCount === 1 && present.steeredTexts.length === 1 && /Background work is still running|still running/i.test(presentText),
-    pinnedSteerNamesCountableMappedShellLabels: ['npm test --watch', 'pwsh -File build.ps1', 'interactive pty session', 'upstream shell command'].every((cmd) => presentText.includes(cmd)),
+    pinnedSteerNamesCountableMappedShellLabels: firstFiveCountableShellJobs.every((id) => presentText.includes('`' + id + '` (shell):')) && ['npm test --watch', 'stopping shell job', 'stopping pwsh build', 'stopping interactive pty session', 'pwsh -File build.ps1'].every((cmd) => presentText.includes(cmd)) && presentText.includes(', and 1 more'),
     installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard: equalJson(cases.workflowOnly.backgroundTasks, expectedWorkflowOnly) && cases.workflowOnly.steeredCount === 0 && !cases.workflowOnly.envelopeDirectiveKinds.includes('block') && cases.workflowOnly.wouldHaveRefusedWarning === false,
     unknownOnlyStaysRawButUncountedByPinnedGuard: equalJson(cases.unknownOnly.backgroundTasks, expectedUnknownOnly) && cases.unknownOnly.steeredCount === 0 && !cases.unknownOnly.envelopeDirectiveKinds.includes('block') && cases.unknownOnly.wouldHaveRefusedWarning === false,
     absentHasVisibleWarningAndNoEmptySuccess: cases.absent.jobsDiagnostics.length === 1 && cases.absent.jobsDiagnostics[0].code === 'JOBS_SERVICE_UNAVAILABLE' && cases.absent.jobsDiagnostics[0].reason === 'jobs-service-unavailable' && !cases.absent.payloadOwnKeys.includes('background_tasks'),
@@ -380,12 +413,13 @@ async function f04Control() {
   };
   const workerWarnings = Object.values(cases).flatMap((c) => c.workerWarnings || []);
   return {
-    boundary: 'installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering',
+    boundary: 'installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering; each control explicitly awaits worker.start() before performance.now() timing of the single emit, with cold worker startup reported separately as workerStartupMs',
     controlKind: 'controlled installed-shaped JobView fixtures injected as plain ctx.get("jobs") services through the real adapter wire and real Python HarnessWorker with pinned hooks',
     installedJobProducerKinds: ['bash', 'pwsh', 'pty-send', 'workflow'],
     hookFacingKinds: { bash: 'shell', pwsh: 'shell', 'pty-send': 'shell', workflow: 'workflow', shell: 'shell', subagent: 'subagent', monitor: 'monitor', 'MCP task': 'MCP task', 'custom-job': 'custom-job (raw; uncounted)' },
     pinnedLeadCountableTypes: ['shell'],
-    installedStatic: 'ctx.jobs is optional; JobRegistry.list(caller?: SessionId): JobView[]; JobView.label is the producer-supplied one-line label; output is its metadata shape. Installed built-in producer kinds are bash, pwsh, pty-send, workflow. The adapter projects bash/pwsh/pty-send to the pinned hook vocabulary shell, keeps workflow as workflow, preserves upstream canonical types, and leaves unknown kinds raw. Pinned turn_end_jobs.LEAD_JOB_TYPES counts only shell; a workflow-only lead turn is mapped but not counted/steered here.',
+    installedStatic: 'ctx.jobs is optional; JobRegistry.list(caller?: SessionId): JobView[]; JobView.label is the producer-supplied one-line label; output is its metadata shape. Installed built-in producer kinds are bash, pwsh, pty-send, workflow. The adapter projects bash/pwsh/pty-send to the pinned hook vocabulary shell, keeps workflow as workflow, preserves upstream canonical types, and leaves unknown kinds raw. For installed owned active stopping jobs, hook-facing status is normalized to running for bash/pwsh/pty-send/workflow without mutating raw host JobViews: stopping bash/pwsh/pty-send become countable shell and are steered/blocked once; stopping workflow maps to type workflow, status running but is not counted/steered here by the pinned lead guard. Upstream shell stopping, queued or other unknown statuses, and unknown kinds remain raw and uncounted; terminal, foreign-owned and unowned jobs are excluded. Pinned turn_end_jobs.LEAD_JOB_TYPES counts only shell.',
+    timing,
     adapterControls: cases, expectedMappedJobs, checks, pass: Object.values(checks).every(Boolean),
     reachability: { livePactPluginContextJobsService: 'not-observed', liveLlmTurnSteering: 'not-observed', reason: 'This probe injects controlled installed-shaped jobs through plain fixture services and invokes the real adapter handler with a real pinned-hook worker in scratch; it cannot inspect the live PACT profile Cordis context or steer a live LLM turn.' },
     warningText: cases.absent.warnings.find((w) => w.includes('JOBS_SERVICE_UNAVAILABLE ')) || '', workerWarnings,

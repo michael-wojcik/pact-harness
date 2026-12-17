@@ -21,7 +21,7 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
-import { ensurePrivateDir } from './state_paths.js';
+import { StatePathError, ensurePrivateDir } from './state_paths.js';
 
 const START_TIMEOUT_MS = 20000;
 const DEFAULT_TIMEOUT_MS = 60000;
@@ -58,32 +58,40 @@ export function socketPathFor(stateRoot, pid = process.pid) {
 }
 
 /**
- * Validate/create the adapter-owned socket parent as a real 0700 directory.
+ * Validate/create the socket parent as a real 0700 directory.
  * The operator-owned state root (and the platform temp directory) may be
  * aliases; everything below them is validated without following symlinks.
+ * Default/derived adapter-owned socket parents keep private repair semantics
+ * (an existing broader directory is repaired to 0700). A configured parent
+ * (`configured: true`, an operator-supplied socketPath) is strict: an
+ * existing directory must already be real, owned and exactly 0700, and is
+ * never chmod'd; broader modes raise STATE_PATH_UNSAFE. Missing directories
+ * are created 0700 in both modes.
  * Returns the validated absolute socket path in the caller's spelling (keeping
  * macOS /var aliases short enough for AF_UNIX's sun_path limit).
  */
-export function preparePrivateSocketPath(socketPath, stateRoot) {
+export function preparePrivateSocketPath(socketPath, stateRoot, { configured = false } = {}) {
+  if (typeof configured !== 'boolean') throw new TypeError('pact-dsh: configured socket parent mode must be a boolean');
   const absoluteSocket = path.resolve(String(socketPath));
   const parent = path.dirname(absoluteSocket);
+  const privateOptions = { mode: 0o700, strictExisting: configured };
   let canonicalDir;
   if (stateRoot) {
     const root = path.resolve(String(stateRoot));
     const relative = path.relative(root, parent);
     if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
       const segments = relative === '' ? [] : relative.split(path.sep);
-      canonicalDir = ensurePrivateDir(root, segments, { mode: 0o700 });
+      canonicalDir = ensurePrivateDir(root, segments, privateOptions);
     }
   }
-  if (!canonicalDir && !stateRoot) {
+  if (!canonicalDir && !stateRoot && !configured) {
     const tempRoot = path.resolve(os.tmpdir());
     const relative = path.relative(tempRoot, parent);
     const parts = relative.split(path.sep);
     if (relative === '' || parts[0] !== 'pact-harness') {
       throw new Error('pact-dsh: refusing an unconfined default worker socket directory');
     }
-    canonicalDir = ensurePrivateDir(tempRoot, parts, { mode: 0o700 });
+    canonicalDir = ensurePrivateDir(tempRoot, parts, privateOptions);
   }
   if (!canonicalDir) {
     // A custom absolute socket path outside stateRoot: validate/create its
@@ -94,7 +102,7 @@ export function preparePrivateSocketPath(socketPath, stateRoot) {
     if (parent === path.resolve(os.tmpdir()) || canonicalParent === canonicalTemp || parent === path.parse(parent).root) {
       throw new Error(`pact-dsh: refusing a shared or root worker socket directory: ${parent}`);
     }
-    canonicalDir = ensurePrivateDir(parent, [], { mode: 0o700 });
+    canonicalDir = ensurePrivateDir(parent, [], privateOptions);
   }
   // Keep the caller's validated spelling: canonicalising a platform alias
   // such as macOS /var -> /private/var can push a socket past AF_UNIX's
@@ -202,6 +210,17 @@ export function staleTreeError(message) {
   return error;
 }
 
+function workerStartFailure(error) {
+  const message = `worker failed to start: ${error?.message ?? error}`;
+  if (error instanceof StatePathError) {
+    const failure = new Error(message, { cause: error });
+    failure.code = error.code;
+    if (error.path !== undefined) failure.path = error.path;
+    return failure;
+  }
+  return staleTreeError(message);
+}
+
 /**
  * Retry an operation that may fail because the tree moved.
  *
@@ -235,9 +254,11 @@ export class HarnessWorker {
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.env = options.env ?? process.env;
     this.logger = options.logger;
-    //: A configured path is honoured for every generation (the old child is
-    //: reaped before the new one binds); otherwise each generation gets a new
-    //: path, which keeps a closing worker from racing its replacement.
+    //: Classification: options.socketPath supplied (non-null/undefined) is an
+    //: operator-configured path, honoured for every generation and validated
+    //: strictly without chmod. Omitted/null is adapter-owned: socketPathFor()
+    //: derives a path whose parent keeps 0700 repair, and each generation gets
+    //: a new path so a closing worker cannot race its replacement.
     this.optionsSocketPath = options.socketPath ?? null;
     this.socketPath = options.socketPath ?? socketPathFor(this.stateRoot);
     this.child = null;
@@ -260,7 +281,7 @@ export class HarnessWorker {
 
   /** The socket path for the next worker generation. */
   #nextSocketPath(keepConstructorPath) {
-    if (this.optionsSocketPath) return this.optionsSocketPath;
+    if (this.optionsSocketPath != null) return this.optionsSocketPath;
     if (keepConstructorPath) return this.socketPath;
     return socketPathFor(this.stateRoot);
   }
@@ -290,7 +311,9 @@ export class HarnessWorker {
     this.generation += 1;
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
-    this.socketPath = preparePrivateSocketPath(this.socketPath, this.stateRoot);
+    this.socketPath = preparePrivateSocketPath(this.socketPath, this.stateRoot, {
+      configured: this.optionsSocketPath != null,
+    });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {
@@ -398,7 +421,7 @@ export class HarnessWorker {
         } catch (error) {
           // A start failure is provably pre-dispatch: no hook ran, so it is
           // safe to retry once the cause has been recorded.
-          throw staleTreeError(`worker failed to start: ${error?.message ?? error}`);
+          throw workerStartFailure(error);
         }
         let response;
         try {
@@ -488,7 +511,7 @@ export class HarnessWorker {
         try {
           await this.start();
         } catch (error) {
-          throw staleTreeError(`worker failed to start: ${error?.message ?? error}`);
+          throw workerStartFailure(error);
         }
         let response;
         try {

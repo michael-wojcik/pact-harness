@@ -1616,6 +1616,19 @@ function hookFacingJobKind(kind) {
     : kind;
 }
 
+/**
+ * Installed JobViews report an active owned job being stopped as 'stopping'.
+ * The pinned stop hook counts only exact status 'running'. Translate that one
+ * active installed status for hook-facing installed kinds only; terminal
+ * states were already excluded, and unknown kinds/statuses and upstream
+ * vocabulary stay verbatim (observable, uncounted) rather than invented.
+ */
+function hookFacingJobStatus(kind, status) {
+  const installedKind = typeof kind === 'string'
+    && Object.prototype.hasOwnProperty.call(INSTALLED_HOOK_JOB_KIND, kind);
+  return installedKind && status === 'stopping' ? 'running' : status;
+}
+
 /** Normalize one host JobView into a bounded background_tasks entry. */
 function backgroundTaskEntryOf(job, sessionId) {
   if (!job || typeof job !== 'object' || Array.isArray(job)) return null;
@@ -1628,7 +1641,7 @@ function backgroundTaskEntryOf(job, sessionId) {
   return {
     id: boundedTaskField(job.id),
     type: boundedTaskField(hookFacingJobKind(job.kind)),
-    status: boundedTaskField(status),
+    status: boundedTaskField(hookFacingJobStatus(job.kind, status)),
     command: boundedTaskField(job.label, ''),
   };
 }

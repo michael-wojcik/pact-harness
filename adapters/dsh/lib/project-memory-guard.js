@@ -61,6 +61,64 @@ function absolutePath(value, label) {
   return value;
 }
 
+
+// Physical identity for a target file or an absent target beneath an existing
+// directory. The advisory lock is keyed by this canonical spelling, never by a
+// caller-supplied lexical alias. Existing targets must be regular non-symlink
+// files; absent tails may contain only plain basenames. Only ENOENT permits
+// ascending to a parent; every other lstat failure is terminal (fail closed).
+function canonicalizeLockTarget(targetPath) {
+  const absolute = path.resolve(absolutePath(targetPath, 'targetPath'));
+  if (absolute.endsWith(path.sep)) throw new Error('target path has a trailing separator');
+  let leafStat = null;
+  try { leafStat = fs.lstatSync(absolute); }
+  catch (error) {
+    if (!error || error.code !== 'ENOENT') throw new Error('target cannot be resolved: ' + String(error && error.message ? error.message : error));
+  }
+  if (leafStat !== null) {
+    if (leafStat.isSymbolicLink()) throw new Error('target is a symlink: ' + absolute);
+    if (!leafStat.isFile()) throw new Error('target is not a regular file: ' + absolute);
+    let physical;
+    try { physical = fs.realpathSync(absolute); }
+    catch (error) { throw new Error('target realpath failed: ' + String(error && error.message ? error.message : error)); }
+    const physicalStat = fs.lstatSync(physical);
+    if (physicalStat.isSymbolicLink() || !physicalStat.isFile()) throw new Error('resolved target is not a regular file: ' + physical);
+    if (!path.isAbsolute(physical) || physical.endsWith(path.sep)) throw new Error('resolved target is not an absolute file path: ' + physical);
+    return physical;
+  }
+  let cursor = path.dirname(absolute);
+  const tail = [path.basename(absolute)];
+  while (true) {
+    let entry;
+    try { entry = fs.lstatSync(cursor); }
+    catch (error) {
+      if (error && error.code === 'ENOENT') {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) throw new Error('no existing ancestor for target: ' + absolute);
+        tail.unshift(path.basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      throw new Error('target ancestor cannot be resolved: ' + String(error && error.message ? error.message : error));
+    }
+    let realAncestor;
+    try {
+      if (!entry.isSymbolicLink() && !entry.isDirectory()) throw new Error('target ancestor is not a directory: ' + cursor);
+      realAncestor = fs.realpathSync(cursor);
+      const ancestorStat = fs.lstatSync(realAncestor);
+      if (ancestorStat.isSymbolicLink() || !ancestorStat.isDirectory()) throw new Error('resolved target ancestor is not a real directory: ' + realAncestor);
+    } catch (error) { throw new Error('target ancestor unresolved: ' + String(error && error.message ? error.message : error)); }
+    for (const part of tail) {
+      if (typeof part !== 'string' || part.length === 0 || part === '.' || part === '..' || part.includes('/') || part.includes('\\') || part.includes('\0') || part === path.sep) {
+        throw new Error('missing target tail contains an unsafe component');
+      }
+    }
+    const canonical = path.join(realAncestor, ...tail);
+    if (!path.isAbsolute(canonical) || canonical.endsWith(path.sep)) throw new Error('canonical target is not an absolute file path');
+    return canonical;
+  }
+}
+
 function isWithin(child, parent) {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
@@ -289,8 +347,9 @@ function verdictResult(base, verdict, reason, owner, extras = {}) {
   };
 }
 
-function readConfinedContext(sessionsRoot, dirName) {
-  const raw = readStateText(sessionsRoot, [dirName, 'pact-session-context.json'], { maxBytes: 64 * 1024 });
+function readConfinedContext(sessionsRoot, dirSegments) {
+  const dirs = Array.isArray(dirSegments) ? dirSegments : [dirSegments];
+  const raw = readStateText(sessionsRoot, [...dirs, 'pact-session-context.json'], { maxBytes: 64 * 1024 });
   if (raw === null) return { present: false };
   let parsed;
   try { parsed = JSON.parse(raw); } catch (error) { return { present: true, readable: false, reason: 'context-invalid-json' }; }
@@ -308,10 +367,11 @@ const MAX_JOURNAL_BYTES = 4 * 1024 * 1024;
  * (symlink, non-regular, foreign, oversized, unreadable) is distinct evidence
  * that must preserve, never a death inference even when the PID is ESRCH.
  */
-function readConfinedFinalLifecycle(sessionsRoot, dirName) {
+function readConfinedFinalLifecycle(sessionsRoot, dirSegments) {
+  const dirs = Array.isArray(dirSegments) ? dirSegments : [dirSegments];
   let raw;
   try {
-    raw = readStateText(sessionsRoot, [dirName, 'session-journal.jsonl'], { maxBytes: MAX_JOURNAL_BYTES });
+    raw = readStateText(sessionsRoot, [...dirs, 'session-journal.jsonl'], { maxBytes: MAX_JOURNAL_BYTES });
   } catch (error) {
     return {
       present: true, readable: false, reason: 'journal-unreadable', confinementRefused: true,
@@ -352,12 +412,134 @@ function contextOfRecord(record) {
   };
 }
 
+const MAX_SESSIONS_DISCOVERY_ENTRIES = 4096;
+
+// Inspect one direct child of an already validated canonical directory.
+// Missing entries are distinct from unsafe entries (symlinks, foreign-owned
+// or non-canonical directories, and special files), which always refuse.
+function inspectConfinedDirectoryEntry(parent, name) {
+  const candidate = path.join(parent, name);
+  let stat;
+  try { stat = lstatOrNull(candidate); } catch { return { status: 'unsafe' }; }
+  if (stat === null) return { status: 'missing' };
+  if (stat.isSymbolicLink()) return { status: 'unsafe' };
+  if (stat.isFile()) return { status: 'file' };
+  if (!stat.isDirectory() || !sameUid(stat)) return { status: 'unsafe' };
+  try {
+    if (fs.realpathSync(candidate) !== candidate) return { status: 'unsafe' };
+  } catch { return { status: 'unsafe' }; }
+  return { status: 'directory', path: candidate };
+}
+
+// metadata.sessionDir is an untrusted hint. Validate its lexical shape,
+// map only the two allowlisted relative components (slug, session) onto the
+// canonical container, and never read through the hinted leaf itself.
+function resolveSessionDirHint(hint, container, rawContainer) {
+  if (typeof hint !== 'string' || hint.length === 0 || hint.includes('\0')
+      || hint.includes('\\') || !hint.startsWith('/')) {
+    return { ok: false, reason: 'session-dir-hint-invalid' };
+  }
+  const parts = hint.split('/');
+  if (parts[0] !== '') return { ok: false, reason: 'session-dir-hint-invalid' };
+  const segments = parts.slice(1);
+  if (segments.length < 3) return { ok: false, reason: 'session-dir-hint-invalid' };
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') return { ok: false, reason: 'session-dir-hint-invalid' };
+  }
+  const slugName = segments[segments.length - 2];
+  const dirName = segments[segments.length - 1];
+  if (!isSafeName(slugName) || !isSafeName(dirName)) return { ok: false, reason: 'session-dir-hint-invalid' };
+  const prefix = '/' + segments.slice(0, -2).join('/');
+  const aliases = new Set([container, rawContainer].filter(Boolean).map((value) => path.resolve(value)));
+  if (!aliases.has(prefix)) {
+    let resolved = null;
+    try { resolved = fs.realpathSync(prefix); } catch {
+      return { ok: false, reason: 'session-dir-hint-outside-container' };
+    }
+    if (resolved !== container) return { ok: false, reason: 'session-dir-hint-outside-container' };
+  }
+  return { ok: true, slugName, dirName };
+}
+
+// Fixed-budget, two-level confined discovery beneath the canonical shared
+// sessions container (<stateRoot>/pact-sessions/<slug>/<session>). Any
+// unsafe/unreadable entry could hide or duplicate the owner, so it refuses.
+function discoverConfinedOwnerCandidates({ container, rawContainer, hint, hintPresent }) {
+  let mappedHint = null;
+  if (hintPresent) {
+    mappedHint = resolveSessionDirHint(hint, container, rawContainer);
+    if (!mappedHint.ok) return mappedHint;
+  }
+  let names;
+  try { names = fs.readdirSync(container); } catch {
+    return { ok: false, reason: 'sessions-container-unreadable' };
+  }
+  names.sort();
+  let remainingBudget = MAX_SESSIONS_DISCOVERY_ENTRIES - names.length;
+  if (remainingBudget < 0) return { ok: false, reason: 'sessions-discovery-budget-exhausted' };
+  const slugDirs = [];
+  for (const name of names) {
+    if (!isSafeName(name)) continue;
+    const info = inspectConfinedDirectoryEntry(container, name);
+    if (info.status === 'file') continue;
+    if (info.status !== 'directory') {
+      return { ok: false, reason: 'sessions-container-entry-unsafe', extras: { slugName: name } };
+    }
+    slugDirs.push(name);
+  }
+  const candidates = [];
+  const seen = new Set();
+  if (mappedHint !== null && slugDirs.includes(mappedHint.slugName)) {
+    const slugPath = path.join(container, mappedHint.slugName);
+    const info = inspectConfinedDirectoryEntry(slugPath, mappedHint.dirName);
+    if (info.status === 'directory') {
+      const key = mappedHint.slugName + '/' + mappedHint.dirName;
+      seen.add(key);
+      candidates.push({ slugName: mappedHint.slugName, dirName: mappedHint.dirName, path: info.path, explicit: true });
+    } else if (info.status !== 'missing') {
+      // Existing non-directory, symlink, or foreign target: never fall back.
+      return { ok: false, reason: 'session-dir-hint-unsafe', extras: { slugName: mappedHint.slugName, dirName: mappedHint.dirName } };
+    }
+    // A syntactically confined but nonexistent hint may fall through to
+    // bounded discovery only; the hint is never followed or created.
+  }
+  for (const slugName of slugDirs) {
+    const slugPath = path.join(container, slugName);
+    let entries;
+    try { entries = fs.readdirSync(slugPath); } catch {
+      return { ok: false, reason: 'sessions-discovery-unreadable', extras: { slugName } };
+    }
+    entries.sort();
+    remainingBudget -= entries.length;
+    if (remainingBudget < 0) return { ok: false, reason: 'sessions-discovery-budget-exhausted', extras: { slugName } };
+    for (const dirName of entries) {
+      if (!isSafeName(dirName)) continue;
+      const key = slugName + '/' + dirName;
+      if (seen.has(key)) continue;
+      const info = inspectConfinedDirectoryEntry(slugPath, dirName);
+      if (info.status === 'file') continue;
+      if (info.status !== 'directory') {
+        return { ok: false, reason: 'sessions-discovery-entry-unsafe', extras: { slugName, dirName } };
+      }
+      seen.add(key);
+      candidates.push({ slugName, dirName, path: info.path, explicit: false });
+    }
+  }
+  return { ok: true, candidates };
+}
+
 /**
  * Decide whether the managed block is owned by another live/unknown session.
  * ctx is the CURRENT session identity ({teamName, sessionId}); equality with
- * the block means self. Evidence order follows the lead ruling: identity
- * mismatch => unknown; readable session_end => ended; ESRCH => dead; alive
- * pid + readable open journal => live; everything else unknown/preserve.
+ * the block means self. sessionsRoot is the current per-slug state directory
+ * (<stateRoot>/pact-sessions/<slug>); owner evidence is discovered only under
+ * its validated canonical shared container (<stateRoot>/pact-sessions), so a
+ * resumed or live foreign owner in another checkout slug is found as well.
+ * Evidence order follows the lead ruling: identity mismatch => unknown;
+ * confinement refusal/unreadable evidence => unknown; readable terminal
+ * session_end => ended; ESRCH => dead; alive pid + readable open journal =>
+ * live; everything else unknown/preserve. Duplicate identity matches are
+ * ambiguous and preserve.
  */
 export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx } = {}) {
   const base = { sessionDir: null, owner: null };
@@ -386,6 +568,7 @@ export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx }
     canonicalRoot = resolveStateRoot(sessionsRoot);
     const stat = lstatOrNull(canonicalRoot);
     if (!stat || !stat.isDirectory() || stat.isSymbolicLink() || !sameUid(stat)) throw new Error('unsafe sessions root');
+    if (!isSafeName(path.basename(canonicalRoot))) throw new Error('unsafe sessions slug');
   } catch {
     return verdictResult(base, 'unknown', 'sessions-root-unavailable', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
   }
@@ -393,58 +576,105 @@ export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx }
   if (slug && path.basename(canonicalRoot) !== slug) {
     return verdictResult(base, 'unknown', 'sessions-root-project-slug-mismatch', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
   }
-  const candidates = [];
-  const addCandidate = (name) => { if (isSafeName(name) && !candidates.includes(name)) candidates.push(name); };
-  if (typeof parsed.metadata.sessionDir === 'string') addCandidate(path.basename(parsed.metadata.sessionDir));
-  addCandidate(owner.sessionId);
-  let directoryNames = [];
-  try { directoryNames = fs.readdirSync(canonicalRoot).filter(isSafeName).sort(); } catch { directoryNames = []; }
-  for (const name of directoryNames) addCandidate(name);
-
+  const container = path.dirname(canonicalRoot);
+  const rawContainer = path.dirname(path.resolve(sessionsRoot));
+  let containerOk = false;
+  try {
+    const containerStat = lstatOrNull(container);
+    containerOk = Boolean(containerStat && containerStat.isDirectory() && !containerStat.isSymbolicLink()
+      && sameUid(containerStat) && fs.realpathSync(container) === container);
+  } catch { containerOk = false; }
+  if (!containerOk) {
+    return verdictResult(base, 'unknown', 'sessions-container-unavailable', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
+  }
+  const rawHint = parsed.metadata.sessionDir;
+  let discovery;
+  try {
+    discovery = discoverConfinedOwnerCandidates({
+      container, rawContainer, hint: rawHint, hintPresent: rawHint !== null && rawHint !== undefined,
+    });
+  } catch {
+    return verdictResult(base, 'unknown', 'sessions-discovery-failed', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
+  }
+  if (!discovery.ok) {
+    return verdictResult(base, 'unknown', discovery.reason, owner, {
+      identityMatch: false, pid: null, pidAlive: null, journal: null, ...(discovery.extras || {}),
+    });
+  }
+  const matches = [];
   let mismatch = null;
-  for (const dirName of candidates) {
+  for (const candidate of discovery.candidates) {
+    const location = { dirName: candidate.dirName, slugName: candidate.slugName };
     let read;
-    try { read = readConfinedContext(canonicalRoot, dirName); }
-    catch (error) {
-      // A symlinked/non-regular context is unreadable evidence, never death.
-      return verdictResult(base, 'unknown', 'context-unreadable', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null, dirName });
+    try { read = readConfinedContext(container, [candidate.slugName, candidate.dirName]); }
+    catch {
+      return verdictResult(base, 'unknown', 'context-unreadable', owner, {
+        identityMatch: false, pid: null, pidAlive: null, journal: null, ...location,
+      });
     }
-    if (!read.present) continue;
-    if (!read.readable) {
-      return verdictResult(base, 'unknown', read.reason || 'context-unreadable', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null, dirName });
-    }
-    const record = contextOfRecord(read.context);
-    const candidateDir = path.join(canonicalRoot, dirName);
-    if (!sameIdentity(owner, record)) {
-      if (mismatch === null) mismatch = dirName;
+    if (!read.present) {
+      if (candidate.explicit) {
+        return verdictResult(base, 'unknown', 'owner_session_context_missing', owner, {
+          identityMatch: false, pid: null, pidAlive: null, journal: null, ...location,
+        });
+      }
       continue;
     }
-    const pid = processKeyPid(record.processKey);
-    const alive = pid === null ? null : pidAlive(pid);
-    const journal = readConfinedFinalLifecycle(canonicalRoot, dirName);
-    const diagnostics = { identityMatch: true, pid, pidAlive: alive, journal, dirName };
-    base.sessionDir = candidateDir;
-    if (journal.confinementRefused === true) {
-      return verdictResult(base, 'unknown', 'journal_confinement_refused', owner, diagnostics);
+    if (!read.readable) {
+      return verdictResult(base, 'unknown', read.reason || 'context-unreadable', owner, {
+        identityMatch: false, pid: null, pidAlive: null, journal: null, ...location,
+      });
     }
-    if (journal.present === true && journal.readable !== true) {
-      return verdictResult(base, 'unknown', 'journal_unreadable', owner, diagnostics);
+    const record = contextOfRecord(read.context);
+    if (!sameIdentity(owner, record)) {
+      if (candidate.explicit) {
+        return verdictResult(base, 'unknown', 'identity_mismatch', owner, {
+          identityMatch: false, pid: null, pidAlive: null, journal: null, ...location,
+        });
+      }
+      if (mismatch === null) mismatch = location;
+      continue;
     }
-    if (journal.readable === true && journal.ended === true) {
-      return verdictResult(base, 'ended', 'identity_match_journal_session_end', owner, diagnostics);
-    }
-    if (alive === false) {
-      return verdictResult(base, 'dead', 'identity_match_pid_esrch', owner, diagnostics);
-    }
-    if (alive === true && journal.readable === true && journal.lastLifecycle === 'session_start') {
-      return verdictResult(base, 'live', 'identity_match_pid_alive_journal_open', owner, diagnostics);
-    }
-    return verdictResult(base, 'unknown', 'identity_match_insufficient_liveness_evidence', owner, diagnostics);
+    matches.push({ candidate, record });
   }
-  if (mismatch !== null) {
-    return verdictResult(base, 'unknown', 'identity_mismatch', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null, dirName: mismatch });
+  if (matches.length === 0) {
+    if (mismatch !== null) {
+      return verdictResult(base, 'unknown', 'identity_mismatch', owner, {
+        identityMatch: false, pid: null, pidAlive: null, journal: null, ...mismatch,
+      });
+    }
+    return verdictResult(base, 'unknown', 'owner_session_context_missing', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
   }
-  return verdictResult(base, 'unknown', 'owner_session_context_missing', owner, { identityMatch: false, pid: null, pidAlive: null, journal: null });
+  if (matches.length > 1) {
+    const first = matches[0].candidate;
+    return verdictResult(base, 'unknown', 'owner-identity-ambiguous', owner, {
+      identityMatch: true, pid: null, pidAlive: null, journal: null,
+      dirName: first.dirName, slugName: first.slugName, ambiguous: true, matchCount: matches.length,
+      matchingSessions: matches.map(({ candidate }) => ({ slugName: candidate.slugName, dirName: candidate.dirName })),
+    });
+  }
+  const { candidate, record } = matches[0];
+  const pid = processKeyPid(record.processKey);
+  const alive = pid === null ? null : pidAlive(pid);
+  const journal = readConfinedFinalLifecycle(container, [candidate.slugName, candidate.dirName]);
+  const diagnostics = { identityMatch: true, pid, pidAlive: alive, journal, dirName: candidate.dirName, slugName: candidate.slugName };
+  base.sessionDir = candidate.path;
+  if (journal.confinementRefused === true) {
+    return verdictResult(base, 'unknown', 'journal_confinement_refused', owner, diagnostics);
+  }
+  if (journal.present === true && journal.readable !== true) {
+    return verdictResult(base, 'unknown', 'journal_unreadable', owner, diagnostics);
+  }
+  if (journal.readable === true && journal.ended === true) {
+    return verdictResult(base, 'ended', 'identity_match_journal_session_end', owner, diagnostics);
+  }
+  if (alive === false) {
+    return verdictResult(base, 'dead', 'identity_match_pid_esrch', owner, diagnostics);
+  }
+  if (alive === true && journal.readable === true && journal.lastLifecycle === 'session_start') {
+    return verdictResult(base, 'live', 'identity_match_pid_alive_journal_open', owner, diagnostics);
+  }
+  return verdictResult(base, 'unknown', 'identity_match_insufficient_liveness_evidence', owner, diagnostics);
 }
 
 function safeFailure(reason, detail) {
@@ -741,8 +971,16 @@ export function ensureSafeTarget({
       } catch { return safeFailure('baseline_path_unresolvable', rawBaseline); }
       if (!isWithin(baselineCanonical, canonicalStateRoot)) return safeFailure('baseline_outside_state_root', rawBaseline);
     }
+    // Return the same physical canonical target the lock uses. rawPath may be
+    // a symlinked-dir alias; callers must never use that alias as identity.
+    let lockCanonicalTarget;
+    try { lockCanonicalTarget = canonicalizeLockTarget(resolvedRawTarget); }
+    catch (error) { return safeFailure('target_canonicalization_failed', String(error && error.message ? error.message : error)); }
+    if (lockCanonicalTarget !== canonicalTarget || lockCanonicalTarget !== scope.target) {
+      return safeFailure('target_canonicalization_mismatch', 'canonical lock target differs from independently derived project document');
+    }
     return {
-      ok: true, safe: true, reason: 'ok', path: resolvedRawTarget, base: baseReal, realpath: canonicalTarget,
+      ok: true, safe: true, reason: 'ok', path: canonicalTarget, canonicalTarget, base: baseReal, realpath: canonicalTarget,
       canonicalProjectRoot: rootReal, parentRealpath: parentReal, existed: targetStat !== null, projectKind: scope.kind,
     };
   } catch (error) {
@@ -809,11 +1047,17 @@ export function acquireOwnershipLock({
   stateRoot, targetPath, timeoutMs = 5000, pollMs = 50,
   now = Date.now, sleep = sleepMs, isPidAlive = pidAlive, startIdentityOf = processStartIdentity,
 } = {}) {
-  let lockDir;
-  let lockFile;
   let canonicalTarget;
   try {
-    canonicalTarget = path.resolve(absolutePath(targetPath, 'targetPath'));
+    // Do not follow a hostile leaf or trust lexical spelling here: the direct
+    // API must derive the same physical identity as the bridge precheck.
+    canonicalTarget = canonicalizeLockTarget(absolutePath(targetPath, 'targetPath'));
+  } catch (error) {
+    return { ok: false, code: 'LOCK_UNSAFE', reason: 'lock_target_unavailable: ' + String(error && error.message ? error.message : error), attempts: 0 };
+  }
+  let lockDir;
+  let lockFile;
+  try {
     if (!stateRoot || typeof stateRoot !== 'string') throw new Error('stateRoot missing');
     lockDir = ensurePrivateDir(stateRoot, [LOCK_DIRECTORY], { mode: 0o700 });
     lockFile = path.join(lockDir, lockNameFor(canonicalTarget));
@@ -914,7 +1158,7 @@ export function acquireOwnershipLock({
       try { stored = JSON.parse(raw); } catch { stored = null; }
       const validStored = validLockRecord(stored);
       if (!validStored) return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock metadata is malformed; refusing to reclaim unknown owner', attempts };
-      if (path.resolve(stored.targetPath) !== canonicalTarget) {
+      if (stored.targetPath !== canonicalTarget) {
         return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock targets a different path; refusing to reclaim', attempts };
       }
       const staleness = storedLockStaleness(stored, { isPidAlive, startIdentityOf });
@@ -956,7 +1200,7 @@ export function acquireOwnershipLock({
               if (!validLockRecord(freshStored)) {
                 return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock metadata is malformed; refusing to reclaim unknown owner', attempts };
               }
-              if (path.resolve(freshStored.targetPath) !== canonicalTarget) {
+              if (freshStored.targetPath !== canonicalTarget) {
                 return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock targets a different path; refusing to reclaim', attempts };
               }
               const freshStaleness = storedLockStaleness(freshStored, { isPidAlive, startIdentityOf });

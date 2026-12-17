@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -1023,7 +1024,10 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
         "installedBashMapsToPinnedShell", "installedPwshMapsToPinnedShell",
         "installedPtySendMapsToPinnedShell", "installedWorkflowMapsToWorkflowPreserved",
         "upstreamVocabularyPreservedUnchanged", "unknownKindKeptRawNoFabricatedCountableKind",
-        "activeStoppingAndUnknownStatusesPreserved", "terminalForeignAndUnownedExcluded",
+        "installedStoppingShellKindsNormalizeToPinnedShellRunning",
+        "installedWorkflowStoppingNormalizesRunningAndKeepsWorkflowType",
+        "upstreamUnknownAndQueuedStatusesRemainRaw", "rawServiceFixturesRemainUnchanged",
+        "terminalForeignAndUnownedExcluded",
         "mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak", "noSessionCronsSynthesized",
         "presentEnvelopeCarriesPinnedBlockDirective", "realPinnedWorkerSteersOnceForMappedShellKinds",
         "pinnedSteerNamesCountableMappedShellLabels", "installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard",
@@ -1033,7 +1037,9 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
     ])
     boundary = str(f04.get("boundary", ""))
     _require("not a live host ctx.jobs observation or live LLM turn steering" in boundary
-             and "real adapter wire and real pinned-hook worker" in boundary and "controlled installed-shaped jobs fixtures" in boundary,
+             and "real adapter wire and real pinned-hook worker" in boundary and "controlled installed-shaped jobs fixtures" in boundary
+             and "explicitly awaits worker.start() before performance.now() timing of the single emit" in boundary
+             and "cold worker startup reported separately as workerStartupMs" in boundary,
              "EXT-F04 boundary label must disclose controlled fixtures through the real wire/worker, not a live host or LLM observation")
     _require('plain ctx.get("jobs") services' in str(f04.get("controlKind", "")) and "real Python HarnessWorker" in str(f04.get("controlKind", "")),
              "EXT-F04 controlKind must disclose plain fixture services and the real Python worker")
@@ -1047,7 +1053,12 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
     }, "EXT-F04 hook-facing job-kind projection drifted")
     static = str(f04.get("installedStatic", ""))
     _require(all(s in static for s in ("optional", "JobRegistry.list(caller?: SessionId): JobView[]", "producer-supplied one-line label",
-                                      "bash, pwsh, pty-send, workflow", "LEAD_JOB_TYPES counts only shell", "not counted/steered here")),
+                                      "bash, pwsh, pty-send, workflow", "LEAD_JOB_TYPES counts only shell", "not counted/steered here",
+                                      "hook-facing status is normalized to running for bash/pwsh/pty-send/workflow without mutating raw host JobViews",
+                                      "stopping bash/pwsh/pty-send become countable shell and are steered/blocked once",
+                                      "stopping workflow maps to type workflow, status running but is not counted/steered here",
+                                      "Upstream shell stopping, queued or other unknown statuses, and unknown kinds remain raw and uncounted",
+                                      "terminal, foreign-owned and unowned jobs are excluded")),
              "EXT-F04 installed static optional-service and lead-countable boundary disclosure drifted")
     reach = f04.get("reachability")
     _require(isinstance(reach, dict), "EXT-F04 reachability declaration missing")
@@ -1061,24 +1072,44 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
     session = "bbbbbbbb-0000-4000-8000-000000000202"
     expected_jobs = [
         {"id": "bash-running", "type": "shell", "status": "running", "command": "npm test --watch"},
+        {"id": "bash-stopping", "type": "shell", "status": "running", "command": "stopping shell job"},
+        {"id": "pwsh-stopping", "type": "shell", "status": "running", "command": "stopping pwsh build"},
+        {"id": "pty-send-stopping", "type": "shell", "status": "running", "command": "stopping interactive pty session"},
         {"id": "pwsh-running", "type": "shell", "status": "running", "command": "pwsh -File build.ps1"},
         {"id": "pty-send-running", "type": "shell", "status": "running", "command": "interactive pty session"},
         {"id": "workflow-running", "type": "workflow", "status": "running", "command": "release workflow"},
-        {"id": "upstream-shell", "type": "shell", "status": "running", "command": "upstream shell command"},
+        {"id": "workflow-stopping", "type": "workflow", "status": "running", "command": "stopping workflow job"},
+        {"id": "upstream-shell", "type": "shell", "status": "stopping", "command": "upstream shell command"},
         {"id": "upstream-subagent", "type": "subagent", "status": "running", "command": "upstream subagent job"},
         {"id": "upstream-monitor", "type": "monitor", "status": "running", "command": "upstream monitor job"},
         {"id": "upstream-mcp-task", "type": "MCP task", "status": "running", "command": "upstream MCP task job"},
         {"id": "unknown-custom", "type": "custom-job", "status": "running", "command": "unknown custom job"},
-        {"id": "bash-stopping", "type": "shell", "status": "stopping", "command": "stopping shell job"},
+        {"id": "unknown-stopping", "type": "custom-job", "status": "stopping", "command": "stopping custom job"},
         {"id": "bash-queued", "type": "shell", "status": "queued", "command": "unknown future status shell"},
     ]
     _require(f04.get("expectedMappedJobs") == expected_jobs, "EXT-F04 expected canonical job mapping drifted")
+    expected_timing = {
+        "clock": "performance.now() monotonic milliseconds",
+        "elapsedMsScope": "single agent/turn-stopping ctx.emit per case after explicit await worker.start() readiness resolved; excludes cold worker spawn/readiness",
+        "workerStartupMsScope": "explicit worker.start() spawn plus Python worker readiness/ping before emit timing begins",
+        "coldStartupIncludedInElapsedMs": False,
+        "adapterJobsListTimeoutMs": 1000,
+        "hangingElapsedMsBoundsMs": {"lowerInclusive": 900, "upperExclusive": 2500},
+        "liveHostTimingMeasured": False,
+    }
+    _require(f04.get("timing") == expected_timing,
+             "EXT-F04 timing disclosure drifted: must state explicit worker.start() prewarm, emit-only elapsedMs, separate workerStartupMs and no live-host timing claim")
     case_kind = "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker"
     for name in names:
         case = controls[name]
         _require(isinstance(case, dict) and case.get("name") == name and case.get("controlKind") == case_kind, f"EXT-F04 {name} fixture labelling drifted")
         elapsed = case.get("elapsedMs")
         _require(isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool) and 0 <= elapsed < 2500, f"EXT-F04 {name} runtime out of bounded envelope")
+        startup = case.get("workerStartupMs")
+        _require(case.get("workerReadyBeforeMeasure") is True, f"EXT-F04 {name} did not explicitly await worker.start() before emit timing")
+        _require(isinstance(startup, (int, float)) and not isinstance(startup, bool) and math.isfinite(startup) and startup >= 0,
+                 f"EXT-F04 {name} missing or invalid separately reported workerStartupMs")
+        _require(case.get("rawServiceFixturesUnchanged") is True, f"EXT-F04 {name} mutated raw host service fixture JobViews")
         _require(case.get("evaluatedKinds") == ["turn.stop"], f"EXT-F04 {name} did not reach real worker turn.stop")
         _require(case.get("workerWarnings") == [] and case.get("wouldHaveRefusedWarning") is False and case.get("listenerReturnsUndefined") is True,
                  f"EXT-F04 {name} unexpected worker/refusal/listener state")
@@ -1093,10 +1124,13 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
     reason = verdicts[0]
     tick = chr(96)
     _require("Background work is still running in this session and nothing is scheduled to wake you:" in reason, "EXT-F04 block reason is not the pinned lead turn-end guard message")
-    for job_id, body in (("bash-running", " (shell): npm test --watch"), ("pwsh-running", " (shell): pwsh -File build.ps1"),
-                         ("pty-send-running", " (shell): interactive pty session"), ("upstream-shell", " (shell): upstream shell command")):
+    for job_id, body in (("bash-running", " (shell): npm test --watch"), ("bash-stopping", " (shell): stopping shell job"),
+                         ("pwsh-stopping", " (shell): stopping pwsh build"), ("pty-send-stopping", " (shell): stopping interactive pty session"),
+                         ("pwsh-running", " (shell): pwsh -File build.ps1")):
         _require(tick + job_id + tick + body in reason, f"EXT-F04 pinned steer omitted countable mapped shell job {job_id}")
-    for excluded in ("workflow-running", "upstream-subagent", "upstream-monitor", "upstream-mcp-task", "unknown-custom", "bash-stopping", "bash-queued"):
+    _require(", and 1 more." in reason, "EXT-F04 pinned steer did not cap its list at five named countable jobs plus one hidden job count")
+    for excluded in ("pty-send-running", "workflow-running", "workflow-stopping", "upstream-shell", "upstream-subagent", "upstream-monitor",
+                     "upstream-mcp-task", "unknown-custom", "unknown-stopping", "bash-queued"):
         _require(tick + excluded + tick not in reason, f"EXT-F04 lead pinned guard unexpectedly counted uncounted job {excluded}")
     steered = present.get("steeredTexts")
     _require(present.get("steeredCount") == 1 and isinstance(steered, list) and len(steered) == 1 and steered[0].get("role") == "user" and steered[0].get("text") == reason,
@@ -1109,7 +1143,7 @@ def _validate_f04(f04: Any) -> dict[str, bool]:
              "EXT-F04 installed workflow projection drifted or was fabricated as another kind")
     _require(wf.get("steeredCount") == 0 and wf.get("steeredTexts") == [] and wf.get("envelopeDirectiveKinds") == ["silent"] and wf.get("envelopeBlockReasons") == [],
              "EXT-F04 workflow-only lead control must not claim the lead pinned guard counted or steered workflow")
-    unk_jobs = [{"id": "unknown-only", "type": "custom-job", "status": "running", "command": "custom background work"}]
+    unk_jobs = [{"id": "unknown-only", "type": "custom-job", "status": "stopping", "command": "custom background work"}]
     unk = controls["unknownOnly"]
     _require(unk.get("callerSeen") == [session] and unk.get("jobsDiagnostics") == [] and unk.get("backgroundTasks") == unk_jobs
              and unk.get("evaluatedPayload") == {"stop_hook_active": False, "background_tasks": unk_jobs} and unk.get("payloadOwnKeys") == ["background_tasks", "stop_hook_active"],
@@ -1588,6 +1622,7 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "hookFacingKinds": f04["hookFacingKinds"],
         "pinnedLeadCountableTypes": f04["pinnedLeadCountableTypes"],
         "installedStatic": f04["installedStatic"],
+        "timing": f04["timing"],
         "installedJobsServiceContract": installed["jobs"],
         "adapterControls": f04["adapterControls"],
         "expectedMappedJobs": f04["expectedMappedJobs"],
@@ -1595,23 +1630,28 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "controls": f04["checks"],
     }
     emit("f04", "EV-BOUND-F04", ["EXT-F04"], [{"rowId": "EXT-F04", "aspect": "optional-jobs-service-boundary",
-          "statement": "Installed host exposes optional ctx.jobs JobRegistry.list(caller) with JobView fields id/kind/label/owner/status/output and built-in producer kinds bash, pwsh, pty-send and workflow. In controlled real-adapter-wire plus real pinned-HookWorker fixtures, only active caller-owned jobs map to canonical background_tasks with id/type/status/command. Installed bash, pwsh and pty-send map to pinned hook type shell; installed workflow maps to workflow; upstream types shell/subagent/monitor/MCP task are preserved; unknown kinds stay raw. Pinned lead turn-end guard LEAD_JOB_TYPES counts only shell, so controlled bash/pwsh/pty-send/upstream-shell jobs reach it and trigger exactly one steer, while a controlled workflow-only or unknown-only lead turn is silent and not claimed countable. Absent, rejecting, invalid or hanging service yields visible JOBS_SERVICE_UNAVAILABLE and no fabricated empty success. Live PACT plugin context reachability and live LLM steering are not observed."}],
+          "statement": "Installed host exposes optional ctx.jobs JobRegistry.list(caller) with JobView fields id/kind/label/owner/status/output and built-in producer kinds bash, pwsh, pty-send and workflow. In controlled real-adapter-wire plus real pinned-HookWorker fixtures, only active caller-owned jobs map to canonical background_tasks with id/type/status/command; terminal completed/killed/failed, foreign-owned and unowned jobs are excluded. Installed bash, pwsh and pty-send map to pinned hook type shell and installed workflow maps to workflow; upstream types shell/subagent/monitor/MCP task are preserved; unknown kinds stay raw. For installed owned active stopping jobs, the adapter normalizes only the hook-facing status to running without mutating the raw host JobView: stopping bash/pwsh/pty-send become hook-facing shell/running and reach the pinned lead guard, which triggers exactly one steer and blocks once (the capped list names five countable jobs plus and 1 more); stopping workflow maps to workflow/running but type workflow remains uncounted and silent. Upstream shell stopping, queued or other unknown statuses, and unknown kinds remain raw and uncounted. Pinned lead turn-end guard LEAD_JOB_TYPES counts only shell. Absent, rejecting, invalid or hanging service yields visible JOBS_SERVICE_UNAVAILABLE and no fabricated empty success. Each control explicitly awaits worker.start() before measuring only the single emit with monotonic performance.now(); cold worker spawn/readiness is reported separately as workerStartupMs, and the hanging lower bound reflects the adapter 1000 ms jobs-list timeout. Live PACT plugin context reachability and live LLM steering are not observed."}],
          oracle={"installedJobsTypes": [installed["sourceHashes"] and "dsh-jobs/src/index.ts", "dsh-jobs/src/view.ts"], "realWorker": "real Python HarnessWorker turn.stop events + adapter wire agent/turn-stopping listener",
                  "jobsService": "controlled installed-shaped JobView fixtures injected as plain ctx.get('jobs') fixture services in isolated scratch through the real adapter wire and real pinned-hook worker; not live host injection", "checks": f04["checks"]},
-         expected={"activeOwnedOnly": f04["expectedMappedJobs"], "terminalStatusesExcluded": ["completed", "killed", "failed"], "absentService": "JOBS_SERVICE_UNAVAILABLE warning and no background_tasks",
+         expected={"activeOwnedOnly": f04["expectedMappedJobs"], "terminalStatusesExcluded": ["completed", "killed", "failed"],
+                   "foreignAndUnownedExcluded": True, "rawHostJobViewsMutated": False,
+                   "installedActiveStoppingProjection": {"bash": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged", "pwsh": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged", "pty-send": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged", "workflow": "hook-facing workflow/running (type workflow uncounted, silent); raw host JobView stopping unchanged"},
+                   "rawStatusProjection": {"upstream-shell-stopping": "shell/stopping raw, uncounted", "bash-queued": "shell/queued raw, uncounted", "unknown-stopping": "custom-job/stopping raw, uncounted", "unknown-custom-running": "custom-job/running raw, uncounted"},
+                   "timing": f04["timing"], "absentService": "JOBS_SERVICE_UNAVAILABLE warning and no background_tasks",
                    "installedProducerKinds": ["bash", "pwsh", "pty-send", "workflow"], "pinnedLeadCountableTypes": ["shell"],
-                   "workflowOnlyLeadControl": "maps workflow to workflow, pinned lead guard does not count or steer it in this control",
-                   "unknownKind": "kept raw and uncounted", "boundWaitMs": 1000, "noSessionCronsFabrication": True},
+                   "workflowOnlyLeadControl": "a stopping installed workflow maps to workflow/running but the pinned lead guard does not count or steer it in this control",
+                   "unknownKind": "stopping unknown custom-job kept raw and uncounted", "boundWaitMs": 1000, "noSessionCronsFabrication": True},
          observed={**host_expected_obs, "kind": "dsh-parity-optional-jobs-service-boundary-f04", "sourceHashes": source_hashes,
                    "command": " ".join(commands[0]["argv"][:3]) + " <fresh-scratch> " + PINNED_PYTHON, "timestamp": ts, "observation": f04_observation,
                    "discardedInputs": ["No live PACT plugin context was inspected for a jobs service; reachability remains not-observed", "No live LLM turn was steered; fixture agent.steer only", "Unowned jobs are not forwarded"],
-                   "warningText": f04["warningText"], "externalLimit": "ctx.jobs is optional per profile. Installed static service proof plus controlled installed-shaped job fixtures through the real adapter wire and real pinned worker do not claim live PACT plugin context reachability or live LLM steering. bash/pwsh/pty-send map to pinned shell and reach the lead guard in controls; workflow maps to workflow but is not counted/steered by the lead guard; unknown kinds stay raw and uncounted."},
-         predicate_results={**f04["checks"], "liveReachabilityNotClaimed": True, "installedHostHashesVerified": True, "pinnedSourceHashesVerified": True, "adapterFilesHashesVerified": True},
+                   "warningText": f04["warningText"], "externalLimit": "ctx.jobs is optional per profile. Installed static service proof plus controlled installed-shaped job fixtures through the real adapter wire and real pinned worker do not claim live PACT plugin context reachability or live LLM steering. bash/pwsh/pty-send map to pinned shell and reach the lead guard in controls; installed owned active stopping bash/pwsh/pty-send normalize only the hook-facing status to running (raw host JobViews untouched) and are counted/steered once; stopping workflow normalizes to workflow/running but remains uncounted/silent; upstream shell stopping, queued/unknown statuses and unknown kinds stay raw and uncounted; terminal, foreign-owned and unowned jobs are excluded. Timing covers only the single emit after explicit worker.start(); cold worker spawn/readiness is reported separately as workerStartupMs, and no live-host timing is claimed."},
+         predicate_results={**f04["checks"], "liveReachabilityNotClaimed": True, "installedHostHashesVerified": True, "pinnedSourceHashesVerified": True, "adapterFilesHashesVerified": True, "elapsedExcludesColdWorkerStartup": f04["timing"]["coldStartupIncludedInElapsedMs"] is False, "rawServiceFixturesUnchanged": f04["checks"].get("rawServiceFixturesRemainUnchanged")},
          raw_artifacts=[report_art], negative=["absent service produces visible warning and no empty background_tasks", "rejecting list, invalid shape and hanging list fail visible", "fabricated live jobs reachability rejected by validator"],
-         positive=["present fixture lists caller session and maps only active owned jobs in order across installed bash/pwsh/pty-send/workflow and upstream canonical kinds", "pinned lead guard counts mapped shell jobs bash/pwsh/pty-send and upstream shell and steers once", "workflow-only and unknown-only lead fixtures remain uncounted and silent", "real worker sees turn.stop lifecycle event for every control; absent/rejecting/invalid/hanging services warn visibly with bounded wait"],
+         positive=["present fixture lists caller session and maps only active owned jobs in order across installed bash/pwsh/pty-send/workflow and upstream canonical kinds", "installed owned active stopping bash/pwsh/pty-send normalize only hook-facing status to shell/running and reach the pinned lead guard exactly once; raw host fixtures are unchanged", "installed stopping workflow normalizes to workflow/running but remains uncounted and silent; upstream shell stopping, queued/unknown statuses and unknown custom kinds remain raw and uncounted", "real worker sees turn.stop lifecycle event for every control; absent/rejecting/invalid/hanging services warn visibly, with emit-only timing after explicit worker.start() prewarm and separate workerStartupMs"],
          limitations=["The jobs service in controls is an installed-shaped fixture injected as a plain ctx.get('jobs') service through the real adapter wire and real Python worker, not a live runtime service observed through a live PACT profile.",
                       "Live LLM turn steering and actual host ctx.jobs reachability were not directly measured and are explicitly recorded not-observed; agent.steer is a scratch fixture.",
-                      "Installed workflow maps to workflow but pinned lead LEAD_JOB_TYPES counts only shell; this evidence does not claim workflow-only jobs steer the lead guard. Teammate OWN_PROCESS guard behavior is not measured here.",
+                      "Installed workflow, including stopping workflow normalized to workflow/running, stays type workflow while pinned lead LEAD_JOB_TYPES counts only shell; this evidence does not claim workflow jobs steer the lead guard. Teammate OWN_PROCESS guard behavior is not measured here.",
+                      "Timing is warm-invocation emit-only evidence: each real worker is explicitly prestarted with worker.start() before measured emit, cold spawn/readiness is separate workerStartupMs, and monotonic performance.now() bounds are not live installed-host timing measurements.",
                       "No live profile or session state was touched."],
          script=script_host, cmds=commands, tool=tool_meta)
 

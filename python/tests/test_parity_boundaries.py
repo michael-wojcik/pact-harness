@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -538,30 +539,50 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     # Real worker F04: controlled installed-shaped job fixtures traverse the real
     # adapter wire and real pinned-hook worker; no live ctx.jobs or LLM steering is claimed.
     f04 = report["f04"]
-    assert f04["pass"] is True and len(f04["checks"]) == 23 and all(f04["checks"].values())
+    assert f04["pass"] is True and len(f04["checks"]) == 26 and all(f04["checks"].values())
     assert f04["installedJobProducerKinds"] == ["bash", "pwsh", "pty-send", "workflow"]
     assert f04["hookFacingKinds"] == {"bash": "shell", "pwsh": "shell", "pty-send": "shell", "workflow": "workflow",
                                       "shell": "shell", "subagent": "subagent", "monitor": "monitor", "MCP task": "MCP task",
                                       "custom-job": "custom-job (raw; uncounted)"}
     assert f04["pinnedLeadCountableTypes"] == ["shell"]
     assert "not a live host ctx.jobs observation or live LLM turn steering" in f04["boundary"]
+    assert "explicitly awaits worker.start() before performance.now() timing of the single emit" in f04["boundary"]
+    assert "cold worker startup reported separately as workerStartupMs" in f04["boundary"]
     assert "plain ctx.get(\"jobs\")" in f04["controlKind"] and "real Python HarnessWorker" in f04["controlKind"]
     expected_jobs = [
         {"id": "bash-running", "type": "shell", "status": "running", "command": "npm test --watch"},
+        {"id": "bash-stopping", "type": "shell", "status": "running", "command": "stopping shell job"},
+        {"id": "pwsh-stopping", "type": "shell", "status": "running", "command": "stopping pwsh build"},
+        {"id": "pty-send-stopping", "type": "shell", "status": "running", "command": "stopping interactive pty session"},
         {"id": "pwsh-running", "type": "shell", "status": "running", "command": "pwsh -File build.ps1"},
         {"id": "pty-send-running", "type": "shell", "status": "running", "command": "interactive pty session"},
         {"id": "workflow-running", "type": "workflow", "status": "running", "command": "release workflow"},
-        {"id": "upstream-shell", "type": "shell", "status": "running", "command": "upstream shell command"},
+        {"id": "workflow-stopping", "type": "workflow", "status": "running", "command": "stopping workflow job"},
+        {"id": "upstream-shell", "type": "shell", "status": "stopping", "command": "upstream shell command"},
         {"id": "upstream-subagent", "type": "subagent", "status": "running", "command": "upstream subagent job"},
         {"id": "upstream-monitor", "type": "monitor", "status": "running", "command": "upstream monitor job"},
         {"id": "upstream-mcp-task", "type": "MCP task", "status": "running", "command": "upstream MCP task job"},
         {"id": "unknown-custom", "type": "custom-job", "status": "running", "command": "unknown custom job"},
-        {"id": "bash-stopping", "type": "shell", "status": "stopping", "command": "stopping shell job"},
+        {"id": "unknown-stopping", "type": "custom-job", "status": "stopping", "command": "stopping custom job"},
         {"id": "bash-queued", "type": "shell", "status": "queued", "command": "unknown future status shell"},
     ]
     assert f04["expectedMappedJobs"] == expected_jobs
+    assert f04["timing"] == {
+        "clock": "performance.now() monotonic milliseconds",
+        "elapsedMsScope": "single agent/turn-stopping ctx.emit per case after explicit await worker.start() readiness resolved; excludes cold worker spawn/readiness",
+        "workerStartupMsScope": "explicit worker.start() spawn plus Python worker readiness/ping before emit timing begins",
+        "coldStartupIncludedInElapsedMs": False,
+        "adapterJobsListTimeoutMs": 1000,
+        "hangingElapsedMsBoundsMs": {"lowerInclusive": 900, "upperExclusive": 2500},
+        "liveHostTimingMeasured": False,
+    }
     controls = f04["adapterControls"]
     assert sorted(controls) == ["absent", "hanging", "invalidShape", "present", "rejecting", "unknownOnly", "workflowOnly"]
+    for case in controls.values():
+        assert case["workerReadyBeforeMeasure"] is True
+        assert isinstance(case["workerStartupMs"], (int, float)) and not isinstance(case["workerStartupMs"], bool)
+        assert math.isfinite(case["workerStartupMs"]) and case["workerStartupMs"] >= 0
+        assert case["rawServiceFixturesUnchanged"] is True
     present = controls["present"]
     assert present["evaluatedPayload"]["background_tasks"] == expected_jobs
     assert present["callerSeen"] == ["bbbbbbbb-0000-4000-8000-000000000202"]
@@ -572,21 +593,26 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert present["envelopeDirectiveKinds"] == ["block"] and len(present["envelopeBlockReasons"]) == 1
     reason = present["envelopeBlockReasons"][0]
     assert reason.startswith("Background work is still running in this session")
-    for listed in ("bash-running", "pwsh-running", "pty-send-running", "upstream-shell"):
-        assert f"`{listed}`" in reason
-    for unlisted in ("workflow-running", "upstream-subagent", "upstream-monitor", "upstream-mcp-task", "unknown-custom", "bash-stopping", "bash-queued"):
+    for listed, label in (("bash-running", "npm test --watch"), ("bash-stopping", "stopping shell job"),
+                          ("pwsh-stopping", "stopping pwsh build"), ("pty-send-stopping", "stopping interactive pty session"),
+                          ("pwsh-running", "pwsh -File build.ps1")):
+        assert f"`{listed}` (shell): {label}" in reason
+    assert ", and 1 more." in reason
+    for unlisted in ("pty-send-running", "workflow-running", "workflow-stopping", "upstream-shell", "upstream-subagent", "upstream-monitor",
+                     "upstream-mcp-task", "unknown-custom", "unknown-stopping", "bash-queued"):
         assert f"`{unlisted}`" not in reason
     assert present["steeredCount"] == 1 and present["steeredTexts"] == [{"role": "user", "text": reason}]
     assert all(w.startswith("pact-dsh: CRON_COVERAGE_UNSUPPORTED ") for w in present["warnings"])
-    # Installed workflow maps to workflow but pinned LEAD_JOB_TYPES counts only shell.
+    # A stopping installed workflow normalizes its hook-facing status to running
+    # while staying type workflow, uncounted by pinned LEAD_JOB_TYPES (shell only).
     workflow_only = controls["workflowOnly"]
     only_job = [{"id": "workflow-only", "type": "workflow", "status": "running", "command": "release workflow"}]
     assert workflow_only["evaluatedPayload"]["background_tasks"] == only_job and workflow_only["backgroundTasks"] == only_job
     assert workflow_only["envelopeDirectiveKinds"] == ["silent"] and workflow_only["envelopeBlockReasons"] == []
     assert workflow_only["steeredCount"] == 0 and workflow_only["steeredTexts"] == [] and workflow_only["wouldHaveRefusedWarning"] is False
-    # Unknown custom kind stays raw and uncounted by the pinned lead guard.
+    # Unknown custom kind and its stopping status stay raw and uncounted by the pinned lead guard.
     unknown_only = controls["unknownOnly"]
-    unknown_job = [{"id": "unknown-only", "type": "custom-job", "status": "running", "command": "custom background work"}]
+    unknown_job = [{"id": "unknown-only", "type": "custom-job", "status": "stopping", "command": "custom background work"}]
     assert unknown_only["evaluatedPayload"]["background_tasks"] == unknown_job and unknown_only["backgroundTasks"] == unknown_job
     assert unknown_only["envelopeDirectiveKinds"] == ["silent"] and unknown_only["envelopeBlockReasons"] == []
     assert unknown_only["steeredCount"] == 0 and unknown_only["steeredTexts"] == [] and unknown_only["wouldHaveRefusedWarning"] is False
@@ -605,7 +631,11 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
         assert case["evaluatedKinds"] == ["turn.stop"] and case["workerWarnings"] == []
     assert controls["absent"]["callerSeen"] == []
     assert controls["hanging"]["callerSeen"] == ["bbbbbbbb-0000-4000-8000-000000000202"]
-    assert 900 <= controls["hanging"]["elapsedMs"] < 2500 and controls["rejecting"]["elapsedMs"] < 900
+    # With the real worker explicitly prestarted before monotonic emit timing,
+    # only the bounded hanging wait has a causal lower bound. Rejecting has no
+    # cold-start-sensitive wallclock gate; its typed diagnostics are asserted above.
+    bounds = f04["timing"]["hangingElapsedMsBoundsMs"]
+    assert bounds["lowerInclusive"] <= controls["hanging"]["elapsedMs"] < bounds["upperExclusive"]
     assert f04["warningText"].startswith("pact-dsh: JOBS_SERVICE_UNAVAILABLE ") and f04["workerWarnings"] == []
     # Real worker F07 (round two): installed rc.3 apply_patch DTO authority is the
     # input string payload plus optional non-addressing escalation. Tests drive
@@ -793,6 +823,158 @@ def test_boundary_mutated_installed_types_fail_parser_even_with_rehashed_fixture
         boundaries.validate_host_report(graceful, ROOT)
 
 
+def test_f04_rejects_invented_status_mapping_unmapping_and_timing_overclaims(boundary_run):
+    """Round-three F04 guards: stopping normalization applies only to installed
+    owned active kinds, and timing must disclose explicit worker prestart."""
+    root, _ = boundary_run
+    report = _json(root / "boundaries/host-contract-report.json")
+
+    def reject(mutated, match):
+        with pytest.raises(boundaries.BoundaryContractError, match=match):
+            boundaries.validate_host_report(mutated, ROOT)
+
+    def forge_projection(job_id, changes):
+        forged = copy.deepcopy(report)
+        present = forged["f04"]["adapterControls"]["present"]
+        for jobs in (forged["f04"]["expectedMappedJobs"], present["backgroundTasks"],
+                     present["evaluatedPayload"]["background_tasks"]):
+            next(job for job in jobs if job["id"] == job_id).update(changes)
+        return forged
+
+    # A forged canonical expectation cannot unmask installed stopping shell kinds,
+    # map an installed workflow to a countable kind, normalize upstream/unknown
+    # kinds, or turn an unknown status into a countable one.
+    for job_id in ("bash-stopping", "pwsh-stopping", "pty-send-stopping"):
+        reject(forge_projection(job_id, {"status": "stopping"}), "expected canonical job mapping drifted")
+    for changes in ({"status": "stopping"}, {"type": "shell"}, {"type": "shell", "status": "stopping"}):
+        reject(forge_projection("workflow-stopping", changes), "expected canonical job mapping drifted")
+    for job_id, changes in (("upstream-shell", {"status": "running"}),
+                            ("bash-queued", {"status": "running"}),
+                            ("unknown-stopping", {"status": "running"}),
+                            ("unknown-stopping", {"type": "shell", "status": "running"}),
+                            ("unknown-custom", {"type": "shell"})):
+        reject(forge_projection(job_id, changes), "expected canonical job mapping drifted")
+
+    # Terminal, foreign-session and unowned fixtures cannot be added to the list.
+    for extra in ({"id": "bash-completed", "type": "shell", "status": "completed", "command": "terminal shell job"},
+                  {"id": "bash-killed", "type": "shell", "status": "killed", "command": "killed shell job"},
+                  {"id": "foreign-running", "type": "shell", "status": "running", "command": "foreign session job"},
+                  {"id": "unowned-running", "type": "shell", "status": "running", "command": "unowned job"}):
+        forged = copy.deepcopy(report)
+        f04 = forged["f04"]
+        present = f04["adapterControls"]["present"]
+        for jobs in (f04["expectedMappedJobs"], present["backgroundTasks"], present["evaluatedPayload"]["background_tasks"]):
+            jobs.append(copy.deepcopy(extra))
+        reject(forged, "expected canonical job mapping drifted")
+
+    # Even with expectations untouched, observed projections cannot drift: an
+    # adapter cannot leave installed stopping raw or invent a running mapping.
+    for job_id, changes in (("bash-stopping", {"status": "stopping"}), ("pwsh-stopping", {"status": "stopping"}),
+                            ("pty-send-stopping", {"status": "stopping"}), ("workflow-stopping", {"status": "stopping"}),
+                            ("workflow-stopping", {"type": "shell"}), ("upstream-shell", {"status": "running"}),
+                            ("bash-queued", {"status": "running"}), ("unknown-stopping", {"status": "running"}),
+                            ("unknown-stopping", {"type": "shell", "status": "running"})):
+        forged = copy.deepcopy(report)
+        present = forged["f04"]["adapterControls"]["present"]
+        for jobs in (present["backgroundTasks"], present["evaluatedPayload"]["background_tasks"]):
+            next(job for job in jobs if job["id"] == job_id).update(changes)
+        reject(forged, "present mapped payload differs from expected canonical projection")
+
+    # The isolated lead controls must also retain exact status/type projections.
+    for changes in ({"status": "stopping"}, {"type": "shell"}, {"type": "shell", "status": "stopping"}):
+        forged = copy.deepcopy(report)
+        wf = forged["f04"]["adapterControls"]["workflowOnly"]
+        for jobs in (wf["backgroundTasks"], wf["evaluatedPayload"]["background_tasks"]):
+            jobs[0].update(changes)
+        reject(forged, "installed workflow projection drifted")
+    for changes in ({"status": "running"}, {"type": "shell"}, {"type": "shell", "status": "running"}):
+        forged = copy.deepcopy(report)
+        unk = forged["f04"]["adapterControls"]["unknownOnly"]
+        for jobs in (unk["backgroundTasks"], unk["evaluatedPayload"]["background_tasks"]):
+            jobs[0].update(changes)
+        reject(forged, "unknown custom kind must stay raw and uncounted")
+
+    # Every installed stopping shell kind must be named as countable; removing the
+    # sixth-job cap or sneaking an uncounted id into the pinned steer is rejected.
+    for job_id, label in (("bash-running", "npm test --watch"), ("bash-stopping", "stopping shell job"),
+                          ("pwsh-stopping", "stopping pwsh build"), ("pty-send-stopping", "stopping interactive pty session"),
+                          ("pwsh-running", "pwsh -File build.ps1")):
+        forged = copy.deepcopy(report)
+        present = forged["f04"]["adapterControls"]["present"]
+        listed = f"`{job_id}` (shell): {label}"
+        mutated = present["envelopeBlockReasons"][0].replace(listed, "")
+        assert mutated != present["envelopeBlockReasons"][0]
+        present["envelopeBlockReasons"][0] = mutated
+        present["steeredTexts"][0]["text"] = mutated
+        reject(forged, f"pinned steer omitted countable mapped shell job {job_id}")
+    forged = copy.deepcopy(report)
+    present = forged["f04"]["adapterControls"]["present"]
+    uncapped = present["envelopeBlockReasons"][0].replace(", and 1 more.", "")
+    assert uncapped != present["envelopeBlockReasons"][0]
+    present["envelopeBlockReasons"][0] = uncapped
+    present["steeredTexts"][0]["text"] = uncapped
+    reject(forged, "did not cap its list at five")
+    forged = copy.deepcopy(report)
+    present = forged["f04"]["adapterControls"]["present"]
+    overcounted = present["envelopeBlockReasons"][0].replace(", and 1 more.", ", `unknown-stopping` (custom-job): stopping custom job, and 1 more.")
+    present["envelopeBlockReasons"][0] = overcounted
+    present["steeredTexts"][0]["text"] = overcounted
+    reject(forged, "unexpectedly counted uncounted job unknown-stopping")
+
+    # Static disclosure must not claim installed stopping statuses stay raw.
+    forged = copy.deepcopy(report)
+    forged["f04"]["installedStatic"] = forged["f04"]["installedStatic"].replace(
+        "hook-facing status is normalized to running for bash/pwsh/pty-send/workflow without mutating raw host JobViews",
+        "stopping status stays raw for every installed kind")
+    reject(forged, "installed static optional-service and lead-countable boundary disclosure drifted")
+
+    # Timing claims: emit latency must explicitly exclude cold worker startup and
+    # report startup separately; no cold-inclusive or live-host timing is accepted.
+    for key, value in (("coldStartupIncludedInElapsedMs", True), ("liveHostTimingMeasured", True),
+                       ("clock", "Date.now() wall-clock milliseconds"),
+                       ("elapsedMsScope", "emit including cold worker spawn and readiness"),
+                       ("workerStartupMsScope", "not separately measured"),
+                       ("adapterJobsListTimeoutMs", 500),
+                       ("hangingElapsedMsBoundsMs", {"lowerInclusive": 0, "upperExclusive": 2500})):
+        forged = copy.deepcopy(report)
+        forged["f04"]["timing"][key] = value
+        reject(forged, "timing disclosure drifted")
+    forged = copy.deepcopy(report)
+    del forged["f04"]["timing"]
+    reject(forged, "timing disclosure drifted")
+    forged = copy.deepcopy(report)
+    forged["f04"]["boundary"] = forged["f04"]["boundary"].replace(
+        "explicitly awaits worker.start() before performance.now() timing of the single emit",
+        "measures cold worker startup inside elapsedMs")
+    reject(forged, "boundary label must disclose")
+    for value in (False, None):
+        forged = copy.deepcopy(report)
+        forged["f04"]["adapterControls"]["present"]["workerReadyBeforeMeasure"] = value
+        reject(forged, "present did not explicitly await worker.start")
+    forged = copy.deepcopy(report)
+    del forged["f04"]["adapterControls"]["present"]["workerReadyBeforeMeasure"]
+    reject(forged, "present did not explicitly await worker.start")
+    for value in ("MISSING", True, -1, float("inf"), float("nan")):
+        forged = copy.deepcopy(report)
+        present = forged["f04"]["adapterControls"]["present"]
+        if value == "MISSING":
+            del present["workerStartupMs"]
+        else:
+            present["workerStartupMs"] = value
+        reject(forged, "missing or invalid separately reported workerStartupMs")
+    for value in (False, None):
+        forged = copy.deepcopy(report)
+        forged["f04"]["adapterControls"]["present"]["rawServiceFixturesUnchanged"] = value
+        reject(forged, "mutated raw host service fixture JobViews")
+    forged = copy.deepcopy(report)
+    del forged["f04"]["adapterControls"]["present"]["rawServiceFixturesUnchanged"]
+    reject(forged, "mutated raw host service fixture JobViews")
+    for value in (2500, float("inf"), -1, float("nan"), True):
+        forged = copy.deepcopy(report)
+        forged["f04"]["adapterControls"]["rejecting"]["elapsedMs"] = value
+        reject(forged, "rejecting runtime out of bounded envelope")
+
+
 def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad_pinned_hashes(boundary_run):
     """Round-two adversarial controls: every reassuring overclaim must fail closed."""
     root, _ = boundary_run
@@ -822,7 +1004,7 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     forged["f04"]["hookFacingKinds"]["custom-job"] = "shell"
     bad(forged)
     forged = copy.deepcopy(report)
-    forged["f04"]["expectedMappedJobs"][8]["type"] = "shell"
+    forged["f04"]["expectedMappedJobs"][8]["status"] = "running"  # upstream shell stopping stays raw
     bad(forged)
     forged = copy.deepcopy(report)
     forged["f04"]["adapterControls"]["present"]["evaluatedPayload"]["background_tasks"][0]["output"] = "PRIVATE_JOB_OUTPUT_SENTINEL"

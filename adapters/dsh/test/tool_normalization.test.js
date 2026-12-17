@@ -530,6 +530,65 @@ test('ambiguous_missing_path_limited', () => {
   assert.equal(inspectPatchTargets('apply_patch', null).kind, 'limited');
 });
 
+test('installed_unicode_trim_and_exact_path_identity_are_conservatively_projected', () => {
+  const P = (...lines) => lines.join('\n');
+  const update = (header, ...content) => P('*** Begin Patch', header, '@@', '-old', '+new', ...content, '*** End Patch');
+  // Installed whitespace trimming uses Unicode White_Space, and the fixed
+  // prefix includes one required space; remaining spaces/tabs are path bytes.
+  const exact = [
+    ['normal update', update('*** Update File: foo.txt'), 'foo.txt'],
+    ['one extra leading path space', update('*** Update File:  foo.txt'), ' foo.txt'],
+    ['cold three-space header keeps two path spaces', update('*** Update File:   a.txt'), '  a.txt'],
+    ['tab after required space belongs to path', update('*** Update File: \tfoo.txt'), '\tfoo.txt'],
+    ['NBSP after required space belongs to path', update('*** Update File: \u00a0foo.txt'), '\u00a0foo.txt'],
+    ['NBSP plus regular leading space preserved', update('*** Update File: \u00a0 foo.txt'), '\u00a0 foo.txt'],
+    ['ASCII trailing padding trimmed', update('*** Update File: foo.txt   '), 'foo.txt'],
+    ['NBSP trailing padding trimmed', update('*** Update File: foo.txt\u00a0'), 'foo.txt'],
+    ['NEL trailing padding trimmed', update('*** Update File: foo.txt\u0085'), 'foo.txt'],
+    ['CRLF remains canonical', update('*** Update File: foo.txt').replace(/\n/g, '\r\n'), 'foo.txt'],
+    ['Add two-space path', P('*** Begin Patch', '*** Add File:  foo.txt', '+a', '*** End Patch'), ' foo.txt'],
+    ['Add tab path', P('*** Begin Patch', '*** Add File: \tfoo.txt', '+a', '*** End Patch'), '\tfoo.txt'],
+    ['Add trailing NEL path', P('*** Begin Patch', '*** Add File: src/new.txt\u0085', '+a', '*** End Patch'), 'src/new.txt'],
+    ['Update anchored EOF still single', P('*** Begin Patch', '*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File', '*** End Patch'), 'src/old.txt'],
+  ];
+  for (const [label, raw, expectedPath] of exact) {
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
+    assert.equal(plan.kind, 'single', label + ': ' + JSON.stringify(plan));
+    assert.equal(plan.file_path, expectedPath, label);
+    assert.equal(normalizeArguments('Edit', { input: raw }, 'apply_patch').file_path, expectedPath, label);
+  }
+  // Conservative limited decisions: wrappers/outer whitespace/indented metadata
+  // are documented false negatives; hidden NEL operations are never collapsed
+  // into a single tracked target, and malformed grammar never becomes single.
+  const limited = [
+    ['no required space', P('*** Begin Patch', '*** Update File:foo.txt', '@@', '-a', '+b', '*** End Patch'), 'ambiguous_headers', 0],
+    ['tab does not replace required space', P('*** Begin Patch', '*** Update File:\tfoo.txt', '@@', '-a', '+b', '*** End Patch'), 'ambiguous_headers', 0],
+    ['regular-space indented header', P('*** Begin Patch', ' *** Update File: foo.txt', '@@', '-a', '+b', '*** End Patch'), 'ambiguous_headers', 0],
+    ['NBSP-indented header', P('*** Begin Patch', '\u00a0*** Update File: foo.txt', '@@', '-a', '+b', '*** End Patch'), 'ambiguous_headers', 0],
+    ['heredoc wrapper limited', P("<<'EOF'", '*** Begin Patch', '*** Update File: foo.txt', '@@', '-a', '+b', '*** End Patch', 'EOF'), 'malformed_patch', 0],
+    ['outer whitespace limited', '\n  \n*** Begin Patch\n*** Update File: foo.txt\n@@\n-a\n+b\n*** End Patch\n  ', 'malformed_patch', 0],
+    ['trailing whitespace line limited', update('*** Update File: foo.txt') + ' \n', 'malformed_patch', 0],
+    ['NEL before hidden second Add/Delete', P('*** Begin Patch', '*** Add File: a.txt', '+a', '\u0085*** Add File: b.txt', '+b', '*** End Patch'), 'ambiguous_headers', 1],
+    ['NEL before hidden Delete', P('*** Begin Patch', '*** Add File: a.txt', '+a', '\u0085*** Delete File: a.txt', '*** End Patch'), 'ambiguous_headers', 1],
+    ['NEL before hidden Update', P('*** Begin Patch', '*** Add File: a.txt', '+a', '\u0085*** Update File: b.txt', '@@', '-a', '+b', '*** End Patch'), 'ambiguous_headers', 1],
+    ['NEL before hidden Move', P('*** Begin Patch', '*** Update File: a.txt', '@@', '-a', '+b', '\u0085*** Move to: b.txt', '*** End Patch'), 'ambiguous_headers', 1],
+    ['NEL trailing second Add path', P('*** Begin Patch', '*** Add File: a.txt', '+a', '*** Add File: b.txt\u0085', '+b', '*** End Patch'), 'multiple_targets', 2],
+    ['Update without hunk', P('*** Begin Patch', '*** Update File: foo.txt', '*** End Patch'), 'malformed_patch', 1],
+    ['Update empty hunk before EOF', P('*** Begin Patch', '*** Update File: foo.txt', '@@', '*** End of File', '*** End Patch'), 'malformed_patch', 1],
+    ['Add invalid content line', P('*** Begin Patch', '*** Add File: foo.txt', 'not-plus', '*** End Patch'), 'malformed_patch', 1],
+    ['Add line with leading whitespace before plus', P('*** Begin Patch', '*** Add File: foo.txt', ' +a', '*** End Patch'), 'malformed_patch', 1],
+    ['NEL inside update hunk', P('*** Begin Patch', '*** Update File: a.txt', '@@', '-a', '+b', '\u0085*** Delete File: a.txt', '*** End Patch'), 'ambiguous_headers', 1],
+  ];
+  for (const [label, raw, reason, count] of limited) {
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
+    assert.equal(plan.kind, 'limited', label);
+    assert.equal(plan.reason, reason, label + ': ' + JSON.stringify(plan));
+    assert.equal(plan.targetCount, count, label);
+    assert.equal(Object.hasOwn(plan, 'file_path'), false, label);
+    assert.equal(Object.hasOwn(normalizeArguments('Edit', { input: raw }, 'apply_patch'), 'file_path'), false, label);
+  }
+});
+
 test('ralph_workflow_raw_tool_events', () => {
   for (const native of ['ralph', 'workflow']) {
     const ev = pre(execFor(native, { objective: 'ship it', script: 'return 1' }));
@@ -561,7 +620,14 @@ test('agent_names_stay_agent_spawn_pre', () => {
 test('tool_fail_error_message_and_typed_integration flags', () => {
   assert.equal(events.classifyToolFailureInterrupt({ signal: { aborted: true } }, {}), true);
   assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { name: 'AbortError' } } }), true);
-  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'TOOL_ABORTED_BEFORE_DISPATCH' } } }), true);
+  // Installed rc.3 dsh-tools contracts expose the bare wire codes (without a
+  // TOOL_ prefix); both are truthful interrupt evidence.
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'ABORTED' } } }), true);
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'ABORTED_BEFORE_DISPATCH' } } }), true);
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'TOOL_ABORTED_BEFORE_DISPATCH' } } }), false, 'invented prefixed code is not installed evidence');
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'TOOL_ABORTED' } } }), false);
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'ABORTED_BY_SOMETHING_ELSE' } } }), false);
+  assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 123 } } }), null, 'non-string unrelated codes remain unknown');
   assert.equal(events.classifyToolFailureInterrupt({ signal: { aborted: false } }, {}), false);
   assert.equal(events.classifyToolFailureInterrupt({ signal: { aborted: false } }, { error: { info: { name: 'AbortError' } } }), true);
   assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { name: 'NetworkError', message: 'interrupted abort' } } }), false);

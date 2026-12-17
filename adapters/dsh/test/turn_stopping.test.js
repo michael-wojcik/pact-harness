@@ -197,7 +197,7 @@ test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', asyn
   assert.deepEqual(payload.background_tasks.map((j) => [j.id, j.status, j.type]), [
     ['run', 'running', 'shell'],
     ['pwsh', 'running', 'shell'],
-    ['stop', 'stopping', 'shell'],
+    ['stop', 'running', 'shell'],
     ['weird', 'mystery-state', 'workflow'],
     ['blank', 'unknown', 'shell'],
     ['upstream-shell', 'running', 'shell'],
@@ -220,6 +220,51 @@ test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', asyn
   // Mapping is hook-facing only: every raw host JobView (including pwsh and its
   // output object) is untouched.
   assert.deepEqual(rawJobs, rawSnapshot);
+});
+
+test('installed_stopping_maps_to_pinned_running_only_for_installed_kinds', async (t) => {
+  const rawJobs = [
+    { id: 'bash-stopping', kind: 'bash', label: 'bash stopping', owner: RAW_SID, status: 'stopping', output: 'SECRET' },
+    { id: 'pwsh-stopping', kind: 'pwsh', label: 'pwsh stopping', owner: RAW_SID, status: 'stopping', output: { total: 0, earliest: 0 } },
+    { id: 'pty-stopping', kind: 'pty-send', label: 'pty stopping', owner: RAW_SID, status: 'stopping' },
+    { id: 'workflow-stopping', kind: 'workflow', label: 'workflow stopping', owner: RAW_SID, status: 'stopping' },
+    // Only the one installed active transition is translated: queued/other
+    // statuses remain verbatim and observable.
+    { id: 'bash-queued', kind: 'bash', label: 'queued', owner: RAW_SID, status: 'queued' },
+    { id: 'bash-mystery', kind: 'bash', label: 'mystery', owner: RAW_SID, status: 'mystery-state' },
+    { id: 'bash-stopped', kind: 'bash', label: 'stopped', owner: RAW_SID, status: 'stopped' },
+    { id: 'terminal-completed', kind: 'bash', label: 'done', owner: RAW_SID, status: 'completed' },
+    { id: 'terminal-killed', kind: 'pty-send', label: 'killed', owner: RAW_SID, status: 'killed' },
+    { id: 'terminal-failed', kind: 'workflow', label: 'failed', owner: RAW_SID, status: 'failed' },
+    // Upstream canonical vocabulary and unknown kinds stay raw even with the
+    // installed 'stopping' status; neither is fabricated into a countable kind.
+    { id: 'upstream-shell-stopping', kind: 'shell', label: 'upstream shell', owner: RAW_SID, status: 'stopping' },
+    { id: 'upstream-workflow-stopping', kind: 'workflow', label: 'upstream workflow', owner: RAW_SID, status: 'running' },
+    { id: 'unknown-stopping', kind: 'custom-job', label: 'custom stopping', owner: RAW_SID, status: 'stopping' },
+    { id: 'foreign-stopping', kind: 'bash', label: 'other owner', owner: 'session-other', status: 'stopping' },
+  ];
+  const rawSnapshot = structuredClone(rawJobs);
+  const h = makeHarness(t, { services: { jobs: { list: async () => rawJobs } }, envelope: empty() });
+  await h.stop({ turn: 5 });
+  const payload = h.seen[0].payload;
+  assert.deepEqual(payload.background_tasks.map((j) => [j.id, j.status, j.type]), [
+    ['bash-stopping', 'running', 'shell'],
+    ['pwsh-stopping', 'running', 'shell'],
+    ['pty-stopping', 'running', 'shell'],
+    ['workflow-stopping', 'running', 'workflow'],
+    ['bash-queued', 'queued', 'shell'],
+    ['bash-mystery', 'mystery-state', 'shell'],
+    ['bash-stopped', 'stopped', 'shell'],
+    ['upstream-shell-stopping', 'stopping', 'shell'],
+    ['upstream-workflow-stopping', 'running', 'workflow'],
+    ['unknown-stopping', 'stopping', 'custom-job'],
+  ]);
+  // Ten non-terminal owned entries were reported before the hook mapping; the
+  // cron coverage warning counts those entries once and never reads output.
+  assert.equal(h.warnings.filter((w) => w.includes('CRON_COVERAGE_UNSUPPORTED')).length, 1);
+  assert.ok(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED') && w.includes('"activeJobs":10')));
+  assert.equal(JSON.stringify(payload).includes('SECRET'), false);
+  assert.deepEqual(rawJobs, rawSnapshot, 'raw installed JobViews including stopping are untouched');
 });
 
 test('host_session_crons_preserved_and_payload_not_mutated', async (t) => {
@@ -497,6 +542,90 @@ test('installed_bash_pwsh_pty_send_and_workflow_reach_real_pinned_guard_with_con
       // jobs (adapter guard sends stop_hook_active=true); an uncounted job never
       // steers and never records the guard.
       await ctx.emit('agent/turn-stopping', { agent, turn: 'real-kind-turn-' + variant.kind });
+      assert.equal(seen.length, 2, variant.label + ' second emission');
+      assert.equal(seen[1].payload.stop_hook_active, variant.refused, variant.label + ' stop_hook_active');
+      assert.equal(steered.length, variant.refused ? 1 : 0, variant.label + ' steer count after repeat');
+    } finally {
+      try { await worker.stop(); } catch {}
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  }
+});
+
+test('installed_stopping_jobs_reach_real_pinned_guard_with_untranslated_controls', { skip: !realEngineAvailable() }, async (t) => {
+  const variants = [
+    // Installed active owned jobs may legitimately report status 'stopping'.
+    // For the installed countable kinds the adapter maps stopping -> running so
+    // the real pinned stop_background_gate refuses and steers once.
+    { label: 'installed bash stopping', kind: 'bash', status: 'stopping', expectedType: 'shell', expectedStatus: 'running', refused: true },
+    { label: 'installed pwsh stopping', kind: 'pwsh', status: 'stopping', expectedType: 'shell', expectedStatus: 'running', refused: true },
+    { label: 'installed pty-send stopping', kind: 'pty-send', status: 'stopping', expectedType: 'shell', expectedStatus: 'running', refused: true },
+    // Workflow keeps its kind; the pinned lead gate counts shell only.
+    { label: 'installed workflow stopping', kind: 'workflow', status: 'stopping', expectedType: 'workflow', expectedStatus: 'running', refused: false },
+    // Upstream canonical shell status is not an installed status; preserved
+    // verbatim as stopping so pinned running_jobs does not count it.
+    { label: 'upstream canonical shell stopping', kind: 'shell', status: 'stopping', expectedType: 'shell', expectedStatus: 'stopping', refused: false },
+    // Unknown kind/status pairs remain raw and uncounted by pinned hooks.
+    { label: 'unknown custom kind stopping', kind: 'custom-job', status: 'stopping', expectedType: 'custom-job', expectedStatus: 'stopping', refused: false },
+    { label: 'unknown status keeps raw value', kind: 'bash', status: 'paused-custom', expectedType: 'shell', expectedStatus: 'paused-custom', refused: false },
+  ];
+  for (const variant of variants) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-state-'));
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-state-proj-'));
+    const stateRoot = path.join(root, 'state');
+    const worker = new HarnessWorker({
+      python: process.env.PACT_TEST_PYTHON ?? 'python3',
+      pluginRoot: PLUGIN,
+      stateRoot,
+      env: { ...process.env, PYTHONPATH: PY_SRC, PACT_PLUGIN_ROOT: PLUGIN },
+      timeoutMs: 60000,
+    });
+    try {
+      const teamName = 'session-' + SID.replace(/[^a-f0-9-]/g, '').slice(0, 8);
+      const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), SID);
+      fs.mkdirSync(contextDir, { recursive: true });
+      fs.writeFileSync(path.join(contextDir, 'pact-session-context.json'), JSON.stringify({
+        team_name: teamName, session_id: SID, project_dir: project,
+      }));
+      fs.mkdirSync(path.join(stateRoot, 'teams', teamName), { recursive: true });
+      fs.writeFileSync(path.join(stateRoot, 'teams', teamName, 'config.json'), JSON.stringify({
+        name: teamName, leadSessionId: SID, members: [{ name: 'lead', agentType: 'pact-orchestrator' }],
+      }));
+      const jobId = 'real-state-' + variant.kind.replace(/[^a-z-]/g, '') + '-' + variant.status.replace(/[^a-z-]/g, '');
+      const ctx = fakeCtx({
+        jobs: { list: async (sessionId) => sessionId === RAW_SID ? [{
+          id: jobId, kind: variant.kind, label: 'long running build', owner: RAW_SID, status: variant.status, output: { total: 0, earliest: 0 },
+        }] : [] },
+      });
+      const warnings = [];
+      const steered = [];
+      const seen = [];
+      const agent = {
+        session: { id: RAW_SID, header: { cwd: project } }, name: 'lead',
+        steer: async (message) => { steered.push(message); },
+      };
+      const config = normalizeConfig({ mode: 'enforce', stateRoot });
+      wire(ctx, config, {
+        logger: { warn(m) { warnings.push(String(m)); }, info() {}, error() {} },
+        makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], fixture: true }),
+        evaluate: async (event) => { seen.push(event); return worker.evaluate(event); },
+      });
+      const turn = 'real-state-turn-' + variant.kind + '-' + variant.status;
+      await ctx.emit('agent/turn-stopping', { agent, turn });
+      assert.equal(seen.length, 1, variant.label);
+      assert.deepEqual(seen[0].payload.background_tasks, [{
+        id: jobId, type: variant.expectedType, status: variant.expectedStatus, command: 'long running build',
+      }], variant.label + ': hook-facing kind/status projection');
+      if (variant.refused) {
+        assert.equal(steered.length, 1, variant.label + ' should be refused by the real pinned hook and steer once; warnings: ' + warnings.join(' | '));
+        assert.match(steered[0].content[0].text, /Background work|still running/i, variant.label);
+      } else {
+        assert.equal(steered.length, 0, variant.label + ' must not be counted or steered by the pinned guard; warnings: ' + warnings.join(' | '));
+      }
+      // Same turn again: refused jobs receive stop_hook_active=true (adapter
+      // loop guard); uncounted controls keep false and never steer at all.
+      await ctx.emit('agent/turn-stopping', { agent, turn });
       assert.equal(seen.length, 2, variant.label + ' second emission');
       assert.equal(seen[1].payload.stop_hook_active, variant.refused, variant.label + ' stop_hook_active');
       assert.equal(steered.length, variant.refused ? 1 : 0, variant.label + ' steer count after repeat');

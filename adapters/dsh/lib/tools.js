@@ -93,9 +93,37 @@ export function canonicalize(name) {
   return CANONICAL_TOOLS[name] ?? name;
 }
 
-const PATCH_HEADER = /^\*\*\* (Add File|Update File|Delete File):(.*)$/;
-const PATCH_MOVE = /^\*\*\* (Move to|Rename|Copy)(?::|\s|$)/i;
-const PATCH_EOF_ANCHOR = /^\*\*\* End of File\s*$/;
+// Installed rc.3 dsh-fs-patch parse.ts grammar relevant to target discovery.
+// It trims headers with Unicode White_Space (not JavaScript's whitespace set:
+// notably NEL U+0085 is White_Space but is not JS \s/trim whitespace), and its
+// fixed prefixes include the single required space after the colon. Extra
+// spaces/tabs after that prefix are part of operation.path, not padding.
+const PATCH_BEGIN = '*** Begin Patch';
+const PATCH_END = '*** End Patch';
+const PATCH_EOF = '*** End of File';
+const PATCH_ADD_PREFIX = '*** Add File: ';
+const PATCH_DELETE_PREFIX = '*** Delete File: ';
+const PATCH_UPDATE_PREFIX = '*** Update File: ';
+const PATCH_UNICODE_WHITE_SPACE = /\p{White_Space}/u;
+// Rename/Copy are not installed fs-patch operations; retain the adapter's
+// conservative refusal for those legacy spellings as well as installed Move.
+const PATCH_MOVE_OR_LEGACY_RENAME = /^\*\*\* (?:Move to|Rename|Copy)(?::|\p{White_Space}|$)/iu;
+
+function patchTrimEnd(value) {
+  let end = value.length;
+  while (end > 0 && PATCH_UNICODE_WHITE_SPACE.test(value.charAt(end - 1))) end--;
+  return value.slice(0, end);
+}
+
+function patchTrim(value) {
+  let start = 0;
+  while (start < value.length && PATCH_UNICODE_WHITE_SPACE.test(value.charAt(start))) start++;
+  return patchTrimEnd(value.slice(start));
+}
+
+function updateHunkEmpty(hunk) {
+  return hunk.oldLines === 0 && hunk.newLines === 0;
+}
 
 function limitedPatch(reason, targetCount = 0) {
   return { kind: 'limited', reason, targetCount };
@@ -149,11 +177,13 @@ export function inspectPatchTargets(native, args) {
   const text = args.input;
   if (text.includes('\u0000')) return limitedPatch('malformed_patch', 0);
   const lines = text.split(/\r?\n/);
-  // Ignore only a final empty line produced by a trailing newline; any other
-  // content outside the Begin/End markers makes the payload ambiguous.
+  // Conservative canonical envelope: no heredoc wrapper, no outer whitespace,
+  // no whitespace-indented Begin/End. Only a final newline's empty tail is
+  // tolerated. Wrappers/outer whitespace stay limited and are warned/enforced
+  // as untracked rather than being claimed as parsed.
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  if (!lines.length || lines[0] !== '*** Begin Patch'
-    || lines[lines.length - 1] !== '*** End Patch') {
+  if (lines.length < 2 || lines[0] !== PATCH_BEGIN
+    || lines[lines.length - 1] !== PATCH_END) {
     return limitedPatch('malformed_patch', 0);
   }
   const body = lines.slice(1, -1);
@@ -162,60 +192,139 @@ export function inspectPatchTargets(native, args) {
   let hasDelete = false;
   let hasAmbiguousHeader = false;
   let contentOutsideTarget = false;
+  let hasMalformedSyntax = false;
   let current = null;
   for (const line of body) {
-    const header = PATCH_HEADER.exec(line);
-    if (header) {
-      const kind = header[1];
-      const target = header[2].trim();
-      if (kind === 'Delete File') {
-        hasDelete = true;
-        targets.push({ kind, target });
+    // Installed trims any header-like line with Unicode White_Space before
+    // recognizing metadata. Inspect the Unicode-trimmed line so an indented
+    // or NEL-hidden Add/Update/Delete/Move can never be mistaken for content.
+    // Only unindented canonical lines are eligible for the safe subset; any
+    // leading Unicode whitespace on metadata is conservatively limited.
+    const unicodeTrimmed = patchTrim(line);
+    if (unicodeTrimmed.startsWith('***')) {
+      if (!line.startsWith('***')) {
+        hasAmbiguousHeader = true;
         current = null;
         continue;
       }
-      targets.push({ kind, target });
-      current = targets[targets.length - 1];
-      continue;
-    }
-    if (PATCH_MOVE.test(line)) {
-      hasMoveOrRename = true;
-      current = null;
-      continue;
-    }
-    // `*** End of File` is documented Update File grammar and still belongs
-    // to the current target. Any other unknown/indented *** metadata cannot
-    // be assigned safely.
-    if (PATCH_EOF_ANCHOR.test(line)) {
-      if (!current) hasAmbiguousHeader = true;
-      continue;
-    }
-    if (/^\s*\*\*\*/.test(line)) {
-      // Unknown/indented patch metadata cannot be assigned safely.
+      // With no leading whitespace, installed trim(line) and trimEnd(line)
+      // agree; trailing Unicode White_Space is padding removed by installed.
+      const header = patchTrimEnd(line);
+      if (header === PATCH_EOF) {
+        const lastHunk = current?.kind === 'update' && current.hunks.length
+          ? current.hunks[current.hunks.length - 1]
+          : null;
+        if (!lastHunk) {
+          hasAmbiguousHeader = true;
+          continue;
+        }
+        if (updateHunkEmpty(lastHunk)) {
+          hasMalformedSyntax = true;
+          continue;
+        }
+        lastHunk.isEndOfFile = true;
+        continue;
+      }
+      let operation = null;
+      let prefix = '';
+      if (header.startsWith(PATCH_ADD_PREFIX)) {
+        operation = 'add'; prefix = PATCH_ADD_PREFIX;
+      } else if (header.startsWith(PATCH_DELETE_PREFIX)) {
+        operation = 'delete'; prefix = PATCH_DELETE_PREFIX;
+      } else if (header.startsWith(PATCH_UPDATE_PREFIX)) {
+        operation = 'update'; prefix = PATCH_UPDATE_PREFIX;
+      }
+      if (operation) {
+        // Installed slices the destination exactly from its trimmed header:
+        // extra spaces/tabs after the fixed prefix remain path characters.
+        const targetPath = header.slice(prefix.length);
+        if (!targetPath || targetPath.includes('\u0000') || /[\r\n]/.test(targetPath)) {
+          return limitedPatch('invalid_target_path', targets.length + 1);
+        }
+        if (operation === 'delete') hasDelete = true;
+        const target = operation === 'update'
+          ? { kind: 'update', path: targetPath, hunks: [] }
+          : { kind: operation, path: targetPath };
+        targets.push(target);
+        current = target;
+        continue;
+      }
+      // An installed prefix whose path was only trailing whitespace loses its
+      // required space under installed trim and is not a valid operation.
+      if (line.startsWith(PATCH_ADD_PREFIX) || line.startsWith(PATCH_UPDATE_PREFIX)
+        || line.startsWith(PATCH_DELETE_PREFIX)) {
+        return limitedPatch('invalid_target_path', targets.length + 1);
+      }
+      if (PATCH_MOVE_OR_LEGACY_RENAME.test(header)) {
+        hasMoveOrRename = true;
+        continue;
+      }
+      // Unknown metadata (Mode/Environment/Rename variants/indented or
+      // malformed *** lines) cannot be assigned to a tracked path safely.
       hasAmbiguousHeader = true;
       current = null;
       continue;
     }
     if (!current) {
-      if (line !== '') contentOutsideTarget = true;
+      contentOutsideTarget = true;
       continue;
     }
-    // Ordinary hunk/content lines belong to this target. A malformed bare
-    // line is still content in the target section; the header count decides
-    // trackability, and the pinned hooks remain the final syntax check.
+    if (current.kind === 'delete') {
+      // Delete is already refused as limited; no target projection can arise.
+      continue;
+    }
+    if (current.kind === 'add') {
+      // Installed Add accepts only lines whose original text starts with '+'.
+      if (!line.startsWith('+')) hasMalformedSyntax = true;
+      continue;
+    }
+    // Update grammar mirrors installed readUpdate for the canonical subset.
+    const trimmedText = patchTrimEnd(line);
+    const marker = trimmedText === '@@' || trimmedText.startsWith('@@ ');
+    const previous = current.hunks.length ? current.hunks[current.hunks.length - 1] : null;
+    if (previous?.isEndOfFile) {
+      if (trimmedText === '') continue;
+      if (!marker) {
+        hasMalformedSyntax = true;
+        continue;
+      }
+    }
+    if (marker) {
+      if (previous && updateHunkEmpty(previous)) {
+        hasMalformedSyntax = true;
+        continue;
+      }
+      current.hunks.push({ oldLines: 0, newLines: 0, isEndOfFile: false });
+      continue;
+    }
+    const first = line.charAt(0);
+    if (line !== '' && first !== ' ' && first !== '+' && first !== '-') {
+      hasMalformedSyntax = true;
+      continue;
+    }
+    let hunk = previous;
+    if (!hunk) {
+      hunk = { oldLines: 0, newLines: 0, isEndOfFile: false };
+      current.hunks.push(hunk);
+    }
+    if (first === '+') hunk.newLines++;
+    else if (first === '-') hunk.oldLines++;
+    else { hunk.oldLines++; hunk.newLines++; }
   }
   const targetCount = targets.length;
   if (hasDelete) return limitedPatch('delete_not_supported', targetCount);
   if (hasMoveOrRename) return limitedPatch('move_rename_or_copy_not_supported', targetCount);
   if (hasAmbiguousHeader) return limitedPatch('ambiguous_headers', targetCount);
   if (contentOutsideTarget) return limitedPatch('content_outside_target', targetCount);
+  if (hasMalformedSyntax) return limitedPatch('malformed_patch', targetCount);
   if (targetCount === 0) return limitedPatch('no_target', 0);
   if (targetCount > 1) return limitedPatch('multiple_targets', targetCount);
   const only = targets[0];
-  if (!only.target || only.target.includes('\u0000') || /[\r\n]/.test(only.target)) {
-    return limitedPatch('invalid_target_path', targetCount);
+  if (only.kind === 'update') {
+    const lastHunk = only.hunks.length ? only.hunks[only.hunks.length - 1] : null;
+    if (!lastHunk || updateHunkEmpty(lastHunk)) return limitedPatch('malformed_patch', 1);
   }
-  return { kind: 'single', file_path: only.target, targetCount: 1 };
+  return { kind: 'single', file_path: only.path, targetCount: 1 };
 }
 
 /** Tools whose target is a single file. */

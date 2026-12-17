@@ -3179,6 +3179,7 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
     from .runtime.warm import WarmTransportError, serve
+    from .runtime.worker_identity import PrivateDirError
 
     plugin_root = _plugin_root_from(args.plugin_root)
     if plugin_root is None:
@@ -3190,7 +3191,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return EXIT_PROBLEM
     try:
         serve(Path(args.socket), plugin_root)
-    except WarmTransportError as exc:
+    except (WarmTransportError, PrivateDirError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
