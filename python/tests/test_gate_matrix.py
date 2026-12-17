@@ -750,7 +750,7 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         "AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow",
         "installed foreground Bash DTO {value:DTO} success is normalized to flat {stdout,stderr,interrupted:false} and retires immediately; next identical pre denied",
         "same installed DTO used in archived control is flattened by current landed normalizeToolResult, unlike old wrapper",
-        "foreground terminal_send success normalizes and retires; next identical pre denied",
+        "complete installed rc.3 foreground terminal_send result {kind,viewport,waitReason,sessionStatus,truncated} normalizes its viewport to flat Bash success and retires; next identical pre denied",
         "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately",
     ):
         assert phrase in positive, phrase
@@ -760,7 +760,7 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         "known interruption (AbortError + aborted signal) keeps token despite success-looking text",
         "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text",
         "background terminal_send keeps token",
-        "promoted terminal_send keeps token",
+        "synthetic unknown non-foreground kind promoted (not emitted by installed rc.3 terminal tool) stays wrapped and keeps token",
         "AskUserQuestion Cancel never mints token",
         "installed DTO mutated to exitCode 1 stays wrapped {value:DTO}, keeps token",
         "installed DTO mutated to string exitCode '0' stays wrapped, keeps token",
