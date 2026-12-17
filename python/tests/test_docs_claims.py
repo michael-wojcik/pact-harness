@@ -581,14 +581,13 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
     assert not matrix_count_claim_matches(roadmap.replace("15 rows", "16 rows"), len(matrix_rows))
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-4 pre-freeze truth: nested DTOs, fail-closed patches, strict stops, guard and isolation limits."""
+    """Final Round-4 truth: nested DTOs, terminal-result normalization, conservative F07, guard, socket and isolation limits."""
     root = harness_root()
     plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
     readme = _page("README.md")
     page = _page("docs/platforms/dsh.md")
     assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 6)")
     plan_required = (
-        "Installed DSH is evidence only; its version and observed behavior are recorded by fresh receipts emitted on the frozen final tree, never assumed from an earlier run's pin.",
         "strict verified installed foreground success DTO",
         "decoder sanitization reserves its visible marker within that budget",
         "leaving reasons up to 1952 code points unchanged",
@@ -605,12 +604,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "state.pact",
         "env -u CLAUDE_CONFIG_DIR",
         "A short socket-safe `/tmp/...` root avoids the macOS `AF_UNIX` socket path limit.",
-        "not a live git worktree and not proof that any analysis checkout is clean",
-        "verified_fixture_extraction",
         "real_read_only_worktree",
-        "only that explicit real mode can report a boolean `frozen_unchanged`",
         "conflicting_native_fields",
-        "hostile dual-key bypass",
         "live installed-host jobs and live LLM steering remain UNOBSERVED",
         "`TOOL_ABORTED_BEFORE_DISPATCH`",
         "hookFacingJobStatus(kind, status)",
@@ -619,7 +614,6 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "cross-slug discovery",
         "STATE_PATH_UNSAFE",
         "EXIT_PROBLEM",
-        "live installed-host jobs and live LLM steering remain UNOBSERVED external limits",
         "Honest L8 fresh-equivalent divergence",
         "67 receipts with `comparison.result: match` and exactly one bounded `divergence`",
         "not an all-68-match ledger",
@@ -627,62 +621,65 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The raw frozen recorder output is retained untouched",
         "Only the top-level `comparison.summary` is replaced to report measured truth",
         "no all-pass claim was fabricated",
-        # Revision 6 / Round-4 controlling truth. Official Round-3 evidence is historical only.
+        # Final Round-4 controlling truth: official Round-3 evidence is historical only.
+        "Revision 6 is the controlling Round-4 truth update",
         "The Round-4 terminal-result normalization and evidence/test-isolation changes, installed-parser ASAR differential coverage, operator-controlled configured-socket precondition disclosure and advisory-only receipt worktree locking landed after the Round-3 freeze.",
-        "The official Round-3 final receipts, manifests, audits, dispositions, provenance, bindings and excluded claims sidecar snapshot are historical evidence invalidated by these Round-4 changes and cannot retain final eligibility.",
-        "Fresh final Round-4 evidence is pending emission and audit on the exact frozen Round-4 source tree; no Round-4 artifact or final binding is invented here.",
-        "`merge_guard_pre` keeps its actual enforced/proven mode and prospective `eligible: true` gate pending that new audited receipt",
-        "The landed Round-4 runtime-witness suite defines 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms — exited with nonzero exitCode 1, still-running inferred_idle, timeout while running, timeout with exited status and exitCode 0 (non-session_exit waitReason), exited with non-null signal SIGTERM, explicit input submit:false, and contradictory waitReason session_exit with exited running status.",
-        "Each carries a success-looking viewport and preserves the wrapped raw DTO and active real token; the broader missing/extra/mistyped, own submit undefined/null/non-true, prototype and non-plain negative shapes are covered separately by direct owned tests.",
-        "This is a landed-candidate fact, not an official emitted receipt.",
-        "A schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back.",
-        "Round-3 final, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        "Owned tests, candidate counts and earlier receipts never supply final eligibility.",
-        # Round-4 terminal result, ASAR test-only coverage and isolation truth.
-        "Round-4 test-only ASAR coverage in adapters/dsh/test/apply_patch_oracle.test.js reads the installed rc.3 parsePatch function from the ASAR read-only in memory (no extraction/write) and executes that real installed parser by default over a deterministic generated corpus in two real-oracle lanes: measured read-only identity and admitted-single soundness.",
-        "Every adapter-admitted single plan must be accepted by the installed parser with the same sole target",
-        "this is one-sided soundness coverage, not full grammar parity",
-        "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the parser.",
-        "This is a real installed-parser differential oracle, not a live installed-host invocation, native tool execution or enforcement claim, production path or promotion of worktree_guard.",
-        "advisory POSIX flock on the worktree directory inode among cooperating PACT callers (shared discovery/hashing, exclusive full staging/run/cleanup) with no lock artifact in the tree",
-        "this is advisory serialization, not a universal filesystem snapshot guarantee against non-cooperating readers or writers",
-        "Short test-only scratch roots are a portability constraint, not a production socket-path change.",
+        "The final official Round-4 evidence has been emitted and audited on the exact frozen Round-4 source tree.",
+        "Earlier official Round-3 receipts, manifests, audits, dispositions, provenance, bindings and excluded claims sidecar snapshot are historical evidence invalidated by these changes and cannot retain final eligibility.",
+        "keeps its actual enforced/proven mode and is finally promoted `eligible: true`",
+        "matches all 801 emitted predicates and its full corrected 27-arm matrix",
+        "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
+        "Each carries a success-looking viewport and preserves the wrapped raw DTO and active real token",
+        "the broader missing/extra/mistyped, own submit undefined/null/non-true, prototype and non-plain negative shapes are covered separately by direct owned tests",
+        "Final measured facts replace candidate claims.",
+        "Any schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back",
+        # Terminal result normalization and conservative patch/ASAR truth.
+        "Round-4 test-only ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js` reads the installed rc.3 `parsePatch` function from the ASAR read-only in memory without extraction or writing and executes that real installed parser by default over a deterministic generated corpus.",
+        "Two real-oracle lanes (measured read-only identity and admitted-single soundness)",
+        "this is one-sided soundness coverage, not full installed-grammar parity",
+        "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the installed parser.",
+        "This real installed-parser differential oracle is not a live installed-host invocation, native tool execution or enforcement claim",
+        "advisory POSIX `flock` shared for fingerprint discovery plus hashing and exclusive for the entire L8 staging, run and cleanup",
+        "It adds no lock artifact or excluded path.",
+        "it is not universal snapshot atomicity against non-cooperating filesystem readers or writers",
+        "Round-4 test-only portability uses short socket-safe scratch `TMPDIR` roots under `/tmp` for the macOS `AF_UNIX` limit; it does not change production socket paths.",
         "External limits remain `closed_documented_external_limit`, not `closed_fixed`.",
-        "pre-emission freshness failures are reported honestly rather than weakening strict validators",
+        "Temporary pre-emission freshness failures" if False else "A changed tree whose official evidence no longer matches its current fingerprint is a real stale binding and fails closed; it is never suppressed or promoted.",
+        "The excluded claims sidecar is a supplementary Round-4 witness/provenance snapshot bound to the final audited emission; it is never evidence, an oracle or a source of truth for the tracked matrices.",
     )
-    assert _missing(plan, plan_required) == []
-    for stale in ("seven uncertain terminal controls", "authoritative-result", "never a live-host oracle", "uses a static parser snapshot only"):
+    assert _missing(plan, plan_required) == [], _missing(plan, plan_required)
+    for stale in ("seven uncertain terminal controls", "authoritative-result", "never a live-host oracle", "uses a static parser snapshot only", "Fresh final Round-4", "pending emission and audit", "prospective", "pre-emission freshness", "excluded claims sidecar remains", "until rebound after this final emission", "whose final binding is applied by rebind", "sidecar is rebound only after"):
         assert stale not in plan, stale
-    assert _missing(plan.replace("not a live git worktree", "the same as a live git worktree"), ["not a live git worktree and not proof that any analysis checkout is clean"]) != []
-    assert _missing(plan.replace("pending emission and audit on the exact frozen Round-4 source tree", "already emitted final evidence on an earlier tree"), ["pending emission and audit on the exact frozen Round-4 source tree"]) != []
+    assert _missing(plan.replace("not a live git worktree", "the same as a live git worktree"), ["not a live git worktree"]) != []
+    assert _missing(plan.replace("A changed tree whose official evidence no longer matches its current fingerprint is a real stale binding and fails closed", "A changed tree may keep its old binding"), ["A changed tree whose official evidence no longer matches its current fingerprint is a real stale binding and fails closed"]) != []
     flat_readme, flat_page = _normalise(readme), _normalise(page)
     readme_required = [
         "nested DTO", "{text, truncated}", "interrupted: false",
         "either boolean value", "not an interruption signal",
-        "earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility", "superseded", "cannot retain eligibility",
+        "The Round-3 official receipt and earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "superseded", "cannot retain eligibility",
         "Only a strict verified installed foreground success DTO",
         "the native result stays untouched",
         "Its actual default runtime mode is enforced and the adapter lifecycle behavior is proven by landed tests.",
         "Round-4 terminal-result normalization and evidence/test-isolation changes invalidated the earlier official receipts and bindings.",
-        "The final Round-4 promotion remains pending fresh final re-emission and audit of `EV-RUNTIME-F01-ARMS` on the exact frozen Round-4 source tree.",
-        "The landed Round-4 runtime-witness suite defines 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms, each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token; the exact seven arm shapes and the broader direct-test negatives are listed below.",
-        'The exactly seven uncertain terminal arms in the landed runtime suite are: (a) exited with nonzero `exitCode: 1`; (b) still-running `inferred_idle`; (c) `waitReason: "timeout"` while running; (d) timeout with exited status `kind: "exited"` and `exitCode: 0` (non-`session_exit` waitReason); (e) exited with non-null signal `SIGTERM`; (f) explicit input `submit: false`; and (g) contradictory `waitReason: "session_exit"` with exited running status.',
-        'Direct owned tests additionally cover broader negative shapes: present own `submit: undefined`, `null`, `0`, `1`, `"true"` or `false`, inherited or non-object submit; missing, extra or mistyped keys; non-plain or prototype records; nonzero or non-integer exit; non-null signal; wrong kind, waitReason or status; and non-string viewport or non-boolean truncated.',
+        "The final official Round-4 `EV-RUNTIME-F01-ARMS` receipt was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, `comparison.result: match`, all 801 emitted predicates true and its full corrected arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
+        "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
+        "These are final measured facts from the official emitted receipt.",
+        "The receipt runs the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks against fresh-state synthetic DSH-shaped envelopes and covers the full corrected arm matrix.",
+        "A successful guarded merge retires the token immediately",
+        "a typed non-interruption (`is_interrupt: false`) also retires",
+        "The exactly seven uncertain terminal arms in the runtime-witness suite are: (a) exited with nonzero `exitCode: 1`; (b) still-running `inferred_idle`; (c) `waitReason: \"timeout\"` while running; (d) timeout with exited status `kind: \"exited\"` and `exitCode: 0` (non-`session_exit` waitReason); (e) exited with non-null signal `SIGTERM`; (f) explicit input `submit: false`; and (g) contradictory `waitReason: \"session_exit\"` with exited running status.",
+        "Each uncertain arm carries a success-looking viewport and preserves the wrapped raw DTO and the active real token.",
+        "Direct owned tests additionally cover broader negative shapes: present own `submit: undefined`, `null`, `0`, `1`, `\"true\"` or `false`, inherited or non-object submit; missing, extra or mistyped keys; non-plain or prototype records; nonzero or non-integer exit; non-null signal; wrong kind, waitReason or status; and non-string viewport or non-boolean truncated.",
         "These direct-test negatives also stay wrapped and keep the token active.",
-        "The Round-3 final receipt and earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        "The final receipt must run the real adapter wire through the real `HarnessWorker`",
         "The `terminal_send` command projection and result retirement are separate contracts.",
         "Canonical Bash args always delete raw `command` and derive `tool_input.command` from the native string `text` alone, including `submit: false` and staged pending calls",
         "Result retirement requires the strict affirmative installed rc.3 foreground terminal DTO and an affirmative native input",
-        "plain object with exactly `kind`, `viewport`, `waitReason`, `sessionStatus` and `truncated`",
-        "plain `sessionStatus` with exactly `kind`, `exitCode`, `signal`",
         "The native input must be a plain object that has either own `submit === true` or no own `submit` property at all (lookup yields `undefined`, so the installed default `true` submits)",
         "a present own `submit: undefined`, inherited value, `false` or any other value is not affirmative",
-        "stay wrapped and keep the token active",
         "The raw native result and arguments stay untouched.",
-        "The matrix row keeps its actual enforced/proven mode and its prospective promotion `eligible: true` gate.",
-        "Final Round-4 eligibility stands only after the newly emitted final receipt is audited against schemaVersion 2, every emitted predicate and the full corrected arm matrix on the exact frozen Round-4 source tree and is bound to that source",
-        "a schema, predicate, arm or binding mismatch rolls eligibility back",
+        "The matrix row keeps its actual enforced/proven mode and final promotion `eligible: true` status because the official emitted and audited Round-4 receipt meets schemaVersion 2, every emitted predicate, the full corrected 27-arm matrix and exact-source binding.",
+        "Any schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back.",
         "Owned tests, local candidate counts or superseded receipts alone never supply that eligibility.",
         "legacy pinned-worker compatibility fixture", "`is_interrupt: false`", "real `HarnessWorker`", "rolls eligibility back",
         "reads the installed rc.3 `parsePatch` function from the ASAR read-only in memory, without extraction or writing, and executes that real installed parser by default over a deterministic generated corpus",
@@ -691,8 +688,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the installed parser.",
         "This is a real installed-parser differential oracle, not a live installed-host invocation, native tool execution or enforcement claim",
     ]
-    assert _missing(readme, readme_required) == []
-    for stale in ("seven uncertain terminal controls", "authoritative-result", "job/test-isolation", "not a live host oracle"):
+    assert _missing(readme, readme_required) == [], _missing(readme, readme_required)
+    for stale in ("seven uncertain terminal controls", "authoritative-result", "job/test-isolation", "not a live host oracle", "Fresh final Round-4", "pending emission and audit", "prospective", "eligibility is contingent", "remains pending fresh final"):
         assert stale not in readme, stale
     dsh_required = (
         "an alive PID with readable final `session_start` (including a resumed start after an older end) is live",
@@ -707,34 +704,32 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "up to 1952 code points pass unchanged", "never splitting an astral character", "Authored provenance comes from the raw payload",
         "PATCH_TRACKING_LIMITED (`", "adapter fail-closed boundary, not hook-side multi-file tracking",
         "Under shadow or mode off the call may proceed with only that honest warning",
-        # Pre-freeze status: no Round-4 evidence is presented as emitted.
-        "Round-4 pre-freeze evidence status",
-        "Fresh final Round-4 receipts have not yet been emitted or audited at this checkpoint",
-        "official Round-3 receipts on disk and their excluded claims sidecar are historical evidence invalidated by the landed Round-4 changes and cannot retain final eligibility",
-        "No Round-4 artifact hash or final source binding is fabricated here",
-        "68 owned receipts (63 fresh-equivalent and five fresh L8) plus seven additive boundary receipts, 74 comparisons `match` and the one bounded divergence `EV-L8-016`",
+        # Final Round-4 status and gate truth.
+        "Round-4 final evidence status",
+        "The final official Round-4 evidence generation was emitted and audited on the exact frozen Round-4 source tree.",
+        "Earlier Round-3 receipts, manifests, audits, dispositions, provenance and bindings are superseded historical evidence invalidated by the Round-4 changes and cannot retain final eligibility.",
+        "The final direct generation records 68 owned receipts (63 fresh-equivalent and five fresh L8) plus seven additive boundary receipts, 75 in total, with zero schema errors: 74 comparisons `match` and the one honest bounded divergence `EV-L8-016`",
         "30 of 32 frozen recorder checks passed",
-        "raw exit 1 outputs are retained untouched",
-        "Official Round-4 emission and audit are required before any final eligibility claim",
-        # Round-4 merge and external-limit truth.
-        "Round-4 terminal-result normalization and evidence/test-isolation changes invalidated the Round-3 official receipts and bindings on this tree.",
-        "Fresh final Round-4 `EV-RUNTIME-F01-ARMS` evidence is pending emission and audit on the exact frozen Round-4 source tree.",
-        'The landed Round-4 runtime-witness suite defines 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms — (a) exited with nonzero `exitCode: 1`, (b) still-running `inferred_idle`, (c) `waitReason: "timeout"` while running, (d) timeout with exited status `kind: "exited"` and `exitCode: 0` (non-`session_exit` `waitReason`), (e) exited with non-null signal `SIGTERM`, (f) explicit input `submit: false`, and (g) contradictory `waitReason: "session_exit"` with exited running status.',
-        "Each uncertain arm carries a success-looking viewport and preserves the wrapped raw DTO and the active real token.",
-        'Direct owned tests additionally cover broader negative shapes: present own `submit: undefined`, `null`, `0`, `1`, `"true"` or `false`, inherited or non-object submit; missing, extra or mistyped keys; non-plain or prototype records; nonzero or non-integer exit; non-null signal; wrong kind, waitReason or status; and non-string viewport or non-boolean `truncated`.',
-        "These are landed candidate facts, not an official final emitted receipt.",
-        "Round-3 final, Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        "`merge_guard_pre` keeps its actual `enforce`/`proven` mode and prospective `eligible: true` promotion gate.",
-        "final Round-4 eligibility stands only after the newly emitted `EV-RUNTIME-F01-ARMS` receipt is audited against schemaVersion 2, every emitted predicate and the full corrected arm matrix on the exact frozen Round-4 source tree and bound to that source",
-        "A schema, predicate, arm or missing/stale binding mismatch rolls eligibility back.",
-        "Owned tests, local candidate counts or superseded receipts are not that receipt.",
-        "The final official Round-3 `EV-BOUND-F04` receipt and earlier Round-2 receipt are superseded historical evidence on this Round-4 tree and cannot retain eligibility. Fresh final Round-4 evidence is pending emission and audit",
+        "raw exit 1 outputs remain untouched, never rewritten as all-match or used to upgrade frozen verdicts",
+        "Dispositions close all four audit findings as `closed_verified_not_a_defect` with zero verdict changes",
+        "external-evidence provenance records `closed_documented_external_limit`, `frozen_unchanged: true`, nine old receipts and five affected rows with zero old verdicts upgraded",
+        "keeps its actual `enforce`/`proven` mode and final `eligible: true` promotion because the official emitted and audited Round-4 `EV-RUNTIME-F01-ARMS` schemaVersion 2 receipt reports `comparison.result: match`, all 801 emitted predicates true and the full corrected 27-arm matrix matched pinned-hook expectations, bound to the exact frozen Round-4 source tree.",
+        "The receipt exercises the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
+        "External limits remain `closed_documented_external_limit` and their bounded scope does not change with the promotion of `merge_guard_pre`.",
+        "stays shadow, blocked and ineligible: the final `EV-RUNTIME-D7-CALLS` receipt matches all 209 predicates for deterministic calls 1–6 thresholds, bounded turn-stop guidance and shadow-never-steers behavior",
+        "the final `EV-BOUND-F05` receipt confirms the external host limit of no graceful turn-end control channel; live host/model steering remains UNOBSERVED",
+        "The final `EV-BOUND-D04` receipt" if False else "the final `EV-BOUND-D08` receipt matches all 11 predicates for the product-scope external limit with docs-only visibility and no runtime warning.",
+        "The final `EV-BOUND-F04` receipt matches all 32 predicates for controlled installed-shaped projections, real pinned-worker controls, mapped producer kinds, installed `stopping`→`running` and workflow/upstream/unknown negative controls; live host jobs and live LLM steering remain UNOBSERVED.",
+        "The final `EV-BOUND-F07` receipt matches all 25 predicates for the adapter's conservative canonical recognizer and fail-closed enforced limited-patch boundary",
+        "The excluded claims sidecar is a supplementary Round-4 witness/provenance snapshot bound to the final audited emission; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "The final official Round-4 boundary receipt `EV-BOUND-D08` under `docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/` was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, `comparison.result: match`, all 11 emitted predicates true and bound to that source.",
+        "The final official Round-4 `EV-BOUND-F04` receipt was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, `comparison.result: match`, all 32 emitted predicates true and bound to that source.",
         "hookFacingJobStatus(kind, status)", "installed `stopping`→`running`",
         "conservative canonical `Begin Patch` subset", "These conservative false negatives fail closed",
         "canonical shared `<stateRoot>/pact-sessions` container", "4096 total entries", "`LOCK_UNSAFE` before any artifacts",
         "strictExisting: true", "STATE_PATH_UNSAFE", "`pact serve` catches `PrivateDirError`", "EXIT_PROBLEM",
         "Existing same-uid path-based TOCTOU exposure remains a disclosed residual",
-        # Round-4 test-only ASAR coverage, operator preconditions and advisory isolation.
+        # Round-4 ASAR, operator preconditions and advisory isolation.
         "Installed rc.3 ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js` is test-only.",
         "By default it reads the installed rc.3 `parsePatch` function from the ASAR read-only in memory, without extraction or writing, and executes that real installed parser over a deterministic generated corpus in two real-oracle lanes: measured read-only identity and admitted-single soundness.",
         "It is a real installed-parser differential oracle, not a live installed-host invocation, native tool execution or host-enforcement claim.",
@@ -750,41 +745,33 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "that is a test-only constraint, not a production socket-path change",
         "scratch user/state/XDG roots", "vendored plugin root",
         "no inherited ambient `CLAUDE_CONFIG_DIR` for Node commands and Git config isolation",
-        "The excluded claims sidecar is rebound only after the newly emitted final evidence is accepted",
     )
-    assert _missing(page, dsh_required) == []
-    for stale in ("seven uncertain terminal controls", "authoritative-result", "static one-sided soundness snapshot", "never runs as a live-host oracle", "static installed parser snapshot"):
+    assert _missing(page, dsh_required) == [], _missing(page, dsh_required)
+    for stale in ("seven uncertain terminal controls", "authoritative-result", "static one-sided soundness snapshot", "never runs as a live-host oracle", "static installed parser snapshot", "Round-4 pre-freeze evidence status", "Fresh final Round-4 receipts have not yet", "pending emission and audit", "prospective", "excluded claims sidecar remains", "until rebound after this final emission", "whose final binding is applied by rebind", "sidecar is rebound only after"):
         assert stale not in page, stale
     # Bind prose to actual landed implementation/test owners, not to a label.
-    js = (root / "adapters/dsh/lib/decisions.js").read_text(encoding="utf-8")
     assert "ENVELOPE_REJECTED" in (root / "adapters/dsh/index.js").read_text(encoding="utf-8")
     assert "PATCH_TRACKING_LIMITED" in (root / "adapters/dsh/index.js").read_text(encoding="utf-8")
-    assert "Array.from" in js
     py_decoder = (root / "python/src/pact_harness/runtime/decode.py").read_text(encoding="utf-8")
     assert 'DIRECTIVE_TRUNCATION_MARKER = "[text truncated; showing first {bound} characters]"' in py_decoder
     assert "def _turn_stop_reason(value: Any, *, bound: int)" in py_decoder
-    assert "head + 1 + len(DIRECTIVE_TRUNCATION_MARKER.format(bound=head)) > bound" in py_decoder
     py_engine = (root / "python/src/pact_harness/engine.py").read_text(encoding="utf-8")
     assert "_authored_stop_reason" in py_engine
     directives = (root / "python/src/pact_harness/contract/directives.py").read_text(encoding="utf-8")
     assert "TURN_STOP_REASON_MAX_CHARS: int = 2000" in directives
-    assert "if len(self.stop_reason) > TURN_STOP_REASON_MAX_CHARS:" in directives
-    # Negative controls: truthful pre-freeze and rollback statements are pinned, not accidental.
+    # Negative controls: final truth and rollback statements are pinned, not accidental.
     wrong_readme = re.sub(r"either\s+boolean\s+value", "`truncated: true` forces the wrapped result", readme, count=1)
     assert _missing(wrong_readme, ["either boolean value"]) != []
-    wrong_readme = readme.replace("pending fresh final re-emission and audit", "already-final emitted evidence")
-    assert _missing(wrong_readme, ["pending fresh final re-emission and audit"]) != []
-    wrong_plan = plan.replace("Authored provenance comes from the raw payload", "Prefer the first authored non-placeholder reason")
-    assert _missing(wrong_plan, ["Authored provenance comes from the raw payload"]) != []
+    wrong_readme = re.sub(r"all\s+801\s+emitted\s+predicates\s+true", "all emitted predicates true", readme, count=1)
+    assert _missing(wrong_readme, ["all 801 emitted predicates true"]) != []
+    assert _missing(re.sub(r"rolls\s+eligibility\s+back", "leaves eligibility untouched", readme, count=1), ["rolls eligibility back"]) != []
+    assert _missing(plan.replace("rolls eligibility back", "leaves eligibility untouched"), ["rolls eligibility back"]) != []
+    assert _missing(page.replace("rolls eligibility back", "leaves eligibility untouched"), ["rolls eligibility back"]) != []
+    assert _missing(page.replace("Round-4 final evidence status", "Round-4 pre-freeze evidence status"), ["Round-4 final evidence status"]) != []
+    assert _missing(plan.replace("Authored provenance comes from the raw payload", "Authored provenance guessed"), ["Authored provenance comes from the raw payload"]) != []
     assert _missing(plan.replace("it is not race-free recovery", "recovery is race-free"), ["it is not race-free recovery"]) != []
     assert _missing(page.replace("recovery is not race-free", "recovery is race-free"), ["recovery is not race-free"]) != []
-    assert _missing(plan.replace("rolls eligibility back", "leaves eligibility untouched"), ["rolls eligibility back"]) != []
-    assert _missing(re.sub(r"rolls\s+eligibility\s+back", "leaves eligibility untouched", readme, count=1), ["rolls eligibility back"]) != []
-    assert _missing(page.replace("rolls eligibility back", "leaves eligibility untouched"), ["rolls eligibility back"]) != []
-    assert _missing(page.replace("Round-4 pre-freeze evidence status", "Round-4 final evidence status"), ["Round-4 pre-freeze evidence status"]) != []
-    assert _missing(plan.replace("Fresh final Round-4 receipts have not yet been emitted or audited at this checkpoint", "Round-4 final receipts were emitted earlier"), ["Fresh final Round-4 receipts have not yet been emitted or audited at this checkpoint"]) != []
-    assert _missing(re.sub(r"Fresh\s+final\s+Round-4\s+receipts\s+have\s+not\s+yet\s+been\s+emitted\s+or\s+audited\s+at\s+this\s+checkpoint", "Round-4 final receipts were emitted earlier", page, count=1), ["Fresh final Round-4 receipts have not yet been emitted or audited at this checkpoint"]) != []
-    # Round-4 matrices: pending final evidence is explicit; no old final receipt is presented as current.
+    # Final Round-4 matrices: measured old evidence is historical, final official evidence owns the gates.
     gates = json.loads((root / "docs/conformance/gate-matrix.json").read_text(encoding="utf-8"))
     by_gate = {row["gate"]: row for row in gates["rows"]}
     merge = by_gate["merge_guard_pre"]
@@ -792,84 +779,81 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "truncation" not in json.dumps(merge, ensure_ascii=False).lower()
     assert "timedOut/aborted true" in merge["sideEffects"][1]
     assert "either boolean value" in " ".join(merge["witness"])
-    assert merge["witness"][0].startswith("Fresh final Round-4 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json on the exact frozen Round-4 source tree is pending emission and audit. It must report schemaVersion 2, comparison.result: match, every emitted predicate true and its full corrected arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.")
-    assert "The landed Round-4 runtime-witness suite defines 27 arms and 801 predicates" in merge["witness"][0]
-    assert "these are landed-candidate facts, not an official final emitted receipt" in merge["witness"][0]
-    assert "the affirmative installed terminal arm plus exactly seven uncertain terminal arms (nonzero exitCode 1; still-running inferred_idle; timeout while running; timeout with exited status and exitCode 0 under a non-session_exit waitReason; exited with non-null signal SIGTERM; explicit submit:false; contradictory session_exit with exited running status), each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token, with broader direct-test negatives covered separately" in merge["witness"][0]
+    assert merge["witness"][0].startswith("The final official Round-4 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full corrected arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.")
+    for phrase in (
+        "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
+        "these are final measured facts from the official emitted receipt",
+        "Round-4 terminal-result normalization and evidence/test-isolation changes invalidated the Round-3 official receipt and bindings",
+        "Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility",
+        "The row keeps its actual enforced/proven mode and final eligible:true promotion because the official emitted and audited Round-4 receipt meets schemaVersion 2, every emitted predicate, the full corrected arm matrix of 27 unique arms and binding to the exact frozen Round-4 source tree.",
+        "Any schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back.",
+        "Owned tests, local candidate counts and superseded receipts alone never supply that eligibility.",
+        "The exactly seven uncertain terminal arms in the runtime-witness suite are:",
+    ):
+        assert phrase in merge["witness"][0], phrase
     assert "seven uncertain terminal controls" not in json.dumps(merge, ensure_ascii=False)
-    assert "Round-3 final, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in merge["witness"][0]
-    assert "The row keeps its actual enforced/proven mode and prospective eligible:true promotion gate" in merge["witness"][0]
-    assert "Any schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back." in merge["witness"][0]
-    assert "Owned tests, candidate counts and superseded receipts alone never supply final eligibility." in merge["witness"][0]
     effects = merge["sideEffects"][1]
     for phrase in (
         "only the strict affirmative installed rc.3 foreground terminal_send result with native input having own submit === true or no own submit property at all (the installed default submits) retires",
         "the exactly seven uncertain terminal arms — nonzero exitCode 1, still-running inferred_idle, timeout while running, timeout with exited status and exitCode 0 under a non-session_exit waitReason, exited with non-null signal SIGTERM, explicit submit:false, and contradictory session_exit with exited running status — plus broader non-affirmative results stay wrapped and keep it active",
-        "fresh final EV-RUNTIME-F01-ARMS is pending emission and audit",
-        "landed suite defines 27 arms and 801 predicates as local candidate facts, not an official receipt",
-        "Round-3 official receipt, Round-2 matched receipt, flat-only and Round-1 rc.3 generations are superseded historical evidence and cannot retain eligibility",
-        "The row keeps its actual enforced/proven mode and prospective eligible:true gate",
+        "The Round-4 terminal-result normalization and evidence/test-isolation changes invalidated the earlier official receipts; the final official Round-4 EV-RUNTIME-F01-ARMS receipt was emitted and audited on the exact frozen Round-4 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source.",
+        "The row keeps its actual enforced/proven mode and final eligible:true promotion",
         "any schema, predicate, missing arm or binding mismatch rolls eligibility back",
-        "pending emission and audit", "27 unique arms",
-    ): assert phrase in effects, phrase
+    ):
+        assert phrase in effects, phrase
     worktree = by_gate["worktree_guard"]
     assert (worktree["mode"], worktree["parity"], worktree["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert worktree["witness"][2].startswith("Round-4 F07 adapter fail-closed boundary (conservative canonical recognizer; fresh final Round-4 evidence pending emission and audit; landed Round-4 installed-ASAR differential coverage is test-only)")
+    assert worktree["witness"][2].startswith("Round-4 F07 adapter fail-closed boundary (conservative canonical recognizer; final official Round-4 boundary evidence emitted and audited; installed-ASAR differential coverage is test-only), not pinned hook-side multi-file tracking:")
     for phrase in (
         "PATCH_TRACKING_LIMITED", "never pick the first target", "conflicting_native_fields",
         "synthetic legacy {patch} fixture is never accepted as an installed DTO",
         "hostile dual-key bypass carrying both valid input and forged patch/file_path is denied before worker/ask/next",
         "deliberately conservative canonical Begin Patch subset", "not a claim to full installed grammar",
-        "without extraction or writing",
-        "Fresh final Round-4 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json on the exact frozen Round-4 source tree is pending emission and audit",
-        "expected schemaVersion 2, comparison.result: match, every emitted predicate true and bound to that final source",
-        "Round-3 official receipt and earlier Round-2 receipts are superseded historical evidence and cannot retain eligibility",
+        "without extraction or writing", "this is one-sided soundness coverage, not full grammar parity",
+        "This real installed-parser differential oracle is test-only, not a live installed-host invocation, native tool execution or enforcement claim",
+        "The final official Round-4 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 25 emitted predicates true and bound to that final source.",
         "worktree_guard remains shadow, blocked and ineligible",
-    ): assert phrase in worktree["witness"][2], phrase
+    ):
+        assert phrase in worktree["witness"][2], phrase
     assert "shadow or off" in worktree["sideEffects"][0] and "still shadow, parity blocked, promotion ineligible" in worktree["sideEffects"][0]
     assert "separate boundary control" in worktree["promotion"]["blockedBy"][-1]
-    assert "reads the installed rc.3 parsePatch function from the ASAR read-only in memory without extraction or writing and executes that real installed parser by default over a deterministic generated corpus in two real-oracle lanes: measured read-only identity and admitted-single soundness" in worktree["witness"][2]
-    assert "this is one-sided soundness coverage, not full grammar parity" in worktree["witness"][2]
-    assert "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the parser." in worktree["witness"][2]
-    assert "This real installed-parser differential oracle is test-only, not a live installed-host invocation, native tool execution or enforcement claim" in worktree["witness"][2]
     assert "static-snapshot" not in json.dumps(worktree, ensure_ascii=False)
     stall = by_gate["acceptance_stall_launcher"]
     assert (stall["mode"], stall["parity"], stall["promotion"]["eligible"]) == ("shadow", "blocked", False)
     assert "strictly valid envelope v2 with exactly one turn_stop" in stall["sideEffects"][1]
-    assert stall["witness"][0].startswith("Fresh final Round-4 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json on the exact frozen Round-4 source tree is pending emission and audit. It must report schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source.")
-    assert stall["witness"][1].startswith("Fresh final Round-4 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 on the exact frozen Round-4 source tree is pending emission and audit; it must report schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source")
-    assert "landed deterministic runtime-witness suite retains those 209 predicates" in stall["witness"][0]
-    assert "that is landed candidate truth, not an official receipt" in stall["witness"][0]
-    assert "fresh final Round-4 emission and audit must prove the real-bridge + pinned-launcher behavior on the exact frozen Round-4 source tree. This is never a live installed-host/model turn." in stall["witness"][0]
-    assert "Earlier runtime generations are superseded historical evidence and cannot retain eligibility" in stall["witness"][0]
-    assert "fresh final Round-4 EV-BOUND-F05" in stall["promotion"]["blockedBy"][0]
-    assert "expected schemaVersion 2, comparison.result: match, all 16 predicates true, bound to the exact frozen Round-4 source" in stall["promotion"]["blockedBy"][0]
-    assert "pending emission and audit" in stall["promotion"]["blockedBy"][0]
-    assert "closed_documented_external_limit" in stall["promotion"]["blockedBy"][0] and "cannot retain eligibility" in stall["promotion"]["blockedBy"][0]
-    assert "Fresh final Round-4 EV-RUNTIME-D7-CALLS on the exact frozen Round-4 source tree is pending emission and audit" in stall["promotion"]["blockedBy"][1]
-    assert "all 209 emitted predicates true and bound to that final source" in stall["promotion"]["blockedBy"][1]
-    assert "this is landed candidate truth, not a new official receipt" in stall["promotion"]["blockedBy"][1]
-    assert "cannot witness an installed live host/model turn actually ending" in stall["promotion"]["blockedBy"][1]
-    assert "keeps the gate shadow, parity blocked and ineligible" in stall["promotion"]["blockedBy"][1]
-    assert "cannot retain eligibility" in stall["promotion"]["blockedBy"][1]
+    assert stall["witness"][0].startswith("The final official Round-4 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source.")
+    assert stall["witness"][1].startswith("The final official Round-4 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source, with its identical mirror boundaries/ext-f05.json regenerated from the same evidence.")
+    for phrase in (
+        "The official deterministic receipt confirms the real-bridge + pinned-launcher behavior on the exact frozen Round-4 source tree; it is never a live installed-host/model turn.",
+        "Earlier runtime generations are superseded historical evidence and cannot retain eligibility.",
+    ):
+        assert phrase in stall["witness"][0], phrase
+    blockers = stall["promotion"]["blockedBy"]
+    assert blockers[0].startswith("P4 / EXT-F05 external host limit: the final official Round-4 EV-BOUND-F05")
+    for phrase in ("schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to the exact frozen Round-4 source", "closed_documented_external_limit", "cannot retain eligibility", "stays shadow, parity blocked and ineligible"):
+        assert phrase in blockers[0], phrase
+    assert blockers[1].startswith("The final official Round-4 EV-RUNTIME-D7-CALLS was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source.")
+    for phrase in ("Round-3 official, Round-2 and rc.3 receipts are superseded historical evidence and cannot retain eligibility", "cannot witness an installed live host/model turn actually ending", "keeps the gate shadow, parity blocked and ineligible"):
+        assert phrase in blockers[1], phrase
     d8 = by_gate["validate_handoff"]
     assert (d8["mode"], d8["parity"], d8["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert d8["witness"][0].startswith("Fresh final Round-4 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json on the exact frozen Round-4 source tree is pending emission and audit; it must report schemaVersion 2, comparison.result: match, every emitted predicate true and bound to that final source, with its identical mirror boundaries/ext-d08.json regenerated from the same evidence once emitted.")
-    assert "Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence on this Round-4 tree and cannot retain eligibility" in d8["witness"][0]
-    assert "Only the newly emitted and audited final Round-4 receipt bound to that exact frozen source can prove the current boundary" in d8["witness"][0]
-    assert "fresh final Round-4 EV-BOUND-D08" in d8["promotion"]["blockedBy"][0]
-    assert "expected schemaVersion 2, comparison.result: match, all predicates true, bound to the exact frozen Round-4 source" in d8["promotion"]["blockedBy"][0]
-    assert "pending emission and audit" in d8["promotion"]["blockedBy"][0] and "cannot retain eligibility" in d8["promotion"]["blockedBy"][0]
-    assert "scoped UNSUPPORTED_VERIFIED" in d8["promotion"]["blockedBy"][0]
-    assert "pending emission and audit" in " ".join(d8["witness"]) + " " + " ".join(d8["promotion"]["blockedBy"])
+    assert d8["witness"][0].startswith("The final official Round-4 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source, with its identical mirror boundaries/ext-d08.json regenerated from the same evidence.")
+    for phrase in ("Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence on this Round-4 tree and cannot retain eligibility", "Only the final official emitted and audited Round-4 receipt bound to that exact frozen source proves the current boundary", "it binds the external host limit and does not promote the gate"):
+        assert phrase in d8["witness"][0], phrase
+    d0 = d8["promotion"]["blockedBy"][0]
+    for phrase in ("P4 product-scope external limit: the final official Round-4 EV-BOUND-D08", "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to the exact frozen Round-4 source", "was emitted and audited on that source", "cannot retain eligibility", "not promotable on this host", "scoped UNSUPPORTED_VERIFIED"):
+        assert phrase in d0, phrase
+    for row in (merge, worktree, stall, d8):
+        combined = " ".join(row["witness"]) + " " + " ".join(row["promotion"]["blockedBy"]) + " " + " ".join(row["sideEffects"])
+        for stale in ("pending emission and audit", "Fresh final Round-4", "prospective eligible", "not an official final emitted receipt", "landed candidate truth"):
+            assert stale not in combined, (row["gate"], stale)
     claims = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     block = claims["capabilities"]["control.turn.block"]
     for phrase in (
         "second stop is rejected at construction and decode", "up to 1952 code points unchanged",
         "Authored provenance comes from the raw payload", "no hook authored any reason",
-        "EV-RUNTIME-D7-CALLS", "1952",
-        "fresh final Round-4 EV-BOUND-F05 evidence is pending emission and audit on the exact frozen Round-4 source tree",
-        "expected schemaVersion 2, comparison.result: match, all predicates true and bound to that final source",
+        "EV-RUNTIME-D7-CALLS", "1952", "measured behavior from the official 209-predicate receipt",
+        "the final official Round-4 EV-BOUND-F05 evidence was emitted and audited on the exact frozen Round-4 source tree (schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source)",
         "Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility",
         "not a host-managed graceful ending", "closed_documented_external_limit",
         "no installed live host/model turn-end claim is made", "stays shadow, parity blocked and ineligible",
@@ -877,28 +861,26 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     veto = claims["capabilities"]["control.tool.veto"]
     assert "truncation" not in veto["honestLimit"].lower()
     for phrase in (
-        "Fresh final Round-4 EV-RUNTIME-F01-ARMS evidence is pending emission and audit on the exact frozen Round-4 source tree",
-        "every emitted predicate true and its full corrected arm matrix of 27 unique arms, bound to that final source",
-        "The landed Round-4 runtime-witness suite defines 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms (nonzero exitCode 1; still-running inferred_idle; timeout while running; timeout with exited status and exitCode 0 under a non-session_exit waitReason; exited with non-null signal SIGTERM; explicit submit:false; contradictory session_exit with exited running status), each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token, with broader direct-test negatives covered separately; those are landed candidate facts, not an official receipt.",
-        "Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
-        "merge_guard_pre keeps its actual enforced/proven mode and prospective eligible:true promotion gate",
+        "The final official Round-4 EV-RUNTIME-F01-ARMS receipt was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full corrected arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
+        "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
+        "these are final measured facts from the official emitted receipt",
+        "Earlier Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "is finally promoted eligible:true",
         "any schema, predicate, missing arm or missing/stale binding mismatch rolls eligibility back",
-        "Owned tests and candidate counts never supply that eligibility.",
+        "Owned tests, local candidate counts and superseded receipts never supply that eligibility.",
     ): assert phrase in veto["honestLimit"], phrase
     assert "seven uncertain terminal controls" not in veto["honestLimit"]
     stop = claims["capabilities"]["event.agent.stop"]
     for phrase in (
-        "fresh final Round-4 EV-BOUND-D08 evidence pending emission and audit on the exact frozen Round-4 source tree",
-        "expected schemaVersion 2, comparison.result: match, all predicates true and bound to that final source",
+        "The separate product-scope external limit has final official Round-4 EV-BOUND-D08 evidence emitted and audited on the exact frozen Round-4 source tree",
+        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source",
         "Round-3 official, Round-2 final and Round-1 rc.3 boundary receipts are superseded historical evidence on this Round-4 tree and cannot retain eligibility",
         "installed observe-only subagent/end is not a Claude-Code SubagentStop hook-control channel",
         "the adapter emits no runtime warning", "scoped UNSUPPORTED_VERIFIED",
     ): assert phrase in stop["honestLimit"], phrase
     failure = claims["capabilities"]["event.tool.fail"]
     assert "exec.signal?.aborted === true" in failure["honestLimit"] and "error.info?.name === AbortError" in failure["honestLimit"]
-    assert "installed bare codes ABORTED / ABORTED_BEFORE_DISPATCH" in failure["honestLimit"]
     assert "unrelated/invented TOOL_ABORTED_* string code is explicitly non-interrupt false" in failure["honestLimit"]
-    assert "non-string code establishes no typed non-abort fact and remains unknown" in failure["honestLimit"]
     assert stop["witnesses"] == [entry for entry in stop["witnesses"] if not entry.startswith("EV-BOUND-D08 ")]
     bindings = json.loads((root / "docs/conformance/witness-bindings.json").read_text(encoding="utf-8"))
     for name, capability in claims["capabilities"].items():

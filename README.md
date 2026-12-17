@@ -185,18 +185,20 @@ identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
 enforced and the adapter lifecycle behavior is proven by landed tests. Round-4
 terminal-result normalization and evidence/test-isolation changes invalidated
-the earlier official receipts and bindings. The final Round-4 promotion remains
-pending fresh final re-emission and audit of `EV-RUNTIME-F01-ARMS` on the exact
-frozen Round-4 source tree. The landed Round-4 runtime-witness suite defines 27
-arms and 801 predicates: the affirmative installed terminal arm plus exactly
-seven uncertain terminal arms, each carrying a success-looking viewport and
+the earlier official receipts and bindings. The final official Round-4
+`EV-RUNTIME-F01-ARMS` receipt was emitted and audited on the exact frozen
+Round-4 source tree: schemaVersion 2, `comparison.result: match`, all 801
+emitted predicates true and its full corrected arm matrix of 27 unique arms
+matched pinned-hook expectations, bound to that source. The runtime-witness
+suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus
+exactly seven uncertain terminal arms, each carrying a success-looking viewport and
 preserving the wrapped raw DTO and active real token; the exact seven arm shapes
-and the broader direct-test negatives are listed below. Those are landed
-candidate facts, not an official final emitted receipt. The Round-3 final receipt
-and earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded
-historical evidence and cannot retain eligibility. The final receipt must run
+and the broader direct-test negatives are listed below. These are final measured
+facts from the official emitted receipt. The Round-3 official receipt and
+earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded
+historical evidence and cannot retain eligibility. The receipt runs
 the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
-against fresh-state synthetic DSH-shaped envelopes and cover the full corrected
+against fresh-state synthetic DSH-shaped envelopes and covers the full corrected
 arm matrix.
 
 A successful guarded merge retires the token immediately (the next identical
@@ -230,7 +232,7 @@ default `true` submits); a present own `submit: undefined`, inherited value,
 `false` or any other value is not affirmative. Only then does the foreground
 viewport become the canonical Bash stdout shape.
 
-The exactly seven uncertain terminal arms in the landed runtime suite are:
+The exactly seven uncertain terminal arms in the runtime-witness suite are:
 (a) exited with nonzero `exitCode: 1`; (b) still-running `inferred_idle`;
 (c) `waitReason: "timeout"` while running; (d) timeout with exited status
 `kind: "exited"` and `exitCode: 0` (non-`session_exit` waitReason); (e) exited
@@ -252,13 +254,12 @@ un-normalized shapes keep it active; approval mints it and cancellation does not
 This is deterministic evidence from the real bridge, worker and pinned hooks, not a
 live GitHub merge or a claim of installed-host model behaviour.
 
-The matrix row keeps its actual enforced/proven mode and its prospective promotion
-`eligible: true` gate. Final Round-4 eligibility stands only after the newly
-emitted final receipt is audited against schemaVersion 2, every emitted predicate
-and the full corrected arm matrix on the exact frozen Round-4 source tree and is
-bound to that source; a schema, predicate, arm or binding mismatch rolls
-eligibility back. Owned tests, local candidate counts or superseded receipts alone
-never supply that eligibility. Every other gate remains `shadow` and
+The matrix row keeps its actual enforced/proven mode and final promotion
+`eligible: true` status because the official emitted and audited Round-4 receipt
+meets schemaVersion 2, every emitted predicate, the full corrected 27-arm matrix
+and exact-source binding. Any schema, predicate, missing arm or missing/stale
+binding mismatch rolls eligibility back. Owned tests, local candidate counts or
+superseded receipts alone never supply that eligibility. Every other gate remains `shadow` and
 promotion-ineligible for the reasons recorded per row in the matrices; a matching
 deterministic runtime receipt does not promote a gate whose host control channel
 remains an external limit.
