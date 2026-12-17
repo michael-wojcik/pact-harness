@@ -953,3 +953,399 @@ def test_scratch_containment_is_truthful_and_rejects_wrong_root_mutation():
             rw.validate_scratch_containment(mutated_false_claim)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_round11_observed_detached_leader_anchors_unsampled_group_survivor_and_revokes_reuse(monkeypatch):
+    root_pid, leader, survivor, unrelated = 900000, 900100, 900101, 900102
+    root_start, leader_start, new_start = "Thu Dec 17 10:00:00 2026", "Thu Dec 17 10:00:01 2026", "Thu Dec 17 10:00:09 2026"
+    survivor_start = "Thu Dec 17 10:00:02 2026"
+
+    class Proc:
+        def __init__(self):
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+    proc = Proc()
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    snapshots = {"rows": [
+        {"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": root_start},
+        {"pid": leader, "ppid": root_pid, "pgid": leader, "state": "S", "start": leader_start},
+    ]}
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], None))
+    assert tracker.observe() is not None
+    assert tracker.root_start == root_start
+    assert tracker.identities == {leader: {"pid": leader, "pgid": leader, "start": leader_start}}
+    assert tracker.engaged_groups == {leader} and tracker.group_anchors == {leader: leader_start}
+
+    # Root and verified detached leader both exit normally. This same-group
+    # survivor was never a reachable descendant and is absent from identities;
+    # the kernel still reserves its verified PGID while it lives.
+    proc.returncode = 0
+    snapshots["rows"] = [{"pid": survivor, "ppid": 1, "pgid": leader, "state": "S", "start": survivor_start}]
+    targets, error = rw._live_owned_targets(proc, root_pid, tracker)
+    assert error is None and targets == {"groups": {leader}, "pids": {survivor}}
+    assert survivor not in tracker.identities
+    assert tracker.root_start is None and tracker.group_anchors == {leader: leader_start}
+
+    # The numeric leader PID/PGID is now owned by a different start token.
+    # Revoke immediately: do not target the unrelated leader or its member.
+    snapshots["rows"] = [
+        {"pid": leader, "ppid": 1, "pgid": leader, "state": "S", "start": new_start},
+        {"pid": unrelated, "ppid": leader, "pgid": leader, "state": "S", "start": "Thu Dec 17 10:00:10 2026"},
+    ]
+    calls = []
+    monkeypatch.setattr(rw.os, "killpg", lambda pg, sig: calls.append(("killpg", pg, sig)))
+    monkeypatch.setattr(rw.os, "kill", lambda pid, sig: calls.append(("kill", pid, sig)))
+    targets, error = rw._live_owned_targets(proc, root_pid, tracker)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert tracker.engaged_groups == set() and leader not in tracker.group_anchors
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL, fallback_root=True) is False
+    assert calls == [], "a revoked/reused numeric group or pid must never be signalled"
+
+
+def test_round11_live_owned_root_direct_pid_fallback_and_reused_root_zero_signals(monkeypatch):
+    root_pid = 910000
+
+    class Proc:
+        def __init__(self, returncode=None):
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+    proc = Proc()
+    snapshots = {"rows": [{"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unverified-new-process"}], "error": None}
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], snapshots["error"]))
+    calls = []
+    monkeypatch.setattr(rw.os, "killpg", lambda pg, sig: calls.append(("killpg", pg, sig)))
+    monkeypatch.setattr(rw.os, "kill", lambda pid, sig: calls.append(("kill", pid, sig)))
+
+    # Without a ps-start anchor, numeric root membership alone grants no group
+    # or PID target, and normal-exit cleanup has no live-root fallback.
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    targets, error = rw._live_owned_targets(proc, root_pid, tracker)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert tracker.engaged_groups == set() and tracker.group_anchors == {}
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM) is False
+    assert calls == []
+
+    # poll()==None positively means this supervisor owns an unreaped live
+    # root child. Timeout fallback may signal that individual PID only, never
+    # its numeric PGID, even when verified ps targets are unavailable.
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is True
+    assert calls == [("kill", root_pid, signal.SIGTERM)]
+
+    calls.clear()
+    snapshots["rows"], snapshots["error"] = None, "synthetic ps unavailable"
+    assert rw._live_owned_targets(proc, root_pid, tracker) == (None, "synthetic ps unavailable")
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL, fallback_root=True) is True
+    assert calls == [("kill", root_pid, signal.SIGKILL)], "snapshot failure must never synthesize a numeric PGID kill"
+
+    # Normal-exit residual cleanup stays fail-closed on snapshot failure.
+    calls.clear()
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL) is False
+    assert calls == []
+    # Direct query + timeout fallback query + normal-cleanup query.
+    assert tracker.probe_errors == 3
+
+    # A visibly mismatched anchored root is never signalled from its reused
+    # numeric PID, even in the synthetic poll()==None mismatch case.
+    calls.clear()
+    snapshots["error"] = None
+    snapshots["rows"] = [{"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": "reused-root-start"}]
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    tracker.root_start = "captured-original-start"
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is False
+    assert tracker.root_revoked is True and calls == []
+
+    # Once exited/reaped (poll returns a status), even a zombie row carrying
+    # the old start token is not live and cannot authorize numeric signalling.
+    calls.clear()
+    proc.returncode = 0
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    tracker.root_start = "captured-original-start"
+    snapshots["rows"] = [{"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "Z", "start": "captured-original-start"}]
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is False
+    assert tracker.root_start is None and calls == []
+
+    # A raising poll() also blocks the fallback; it never forces a numeric
+    # signal or leaks the poll exception through timeout cleanup.
+    class RaisingProc:
+        def poll(self):
+            raise RuntimeError("synthetic poll failure")
+
+    raising = RaisingProc()
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=raising)
+    assert rw._signal_owned_targets(raising, root_pid, tracker, signal.SIGKILL, fallback_root=True) is False
+    assert calls == []
+
+
+def test_round11_timeout_wedge_with_snapshot_failure_kills_and_reaps_live_owned_root(monkeypatch):
+    """REQUIRED FIX A: live timeout wedge stays terminable when ps is unavailable."""
+    def unavailable():
+        return None, "synthetic ps unavailable during live wedge"
+
+    monkeypatch.setattr(rw, "_read_process_snapshot", unavailable)
+    wedge_code = "\n".join([
+        "import signal, time",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        "print('LIVE_WEDGE_READY', flush=True)",
+        "time.sleep(30)",
+    ])
+    outcome = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-u", "-c", wedge_code], cwd=str(WT), env=None,
+            inactivity_s=0.25, hard_ceiling_s=3.0, grace_s=0.25, kill_reap_s=0.40,
+            residual_wait_s=0.05, descendant_poll_s=0.05, relay_stderr=False,
+        )
+        root_pid = outcome["rootPid"]
+        term = outcome["termination"]
+        assert outcome["timeoutReason"] == "inactivity" and outcome["timedOut"] is True
+        assert outcome["status"] == "termination_failed", term
+        assert outcome["returncode"] == -signal.SIGKILL, "owned root must be reaped after direct SIGKILL"
+        assert b"LIVE_WEDGE_READY" in outcome["stdout"]
+        assert term["termSent"] is True, "direct-PID SIGTERM must be sent to the live unreaped root"
+        assert term["killSent"] is True and term["forcedKill"] is True, "SIGTERM-ignoring root must receive direct-PID SIGKILL"
+        assert term["groupGone"] is False and term["reaped"] is True
+        assert term["treeSnapshot"] == {"groups": [root_pid], "pids": [root_pid]}
+        watched = term["descendantObservation"]
+        assert watched["errors"] >= 1 and watched["probeErrors"] >= 1
+        assert watched["lastError"] == "synthetic ps unavailable during live wedge"
+        assert outcome["durationMs"] < 5000, "grace and kill-reap bounds must terminate the wedge promptly"
+        assert _wait_pid_gone(root_pid)
+    finally:
+        if outcome is not None:
+            _kill_owned_pid_if_alive(outcome["rootPid"])
+
+
+def test_round11_reaped_or_unconfirmed_root_observation_never_attributes_reused_pid_descendants(monkeypatch):
+    """REQUIRED FIX B: a reaped/unconfirmed root pid is never an ownership token."""
+    root_pid, leader, member = 950000, 950100, 950101
+    old_root_start = "Thu Dec 17 11:00:00 2026"
+    old_leader_start = "Thu Dec 17 11:00:01 2026"
+
+    class Proc:
+        def __init__(self, returncode=None):
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+    proc = Proc()
+    snapshots = {"rows": [
+        {"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": old_root_start},
+        {"pid": leader, "ppid": root_pid, "pgid": leader, "state": "S", "start": old_leader_start},
+    ]}
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], None))
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+
+    # A positively live poll()==None sample still captures the root anchor and
+    # a detached leader's identity/anchor exactly as before.
+    assert tracker.observe() is snapshots["rows"]
+    expected_identities = {leader: {"pid": leader, "pgid": leader, "start": old_leader_start}}
+    assert tracker.root_start == old_root_start
+    assert tracker.identities == expected_identities
+    assert tracker.engaged_groups == {leader} and tracker.group_anchors == {leader: old_leader_start}
+
+    # poll() now returns exit status (and reaps the root). The snapshot shows
+    # unrelated work reusing the root numeric PID, the old detached-leader
+    # numeric PID, and adding a new same-group member/leader. observe() must
+    # skip all discovery for this sample rather than attribute any of it.
+    proc.returncode = 0
+    snapshots["rows"] = [
+        {"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": "reused-root-start"},
+        {"pid": leader, "ppid": root_pid, "pgid": leader, "state": "S", "start": "reused-detached-leader-start"},
+        {"pid": member, "ppid": root_pid, "pgid": leader, "state": "S", "start": "reused-member-start"},
+        {"pid": member + 1, "ppid": root_pid, "pgid": member + 1, "state": "S", "start": "reused-new-detached-leader-start"},
+    ]
+    assert tracker.observe() is snapshots["rows"]
+    assert tracker.root_start == old_root_start, "earlier verified root anchor is retained, not replaced by reused pid"
+    assert tracker.identities == expected_identities, "no reused-pid descendant may be added or overwrite an old identity"
+    assert tracker.engaged_groups == {leader} and tracker.group_anchors == {leader: old_leader_start}
+    assert member not in tracker.identities and (member + 1) not in tracker.identities
+    assert tracker.attempts == 2 and tracker.successes == 2 and tracker.errors == 0
+
+    # Later cleanup validation must not target the reused processes either:
+    # the visible root/leader start mismatches revoke both old numeric anchors.
+    calls = []
+    monkeypatch.setattr(rw.os, "killpg", lambda pg, sig: calls.append(("killpg", pg, sig)))
+    monkeypatch.setattr(rw.os, "kill", lambda pid, sig: calls.append(("kill", pid, sig)))
+    targets, error = rw._live_owned_targets(proc, root_pid, tracker)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert tracker.root_revoked is True
+    assert tracker.engaged_groups == set() and tracker.group_anchors == {}
+    assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is False
+    assert calls == [], "reused root/descendant numeric identifiers must receive zero signals"
+
+    # A poll() that raises is likewise not positive proof of a live child:
+    # skip discovery for the sample and keep the tracker clean.
+    class RaisingProc:
+        def poll(self):
+            raise RuntimeError("synthetic poll failure")
+
+    raising = RaisingProc()
+    fresh = rw._ObservedDescendantTracker(root_pid, proc=raising)
+    assert fresh.observe() is snapshots["rows"]
+    assert fresh.root_start is None and fresh.identities == {}
+    assert fresh.engaged_groups == set() and fresh.group_anchors == {}
+    assert fresh.attempts == 1 and fresh.successes == 1 and fresh.errors == 0
+    calls.clear()
+    assert rw._signal_owned_targets(raising, root_pid, fresh, signal.SIGKILL, fallback_root=True) is False
+    assert calls == []
+
+
+def test_round11_verified_empty_group_is_cleared_but_unsampled_recycle_window_is_explicit_limit(monkeypatch):
+    leader, survivor, unrelated = 920100, 920101, 920102
+    proc = type("Proc", (), {"poll": lambda self: 0})()
+    snapshots = {"rows": [{"pid": survivor, "ppid": 1, "pgid": leader, "state": "S", "start": "survivor-start"}]}
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], None))
+    calls = []
+    monkeypatch.setattr(rw.os, "killpg", lambda pg, sig: calls.append(("killpg", pg, sig)))
+    monkeypatch.setattr(rw.os, "kill", lambda pid, sig: calls.append(("kill", pid, sig)))
+
+    # A validated anchor still owns the surviving member after its leader left.
+    anchored = rw._ObservedDescendantTracker(930000, proc=proc)
+    anchored.engaged_groups = {leader}
+    anchored.group_anchors = {leader: "original-leader-start"}
+    targets, error = rw._live_owned_targets(proc, 930000, anchored)
+    assert error is None and targets == {"groups": {leader}, "pids": {survivor}}
+
+    # DOCUMENTED RESIDUAL: suppose the verified group actually became empty and
+    # its PGID was recycled to an unrelated group whose visible leader ALSO
+    # exited entirely between snapshots. Only an unrelated same-PGID member is
+    # visible; without a new leader there is no differing start token to revoke
+    # the old anchor. Portable ps/killpg cannot distinguish this from our still-live
+    # anchored member, so target selection treats it as owned. Never claim
+    # absolute immunity for this verified-empty -> recycled -> leader-exited window.
+    snapshots["rows"] = [{"pid": unrelated, "ppid": 1, "pgid": leader, "state": "S", "start": "unrelated-member-start"}]
+    targets, error = rw._live_owned_targets(proc, 930000, anchored)
+    assert error is None and targets == {"groups": {leader}, "pids": {unrelated}}
+
+    # If a successful snapshot observes the verified group empty first, the
+    # numeric anchor is cleared and later unrelated reuse is never targeted.
+    cleared = rw._ObservedDescendantTracker(930000, proc=proc)
+    cleared.engaged_groups = {leader}
+    cleared.group_anchors = {leader: "original-leader-start"}
+    snapshots["rows"] = []
+    targets, error = rw._live_owned_targets(proc, 930000, cleared)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert cleared.engaged_groups == set() and cleared.group_anchors == {}
+    snapshots["rows"] = [{"pid": unrelated, "ppid": 1, "pgid": leader, "state": "S", "start": "unrelated-member-start"}]
+    assert rw._live_owned_targets(proc, 930000, cleared) == ({"groups": set(), "pids": set()}, None)
+    assert rw._signal_owned_targets(proc, 930000, cleared, signal.SIGKILL, fallback_root=True) is False
+    assert calls == []
+
+
+def test_round11_root_anchor_has_same_unsampled_recycle_bound_and_clears_when_verified_empty(monkeypatch):
+    root_pid, unrelated = 940000, 940001
+    proc = type("Proc", (), {"poll": lambda self: 0})()
+    anchored = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    anchored.root_start = "original-root-start"
+    snapshots = {"rows": [{"pid": unrelated, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unrelated-member-start"}]}
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], None))
+
+    # DOCUMENTED RESIDUAL for the root anchor too: original root group became
+    # empty, its PGID was recycled to an unrelated group, and that group's new
+    # visible leader also exited entirely between snapshots. The remaining
+    # same-PGID member has no visible leader with a differing start to revoke
+    # the root anchor, and our own unsampled root-group survivor would look
+    # identical to ps. Numeric group targeting therefore treats it as owned.
+    targets, error = rw._live_owned_targets(proc, root_pid, anchored)
+    assert error is None and targets == {"groups": {root_pid}, "pids": set()}
+    assert anchored.root_start == "original-root-start"
+
+    # A verified-empty snapshot clears the root anchor before the later reuse.
+    snapshots["rows"] = []
+    targets, error = rw._live_owned_targets(proc, root_pid, anchored)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert anchored.root_start is None
+    snapshots["rows"] = [{"pid": unrelated, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unrelated-member-start"}]
+    assert rw._live_owned_targets(proc, root_pid, anchored) == ({"groups": set(), "pids": set()}, None)
+
+
+def test_round11_real_anchor_cleans_unsampled_same_group_survivor_after_normal_exit(tmp_path, monkeypatch):
+    """F-R10-RT-01: observed detached leader exits; never-observed member stays."""
+    sync = tmp_path / "rt11"
+    sync.mkdir()
+    d_pid_path, e_pid_path, release = sync / "d.pid", sync / "e.pid", sync / "release"
+    e_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    # D initially waits alone. The observation hook releases it only after a
+    # real snapshot recorded its start identity. D then launches same-group E
+    # (default PGID = D's PID, never its own PID) and exits normally; root also
+    # exits normally after reaping D. E ignores TERM and is never sampled as a
+    # reachable descendant.
+    d_code = "\n".join([
+        "import os, subprocess, sys, time",
+        "from pathlib import Path",
+        "sync = Path(sys.argv[1])",
+        "(sync / 'd.pid').write_text(str(os.getpid()))",
+        "deadline = time.monotonic() + 10",
+        "while not (sync / 'release').exists():",
+        "    if time.monotonic() > deadline: os._exit(7)",
+        "    time.sleep(0.005)",
+        "e = subprocess.Popen([sys.executable, '-c', " + repr(e_code) + "], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+        "(sync / 'e.pid').write_text(str(e.pid))",
+        "os._exit(0)",
+    ])
+    r_code = "\n".join([
+        "import os, subprocess, sys",
+        "from pathlib import Path",
+        "sync = Path(sys.argv[1])",
+        "d = subprocess.Popen([sys.executable, '-c', " + repr(d_code) + ", str(sync)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+        "d.wait()",
+        "os._exit(0)",
+    ])
+    original_observe = rw._ObservedDescendantTracker.observe
+    identities_at_release, ever_observed = {}, set()
+    handshake = {"released": False, "leader": None}
+
+    def observing(self):
+        rows = original_observe(self)
+        if self.identities:
+            ever_observed.update(self.identities)
+        if not handshake["released"] and d_pid_path.exists():
+            leader_pid = int(d_pid_path.read_text())
+            if leader_pid in self.identities:
+                handshake["leader"] = leader_pid
+                identities_at_release.update(self.identities)
+                release.write_text("go")
+                handshake["released"] = True
+        return rows
+
+    monkeypatch.setattr(rw._ObservedDescendantTracker, "observe", observing)
+    outcome = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-c", r_code, str(sync)], cwd=str(WT), env=None,
+            inactivity_s=8.0, hard_ceiling_s=15.0, grace_s=0.25, kill_reap_s=2.0,
+            residual_wait_s=0.2, descendant_poll_s=0.05, relay_stderr=False,
+        )
+        leader_pid = handshake["leader"]
+        member_pid = int(e_pid_path.read_text()) if e_pid_path.exists() else None
+        assert handshake["released"] is True and leader_pid and member_pid not in (None, leader_pid)
+        assert set(identities_at_release) == {leader_pid}
+        assert identities_at_release[leader_pid]["pgid"] == leader_pid
+        assert identities_at_release[leader_pid]["start"]
+        assert ever_observed == {leader_pid}, "the same-group survivor must never be sampled as a descendant"
+        term = outcome["termination"]
+        watched = term["descendantObservation"]
+        assert outcome["returncode"] == 0 and outcome["status"] == "residual_children", term
+        assert watched["observedDescendantPids"] == [leader_pid]
+        assert watched["observedDescendantGroups"] == [leader_pid]
+        assert watched["errors"] == 0 and watched["probeErrors"] == 0
+        assert term["residualGroupFound"] is True and term["residualGroupCleaned"] is True
+        assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
+        assert term["groupGone"] is True and term["reaped"] is True and term["readersJoined"] is True
+        assert term["residualObservedTargets"] == {"groups": [leader_pid], "pids": [member_pid]}, term
+        assert _wait_pid_gone(leader_pid) and _wait_pid_gone(member_pid)
+    finally:
+        for pid_path in (e_pid_path, d_pid_path):
+            if pid_path.exists():
+                _kill_owned_pid_if_alive(int(pid_path.read_text()))
+        if outcome is not None:
+            _kill_owned_pid_if_alive(outcome["rootPid"])
+        if e_pid_path.exists():
+            _wait_pid_gone(int(e_pid_path.read_text()))

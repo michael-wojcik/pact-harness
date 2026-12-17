@@ -582,17 +582,20 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-10 truth: scoped nested consent snapshots, static eligibility and owned/observed process cleanup."""
+    """Round-11 truth: identity-anchored runtime ownership, bounded limits, retained consent and static eligibility."""
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     gate = json.loads(_page("docs/conformance/gate-matrix.json"))
     claim_doc = json.loads(_page("docs/conformance/claim-matrix.json"))
 
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 12)")
-    assert "Revision 12 is the controlling Round-10 truth reconciliation" in plan
-    plan_current = plan[plan.index("## 21. Revision 12 Addendum"):]
-    assert "revision 12" in plan_current.lower()
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 13)")
+    assert "Revision 13 is the controlling Round-11 truth reconciliation" in plan
+    plan_current = plan[plan.index("## 22. Revision 13 Addendum"):]
+    assert "revision 13" in plan_current.lower()
+    assert plan.index("Revision 13 and Section 22 control") > plan.index("## 21. Revision 12 Addendum")
+    assert plan.index("Revision 13 and Section 22 control") < plan.index("## 22. Revision 13 Addendum")
+    assert "plan revision 13" in plan_current and "final-round11-" in plan_current
 
     eligibility_truth = (
         "Promotion eligibility is a human-maintained static declaration in the governance matrix, "
@@ -605,116 +608,115 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "and stale evidence never rewrites live gate behavior."
     )
     plan_required = (
-        "this worktree did not update or patch it",
-        "The Round-10 nested snapshots are scoped only to the structures consumed by that hook-facing projection: they are not a universal deep clone",
-        "normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference with shallow snapshots retaining other nested references.",
-        "Any failure returns the whole original result as {value} without invoking getters and with no partial dictionary, mint or consumption.",
-        "Round 10 additionally requires each raw answer to be a strict plain record with an own nonempty string id; any malformed answer record or missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to raw {value}, never a partial mapping or fallback to the first duplicate.",
-        "Mode fields are inspected only from snapshotted records",
-        "Raw selected is filtered from its frozen read-once snapshot; an explicitly present non-array fails the whole bundle.",
-        r"Recommended-suffix normalization restores the original offered label under /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i",
-        "An ordinary proven single-select exact click or unambiguous Recommended restoration can mint and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
-        "Real pinned merge_guard_post and pinned-worker tests exercise duplicate/malformed identity and raw-answer failures, distinct safe controls, global collision protection and nested getter/proxy/exotic failures returning raw without invoking getters, minting or consuming.",
-        "These are hook-facing tests, not live interactive UI or installed model-reasoner claims, and do not claim the installed host emits malformed shapes.",
-        "Receipt state metadata discloses processGroupSupervised: true and processGroupScope for the fresh owned process group only, with no processTreeSupervised key or broader process-tree guarantee.",
-        "Descendants that call setsid or start_new_session leave the owned group; receipt group cleanup alone does not observe or guarantee killing them.",
-        "The runtime-witness supervisor samples process data continuously by default every 100 ms and records PID plus process-start identity of reachable descendants.",
-        "stale mismatched start identities and unrelated groups are not signalled.",
-        "A probe failure on normal cleanup yields observation_failed, not ok, with diagnostics including termination.descendantObservation, residualObservedTargets and observationError.",
-        "a descendant detaching and becoming orphaned wholly between samples can survive with status ok, a disclosed external sampling limit.",
-        "Supervisor inactivity resets only on actual captured forward progress",
-        "The worker socket-path refusal remains deterministic",
-        "the Linux constant is platform-rule-derived and not host-probed here.",
-        "F-TR-01 remains controlling governance truth",
-        "Current proof is only the final official Round-10 generation emitted and audited on the exact frozen Round-10 source tree.",
-        "No prospective commit, fingerprint or mutable receipt hash is recorded here",
-        "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts; the generic evidence audit checks receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-gate coverage or promotion eligibility; gates.py checks static parity/blocker consistency only. Missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible: true, and stale evidence never rewrites live gate behavior.",
-        "Revision 12 controls where any earlier summary conflicts.",
+        "The receipts/evidence-core owned process-group scope is unchanged",
+        "does not claim observation or guaranteed killing of descendants that leave it with setsid or start_new_session.",
+        "samples the process table continuously at a default 100 ms interval.",
+        "The tracker records a root PID plus ps-start identity only when proc.poll() is None positively confirms the original unreaped Popen root is live on that sample.",
+        "A poll status or exception skips all new root, descendant and anchor discovery for that sample while retaining earlier verified identities, anchors and accounting",
+        "Each observed detached group leader with pid==pgid, excluding the supervisor's own group and the root group, anchors its numeric PGID to that leader's ps-start.",
+        "Nonleader observed members contribute only exact pid+start identities, never blanket PGID ownership.",
+        "a visible leader PID with a differing start revokes the anchor immediately; a successful complete snapshot with no live member clears it, so known later reuse is not targeted; PGID expansion occurs only under a still-valid verified anchor; numeric membership alone never adds a target.",
+        "Timeout cleanup only may directly signal the live owned root's individual PID when snapshot verification is unavailable or omits the root",
+        "That PID cannot yet have been reused; the direct signal reinforces a verified target set that omits the live root and never sends to a numeric root PGID.",
+        "There is no fallback after root exit or reap, when poll returns a status or raises, after visible mismatch or revocation, or during normal-exit residual cleanup.",
+        "Snapshot failure during normal-exit cleanup sends no fallback signal and reports observation_failed, not clean success.",
+        "honestly reported as termination_failed with groupGone: false.",
+        "termination.descendantObservation, termination.residualObservedTargets and termination.observationError.",
+        "This bounded kernel TOCTOU residual applies to both anchored root groups and detached-leader anchors.",
+        "It is not absolute PGID-reuse immunity or a claim that unrelated processes can never be signalled.",
+        "ps lstart is a portable process-start marker, not pidfd or cgroup ownership.",
+        "The fresh owned root group is still cleaned while its live members retain pgid=root PID.",
+        "The earlier whole-bundle duplicate/malformed question identity fail-closed rules",
+        "Raw answer IDs are strict own nonempty strings, unique within the bundle and known to a projected question",
+        "It is not a universal deep clone: normalizeTaskArguments remains shallow and its nested blocked_by and write_scopes values are still passed by reference.",
+        "can survive with status ok",
+        "Audit success therefore says nothing about whether eligible: true is justified.",
+        "The deterministic receipt contract is 68 owned (63 fresh-equivalent and five fresh L8; 67 matches and one honest bounded divergence EV-L8-016) plus seven additive boundary receipts, 75 total",
+        "no new or substituted arm in this matrix.",
+        "frozen oracle verdicts are unchanged and unupgraded.",
     )
-    assert not _missing(plan, plan_required), _missing(plan, plan_required)
-    assert plan.index("Revision 12 controls where any earlier summary conflicts.") > plan.index("## 21. Revision 12 Addendum")
-    assert "plan revision 12" in plan_current
+    assert not _missing(plan_current, plan_required), _missing(plan_current, plan_required)
+    assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback truth" in plan_current
+    assert "excluded claims sidecar is supplementary witness/provenance snapshot only" in plan_current
 
-    invalidation = (
-        "Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, "
-        "owned process-group supervision scope and observed-descendant runtime cleanup corrections"
-    )
+    invalidation = "Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections"
     readme_required = (
-        "Current proof is the final official Round-10 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-10 source tree",
+        "Current proof is the final official Round-11 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-11 source tree",
         "schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "The Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
         invalidation,
-        "have owned JS, real-pinned-hook and real-worker witnesses; they add no dedicated task-result/pwsh/custom-answer arm and no runtime-witness arm to that measured 27-arm/801-predicate list.",
-        "As a dated, scoped development observation only, the js-bridge owner reported the Round-9 full Node adapter candidate at 482/482; this is not official evidence.",
-        "The nested structures actually consumed by this projection are snapshotted descriptor-only and read once: questions, each question's optional options array and each option record, answers, each raw answer record and each optional raw selected array. Consumed nested records must be ordinary or null-prototype plain records with only own enumerable string-key data descriptors (no accessors, proxies, exotic prototypes, symbols or non-enumerable properties), while consumed nested arrays must be dense strict plain arrays with exact index keys, no sparse slots, accessors, proxies, exotic prototypes, symbols or extra properties. Extra own enumerable string-key data fields on records are allowed: question records and option records retain them as copied own data properties in the hook-facing projection (with options snapshotted and multiSelect projected), while raw-answer fields beyond id, selected and custom are ignored for projection.",
-        "Any failure returns the whole original result as {value}, with no partial dictionary, mint or consumption.",
-        "That scoped descriptor-only guarantee is not a universal deep clone of every tool argument or nested metadata; it applies only to these consumed AskUserQuestion structures.",
-        "Each raw answer must also be a strict plain record with an own nonempty string id; any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to the raw {value}, never a partial mapping or fallback to the first duplicate.",
-        "Raw selected is read once from its strict array snapshot and retains only truthy strings. An answer with an explicit present selected that is not a strict plain array fails the whole bundle closed.",
-        "the raw selected snapshot has exactly one nonempty string.",
-        "An exact offered label wins; otherwise it is restored only if exactly one offered label strips to the submitted string under installed rc.4's Recommended-suffix regex",
-        "Zero or multiple normalized matches are tagged; duplicate offered labels never permit raw-click.",
-        "If a tagged or custom base equals any label in the global offered union, append",
-        "for the smallest integer N starting at 2 that avoids the whole global union.",
-        "An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint, and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
-        "Round-10 nested accessor/proxy/exotic-array and raw-answer identity failures that return raw without invoking getters, minting or consuming.",
-        "These are hook-facing tests, not live UI clicks or a claim that the installed host emits those malformed shapes.",
-        "Its human-maintained static eligible: true declaration is justified only when the final official emitted and audited Round-10 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, its full arm matrix of 27 unique arms matched and binding to the exact frozen Round-10 source tree.",
+        "Round-11 identity-anchored runtime ownership corrections have owned runtime-supervisor unit and real-worker-handshake witnesses",
+        "Together they add no dedicated task-result/pwsh/custom-answer arm and no new runtime-witness F01 arm to that measured 27-arm/801-predicate list.",
+        "As dated, scoped development observations only, the js-bridge owner reported the Round-9 full Node adapter candidate at 482/482, and the runtime-witness owner reported the Round-11 owned runtime test module at 39 passed in 36.66 seconds with one third-party warning; neither candidate report is official evidence or a receipt predicate.",
+        "An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint",
+        "multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint",
+        "Each raw answer must also be a strict plain record with an own nonempty string id",
+        "That scoped descriptor-only guarantee is not a universal deep clone of every tool argument or nested metadata",
+        "Its human-maintained static eligible: true declaration is justified only when the final official emitted and audited Round-11 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, its full arm matrix of 27 unique arms matched and binding to the exact frozen Round-11 source tree.",
         "The stored declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
         eligibility_truth,
         "Process cleanup claims are scoped to what is actually owned or observed.",
-        "a descendant that calls setsid or start_new_session leaves that owned group and is not observed or guaranteed killed by that receipt cleanup alone.",
+        "Receipt commands run in a fresh owned process group, and cleanup terminates and reaps that owned group with bounded TERM then KILL and confirms its members are gone before scratch removal; a descendant that calls setsid or start_new_session leaves that owned group and is not observed or guaranteed killed by that receipt cleanup alone.",
         "Receipts disclose processGroupSupervised: true and processGroupScope for the fresh owned group only, with no broader processTreeSupervised claim.",
-        "The runtime-witness supervisor separately samples process data continuously at a default 100 ms interval, records PID plus process-start identity for reachable descendants and cleans observed detached descendants/groups on normal exit or timeout with bounded TERM grace then KILL and reap.",
-        "Stale mismatched start identities and unrelated groups are not signalled; a process-snapshot failure during normal cleanup yields observation_failed, not ok, and diagnostics include termination.descendantObservation, residualObservedTargets and observationError.",
-        "This is not universal containment: a descendant that detaches and is orphaned wholly between samples can survive with status ok.",
+        "The runtime-witness supervisor separately samples the process table continuously at a default 100 ms interval.",
+        "It records the root PID plus ps-start start identity only while proc.poll() is None positively confirms the original unreaped Popen root is live; a poll status or exception skips all new root, descendant and anchor discovery for that sample while retaining earlier verified identities, anchors and accounting.",
+        "Each observed detached group leader with pid==pgid, excluding our own and root groups, anchors its numeric PGID to that leader's ps-start; an observed non-leader member contributes only its exact pid+start identity, never blanket PGID ownership.",
+        "Every snapshot revalidates an anchor: a visible leader PID with a different start revokes it immediately, a successful complete snapshot with no live member clears it so a known later reuse is not targeted, and PGID expansion occurs only under an anchor that still matches identity evidence.",
+        "Numeric membership alone never grants ownership or adds a target.",
+        "The anchored PGID cleans a surviving same-group member after its observed detached leader exits even if that member was never sampled itself, because the kernel reserves the PGID while live members remain.",
+        "This closes the observed-leader regression in which the observed detached leader exits and the root later exits normally while an unsampled same-group survivor remains.",
+        "Timeout cleanup only, with proc.poll() still None and the root not visibly mismatched or revoked, directly signals the live owned root's individual PID when verified targets are unavailable or omit it; this relies on the unreaped Popen child's PID not yet being reusable and never signals a numeric PGID.",
+        "That direct fallback is not used after root exit or reap, when poll returns a status or raises, after visible mismatch or revocation, or during normal-exit residual cleanup.",
+        "A process-snapshot failure during normal-exit cleanup yields observation_failed, not ok, and sends no fallback signal; on a live timeout wedge, direct individual root signals may still kill and reap the root while the probe failure is honestly reported as termination_failed with groupGone false.",
+        "Diagnostics include termination.descendantObservation, termination.residualObservedTargets and termination.observationError.",
+        "This is not universal containment or absolute PGID-reuse immunity.",
+        "A descendant that detaches and is orphaned wholly between samples can survive with status ok.",
+        "Also, if a verified group becomes completely empty and its numeric PGID is recycled to an unrelated group whose visible leader also exits entirely between snapshots, only unrelated surviving same-PGID members remain visible; with portable ps/lstart and killpg they are indistinguishable from our unsampled same-group members and may be attributed to the anchored group or signalled by group until a successful snapshot observes an empty group or a differing leader.",
+        "The same bounded kernel TOCTOU residual applies to both the anchored root group and observed detached-leader anchors. ps lstart is a portable start marker, not pidfd or cgroup ownership.",
+        "These are deterministic tooling facts, not a claim about an installed host or external launcher.",
     )
     assert not _missing(readme, readme_required), _missing(readme, readme_required)
     assert readme.count("eligible: true") >= 1
 
     dsh_required = (
-        "Current proof is the final official Round-10 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-10 source tree",
+        "Current proof is the final official Round-11 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-11 source tree",
         invalidation,
-        "The nested structures actually consumed by this projection are snapshotted descriptor-only and read once: questions, each question's optional options array and each option record, answers, each raw answer record and each optional raw selected array. Consumed nested records must be ordinary or null-prototype plain records with only own enumerable string-key data descriptors (no accessors, proxies, exotic prototypes, symbols or non-enumerable properties), while consumed nested arrays must be dense strict plain arrays with exact index keys, no sparse slots, accessors, proxies, exotic prototypes, symbols or extra properties. Extra own enumerable string-key data fields on records are allowed: question records and option records retain them as copied own data properties in the hook-facing projection (with options snapshotted and multiSelect projected), while raw-answer fields beyond id, selected and custom are ignored for projection.",
-        "Any failure returns the whole original result as {value}, with no partial dictionary, mint or consumption.",
-        "That scoped guarantee applies only to these consumed AskUserQuestion structures; it is not a universal deep clone, and normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference while shallow snapshots retain other nested references.",
-        "Each raw answer must also be a strict plain record with an own nonempty string id; any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to raw {value}, never a partial mapping or fallback to the first duplicate.",
-        "Raw selected is read once from its strict array snapshot and retains only truthy strings; an explicitly present selected that is not a strict plain array fails the whole bundle closed.",
-        "The stored declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
+        "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections have owned runtime-supervisor unit and real-worker-handshake witnesses",
+        "none adds a dedicated task-result/pwsh/custom-answer arm or a runtime-witness arm to this measured 27-arm/801-predicate list.",
+        "the runtime-witness owner reported the Round-11 owned runtime test module at 39 passed in 36.66s with one third-party warning; neither is official evidence.",
+        "**Round-11 final evidence status.**",
+        "Current official evidence is the final Round-11 evidence generation only when emitted and audited on the exact frozen Round-11 source tree.",
+        "The Round-10 official, Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official and older receipts, manifests, audits, dispositions, provenance and sidecar bindings are superseded historical evidence and cannot retain current eligibility.",
+        "The deterministic generation contract is 68 owned receipts (63 fresh-equivalent and five fresh L8) plus seven additive boundary receipts, 75 in total, with zero schema errors: 74 comparisons match and one honest bounded divergence EV-L8-016",
+        "Actual measured results are only those in the final emitted and audited Round-11 receipts, never anticipated counts or Round-10 or earlier values.",
+        "merge_guard_pre keeps its actual enforce/proven mode. Its human-maintained static eligible: true declaration is justified only when the final official emitted-and-audited Round-11 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result: match, all emitted predicates true, the full 27-arm matrix matched pinned-hook expectations and binding to the exact frozen Round-11 source tree.",
+        "The Round-11 runtime-supervision corrections have owned runtime-supervisor unit and real-worker-handshake witnesses only and do not add or substitute an arm in this deterministic 27-arm matrix.",
         "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
+        "it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
         "gates.py checks static parity/blocker consistency only, not measured evidence coverage.",
         "Audit success therefore says nothing about whether eligible: true is justified, and stale evidence never rewrites live gate behavior.",
-        "**Round-10 final evidence status.**",
-        "Current official evidence is the final Round-10 evidence generation only when emitted and audited on the exact frozen Round-10 source tree.",
-        "The Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official and older receipts, manifests, audits, dispositions, provenance and sidecar bindings are superseded historical evidence and cannot retain current eligibility.",
-        "Round-10 nested consent snapshots, raw-answer identity rejection, task/recipient and process-supervision corrections have owned JS, real-pinned-hook, real-pinned-worker, evidence and runtime-tooling witnesses as appropriate",
-        "As a dated, scoped development observation only, the js-bridge owner reported the Round-9 full Node adapter candidate at 482/482; it is not official evidence.",
-        "The current measured arm and predicate inventory is only what the final emitted and audited Round-10 receipts record; earlier counts are never substituted for it.",
-        "The deterministic generation contract is 68 owned receipts (63 fresh-equivalent and five fresh L8) plus seven additive boundary receipts, 75 in total, with zero schema errors: 74 comparisons match and one honest bounded divergence EV-L8-016",
-        "The separate nested runtime-witness inventory contract records just the receipts actually emitted and audited for the current final Round-10 generation as matching; local or superseded counts are not measured current evidence.",
-        "These counts and behaviors define the binding receipt only when that final official Round-10 emission exists and is audited; missing, stale, unaudited or mismatching evidence is not current proof.",
-        "Actual measured results are only those in the final emitted and audited Round-10 receipts, never anticipated counts or Round-9 values.",
-        "merge_guard_pre keeps its actual enforce/proven mode. Its human-maintained static eligible: true declaration is justified only when the final official emitted-and-audited Round-10 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result: match, all emitted predicates true, the full 27-arm matrix matched pinned-hook expectations and binding to the exact frozen Round-10 source tree.",
-        "The declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
-        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "Owned tests, local candidate counts such as the dated js-bridge-reported Round-9 482/482 candidate, the superseded Round-9/8/7/6 official generations and earlier receipts never supply current eligibility.",
-        "acceptance_stall_launcher stays shadow, blocked and ineligible: a matching final official Round-10 EV-RUNTIME-D7-CALLS receipt verifies its emitted deterministic calls 1–6 thresholds, bounded turn-stop guidance and shadow-never-steers behavior, while a matching final official Round-10 EV-BOUND-F05 receipt verifies the external host limit of no graceful turn-end control channel; live host/model steering remains UNOBSERVED.",
-        "validate_handoff stays shadow, blocked and ineligible: a matching final official Round-10 EV-BOUND-D08 receipt verifies the emitted product-scope external-limit predicates with docs-only visibility and no runtime warning.",
-        "A matching final official Round-10 EV-BOUND-F07 receipt verifies the emitted predicates for the adapter's conservative canonical recognizer with repeated-EOF refusal and fail-closed handling and the enforced limited-patch boundary",
-        "The excluded claims sidecar is a supplementary Round-10 witness/provenance snapshot bound to the final official emitted-and-audited Round-10 generation when current, under plan revision 12 with audit run name final-round10- plus the first eight hexadecimal characters of the current frozen source fingerprint",
+        "acceptance_stall_launcher stays shadow, blocked and ineligible",
+        "matching final official Round-11 EV-RUNTIME-D7-CALLS receipt verifies its emitted deterministic calls 1–6 thresholds",
+        "matching final official Round-11 EV-BOUND-F05 receipt verifies the external host limit",
+        "validate_handoff stays shadow, blocked and ineligible: a matching final official Round-11 EV-BOUND-D08 receipt verifies",
+        "matching final official Round-11 EV-BOUND-F07 receipt verifies the emitted predicates for the adapter's conservative canonical recognizer with repeated-EOF refusal and fail-closed handling",
+        "The excluded claims sidecar is a supplementary Round-11 witness/provenance snapshot bound to the final official emitted-and-audited Round-11 generation when current, under plan revision 13 with audit run name final-round11- plus the first eight hexadecimal characters of the current frozen source fingerprint",
         "Archived receipt commands run in a fresh owned session/process group, and producer cleanup terminates and reaps that owned process group with bounded TERM then KILL and confirms its members are gone before removing scratch; on SIGTERM it unwinds an active inner owned group before exit.",
         "Descendants that call setsid or start_new_session leave that owned group; receipt group cleanup alone does not observe or guarantee killing them.",
         "Receipt state metadata discloses processGroupSupervised: true and processGroupScope for the fresh owned process group only, with no broader processTreeSupervised claim.",
         "Cleanup failure is a dedicated nonzero result that preserves producer scratch beside a possibly live member of the owned group; ProcessCleanupError and unconfirmed death are never masked.",
-        "The runtime-witness supervisor separately samples process data continuously by default every 100 ms and records PID plus process-start identity for reachable descendants.",
-        "It cleans observed detached descendants/groups on normal exit or timeout using SIGTERM with bounded grace then SIGKILL and reap; stale mismatched start identities and unrelated groups are not signalled.",
-        "A process-snapshot failure during normal cleanup yields observation_failed, not ok; diagnostics include termination.descendantObservation, residualObservedTargets and observationError.",
-        "This is not universal containment: a descendant that detaches and becomes orphaned wholly between samples can survive with status ok.",
-        "The supervisor still resets inactivity only on actual captured forward progress (stdout/stderr, including structured PACT_RUNTIME_PROGRESS lines), enforces a fixed absolute hard ceiling, and reports observed residual children after leader exit.",
+        "The runtime-witness supervisor separately samples process data continuously by default every 100 ms.",
+        "It records the root PID plus ps-start start identity only while proc.poll() is None positively confirms the original unreaped Popen root is live; a poll status or exception skips all new root, descendant and anchor discovery for that sample while retaining earlier verified identities, anchors and accounting.",
+        "Each observed detached group leader with pid==pgid, excluding our own and root groups, anchors its numeric PGID to that leader's ps-start; an observed non-leader member contributes only its exact pid+start identity, never blanket PGID ownership.",
+        "Timeout cleanup only, with proc.poll() still None and the root not visibly mismatched or revoked, directly signals the live owned root's individual PID when verified targets are unavailable or omit it; this relies on the unreaped Popen child's PID not yet being reusable and never signals a numeric PGID.",
+        "That direct fallback is not used after root exit or reap, when poll returns a status or raises, after visible mismatch or revocation, or during normal-exit residual cleanup.",
+        "A process-snapshot failure during normal-exit cleanup yields observation_failed, not ok, and sends no fallback signal; on a live timeout wedge, direct individual root signals kill and reap the root while the probe failure is honestly reported as termination_failed with groupGone: false.",
+        "Diagnostics include termination.descendantObservation, termination.residualObservedTargets and termination.observationError.",
+        "This is not universal containment or absolute PGID-reuse immunity.",
+        "The same bounded kernel TOCTOU residual applies to both the anchored root group and observed detached-leader anchors.",
         "These are deterministic tooling and isolation facts with the disclosed external limits, not an installed-host model execution or live steering claim.",
-        "Each raw answer must also be a strict plain record with an own nonempty string id; any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to raw {value}, never a partial mapping or fallback to the first duplicate.",
+        "Each raw answer must also be a strict plain record with an own nonempty string id",
         "These are hook-facing tests, not live UI clicks or a claim that the installed host emits those malformed shapes.",
     )
     assert not _missing(dsh, dsh_required), _missing(dsh, dsh_required)
@@ -733,22 +735,24 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     stop = _plain(claim_doc["capabilities"]["event.agent.stop"]["honestLimit"])
 
     eligibility_matrix = eligibility_truth.replace("eligible: true", "eligible:true")
-    assert "The Round-10 runtime contract and promotion condition records the row's actual enforced/proven mode." in merge_w
+    assert merge_w.startswith("The Round-11 runtime contract and promotion condition records the row's actual enforced/proven mode.")
     assert "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt" in merge_w
     assert "records the row's actual enforced/proven mode and eligible:true only when" not in merge_w
     assert "This guarantee is limited to those consumed AskUserQuestion structures; it is not a universal deep clone" in merge_w
     assert "normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference" in merge_w
     assert "duplicate answer id, or unknown answer id fails the whole bundle closed to the raw {value}" in merge_w
-    assert "Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation" in merge_w
+    assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in merge_w
     assert "stale evidence never rewrites live gate behavior." in merge_w
     assert eligibility_matrix in merge_w
+    assert "The row keeps its actual enforced/proven mode, and its human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-11 EV-RUNTIME-F01-ARMS receipt" in merge_w
     assert "This scoped guarantee is not a universal deep clone; normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference" in veto
     assert "any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to raw {value}" in veto
-    assert "Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation" in veto
+    assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in veto
     assert "such answers cannot mint or consume." in veto
     assert eligibility_matrix in veto
+    assert "Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility." in veto
     for claim in (
-        "human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-10 receipt",
+        "human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-11 receipt",
         "Promotion eligibility is not dynamically computed and stale evidence does not rewrite the stored static declaration.",
         "That promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts",
         "Round-10 also requires each raw answer record to be strict plain with an own nonempty string id",
@@ -756,41 +760,45 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         invalidation,
     ):
         assert _normalise(claim) in merge_s, claim
+    assert merge_s.startswith("retire-after-merge lifecycle:")
+    assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in merge_s
     for claim in (
-        "Round-10 F07 adapter fail-closed boundary (conservative canonical recognizer with repeated-EOF refusal",
+        "Round-11 F07 adapter fail-closed boundary (conservative canonical recognizer with repeated-EOF refusal",
         "A repeated EOF marker after a hunk is already EOF-anchored makes the whole patch malformed: the recognizer returns limited with reason malformed_patch, bounded targetCount and no file_path, never a second anchor or a guessed target.",
-        "final official Round-10 real-worker boundary receipt",
+        "the final official Round-11 boundary receipt is the only current receipt proof",
         "worktree_guard remains shadow, blocked and ineligible",
         invalidation,
     ):
         assert _normalise(claim) in worktree_w, claim
     for text in (d08_w, d08_b):
-        assert "Round-10" in text and "Round-9 official generation" in text and "invalidated earlier official receipts" in text
+        assert "final official Round-11" in text and "the Round-10 official generation, the Round-9 official generation" in text and "invalidated earlier official receipts" in text
         assert ("external product-scope limit remains shadow, blocked and ineligible regardless of matching evidence" if text is d08_w else "this external limit remains ineligible regardless") in text
-    assert "final official emitted and audited Round-10 receipt bound to the exact frozen source" in d08_w
-    assert "final official Round-10 EV-BOUND-D08" in d08_b
+        assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in text
+    assert "final official Round-11 boundary receipt" in d08_w and "all 11 emitted predicates true" in d08_w
+    assert "final official Round-11 EV-BOUND-D08" in d08_b
     for text in (d7_w, d7_f05, d7_b0, d7_b1):
-        assert "Round-10" in text and "Round-9 official generation" in text and "invalidated earlier official receipts" in text
+        assert "Round-11" in text and "the Round-10 official generation, the Round-9 official generation" in text and "invalidated earlier official receipts" in text
         assert "records the row's actual enforced/proven mode and eligible:true only when" not in text
-    assert "final official Round-10 EV-RUNTIME-D7-CALLS" in d7_b1 or "final official Round-10 EV-RUNTIME-D7-CALLS" in d7_w
-    assert "shadow, parity blocked and ineligible" in d7_b1
-    assert "final official Round-10 EV-BOUND-F05" in d7_b0
-    assert "final official Round-10 boundary receipt" in d7_f05 and "EV-BOUND-F05" in d7_f05
+        assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in text
+    assert "final official Round-11 EV-RUNTIME-D7-CALLS" in d7_b1 and "final official Round-11 runtime receipt" in d7_w
+    assert "all 209 emitted predicates true" in d7_w and "shadow, parity blocked and ineligible" in d7_b1
+    assert "final official Round-11 EV-BOUND-F05" in d7_b0
+    assert "final official Round-11 boundary receipt" in d7_f05 and "EV-BOUND-F05" in d7_f05 and "all 16 emitted predicates true" in d7_f05
     for text in (veto, turn, stop):
-        assert "Round-10" in text and "Round-9 official generation" in text and "invalidated earlier official receipts" in text
-        assert "final official emitted-and-audited Round-9" not in text and "final official Round-9" not in text
-        assert "never rewrites live gate behavior" not in text or "not an executable runtime rollback" in text or "stale evidence never rewrites live gate behavior" in text or "never rewrites live gate behavior" in text
-    assert "final official emitted-and-audited Round-10 EV-RUNTIME-F01-ARMS receipt" in veto
-    assert "final official Round-10 EV-BOUND-F05" in turn and "final official Round-10 EV-BOUND-D08" in stop
-    assert "landed in Round 7 and retained through Round 10" in veto
-    assert "shadow, blocked and ineligible" in stop
+        assert "Round-11" in text and "the Round-10 official generation, the Round-9 official generation" in text and "invalidated earlier official receipts" in text
+        assert "final official emitted-and-audited Round-10" not in text and "final official Round-10" not in text
+        assert "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, " + invalidation in text
+    assert "final official emitted-and-audited Round-11 EV-RUNTIME-F01-ARMS receipt" in veto
+    assert "landed in Round 7 and retained through Round 11" in veto
+    assert "final official Round-11 EV-BOUND-F05" in turn and "final official Round-11 EV-BOUND-D08" in stop
+    assert "shadow, blocked and ineligible" in stop and "shadow, parity blocked and ineligible" in turn
 
-    # Precision control: plain records may carry extra own enumerable string-key
-    # data fields; strict arrays may not carry extra properties. Both halves matter.
+    # Precision control: nested records allow extra own enumerable data fields;
+    # strict consumed arrays do not. The scoped guarantee is not universal cloning.
     record_array_rule = (
         "Consumed nested records must be ordinary or null-prototype plain records with only own enumerable string-key data descriptors (no accessors, proxies, exotic prototypes, symbols or non-enumerable properties), while consumed nested arrays must be dense strict plain arrays with exact index keys, no sparse slots, accessors, proxies, exotic prototypes, symbols or extra properties. Extra own enumerable string-key data fields on records are allowed: question records and option records retain them as copied own data properties in the hook-facing projection (with options snapshotted and multiSelect projected), while raw-answer fields beyond id, selected and custom are ignored for projection."
     )
-    for name, text in (("README", readme), ("DSH", dsh), ("plan-current", plan_current), ("merge_w", merge_w), ("veto", veto)):
+    for name, text in (("README", readme), ("DSH", dsh), ("merge_w", merge_w), ("veto", veto)):
         assert record_array_rule in text, name
         assert "must be dense strict plain arrays or plain records with only" not in text, name
         forbid_record_extras = text.replace(
@@ -807,13 +815,16 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         assert _missing(allow_array_extras, [record_array_rule]) == [record_array_rule], name
 
     # Negative controls: weakening any new truth changes what _missing reports.
-    assert _missing(merge_w.replace("Its human-maintained static eligible:true declaration is justified only when", "Runtime evidence automatically grants eligibility when"), [ "Its human-maintained static eligible:true declaration is justified only when" ])
+    assert _missing(merge_w.replace("Its human-maintained static eligible:true declaration is justified only when", "Runtime evidence automatically grants eligibility when"), ["Its human-maintained static eligible:true declaration is justified only when"])
     assert _missing(readme.replace("is not a universal deep clone", "is a universal getter-free deep clone"), ["is not a universal deep clone"])
-    assert _missing(plan_current.replace("fails the whole bundle closed to raw {value}", "falls back to the first answer"), ["fails the whole bundle closed to raw {value}"])
+    assert _missing(plan_current.replace("duplicate or unknown IDs fail the whole bundle to raw", "fall back to the first answer"), ["duplicate or unknown IDs fail the whole bundle to raw"])
     assert _missing(plan_current.replace("can survive with status ok", "is always contained"), ["can survive with status ok"])
+    assert _missing(plan_current.replace("It is not absolute PGID-reuse immunity", "It guarantees unrelated processes are never signalled"), ["It is not absolute PGID-reuse immunity"])
+    assert _missing(readme.replace("may be attributed to the anchored group or signalled by group", "can never be attributed to the anchored group or signalled"), ["may be attributed to the anchored group or signalled by group"])
     assert _missing(dsh.replace("with no broader processTreeSupervised claim", "with a full processTreeSupervised guarantee"), ["with no broader processTreeSupervised claim"])
     assert _missing(worktree_w.replace("repeated-EOF refusal", "repeated-EOF repair"), ["repeated-EOF refusal"])
-    assert _missing(turn.replace("final official Round-10 EV-BOUND-F05", "final official Round-9 EV-BOUND-F05"), ["final official Round-10 EV-BOUND-F05"])
+    assert turn.count("final official Round-11 EV-BOUND-F05") >= 1
+    assert _missing(turn.replace("final official Round-11 EV-BOUND-F05", "final official Round-10 EV-BOUND-F05"), ["final official Round-11 EV-BOUND-F05"])
 
     forbidden_overclaims = (
         "verified by the evidence audit and tests",
@@ -823,12 +834,15 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "verifies eligibility declarations against actual measured evidence",
         "repeated-EOF repair",
         "processTreeSupervised: true",
+        "stale mismatched start identities and unrelated groups are not signalled",
+        "is always contained",
     )
     for name, text in (("plan-current", plan_current), ("README", readme), ("DSH", dsh), ("merge_w", merge_w), ("merge_s", merge_s), ("veto", veto), ("turn", turn), ("stop", stop)):
         for bad in forbidden_overclaims:
             assert bad not in text, (name, bad)
-        for bad in ("final official emitted-and-audited Round-9", "final official Round-9", "final-round9-"):
+        for bad in ("final official emitted-and-audited Round-10", "final official emitted-and-audited Round-9", "final official Round-10", "final official Round-9", "final-round10-", "final-round9-"):
             assert bad not in text, (name, bad)
-    # The historical Revision 9 section deliberately retains its old round wording.
+    # Historical Revision 9 and Revision 12 sections intentionally retain their old round wording.
     assert "selected-only encodes as" not in plan_current
-    assert "final-round9-" in plan and "final-round9-" not in plan_current
+    assert "final-round10-" in plan and "final-round9-" in plan
+    assert "**Round-10 final evidence status.**" not in dsh

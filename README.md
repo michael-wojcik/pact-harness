@@ -185,7 +185,7 @@ identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
 enforced and the adapter lifecycle behavior is proven by landed tests. The
 installed DSH executable was externally re-baselined from `rc.3` to `rc.4`
-during verification; this worktree did not patch the host. Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections, Round-9 task lifecycle result and native-recipient projections, whole-bundle AskUserQuestion identity fail-closed handling and global offered-label collision protection, Round-8 hook-facing consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, pwsh and answer-projection changes, the Round-6 external host re-baseline and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes changed the source and invalidated earlier official receipts and bindings. Current proof is the final official Round-10 `EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen Round-10 source tree: schemaVersion 2, `comparison.result: match`, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source. Missing, stale, unaudited or mismatching evidence supplies no current proof. The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms, each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token; the exact seven arm shapes and the broader direct-test negatives are listed below. These are the deterministic measures a matching official receipt verifies. The Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility. The receipt runs the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix. Round-10 nested-consent, raw-answer identity and process-supervision corrections and the retained Round-9 task/recipient and consent-bundle corrections have owned JS, real-pinned-hook and real-worker witnesses; they add no dedicated task-result/pwsh/custom-answer arm and no runtime-witness arm to that measured 27-arm/801-predicate list. As a dated, scoped development observation only, the js-bridge owner reported the Round-9 full Node adapter candidate at 482/482; this is not official evidence.
+during verification; this worktree did not patch the host. Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections, Round-9 task lifecycle result and native-recipient projections, whole-bundle AskUserQuestion identity fail-closed handling and global offered-label collision protection, Round-8 hook-facing consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, pwsh and answer-projection changes, the Round-6 external host re-baseline and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes changed the source and invalidated earlier official receipts and bindings. Current proof is the final official Round-11 `EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen Round-11 source tree: schemaVersion 2, `comparison.result: match`, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source. Missing, stale, unaudited or mismatching evidence supplies no current proof. The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms, each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token; the exact seven arm shapes and the broader direct-test negatives are listed below. These are the deterministic measures a matching official receipt verifies. The Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility. The receipt runs the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix. Round-11 identity-anchored runtime ownership corrections have owned runtime-supervisor unit and real-worker-handshake witnesses; Round-10 nested-consent, raw-answer identity and process-supervision corrections and the retained Round-9 task/recipient and consent-bundle corrections have owned JS, real-pinned-hook and real-worker witnesses. Together they add no dedicated task-result/pwsh/custom-answer arm and no new runtime-witness F01 arm to that measured 27-arm/801-predicate list. As dated, scoped development observations only, the js-bridge owner reported the Round-9 full Node adapter candidate at 482/482, and the runtime-witness owner reported the Round-11 owned runtime test module at 39 passed in 36.66 seconds with one third-party warning; neither candidate report is official evidence or a receipt predicate.
 
 The installed-host re-baseline audit confirmed the rc.4 foreground terminal result
 uses the closed five-key schema with default `submit: true`, and the installed-
@@ -269,7 +269,7 @@ wrong kind, waitReason or status; and non-string viewport or non-boolean
 truncated. These direct-test negatives also stay wrapped and keep the token
 active.
 
-Round-9 added two hook-facing projections, retained in Round-10, while leaving native/model-facing values untouched. For `TaskCreate` from native `team_task_create`, only a strict descriptor-only plain closed installed flat task view is projected fresh as `{task: {...}}`: own nonempty-after-trim string `id`; safe integer `revision >= 0`; string `subject` and `description`; `status` in `pending`/`in_progress`/`completed`/`deleted`; strict plain string arrays `blockedBy`, `writeScopes`, `writeScopeWarnings`; boolean `ready`; and optional string `owner` only. Missing, extra, unknown, mistyped, accessor or exotic shapes stay wrapped as `{value}`. No metadata, timestamps, `updatedFields` or `statusChange` is invented. `TaskUpdate` is deliberately not projected and stays the honest raw `{value}` wrapper so pinned `task_lifecycle_gate` still falls back to stored disk metadata: real-worker tests show a valid `team_task_create` journals `task_created` and lifecycle allows, malformed results fabricate no `task_created`, while real `team_task_update` injects the missing-handoff advisory from disk metadata and preserves `agent_handoff` metadata.
+Round-9 added two hook-facing projections, retained through Round-11, while leaving native/model-facing values untouched. For `TaskCreate` from native `team_task_create`, only a strict descriptor-only plain closed installed flat task view is projected fresh as `{task: {...}}`: own nonempty-after-trim string `id`; safe integer `revision >= 0`; string `subject` and `description`; `status` in `pending`/`in_progress`/`completed`/`deleted`; strict plain string arrays `blockedBy`, `writeScopes`, `writeScopeWarnings`; boolean `ready`; and optional string `owner` only. Missing, extra, unknown, mistyped, accessor or exotic shapes stay wrapped as `{value}`. No metadata, timestamps, `updatedFields` or `statusChange` is invented. `TaskUpdate` is deliberately not projected and stays the honest raw `{value}` wrapper so pinned `task_lifecycle_gate` still falls back to stored disk metadata: real-worker tests show a valid `team_task_create` journals `task_created` and lifecycle allows, malformed results fabricate no `task_created`, while real `team_task_update` injects the missing-handoff advisory from disk metadata and preserves `agent_handoff` metadata.
 
 Native recipient normalization is separate. `SendMessage` from native `send_message` snapshots descriptor-only plain raw args, deletes any forged raw `to`, then adopts a nonblank string native `agent` as that exact hook-facing `to`; `TaskStop` from native `stop_agent` deletes forged raw `task_id` and `shell_id`, then adopts a nonblank native `agent`'s trimmed identity as hook-facing `task_id`. Native `agent`/message fields stay untouched; malformed raw args become `{}` without a forged recipient and a blank native agent projects none. These are pinned-gate and real-pinned-worker test facts; no new runtime-witness arm is claimed.
 
@@ -313,9 +313,9 @@ An ordinary proven single-select click on an exact offered label, or an unambigu
 
 The matrix row keeps its actual enforced/proven mode. Its human-maintained static
 `eligible: true` declaration is justified only when the final official emitted and
-audited Round-10 `EV-RUNTIME-F01-ARMS` receipt establishes schemaVersion 2,
+audited Round-11 `EV-RUNTIME-F01-ARMS` receipt establishes schemaVersion 2,
 `comparison.result: match`, all 801 emitted predicates true, its full arm matrix of
-27 unique arms matched and binding to the exact frozen Round-10 source tree. The
+27 unique arms matched and binding to the exact frozen Round-11 source tree. The
 stored declaration is static governance metadata, never a dynamically computed
 result; stale evidence leaves it unjustified without rewriting it. Promotion
 eligibility is a human-maintained static declaration in the governance matrix,
@@ -424,22 +424,54 @@ state out of tests; short test-only socket roots remain a hermetic test portabil
 Process cleanup claims are scoped to what is actually owned or observed. Receipt
 commands run in a fresh owned process group, and cleanup terminates and reaps that
 owned group with bounded TERM then KILL and confirms its members are gone before
-scratch removal; a descendant that calls `setsid` or `start_new_session` leaves
-that owned group and is not observed or guaranteed killed by that receipt cleanup
-alone. Receipts disclose `processGroupSupervised: true` and `processGroupScope`
-for the fresh owned group only, with no broader `processTreeSupervised` claim.
-The runtime-witness supervisor separately samples process data continuously at a
-default 100 ms interval, records PID plus process-start identity for reachable
-descendants and cleans observed detached descendants/groups on normal exit or
-timeout with bounded TERM grace then KILL and reap. Stale mismatched start
-identities and unrelated groups are not signalled; a process-snapshot failure
-during normal cleanup yields `observation_failed`, not `ok`, and diagnostics
-include `termination.descendantObservation`, `residualObservedTargets` and
-`observationError`. This is not universal containment: a descendant that detaches
-and is orphaned wholly between samples can survive with status `ok`. The root
-fresh owned group is still cleaned while live members have `pgid` equal to the
-root PID. These are deterministic tooling facts, not a claim about an installed
-host or external launcher.
+scratch removal; a descendant that calls `setsid` or `start_new_session` leaves that owned group
+and is not observed or guaranteed killed by that receipt cleanup alone. Receipts
+disclose `processGroupSupervised: true` and `processGroupScope` for the fresh owned group
+only, with no broader `processTreeSupervised` claim.
+
+The runtime-witness supervisor separately samples the process table continuously at
+a default 100 ms interval. It records the root PID plus ps-start start identity only
+while `proc.poll() is None` positively confirms the original unreaped Popen root
+is live; a poll status or exception skips all new root, descendant and anchor
+discovery for that sample while retaining earlier verified identities, anchors and
+accounting. Each observed detached group leader with `pid==pgid`, excluding our own
+and root groups, anchors its numeric PGID to that leader's ps-start; an observed
+non-leader member contributes only its exact pid+start identity, never blanket PGID
+ownership. Every snapshot revalidates an anchor: a visible leader PID with a
+different start revokes it immediately, a successful complete snapshot with no live
+member clears it so a known later reuse is not targeted, and PGID expansion occurs
+only under an anchor that still matches identity evidence. Numeric membership alone
+never grants ownership or adds a target.
+
+The anchored PGID cleans a surviving same-group member after its observed detached
+leader exits even if that member was never sampled itself, because the kernel
+reserves the PGID while live members remain. This closes the observed-leader
+regression in which the observed detached leader exits and the root later exits
+normally while an unsampled same-group survivor remains. Timeout cleanup only, with
+`proc.poll()` still `None` and the root not visibly mismatched or revoked, directly
+signals the live owned root's individual PID when verified targets are unavailable
+or omit it; this relies on the unreaped Popen child's PID not yet being reusable and
+never signals a numeric PGID. That direct fallback is not used after root exit or
+reap, when poll returns a status or raises, after visible mismatch or revocation, or
+during normal-exit residual cleanup. A process-snapshot failure during normal-exit
+cleanup yields `observation_failed`, not `ok`, and sends no fallback signal; on a
+live timeout wedge, direct individual root signals may still kill and reap the root
+while the probe failure is honestly reported as `termination_failed` with
+`groupGone` false. Diagnostics include `termination.descendantObservation`,
+`termination.residualObservedTargets` and `termination.observationError`.
+
+This is not universal containment or absolute PGID-reuse immunity. Two explicit
+external limits remain. A descendant that detaches and is orphaned wholly between
+samples can survive with status `ok`. Also, if a verified group becomes completely
+empty and its numeric PGID is recycled to an unrelated group whose visible leader
+also exits entirely between snapshots, only unrelated surviving same-PGID members
+remain visible; with portable ps/lstart and killpg they are indistinguishable from
+our unsampled same-group members and may be attributed to the anchored group or
+signalled by group until a successful snapshot observes an empty group or a
+differing leader. The same bounded kernel TOCTOU residual applies to both the
+anchored root group and observed detached-leader anchors. ps lstart is a portable
+start marker, not pidfd or cgroup ownership. These are deterministic tooling facts,
+not a claim about an installed host or external launcher.
 
 Test-only installed-ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js`
 reads the installed rc.4 `parsePatch` function from the ASAR read-only in memory,

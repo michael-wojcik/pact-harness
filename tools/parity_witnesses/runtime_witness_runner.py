@@ -937,39 +937,94 @@ def _descendant_targets(root_pid):
 
 
 class _ObservedDescendantTracker:
-    """Continuously observed descendants keyed by pid + ps start identity.
+    """Continuously observed descendants and identity-anchored process groups.
 
     A child that detaches into its own session is still a descendant while its
     parent lives; after the parent exits it is reparented and no longer
-    discoverable by walking ppid. Recording its start identity while observed
-    lets cleanup verify that the currently live pid is the same process, never
-    an unrelated pid reused after it exited. Descendants that exit and detach
-    entirely between observations are explicitly outside this mechanism.
+    discoverable by walking ppid. We record the root's pid+ps-start while the
+    original Popen root is live, and every observed descendant's pid+pgid+start.
+    An observed detached group leader (pid == pgid) engages that numeric group
+    with its start identity as the anchor. A surviving same-group member can
+    therefore be cleaned after the leader exits even if that member was never
+    sampled itself: the kernel reserves the PGID while any member remains.
+    A differing ps-start for the anchored leader revokes the anchor; a
+    successful snapshot with no live member clears it so a later recycled
+    PGID is not treated as ours.
+
+    Residual kernel-level bound: portable ps/killpg gives no pidfd/cgroup-style
+    ownership token for a group. If a verified group becomes completely empty,
+    its PGID is recycled to an unrelated group, and that new group's visible
+    leader also exits before the next snapshot, the remaining unrelated
+    same-PGID members are indistinguishable from our surviving members. This
+    unsampled empty-then-recycled window cannot be closed here and is reported
+    as an explicit limit rather than claiming universal containment.
     """
 
-    def __init__(self, root_pid):
+    def __init__(self, root_pid, proc=None):
         self.root_pid = root_pid
+        self.proc = proc
+        self.root_start = None
+        self.root_revoked = False
         self.identities = {}
         self.attempts = 0
         self.successes = 0
         self.errors = 0
         self.probe_errors = 0
         self.last_error = None
+        # Numeric PGIDs are retained only while group_anchors maps them to the
+        # verified ps-start of the leader that was actually observed as ours.
         self.engaged_groups = set()
+        self.group_anchors = {}
 
     def observe(self):
+        """Sample the process table only while the original Popen root is live.
+
+        poll() returning None positively identifies the unreaped child for
+        this sample. If poll() returns an exit status (which reaps it) or
+        raises, the numeric root pid may already belong to unrelated work:
+        skip all new root/descendant/anchor discovery for this sample while
+        retaining earlier verified identities, anchors and probe accounting.
+        Legacy proc=None trackers keep direct unit-test discovery behavior.
+        """
         self.attempts += 1
+        root_was_live = False
+        if self.proc is not None:
+            try:
+                root_was_live = self.proc.poll() is None
+            except Exception:
+                root_was_live = False
         rows, error = _read_process_snapshot()
         if rows is None:
             self.errors += 1
             self.last_error = error or "unknown ps snapshot failure"
             return None
         self.successes += 1
+        if self.proc is not None and not root_was_live:
+            # A status/exception from poll means the original child is no
+            # longer positively live. The numeric root_pid is not an
+            # ownership token after reaping; do not attribute a new process
+            # reusing it (or its descendants/anchors) to this tracker.
+            return rows
+        if root_was_live and self.root_start is None and not self.root_revoked:
+            for row in rows:
+                if row["pid"] == self.root_pid and row["pgid"] == self.root_pid and row["start"]:
+                    self.root_start = row["start"]
+                    break
+        own_group = os.getpgrp()
+        own_pid = os.getpid()
         for pid, row in _descendant_rows(rows, self.root_pid).items():
             if not row["start"]:
                 self.last_error = f"missing ps start identity for descendant pid {pid}"
                 continue
             self.identities[pid] = {"pid": pid, "pgid": row["pgid"], "start": row["start"]}
+            pg = row["pgid"]
+            if pid == pg and pg > 1 and pg != own_group and pg != own_pid and pg != self.root_pid:
+                # Only a verified detached group leader anchors the whole
+                # numeric group. An observed non-leader member contributes its
+                # own exact pid identity, not blanket ownership of a group led
+                # by somebody else.
+                self.engaged_groups.add(pg)
+                self.group_anchors[pg] = row["start"]
         return rows
 
     def observed_groups(self):
@@ -1001,60 +1056,132 @@ class _ObservedDescendantTracker:
 
 
 def _live_owned_targets(proc, root_pid, tracker):
-    """Return (targets, error) for currently live processes this supervisor owns.
+    """Return identity-verified live targets owned by this supervisor.
 
-    Ownership comes only from the session/group created by Popen and from pid
-    identities actually observed as descendants with the same ps start token.
-    A detached group already confirmed by observation stays engaged while it
-    has live members; an empty group is discarded so later group-id reuse is
-    never treated as ours. Snapshot failure returns None (fail closed).
+    Root-group ownership requires the root pid+ps-start captured while Popen
+    was live (or a verified descendant identity). Detached-group ownership
+    requires a group anchor established from an observed live leader and is
+    revalidated against every snapshot: a leader pid with a different start
+    revokes the anchor immediately; a successful snapshot with no live member
+    clears it. Numeric group membership alone never grants ownership or adds a
+    member pid. Snapshot failure returns None (fail closed).
+
+    Kernel TOCTOU bound (both the anchored root group and anchored detached
+    groups): after a verified group is observed empty and its anchor cleared,
+    a later unrelated reuse is not targeted. If the PGID is recycled and the
+    unrelated new leader also exits entirely between two snapshots, only
+    same-PGID members remain visible and are indistinguishable from our
+    surviving members; this residual cannot be resolved with portable numeric
+    killpg/ps ownership. See _ObservedDescendantTracker.
     """
     rows, error = _read_process_snapshot()
     if rows is None:
         tracker.note_probe_error(error)
         return None, error
     own_group = os.getpgrp()
+    own_pid = os.getpid()
     groups = set()
     pids = set()
     live_rows = [row for row in rows if not row["state"].startswith("Z")]
+    live_by_pid = {row["pid"]: row for row in live_rows}
     live_by_pgid = {}
     for row in live_rows:
         live_by_pgid.setdefault(row["pgid"], []).append(row)
-    if root_pid > 1 and root_pid != own_group:
-        if proc.poll() is None and root_pid not in live_by_pgid:
-            groups.add(root_pid)
-            pids.add(root_pid)
-        if root_pid in live_by_pgid:
-            groups.add(root_pid)
-            if proc.poll() is None:
+    # Root ownership: positive identity captured while the original Popen
+    # process was live. Never infer it from the numeric root_pid alone.
+    if root_pid > 1 and root_pid != own_group and root_pid != own_pid and tracker.root_start and not tracker.root_revoked:
+        root_anchor = tracker.root_start
+        reused_root_pid = any(row["pid"] == root_pid and row["start"] != root_anchor for row in rows)
+        if reused_root_pid:
+            tracker.root_revoked = True
+        else:
+            leader_row = live_by_pid.get(root_pid)
+            members = live_by_pgid.get(root_pid, [])
+            if leader_row is not None and leader_row["start"] == root_anchor:
                 pids.add(root_pid)
+                if leader_row["pgid"] == root_pid:
+                    groups.add(root_pid)
+            if members:
+                groups.add(root_pid)
+            elif proc.poll() is not None and not (leader_row is not None and leader_row["start"] == root_anchor):
+                # A successful snapshot after root exit shows the anchored
+                # group empty: release the numeric PGID so later recycle is
+                # not owned.
+                tracker.root_start = None
+    # Exact pid+start identities may always be signalled individually. A
+    # verified live leader identity also establishes/refreshes a group anchor;
+    # a non-leader member does NOT confer ownership of its numeric PGID.
     for row in live_rows:
         info = tracker.identities.get(row["pid"])
         if info is None or info["start"] != row["start"]:
             continue
         pids.add(row["pid"])
         pg = row["pgid"]
-        if pg > 1 and pg != own_group:
-            groups.add(pg)
-            if pg != root_pid:
-                tracker.engaged_groups.add(pg)
+        if row["pid"] == pg and pg > 1 and pg != own_group and pg != own_pid and pg != root_pid:
+            tracker.engaged_groups.add(pg)
+            tracker.group_anchors[pg] = row["start"]
+    # Expand only group anchors that still match identity evidence in this
+    # snapshot. Earlier versions expanded any member of a numeric engaged
+    # group, which could target unrelated work after PID/PGID reuse.
     for pg in list(tracker.engaged_groups):
-        members = live_by_pgid.get(pg, [])
-        if not members:
+        anchor_start = tracker.group_anchors.get(pg)
+        if not anchor_start:
             tracker.engaged_groups.discard(pg)
             continue
+        if any(row["pid"] == pg and row["start"] != anchor_start for row in rows):
+            tracker.engaged_groups.discard(pg)
+            tracker.group_anchors.pop(pg, None)
+            continue
+        members = live_by_pgid.get(pg, []) if pg > 1 and pg != own_group and pg != own_pid else []
+        if not members:
+            tracker.engaged_groups.discard(pg)
+            tracker.group_anchors.pop(pg, None)
+            continue
         groups.add(pg)
+        # The numeric group is backed by a verified observed leader anchor
+        # (or its still-live members after that leader exited); include member
+        # pids only under this validated anchor.
         pids.update(row["pid"] for row in members)
     return {"groups": groups, "pids": pids}, None
 
 
 def _signal_owned_targets(proc, root_pid, tracker, sig, fallback_root=False):
+    """Signal verified owned targets, with a timeout-only live-root liveness fallback.
+
+    fallback_root is passed only by the timeout wedge termination path. If
+    proc.poll() is still None at that point, root_pid is this supervisor's
+    own unreaped live Popen child, so its PID cannot have been reused. On a
+    timeout, directly signal that root individually even when snapshot
+    failure/unavailable anchors leave no verified target sets; a verified
+    target set that omits the still-live root is likewise reinforced with the
+    direct PID signal. This fallback never signals a numeric PGID, is skipped
+    if the root anchor was visibly mismatched/revoked, and is never used
+    after root exit/reap (poll returns a status or raises) or on normal-exit
+    residual cleanup (fallback_root remains false there).
+    """
     targets, _ = _live_owned_targets(proc, root_pid, tracker)
     if targets is None:
-        if not fallback_root:
-            return False
-        targets = {"groups": {root_pid}, "pids": {root_pid}}
-    return _signal_targets(targets["groups"], targets["pids"], sig)
+        dispatched = False
+    else:
+        dispatched = _signal_targets(targets["groups"], targets["pids"], sig)
+    if fallback_root and not tracker.root_revoked:
+        root_is_live = False
+        try:
+            root_is_live = proc.poll() is None
+        except Exception:
+            root_is_live = False
+        already_signalled = targets is not None and root_pid in targets["pids"]
+        own_pid = os.getpid()
+        if root_is_live and not already_signalled and root_pid > 1 and root_pid != own_pid:
+            # Individual PID signal only: never add root_pid to groups or
+            # signal its numeric PGID. poll()==None means this exact child
+            # has not been reaped, so its PID still belongs to us.
+            try:
+                os.kill(root_pid, sig)
+                dispatched = True
+            except (ProcessLookupError, PermissionError):
+                pass
+    return dispatched
 
 
 def _signal_targets(groups, pids, sig):
@@ -1099,13 +1226,23 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
 
     Actual pipe bytes (stdout, stderr/progress) reset inactivity, never the
     supervisor's own clock. Descendants are sampled continuously with ps and
-    recorded by pid+start identity, so a detached grandchild observed before
-    its parent exits stays owned for cleanup. A wedge gets SIGTERM to verified
-    targets, bounded grace, then SIGKILL and a bounded reap. A normally exiting
-    leader that leaves group members or observed detached descendants is
-    reported/cleaned (never silently ok). A process that detaches and becomes
-    unobservable between samples is an explicit external limit, not a claim of
-    universal child-process containment."""
+    recorded by pid+start identity. The root and observed detached group
+    leaders are anchored by ps-start while live, so an observed group survives
+    its leader's exit while same-group members remain and is revoked on a
+    leader identity mismatch or cleared when verified empty. A wedge gets
+    SIGTERM to verified targets, bounded grace, then SIGKILL and a bounded
+    reap. On timeout only, if probes/anchors are unavailable while
+    proc.poll() is still None, the supervisor directly signals its own
+    unreaped live root PID individually (never a numeric PGID); after root
+    exit/reap there is no such fallback. A normally exiting leader that leaves verified group members or
+    observed detached descendants is reported/cleaned (never silently ok).
+    Explicit limits: a process that detaches and is orphaned entirely between
+    samples may escape observation; and if a verified group becomes empty,
+    its numeric PGID is recycled to an unrelated group whose new visible
+    leader also exits entirely between snapshots, the unrelated surviving
+    members cannot be distinguished from ours with portable ps/killpg. This
+    is not a claim of universal child-process containment or absolute PGID
+    reuse immunity."""
     if descendant_poll_s <= 0:
         raise ValueError("descendant_poll_s must be positive")
     observation_interval = float(descendant_poll_s)
@@ -1183,7 +1320,7 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
     for reader in readers:
         reader.start()
 
-    tracker = _ObservedDescendantTracker(root_pid)
+    tracker = _ObservedDescendantTracker(root_pid, proc=proc)
     next_descendant_observation = started
     reason = None
     while True:
@@ -1561,8 +1698,8 @@ def main(argv=None) -> int:
             # Recompute (never trust) the containment claim from the actual
             # canonical scratch path before any receipt is built.
             validate_scratch_containment(state_diff)
-            limitations.append("Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; the raw stderr artifact retains it and stdout remains one JSON trace. The runner supervises Node in its own session/process group, resets inactivity only on observed child output, and enforces a fixed hard ceiling. It samples the process table continuously for descendants and records pid+ps-start identities, so detached descendants actually observed before their parent exits remain owned targets during graceful-then-forced cleanup; only the root group and verified observed identities/groups are signalled. A descendant that detaches and is orphaned entirely between samples is an explicit external limit and may survive with an ok status; snapshot failures during cleanup fail closed. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
-            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "descendantObservationIntervalMs": run["watchdog"]["termination"]["descendantObservation"]["intervalMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "continuously observed pid+ps-start descendant identities and root group; clean verified residual targets, fail closed on snapshot/cleanup failure; unobserved between-sample orphans are an explicit external limit"}
+            limitations.append("Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup; Round-11 identity-anchored PGID reuse hardening): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; raw stderr retains it and stdout remains one JSON trace. Node runs in its own session; inactivity resets only on observed child output and a fixed hard ceiling applies. The process table is sampled continuously. The root pid+ps-start is recorded only while the original Popen process is positively live (poll() returns None); if poll() returns an exit status or raises, new descendant/root/anchor discovery is skipped for that sample while earlier verified identities/anchors are retained. Each observed detached group leader (pid==pgid) anchors its PGID to that leader's ps-start. A surviving same-group member is cleaned after the leader exits even if that member was never sampled, because the kernel reserves the PGID while members live. A differing leader start revokes an anchor, a successful snapshot with no live member clears it, and numeric membership or an unverified numeric PGID is never signalled. During timeout cleanup only, when proc.poll() is still None, the root is this supervisor's own unreaped live child whose PID cannot have been reused; it is directly signalled as an individual PID when verified targets are unavailable (and to reinforce a verified target set that omits the live root). No numeric PGID fallback is used, and there is no fallback after root exit/reap or on normal-exit residual cleanup; absent identity evidence or snapshot failure cannot authorize numeric group signals, though timeout termination may report attempt/termination_failed when probes still cannot verify groups. Explicit limits: a descendant that detaches and is orphaned entirely between samples may survive with an ok status; and if a verified group becomes completely empty, its numeric PGID is recycled to an unrelated group whose new visible leader also exits entirely between snapshots, the unrelated surviving same-PGID members are indistinguishable from ours with portable ps/killpg and this residual cannot be closed here. Accordingly this is not universal containment or absolute PGID-reuse immunity. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
+            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "descendantObservationIntervalMs": run["watchdog"]["termination"]["descendantObservation"]["intervalMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "continuously observed pid+ps-start identities; root/descendant discovery requires poll()==None (root positively live) for that sample; root and observed detached group leaders are identity-anchored while live/verified; revoke on leader identity mismatch, clear when verified empty, fail closed on snapshot/absence with no live-root PID fallback on normal exit; clean verified residual targets; unsampled between-sample orphans and empty-then-recycled PGID whose new leader also exits between snapshots are explicit external limits", "timeoutLiveRootFallback": "timeout paths only: when proc.poll() is None the unreaped root is our own live child, so signal its individual PID directly if verified targets are unavailable or omit it; never add root_pid to groups or signal its numeric PGID; skip if root anchor was visibly mismatched/revoked, proc.poll() returns a status/raises, or normal-exit residual cleanup"}
             fails = [k for k, v in preds.items() if not v]
             all_ok = bool(preds) and not fails
             rid = f01_id if mode == "f01" else d7_id
