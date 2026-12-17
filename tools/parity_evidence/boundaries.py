@@ -34,12 +34,12 @@ class BoundaryContractError(ValueError):
 
 
 ASAR_PATH = Path("/Applications/DeepSeek Harness.app/Contents/Resources/app.asar")
-# Installed host build observed read-only after the session host restart/update
-# (dsh --version 0.3.0-rc.3, app.asar 246212513 bytes, mtime 2026-12-16 16:42:14).
-# The previous rc.2 build was 680295f6... / 245909818 bytes.  The report must
+# Installed host build observed read-only after the session host update
+# (dsh --version 0.3.0-rc.4, app.asar 246219346 bytes, mtime 2026-12-17 07:28:26 EST).
+# The previous rc.3 build was caff416a... / 246212513 bytes.  The report must
 # match this pinned installed build byte-for-byte; a different build fails closed.
-EXPECTED_ASAR_SHA256 = "caff416a44872491d48cc7262b440cf116c1dba18608e34d370f2e1472876988"
-EXPECTED_ASAR_BYTES = 246212513
+EXPECTED_ASAR_SHA256 = "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314"
+EXPECTED_ASAR_BYTES = 246219346
 NODE = "/Users/mj/n/bin/node"
 PINNED_PYTHON = "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
 HOST_PROBE = Path(__file__).resolve().with_name("host_contract_probe.mjs")
@@ -1187,11 +1187,11 @@ def _validate_f07(f07: Any) -> dict[str, bool]:
              "EXT-F07 boundary label must disclose controlled synthetic inputs through real wire/worker")
     ck = str(f07.get("controlKind", ""))
     _require('ctx.emit("tools/pre-execute")' in ck and "real adapter wire listener" in ck and "real HarnessWorker" in ck, "EXT-F07 controlKind label drifted")
-    dto = f07.get("installedRc3ApplyPatchDto")
+    dto = f07.get("installedRc4ApplyPatchDto")
     _require(isinstance(dto, dict) and "input: string" in str(dto.get("authoritativeInput", ""))
              and dto.get("optionalNonAddressingEscalation") == ["sandbox_permissions", "justification"]
              and "conflicting_native_fields" in str(dto.get("additionalOwnKeys", "")) and "no file_path" in str(dto.get("additionalOwnKeys", ""))
-             and "unsupported_native_payload" in str(dto.get("invalidShape", "")), "EXT-F07 installed rc.3 apply_patch DTO disclosure drifted")
+             and "unsupported_native_payload" in str(dto.get("invalidShape", "")), "EXT-F07 installed rc.4 apply_patch DTO disclosure drifted")
     repair = "Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
     _require(f07.get("limitedRepairGuidance") == repair, "EXT-F07 model-visible repair guidance drifted")
     enforcement = str(f07.get("enforcement", ""))
@@ -1660,7 +1660,7 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "controlKind": f07["controlKind"],
         "liveInstalledHostToolInvocation": f07.get("liveInstalledHostToolInvocation"),
         "liveFileEdits": f07.get("liveFileEdits"),
-        "installedRc3ApplyPatchDto": f07.get("installedRc3ApplyPatchDto"),
+        "installedRc4ApplyPatchDto": f07.get("installedRc4ApplyPatchDto"),
         "pinnedTrackerContract": f07.get("pinnedTrackerContract"),
         "pinnedBackgroundGuard": pinned_contracts.get("backgroundGuard"),
         "pinnedTrackerSinglePathContract": pinned_contracts["trackFiles"],
@@ -1672,12 +1672,12 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "nonEnforcedControls": f07.get("nonEnforcedControls"), "shadowOffWarningText": f07.get("shadowOffWarningText"),
         "logWarningText": f07.get("logWarningText"), "modelVisibleDenialText": f07.get("modelVisibleDenialText"), "controls": f07["checks"],
     }
-    f07_external_limit = ("Pinned PostToolUse trackers accept one file_path per call. Installed rc.3 apply_patch DTO authority is the input string patch payload; only optional non-addressing sandbox_permissions and justification may accompany it. ANY other own key, including legacy patch or forged file_path, is conflicting_native_fields with targetCount 0 and no file_path; missing/nonstring input or wrong-typed escalation is unsupported_native_payload. "
+    f07_external_limit = ("Pinned PostToolUse trackers accept one file_path per call. Installed rc.4 apply_patch DTO authority is the input string patch payload; only optional non-addressing sandbox_permissions and justification may accompany it. ANY other own key, including legacy patch or forged file_path, is conflicting_native_fields with targetCount 0 and no file_path; missing/nonstring input or wrong-typed escalation is unsupported_native_payload. "
                           "Host adapter normalizes a single unambiguous installed input Add/Update target to canonical Edit plus one file_path. Under worktree_guard enforce, every limited or unsupported installed DTO is refused before the worker/ask path with a strict host deny carrying model-visible PATCH_TRACKING_LIMITED repair guidance. "
                           "Under separately controlled shadow and off modes, the same limited or hostile DTO is not refused: it reaches the real worker boundary with raw arguments untouched and no partial tracked path, and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. "
                           "Controls are synthetic canonical tool.pre events through the real adapter wire and real pinned worker, not a live installed-host tool invocation or filesystem edit. This is not an automatic multi-file tracker implementation.")
     emit("f07", "EV-BOUND-F07", ["EXT-F07"], [{"rowId": "EXT-F07", "aspect": "pinned-tracker-single-path-multi-target-boundary",
-          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.3 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence."}],
+          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.4 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence."}],
          oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json + pinned stop_background_gate/turn_end guard sources", "realWorker": "real Python HarnessWorker tool.pre through adapter wire tools/pre-execute controlled synthetic canonical events in enforce, shadow and off modes", "checks": f07["checks"]},
          expected={"single-add": "installed {input} Add File single target -> normalized canonical Edit args.file_path src/only.txt; host allow; real worker observes tool.pre", "single-update": "installed {input} Update File single target -> normalized canonical Edit args.file_path src/existing.txt; host allow; real worker observes tool.pre",
                    "legitimateEscalation": "installed input DTO plus optional sandbox_permissions and justification strings -> host allow, worker input keeps raw DTO fields plus one file_path",

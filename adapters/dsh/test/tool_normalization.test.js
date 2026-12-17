@@ -196,7 +196,7 @@ test('nonzero_and_unknown_exit_remain_wrapped', () => {
 });
 
 test('terminal_foreground_still_retires', () => {
-  // Installed rc.3 terminal foreground DTO: waitReason session_exit, exited
+  // Installed rc.4 terminal foreground DTO: waitReason session_exit, exited
   // status with numeric integer exitCode 0 and signal null, boolean truncated.
   const value = {
     kind: 'foreground', viewport: 'done', waitReason: 'session_exit',
@@ -750,7 +750,7 @@ test('agent_names_stay_agent_spawn_pre', () => {
 test('tool_fail_error_message_and_typed_integration flags', () => {
   assert.equal(events.classifyToolFailureInterrupt({ signal: { aborted: true } }, {}), true);
   assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { name: 'AbortError' } } }), true);
-  // Installed rc.3 dsh-tools contracts expose the bare wire codes (without a
+  // Installed rc.4 dsh-tools contracts expose the bare wire codes (without a
   // TOOL_ prefix); both are truthful interrupt evidence.
   assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'ABORTED' } } }), true);
   assert.equal(events.classifyToolFailureInterrupt({}, { error: { info: { code: 'ABORTED_BEFORE_DISPATCH' } } }), true);

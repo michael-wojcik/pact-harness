@@ -175,7 +175,7 @@ test('list_rejection_throw_nonarray_and_timeout_are_diagnosed', async (t) => {
 
 test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', async (t) => {
   const rawJobs = [
-    // Installed DSH rc.3 job producers: tool-bash emits 'bash', tool-pwsh emits
+    // Installed DSH rc.4 job producers: tool-bash emits 'bash', tool-pwsh emits
     // 'pwsh', tool-terminal emits 'pty-send', and tool-workflow emits 'workflow'.
     { id: 'run', kind: 'bash', label: 'run build\nwith controls\u0007', owner: RAW_SID, status: 'running', output: 'SECRET OUTPUT' },
     { id: 'pwsh', kind: 'pwsh', label: 'pwsh build with controls\u0007', owner: RAW_SID, status: 'running', output: { total: 0, earliest: 0 } },

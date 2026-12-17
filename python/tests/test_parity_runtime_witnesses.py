@@ -150,13 +150,14 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     assert ask_native["rawNativePostResult"] == ask_native["expectedRawNativePostResult"]
     assert ask_native["rawNativePostResult"]["value"]["kind"] == "foreground"
     assert ask_native["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
-    # The ask fixture must use the authoritative rc.3 snake_case input field,
-    # not the earlier camelCase guess, and the snake_case field must survive
+    # The ask fixture must use the authoritative rc.4 snake_case input field
+    # (legacy and timed parameter schemas both use multi_select), not the
+    # earlier camelCase guess, and the snake_case field must survive
     # normalization unchanged into the real worker input.
     ask_arm = _arm(traces["f01"], "ask-user-question-positive-mint-control")
     question = ask_arm["calls"][1]["events"][0]["tool"]["input"]["questions"][0]
     assert question["multi_select"] is False and "multiSelect" not in question
-    # rc.3 installed terminal foreground DTO has five required fields; the raw
+    # rc.4 installed terminal foreground DTO has five required fields; the raw
     # fixture is exact, while the real normalizer emits only flat Bash shape.
     terminal = by_name["foreground-terminal-send-retires"]
     raw_terminal = terminal["rawNativePostResult"]["value"]
@@ -173,8 +174,11 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     terminal_input = _arm(traces["f01"], "foreground-terminal-send-retires")["calls"][3]["events"][0]["tool"]["input"]
     assert "submit" not in terminal_input
     assert terminal_input["text"] == rw.MERGE_COMMAND and terminal_input["command"] == rw.MERGE_COMMAND
-    # Installed rc.3 emits no promoted terminal result; this arm is explicitly
-    # an unknown-kind synthetic negative control, not a native-shape claim.
+    # Installed rc.4 terminal_send emits foreground or background only, never
+    # promoted: rc.4 promoted is a bash/pwsh foreground-timeout tool-output
+    # kind, not a JobStatus or terminal_send output kind. This arm is explicitly
+    # a synthetic unknown-kind negative, distinct from a valid rc.4 bash/pwsh
+    # promoted DTO (which requires cwd and timeoutMs), not a native-shape claim.
     promoted = by_name["promoted-terminal-send-keeps-token"]
     assert promoted["rawNativePostResult"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
     assert promoted["calls"][3]["normalizedToolPayload"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
@@ -248,7 +252,7 @@ def test_f01_rejects_wrong_or_stale_native_fixture(traces):
 
 
 def test_f01_rejects_incomplete_stale_terminal_fixture(traces):
-    # An earlier fixture carried only {kind,viewport}; rc.3 requires all five
+    # An earlier fixture carried only {kind,viewport}; rc.4 requires all five
     # fields. Even if the normalized payload were right, the receipt predicate
     # must reject the stale raw fixture.
     for missing in ("waitReason", "sessionStatus", "truncated"):

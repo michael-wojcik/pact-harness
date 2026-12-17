@@ -93,7 +93,7 @@ export function canonicalize(name) {
   return CANONICAL_TOOLS[name] ?? name;
 }
 
-// Installed rc.3 dsh-fs-patch parse.ts grammar relevant to target discovery.
+// Installed rc.4 dsh-fs-patch parse.ts grammar relevant to target discovery.
 // It trims headers with Unicode White_Space (not JavaScript's whitespace set:
 // notably NEL U+0085 is White_Space but is not JS \s/trim whitespace), and its
 // fixed prefixes include the single required space after the colon. Extra

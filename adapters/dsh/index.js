@@ -1625,7 +1625,7 @@ function boundedTaskField(value, fallback = 'unknown') {
   return text;
 }
 
-// Installed DSH rc.3 declares four built-in job producer kinds, and all four
+// Installed DSH rc.4 declares four built-in job producer kinds, and all four
 // differ from (or need checking against) the pinned hook vocabulary:
 // - tool-bash registers kind 'bash' for background commands;
 // - tool-pwsh registers kind 'pwsh' for run_in_background and foreground

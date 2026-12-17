@@ -183,12 +183,16 @@ session. Both have `parity: proven` in the
 `merge_guard_pre` reads that key too, but its parity is not inferred from key
 identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
-enforced and the adapter lifecycle behavior is proven by landed tests. Round-5
+enforced and the adapter lifecycle behavior is proven by landed tests. The
+installed DSH executable was externally re-baselined from `rc.3` to `rc.4`
+during verification; this worktree did not patch the host, and the re-baseline
+superseded the Round-5 staged generation, which is not current official
+evidence. Round-5
 descriptor-only argument admission, owned-process cleanup, progress-aware runtime
 supervision and reclaim-guard safety changes invalidated earlier official receipts
-and bindings. Current proof is the final official Round-5
+and bindings. Current proof is the final official Round-6
 `EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen
-Round-5 source tree: schemaVersion 2, `comparison.result: match`, all 801
+Round-6 source tree: schemaVersion 2, `comparison.result: match`, all 801
 emitted predicates true and its full arm matrix of 27 unique arms matched
 pinned-hook expectations, bound to that source. Missing, stale, unaudited or
 mismatching evidence supplies no current proof. The runtime-witness suite
@@ -201,6 +205,14 @@ official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded
 historical evidence and cannot retain eligibility. The receipt runs
 the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
 against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix.
+
+The installed-host re-baseline audit confirmed the rc.4 foreground terminal result
+uses the closed five-key schema with default `submit: true`, and the installed-
+shaped native Bash nested foreground, `pwsh` promoted and workflow fixtures remain
+valid under rc.4. A promoted result is a bash/pwsh tool-output kind, not a
+`terminal_send` result or a `JobStatus`. These deterministic fixtures validate
+installed-shaped contracts; they do not exercise in-process input schemas or a
+complete Bash argument matrix.
 
 A successful guarded merge retires the token immediately (the next identical
 call is denied); a compound command whose guarded merge succeeded and whose later
@@ -233,7 +245,7 @@ The `terminal_send` command projection and result retirement are separate
 contracts. Canonical Bash args always delete raw `command` and derive
 `tool_input.command` from the native string `text` alone, including
 `submit: false` and staged pending calls, so pre-execute gates see the command.
-Result retirement requires the strict affirmative installed rc.3 foreground terminal
+Result retirement requires the strict affirmative installed rc.4 foreground terminal
 DTO and an affirmative native input: a plain object with exactly `kind`, `viewport`,
 `waitReason`, `sessionStatus` and `truncated`; `kind: "foreground"`; string
 `viewport`; boolean `truncated`; `waitReason: "session_exit"`; a plain
@@ -270,7 +282,7 @@ This is deterministic evidence from the real bridge, worker and pinned hooks, no
 live GitHub merge or a claim of installed-host model behaviour.
 
 The matrix row keeps its actual enforced/proven mode and records `eligible: true`
-only when that final official emitted and audited Round-5 receipt meets
+only when that final official emitted and audited Round-6 receipt meets
 schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source
 binding. Missing, stale, unaudited or mismatching evidence, or any schema,
 predicate or missing-arm mismatch, rolls eligibility back. Owned tests, local
@@ -368,7 +380,7 @@ state out of tests; short test-only socket roots are a portability boundary, not
 change to production socket paths.
 
 Test-only installed-ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js`
-reads the installed rc.3 `parsePatch` function from the ASAR read-only in memory,
+reads the installed rc.4 `parsePatch` function from the ASAR read-only in memory,
 without extraction or writing, and executes that real installed parser by default
 over a deterministic generated corpus. Two real-oracle lanes (measured read-only
 identity and admitted-single soundness) check that every adapter-admitted single

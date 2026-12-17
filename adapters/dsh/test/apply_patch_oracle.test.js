@@ -1,7 +1,8 @@
 /**
  * Round-4 NB-2: one-sided differential coverage against the real installed
- * DSH fs-patch parser (rc.3 parsePatch), with honest skip when the host app
- * artifact is absent. This file is test-only; it never writes to the app.
+ * DSH fs-patch parser (current installed rc.4 parsePatch, byte-identical to
+ * the historical rc.3 parser), with honest skip when the host app artifact is
+ * absent. This file is test-only; it never writes to the app.
  *
  * Safety property checked: whenever the adapter admits an apply_patch input
  * as kind='single', the installed oracle must accept the exact input and yield
@@ -414,13 +415,17 @@ test('installed_oracle_admitted_single_is_sound_for_deterministic_generated_corp
 });
 
 test('hermetic_behavior_snapshot_from_installed_rc3_is_static_not_live_oracle', () => {
-  // Observed once by executing the installed rc.3 parser entry lib/index.js
-  // (sha256 c70df243ca6524ef1f2209736a4c1b4609b683f35ff6f031d35c22397379ca8a)
-  // on 2026-12-17 against the double-quoted heredoc variant below. This is a
-  // static regression snapshot only: it does not execute or claim the real
-  // oracle and never replaces the live lane. Existing hand-authored adapter
-  // tests cover other wrapper forms; this anchor only records the oracle's
-  // observed acceptance of this distinct one-sided false-negative shape.
+  // Observed once by executing the then-installed rc.3 parser entry
+  // lib/index.js (sha256
+  // c70df243ca6524ef1f2209736a4c1b4609b683f35ff6f031d35c22397379ca8a) on
+  // 2026-12-17 against the double-quoted heredoc variant below. That
+  // observation is historical rc.3 provenance only: the current installed
+  // rc.4 parser entry has identical bytes and sha256 (Stage0 Round-6 host
+  // audit). This is a static regression snapshot only: it does not execute or
+  // claim the real oracle and never replaces the live lane. Existing
+  // hand-authored adapter tests cover other wrapper forms; this anchor only
+  // records the oracle's observed acceptance of this distinct one-sided
+  // false-negative shape.
   const snapshot = {
     label: 'double-quoted heredoc-wrapped Update is accepted by the real oracle but conservatively limited by the adapter',
     raw: '<<"EOF"\n*** Begin Patch\n*** Update File: src/wrapped.txt\n@@\n-old\n+new\n*** End Patch\nEOF',

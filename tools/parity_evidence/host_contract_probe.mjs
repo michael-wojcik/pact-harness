@@ -437,7 +437,7 @@ async function f07Control() {
   const multiAdd = '*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch';
   const outsidePwn = '*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch';
   const equality = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  // Authoritative installed rc.3 apply_patch DTO: input:string, optional
+  // Authoritative installed rc.4 apply_patch DTO: input:string, optional
   // non-addressing sandbox_permissions/justification strings, and NO other keys.
   // These are controlled synthetic calls through adapter.wire; no live host
   // tool execution or file edit is performed or claimed.
@@ -577,9 +577,9 @@ async function f07Control() {
     const shadowOffWarningText = nonEnforcedControls.map((c) => c.warningLines[0] || '').join('\n');
     const resultF07 = {
       boundary: 'installed/pinned source contracts + real adapter wire and real pinned Python worker controls using controlled synthetic installed-shaped apply_patch tool.pre events; NOT a live installed-host tool invocation or file edit',
-      controlKind: 'controlled synthetic canonical apply_patch inputs using the installed rc.3 DTO shape, passed directly to ctx.emit("tools/pre-execute") on the real adapter wire listener with the real HarnessWorker and pinned hooks',
+      controlKind: 'controlled synthetic canonical apply_patch inputs using the installed rc.4 DTO shape, passed directly to ctx.emit("tools/pre-execute") on the real adapter wire listener with the real HarnessWorker and pinned hooks',
       liveInstalledHostToolInvocation: false, liveFileEdits: false,
-      installedRc3ApplyPatchDto: { authoritativeInput: 'input: string (patch grammar)', optionalNonAddressingEscalation: ['sandbox_permissions', 'justification'], additionalOwnKeys: 'ANY other own key, including legacy patch or file_path, is conflicting_native_fields with targetCount 0 and no file_path', invalidShape: 'missing/nonstring input or wrong-typed escalation is unsupported_native_payload with targetCount 0' },
+      installedRc4ApplyPatchDto: { authoritativeInput: 'input: string (patch grammar)', optionalNonAddressingEscalation: ['sandbox_permissions', 'justification'], additionalOwnKeys: 'ANY other own key, including legacy patch or file_path, is conflicting_native_fields with targetCount 0 and no file_path', invalidShape: 'missing/nonstring input or wrong-typed escalation is unsupported_native_payload with targetCount 0' },
       enforcement: 'worktree_guard mode enforce: every limited native apply_patch case in cases (including hostile dual-key, forged file_path, extra raw key, missing/nonstring input and wrong-typed escalation) receives a strict host PreToolDecision {kind:"deny",reason:<PATCH_TRACKING_LIMITED + repair guidance>} before the worker/ask path; the worker is not called and next() is not called for refused limited cases. Allowed single unambiguous Add/Update input DTOs, including one with legitimate sandbox_permissions and justification strings, still reach the real worker and pinned hook boundary with exactly one normalized file_path.',
       limitedRepairGuidance: repairGuidance,
       nonEnforcedControls, shadowOffWarningText,

@@ -221,9 +221,11 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert original["receiptId"] == "EV-AF01-ORIGINAL" and retry["receiptId"] == "EV-AF01-RETRY"
     assert original["comparison"]["result"] == "match" and retry["comparison"]["result"] == "match"
     assert original["supersedes"] is None and retry["supersedes"] == "EV-AF01-ORIGINAL"
+    # The frozen code fixture is historical, but probe_fork.py stamps baseline.hostVersion
+    # from the currently installed `dsh --version`, so this assertion tracks the live host identity.
     for controlled_receipt in (original, retry):
         assert controlled_receipt["baseline"]["head"] == probe_fork.FIXTURE_BASELINE_HEAD
-        assert controlled_receipt["baseline"]["hostVersion"] == "0.3.0-rc.3"
+        assert controlled_receipt["baseline"]["hostVersion"] == "0.3.0-rc.4"
         assert controlled_receipt["inputs"]["controlledEvidence"]["liveHostTimingMeasured"] is False
     assert original["baseline"]["worktree"].startswith("committed-fixture://")
     assert "AF-01" in original["rows"] and "ROADMAP-G58-forge-readiness" in original["rows"]
@@ -398,10 +400,10 @@ def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_r
         assert isinstance(observed["externalLimit"], str) and observed["externalLimit"]
         assert observed["timestamp"].endswith("Z")
         assert all((root / a["path"]).is_file() for a in receipt["rawArtifacts"])
-        assert receipt["baseline"]["hostVersion"] == "0.3.0-rc.3"
-    # Host build pin is the current installed rc.3 artifact; receipts bind it.
-    assert boundaries.EXPECTED_ASAR_SHA256 == "caff416a44872491d48cc7262b440cf116c1dba18608e34d370f2e1472876988"
-    assert boundaries.EXPECTED_ASAR_BYTES == 246212513
+        assert receipt["baseline"]["hostVersion"] == "0.3.0-rc.4"
+    # Host build pin is the current installed rc.4 artifact; receipts bind it.
+    assert boundaries.EXPECTED_ASAR_SHA256 == "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314"
+    assert boundaries.EXPECTED_ASAR_BYTES == 246219346
     f07_observed = _json(root / "receipts/EV-BOUND-F07.json")["observed"]
     f07_obs = f07_observed["observation"]
     repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
@@ -412,7 +414,7 @@ def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_r
     assert "controlled synthetic" in f07_obs["boundary"] and "real adapter wire and real pinned Python worker" in f07_obs["boundary"]
     assert f07_obs["controlKind"].startswith("controlled synthetic canonical apply_patch inputs")
     assert f07_obs["liveInstalledHostToolInvocation"] is False and f07_obs["liveFileEdits"] is False
-    dto = f07_obs["installedRc3ApplyPatchDto"]
+    dto = f07_obs["installedRc4ApplyPatchDto"]
     assert dto["authoritativeInput"] == "input: string (patch grammar)"
     assert dto["optionalNonAddressingEscalation"] == ["sandbox_permissions", "justification"]
     assert "conflicting_native_fields" in dto["additionalOwnKeys"] and "no file_path" in dto["additionalOwnKeys"]
@@ -637,7 +639,7 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     bounds = f04["timing"]["hangingElapsedMsBoundsMs"]
     assert bounds["lowerInclusive"] <= controls["hanging"]["elapsedMs"] < bounds["upperExclusive"]
     assert f04["warningText"].startswith("pact-dsh: JOBS_SERVICE_UNAVAILABLE ") and f04["workerWarnings"] == []
-    # Real worker F07 (round two): installed rc.3 apply_patch DTO authority is the
+    # Real worker F07 (round two): installed rc.4 apply_patch DTO authority is the
     # input string payload plus optional non-addressing escalation. Tests drive
     # controlled synthetic canonical events through the real wire/worker only.
     f07 = report["f07"]
@@ -648,7 +650,7 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert "controlled synthetic" in f07["boundary"] and "real adapter wire and real pinned Python worker" in f07["boundary"]
     assert f07["controlKind"].startswith("controlled synthetic canonical apply_patch inputs")
     assert 'ctx.emit("tools/pre-execute")' in f07["controlKind"] and "real HarnessWorker" in f07["controlKind"]
-    dto = f07["installedRc3ApplyPatchDto"]
+    dto = f07["installedRc4ApplyPatchDto"]
     assert dto["authoritativeInput"] == "input: string (patch grammar)"
     assert dto["optionalNonAddressingEscalation"] == ["sandbox_permissions", "justification"]
     assert "conflicting_native_fields" in dto["additionalOwnKeys"] and "targetCount 0" in dto["additionalOwnKeys"]
@@ -1055,7 +1057,7 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     forged["f05"]["calls"][4]["decision"]["reason"] = "hook asked to stop"
     bad(forged)
 
-    # F07: truthful controlled-synthetic disclosure; installed rc.3 DTO authority.
+    # F07: truthful controlled-synthetic disclosure; installed rc.4 DTO authority.
     for field, value in (("liveInstalledHostToolInvocation", True), ("liveFileEdits", True),
                          ("boundary", "live installed-host invocation and file edit"),
                          ("controlKind", "live host apply_patch invocation"),
@@ -1069,7 +1071,7 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     for key, value in (("authoritativeInput", "patch: string"), ("optionalNonAddressingEscalation", ["file_path"]),
                        ("additionalOwnKeys", "legacy patch is accepted"), ("invalidShape", "accepted")):
         forged = copy.deepcopy(report)
-        forged["f07"]["installedRc3ApplyPatchDto"][key] = value
+        forged["f07"]["installedRc4ApplyPatchDto"][key] = value
         bad(forged)
     forged = copy.deepcopy(report)
     forged["f07"]["pinnedTrackerContract"]["note"] = "multi-file tracking supported"

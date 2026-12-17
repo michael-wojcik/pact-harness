@@ -94,7 +94,7 @@ function listing(root) {
 }
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
 function installedForegroundBashResult(cwd, text = OK_LINE) {
-  // Installed @deepseek-ai/dsh-tool-bash 0.3.0-rc.3 foreground return shape.
+  // Installed @deepseek-ai/dsh-tool-bash 0.3.0-rc.4 foreground return shape.
   // This is the real nested DTO, NOT a synthetic flat {stdout,stderr,exitCode}.
   return {
     kind: 'foreground', cwd, exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 120000,
@@ -102,9 +102,14 @@ function installedForegroundBashResult(cwd, text = OK_LINE) {
   };
 }
 function installedTerminalForegroundResult() {
-  // Installed @deepseek-ai/dsh-tool-terminal 0.3.0-rc.3 output schema:
+  // Installed @deepseek-ai/dsh-tool-terminal 0.3.0-rc.4 output schema:
   // kind, viewport, waitReason (enum), sessionStatus (required), truncated.
-  // All five are required; additionalProperties is false. Round-4 affirmative
+  // All five are required; additionalProperties is false. In this rc.4
+  // terminal_send schema, background registers a job of kind 'pty-send' and
+  // returns {kind:'background',jobId}; foreground returns this shape. The tool
+  // has no promoted output (rc.4 promoted is only a bash/pwsh foreground-
+  // timeout tool-output kind, not a JobStatus or terminal_send output kind).
+  // Round-4 affirmative
   // completion fixture: the session exited normally (numeric exitCode 0, no
   // signal), so waitReason is session_exit rather than an uncertain idle/running
   // wait. terminal_send is called with the submitted-input default (no submit).
@@ -376,7 +381,7 @@ async function runF01() {
     mutate(dto);
     return { value: dto };
   };
-  // rc.3 installed @deepseek-ai/dsh-tool-bash and dsh-tool-terminal fixtures.
+  // rc.4 installed @deepseek-ai/dsh-tool-bash and dsh-tool-terminal fixtures.
   // Positive arms use installed-shaped affirmative results (dynamic cwd is
   // each scratch project). Negative DTO arms each change ONE completion,
   // submission, or structural factor so the discriminator proves each guard
@@ -398,7 +403,7 @@ async function runF01() {
     { name: 'unknown-interruption-fails-closed-keeps-token', description: 'Unknown interruption: event emits is_interrupt:null; adapter must fail closed as legacy is_interrupt:true, so token stays even with success-looking message.', command: merge,
       ...bashPre,
       postResult: { isError: true, error: { message: 'Killed after command output:\n' + OK_LINE } }, expectRetired: false },
-    { name: 'foreground-terminal-send-retires', description: 'Round-4 truthful affirmative completion: installed-schema rc.3 DSH terminal_send foreground result with waitReason session_exit and sessionStatus exited/exitCode 0/signal null, submitted input (submit omitted), full required fields. Only this affirmative completion normalizes its viewport to flat Bash success and retires the token.', command: merge,
+    { name: 'foreground-terminal-send-retires', description: 'Round-4 truthful affirmative completion: installed-schema rc.4 DSH terminal_send foreground result with waitReason session_exit and sessionStatus exited/exitCode 0/signal null, submitted input (submit omitted), full required fields. Only this affirmative completion normalizes its viewport to flat Bash success and retires the token.', command: merge,
       ...terminalPre, postResult: () => ({ value: installedTerminalForegroundResult() }), expectRetired: true },
     { name: 'negative-terminal-exited-nonzero-keeps-token', description: 'Uncertain/failed terminal completion: foreground session_exit result reports sessionStatus exited with exitCode 1 and signal null. Success-looking viewport must stay wrapped {value}; pinned post sees no completed success and the token stays active until next pre consumes a use.', command: merge,
       ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('exited-nonzero') }), expectRetired: false },
@@ -414,9 +419,9 @@ async function runF01() {
       ...terminalPre, preArgs: { text: merge, submit: false }, postResult: () => ({ value: uncertainTerminalForegroundResult('submit-false') }), expectRetired: false },
     { name: 'negative-terminal-exited-running-contradiction-keeps-token', description: 'Malformed contradictory terminal result: waitReason session_exit claims the wait ended but sessionStatus is still running. Must fail toward keeping wrapped {value}; token stays active.', command: merge,
       ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('exited-running-contradiction') }), expectRetired: false },
-    { name: 'background-terminal-send-keeps-token', description: 'DSH terminal_send background is dispatched, not completed; passthrough {value} does not retire token.', command: merge,
+    { name: 'background-terminal-send-keeps-token', description: 'DSH rc.4 terminal_send background returns {kind:background,jobId} and registers a job of kind pty-send; dispatched, not completed, so passthrough {value} does not retire token.', command: merge,
       ...terminalPre, postResult: { value: { kind: 'background', jobId: 'job-42' } }, expectRetired: false },
-    { name: 'promoted-terminal-send-keeps-token', description: 'Synthetic unknown-kind control: installed rc.3 DSH terminal_send emits only foreground or background, never promoted. An unknown/dispatched non-foreground kind stays wrapped {value} and does not retire token.', command: merge,
+    { name: 'promoted-terminal-send-keeps-token', description: 'Synthetic unknown-kind terminal control: installed rc.4 terminal_send emits only foreground or background (background registers a pty-send job), never promoted; rc.4 promoted is a bash/pwsh foreground-timeout tool-output kind, not a JobStatus and not a terminal_send output kind. This synthetic terminal value is deliberately not a valid rc.4 bash/pwsh promoted DTO (which requires cwd and timeoutMs). An unknown/dispatched non-foreground kind stays wrapped {value} and does not retire token.', command: merge,
       ...terminalPre, postResult: { value: { kind: 'promoted', jobId: 'job-42', output: '' } }, expectRetired: false },
     { name: 'ask-user-question-positive-mint-control', description: 'Positive control: affirmative answers still mint a token; a real installed foreground Bash DTO success then retires it.', command: merge,
       ...bashPre, postResult: realDtoSuccess, expectRetired: true },
