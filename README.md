@@ -185,28 +185,7 @@ identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
 enforced and the adapter lifecycle behavior is proven by landed tests. The
 installed DSH executable was externally re-baselined from `rc.3` to `rc.4`
-during verification; this worktree did not patch the host. Round-7 corrections to
-the conservative apply_patch recognizer, native pwsh result normalization and
-AskUserQuestion hook-facing projection, together with the Round-6 external host
-re-baseline and Round-5 descriptor-only argument admission, owned-process
-cleanup, progress-aware runtime supervision and reclaim-guard safety changes,
-changed the source or target host and invalidated earlier official receipts and
-bindings. Current proof is the final official Round-7
-`EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen
-Round-7 source tree: schemaVersion 2, `comparison.result: match`, all 801
-emitted predicates true and its full arm matrix of 27 unique arms matched
-pinned-hook expectations, bound to that source. Missing, stale, unaudited or
-mismatching evidence supplies no current proof. The runtime-witness suite
-exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus
-exactly seven uncertain terminal arms, each carrying a success-looking viewport and
-preserving the wrapped raw DTO and active real token; the exact seven arm shapes
-and the broader direct-test negatives are listed below. These are the deterministic
-measures a matching official receipt verifies. The Round-6 official, Round-5
-staged (never official), Round-4 official, Round-3 official, Round-2, Round-1
-`rc.3` and flat-only receipts are superseded historical evidence and cannot
-retain eligibility. The receipt runs
-the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
-against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix.
+during verification; this worktree did not patch the host. Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, together with Round-7 parser, pwsh and answer-projection changes, the Round-6 external host re-baseline and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes, changed the source and invalidated earlier official receipts and bindings. Current proof is the final official Round-8 `EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, `comparison.result: match`, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source. Missing, stale, unaudited or mismatching evidence supplies no current proof. The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms, each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token; the exact seven arm shapes and the broader direct-test negatives are listed below. These are the deterministic measures a matching official receipt verifies. The Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded historical evidence and cannot retain eligibility. The receipt runs the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix. The Round-8 consent and overlong-socket refusal corrections have owned JS and real-pinned-hook witnesses; neither adds a dedicated pwsh/custom-answer arm or a runtime-witness arm to that measured 27-arm/801-predicate list.
 
 The installed-host re-baseline audit confirmed the rc.4 foreground terminal result
 uses the closed five-key schema with default `submit: true`, and the installed-
@@ -288,37 +267,31 @@ active.
 The raw native result and arguments stay untouched. Background, promoted
 and absent session exit statuses also keep the token. Conflict/non-merge failure,
 known interruption, unknown interruption (fail-closed `is_interrupt: true`) and
-un-normalized shapes keep it active; a genuine offered-label approval mints the
-token and cancellation does not.
+un-normalized shapes keep it active; an ordinary proven single-select click on one
+ exact offered label or an unambiguous Recommended restoration can mint the token,
+ while cancellation and every tagged form does not. The narrower consent rules are
+ stated below.
 
-For AskUserQuestion the hook-facing dict is keyed by question text and is separate
-from the untouched model-facing result. Questions qualify only with string `id`
-and string `question`; answers match by `id`, selected entries are truthy strings,
-and offered option labels that are strings form the collision set. A selected-only
-answer uses `selected.join(', ')`, so a pure offered-label click still mints.
-A non-blank string `custom` is preserved verbatim, including surrounding
-whitespace; a non-string, absent or whitespace-only `custom` is no custom text.
-An answer with neither selected strings nor custom text is skipped. A custom-only
-answer projects as `[PACT custom answer] ` plus the raw custom text; a mixed
-answer projects as `[PACT selected] ` plus `selected.join(', ')`, then
-`; [PACT custom answer] `, then the raw custom text. If that encoding equals any
-offered label, append ` [collision N]` to the base encoding with the smallest
-integer `N` starting at 2 that avoids every offered label. Thus a custom-bearing
-encoding never equals an offered label: the pinned hook sees a mismatch and gives
-its refusal advisory without minting or consuming a token, even when the offered
-labels include the base encoding or proposed suffixed forms. The dict keys are own
-enumerable data properties (including prototype-named question text), with no
-prototype pollution.
+For `AskUserQuestion`, the pinned hook sees a fresh hook-facing projection and dict keyed by question text; native/model-facing args and result stay untouched. Raw questions are copied into fresh records. Among own plain-data descriptor mode fields, only both `multi_select` and `multiSelect` absent or literal boolean false is proven single-select; any true, nonboolean/null/number/string, conflicting value or malformed/non-plain question fails closed to hook-facing `multiSelect: true`. Valid snake_case true/false projects camelCase true/false. Questions qualify only with string `id` and string `question`; answers match by `id`, only nonempty string selections are retained, and offered string option labels form the collision set.
+
+A raw selected-only click is normalized to an original offered label only when the question is proven single-select, has no duplicate offered string labels and no custom text, and raw `selected` is an array with exactly one nonempty string. If submitted is exactly an offered label, that exact offered string wins, even if another offered label could strip to it; otherwise it is restored only when exactly one offered label strips to it under installed rc.4's Recommended-suffix regex `/\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i`. Multiple matching offered labels are ambiguous. Zero matches or an unoffered label is tagged. Multi-select answers even with a single clicked label, multi-element/mixed/trailing-empty raw selections, malformed/unoffered selections and any answered question with duplicate offered labels are never raw clicks. All other selected-bearing answers encode deterministically as `[PACT selected] ` plus retained selections joined with `, `; ` [collision N]` is appended using the smallest integer `N` starting at 2 that avoids every offered label. Such tagged answers never equal an offered label, never mint, and are never omitted as answers.
+
+A non-blank string `custom` is preserved verbatim, including surrounding whitespace; non-string, absent or whitespace-only `custom` is no custom text. An answer with neither retained selected strings nor nonblank custom is skipped. Custom-only encodes as `[PACT custom answer] ` plus raw custom text; selected-plus-custom as `[PACT selected] ` plus `selected.join(', ')`, then `; [PACT custom answer] `, then raw custom text. Both use the same collision-safe suffix against every offered label, so any custom-bearing answer is tagged, never equals an offered label and never mints or consumes a token. Real pinned `merge_guard_post` tests confirm ordinary single-select clicks can mint and successful Bash consumes, while multi-select, duplicate-label and ambiguous/custom-bearing cases never mint; an unambiguous Recommended restoration can mint and an exact offered label takes precedence over another stripped label. These are hook-facing tests, not live UI clicks. Dict keys are own enumerable data properties (including prototype-named question text), with no prototype pollution.
 
 The matrix row keeps its actual enforced/proven mode and records `eligible: true`
-only when that final official emitted and audited Round-7 receipt meets
+only when that final official emitted and audited Round-8 receipt meets
 schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source
-binding. This `promotion.eligible` is a declarative static matrix field checked by
-`gates.py` and verified by the evidence audit and tests; it is not an executable
-runtime rollback switch, and stale evidence does not rewrite live gate behavior.
-Missing, stale, unaudited or mismatching evidence supplies no current proof and
-cannot support `eligible: true`. Owned tests, local candidate counts or superseded
-receipts alone never supply that eligibility.
+binding. Promotion eligibility is a human-maintained static declaration in the
+governance matrix, bound by owned governance docs and tests rather than enforced
+or verified by `audit_receipts`. The generic evidence audit validates receipt,
+schema, manifest, inventory, archive and closure structure only; it never reads
+`gate-matrix.json` or checks per-receipt gate coverage or promotion eligibility.
+`gates.py` checks static parity/blocker consistency only, not measured evidence
+coverage. Audit success therefore says nothing about whether `eligible: true` is
+justified; missing, stale, unaudited or mismatching evidence supplies no current
+proof and cannot justify `eligible: true`, and stale evidence never rewrites live
+gate behavior. Owned tests, local candidate counts or superseded receipts alone
+never supply that eligibility.
 Every other gate remains `shadow` and
 promotion-ineligible for the reasons recorded per row in the matrices; a matching
 deterministic runtime receipt does not promote a gate whose host control channel
@@ -408,8 +381,7 @@ Hermetic acceptance runs require a clean isolated environment with scratch
 socket-safe `TMPDIR` under `/tmp` (macOS `AF_UNIX` path limit), explicit
 `PYTHONPATH` pointing at this checkout's absolute `python/src`, and no inherited
 `CLAUDE_CONFIG_DIR` for Node commands. Keep Git configuration and other ambient
-state out of tests; short test-only socket roots are a portability boundary, not a
-change to production socket paths.
+state out of tests; short test-only socket roots remain a hermetic test portability constraint. Production worker startup also fails closed on an overlong path: Round-8 `preparePrivateSocketPath` preflights the resolved socket path UTF-8 byte length before creating directories, changing modes or spawning. Including the terminating NUL, macOS/Darwin permits at most 103 path bytes in a 104-byte buffer and Linux at most 107 in a 108-byte buffer; other platforms conservatively use the 104-byte/103-byte bound, and the Linux constant is not host-probed here. An overlong path raises the typed `WORKER_SOCKET_PATH_TOO_LONG` / `WorkerSocketPathError` naming actual and permitted bytes with guidance to configure a shorter `stateRoot` or `socketPath`. `HarnessWorker` preserves it as a non-retryable start failure, so `retryStale` never retries it. There is no silent relocation or insecure fallback directory, while valid short roots and genuine stale-tree retries are unchanged.
 
 Test-only installed-ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js`
 reads the installed rc.4 `parsePatch` function from the ASAR read-only in memory,

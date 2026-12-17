@@ -620,6 +620,14 @@ export function normalizeArguments(canonical, rawArgs, native) {
     delete args.command;
     if (typeof args.text === 'string') args.command = args.text;
   }
+  if (canonical === 'AskUserQuestion' && Array.isArray(args.questions)) {
+    // Installed input spells the mode multi_select; the vendored merge guard
+    // reads camelCase multiSelect. Project every question into a fresh
+    // hook-facing record, never mutating the model-facing native arguments.
+    // Only a proven single-select question may carry a raw click; malformed or
+    // conflicting mode fields fail closed as multi-select.
+    args.questions = args.questions.map(projectHookQuestion);
+  }
   if (TASK_WRITE_TOOLS.has(canonical)) return normalizeTaskArguments(args, native);
   return args;
 }
@@ -804,18 +812,12 @@ function installedTerminalSuccessViewport(value, input) {
 }
 
 /**
- * Encode a nonblank custom answer (alone or alongside clicked labels) as a
- * deterministic tagged string containing the original custom text and every
- * selected label. A custom-bearing value must never equal any option label
- * offered by that question: free-form/user text is not a click and must not
- * mint an approval. If the base encoding itself collides with an offered
- * label, append the lowest deterministic collision suffix that is not equal
- * to any offered label for the question.
+ * Deterministic tagged encoding that can never equal an offered option label.
+ * Used for free-form custom text, malformed/unoffered selections and questions
+ * that cannot be treated as a single unambiguous click (multi-select or
+ * duplicate labels). The lowest collision suffix not offered wins.
  */
-function encodeCustomAnswer(selected, custom, offeredLabels) {
-  const base = selected.length
-    ? `[PACT selected] ${selected.join(', ')}; [PACT custom answer] ${custom}`
-    : `[PACT custom answer] ${custom}`;
+function encodeCollisionSafeAnswer(base, offeredLabels) {
   let encoded = base;
   let collision = 2;
   while (offeredLabels.has(encoded)) {
@@ -823,6 +825,47 @@ function encodeCustomAnswer(selected, custom, offeredLabels) {
     collision += 1;
   }
   return encoded;
+}
+
+/** Preserve both clicked labels and any nonblank custom caveat without minting. */
+function encodeCustomAnswer(selected, custom, offeredLabels) {
+  const base = selected.length
+    ? `[PACT selected] ${selected.join(', ')}; [PACT custom answer] ${custom}`
+    : `[PACT custom answer] ${custom}`;
+  return encodeCollisionSafeAnswer(base, offeredLabels);
+}
+
+// Installed rc.4 UI removes a trailing recommended marker on submit. Mirror
+// its exact ASCII/fullwidth-parentheses, case-insensitive suffix grammar.
+const RECOMMENDED_LABEL_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
+
+function parseRecommendedLabel(label) {
+  return label.replace(RECOMMENDED_LABEL_SUFFIX, '');
+}
+
+/**
+ * Read both installed snake_case and vendored camelCase selection modes from
+ * the question's own data descriptors. Only literal false or absence is
+ * single-select; true, nonboolean values and conflicting fields are multi.
+ */
+function questionSelectionIsMulti(question) {
+  const fields = readPlainJsonFields(question);
+  if (!fields) return true;
+  let multi = false;
+  for (const key of ['multi_select', 'multiSelect']) {
+    if (!fields.has(key)) continue;
+    const mode = fields.get(key);
+    if (typeof mode !== 'boolean') return true;
+    if (mode === true) multi = true;
+  }
+  return multi;
+}
+
+/** Fresh hook-facing question with the pinned guard's camelCase mode key. */
+function projectHookQuestion(question) {
+  const projected = snapshotPlainJsonRecord(question) ?? {};
+  projected.multiSelect = questionSelectionIsMulti(question);
+  return projected;
 }
 
 function answersByQuestion(input, value) {
@@ -833,12 +876,24 @@ function answersByQuestion(input, value) {
   for (const question of questions) {
     if (question && typeof question.id === 'string' && typeof question.question === 'string') {
       const offeredLabels = new Set();
+      const offeredList = [];
+      let hasDuplicateOfferedLabels = false;
       if (Array.isArray(question.options)) {
         for (const option of question.options) {
-          if (option && typeof option.label === 'string') offeredLabels.add(option.label);
+          if (option && typeof option.label === 'string') {
+            if (offeredLabels.has(option.label)) hasDuplicateOfferedLabels = true;
+            offeredLabels.add(option.label);
+            offeredList.push(option.label);
+          }
         }
       }
-      byId.set(question.id, { text: question.question, offeredLabels });
+      byId.set(question.id, {
+        text: question.question,
+        offeredLabels,
+        offeredList,
+        hasDuplicateOfferedLabels,
+        provenSingleSelect: !questionSelectionIsMulti(question),
+      });
     }
   }
   const byText = {};
@@ -846,22 +901,43 @@ function answersByQuestion(input, value) {
     if (!answer || typeof answer !== 'object') continue;
     const entry = byId.get(typeof answer.id === 'string' ? answer.id : '');
     if (!entry) continue;
-    const selected = Array.isArray(answer.selected)
-      ? answer.selected.filter((label) => typeof label === 'string' && label)
+    const rawSelected = answer.selected;
+    const selected = Array.isArray(rawSelected)
+      ? rawSelected.filter((label) => typeof label === 'string' && label)
       : [];
+    const singleRawSelection = Array.isArray(rawSelected) && rawSelected.length === 1
+      && typeof rawSelected[0] === 'string' && rawSelected[0].length > 0;
     const customText = typeof answer.custom === 'string' && answer.custom.trim().length > 0
       ? answer.custom
       : null;
     if (!selected.length && customText === null) continue;
-    // Selected-only stays byte-for-byte the clicked labels so pinned hooks can
-    // still match exact option labels and mint legitimate approvals. A
-    // nonblank custom value is always encoded, including when clicked labels
-    // are also present, so it can never impersonate a pure click. Blank custom
-    // is absent and an explicit skip (no selected labels, no custom) stays
-    // unmapped.
-    const normalized = customText === null
-      ? selected.join(', ')
-      : encodeCustomAnswer(selected, customText, entry.offeredLabels);
+    let normalized;
+    if (customText !== null) {
+      // Nonblank custom is always tagged, alone or alongside clicked labels.
+      normalized = encodeCustomAnswer(selected, customText, entry.offeredLabels);
+    } else if (entry.provenSingleSelect && !entry.hasDuplicateOfferedLabels && singleRawSelection) {
+      // A raw selected-only answer is a click only when it names exactly one
+      // offered label of a proven single-select question with no duplicate
+      // offered labels. Mirror installed UI submission: an exact offered label
+      // stays untouched; otherwise only an unambiguous recommended-suffix
+      // restoration may map back to its single original offered label.
+      const submitted = rawSelected[0];
+      let clickedLabel = null;
+      if (entry.offeredLabels.has(submitted)) {
+        clickedLabel = submitted;
+      } else {
+        const restored = entry.offeredList.filter((label) => parseRecommendedLabel(label) === submitted);
+        if (restored.length === 1) clickedLabel = restored[0];
+      }
+      normalized = clickedLabel !== null
+        ? clickedLabel
+        : encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, entry.offeredLabels);
+    } else {
+      // Multi-select (including one clicked label), duplicate offered labels,
+      // unoffered or malformed selections are tagged and never equal an
+      // offered label, so pinned exact-label matching cannot mint from them.
+      normalized = encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, entry.offeredLabels);
+    }
     // defineProperty keeps keys such as __proto__ as own enumerable answers
     // instead of invoking Object.prototype.__proto__ setter semantics.
     Object.defineProperty(byText, entry.text, {

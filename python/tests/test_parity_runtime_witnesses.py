@@ -150,13 +150,15 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     assert ask_native["rawNativePostResult"] == ask_native["expectedRawNativePostResult"]
     assert ask_native["rawNativePostResult"]["value"]["kind"] == "foreground"
     assert ask_native["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
-    # The ask fixture must use the authoritative rc.4 snake_case input field
-    # (legacy and timed parameter schemas both use multi_select), not the
-    # earlier camelCase guess, and the snake_case field must survive
-    # normalization unchanged into the real worker input.
+    # Round-8 U1/UA projection contract: the native/model-facing fixture uses
+    # the authoritative rc.4 snake_case `multi_select: false`. The hook-facing
+    # normalized question preserves that field and adds the projected
+    # `multiSelect: false` on a fresh record; both exact fields must reach the
+    # real worker event. Native-input immutability is checked separately below
+    # against the actual normalizer.
     ask_arm = _arm(traces["f01"], "ask-user-question-positive-mint-control")
     question = ask_arm["calls"][1]["events"][0]["tool"]["input"]["questions"][0]
-    assert question["multi_select"] is False and "multiSelect" not in question
+    assert question["multi_select"] is False and question["multiSelect"] is False
     # rc.4 installed terminal foreground DTO has five required fields; the raw
     # fixture is exact, while the real normalizer emits only flat Bash shape.
     terminal = by_name["foreground-terminal-send-retires"]
@@ -228,6 +230,53 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     assert legacy["eventSentToWorker"]["tool"]["result"] == legacy["oldNormalizedOutput"]
     assert legacy["tokensByStage"]["afterLegacyPost"] == ["base", "use-1"]
     assert legacy["tokensByStage"]["afterNextPre"] == ["consumed", "use-1", "use-2"]
+
+
+def test_ask_user_question_projection_is_hook_facing_and_leaves_raw_native_untouched():
+    # Normalized worker input is hook-facing, not the raw/model-facing native
+    # arguments. Exercise the actual adapter normalizer with the exact native
+    # fixture used by the positive bridge arm: the input stays snake_case-only
+    # and unmutated, while a distinct hook-facing record carries both the
+    # authoritative snake_case field and the projected camelCase boolean.
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node runtime required for runtime-witness tests")
+    raw_args = {
+        "questions": [{
+            "id": "merge-confirm",
+            "question": "Confirm merge of PR #42 to main?",
+            "header": "Merge",
+            "options": [
+                {"label": "Yes, merge", "description": "Run `gh pr merge 42 --squash`"},
+                {"label": "Cancel", "description": "Abort the merge"},
+            ],
+            "multi_select": False,
+        }]
+    }
+    tools_path = WT / "adapters" / "dsh" / "lib" / "tools.js"
+    script = (
+        "import { pathToFileURL } from 'node:url';\n"
+        "import { readFileSync } from 'node:fs';\n"
+        f"const tools = await import(pathToFileURL({json.dumps(str(tools_path))}).href);\n"
+        "const raw = JSON.parse(readFileSync(0, 'utf8')).rawArgs;\n"
+        "const normalized = tools.normalizeArguments('AskUserQuestion', raw, 'ask_user_question');\n"
+        "process.stdout.write(JSON.stringify({rawAfter: raw, normalized, "
+        "freshQuestionRecord: normalized.questions[0] !== raw.questions[0]}));\n"
+    )
+    probe = subprocess.run(
+        [node, "--input-type=module", "--eval", script],
+        input=json.dumps({"rawArgs": raw_args}),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert probe.returncode == 0, probe.stderr[-2000:]
+    observed = json.loads(probe.stdout)
+    assert observed["rawAfter"] == raw_args
+    assert observed["rawAfter"]["questions"][0]["multi_select"] is False
+    assert "multiSelect" not in observed["rawAfter"]["questions"][0]
+    assert observed["freshQuestionRecord"] is True
+    hook_question = observed["normalized"]["questions"][0]
+    assert hook_question == raw_args["questions"][0] | {"multiSelect": False}
+    assert hook_question["multi_select"] is False and hook_question["multiSelect"] is False
 
 
 def test_f01_rejects_unnormalized_native_success_shape(traces):

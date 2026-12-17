@@ -638,8 +638,16 @@ test('independent_scope_derivation_validates_rpc_claims_for_normal_subdir_and_li
   const root = fs.realpathSync(scratch(t));
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
+  // Fixture construction must not inherit a developer's global excludes,
+  // hooks, or command-scope config; the repository commands remain real git.
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  for (const key of Object.keys(gitEnv)) {
+    if (/^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+|PARAMETERS)$/.test(key)) delete gitEnv[key];
+  }
   const git = (cwd, ...args) => {
-    const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    const result = spawnSync('git', ['-C', cwd, '-c', 'core.excludesFile=/dev/null', ...args], {
+      encoding: 'utf8', env: gitEnv,
+    });
     assert.equal(result.status, 0, 'git ' + args.join(' ') + ': ' + result.stderr);
     return result.stdout;
   };

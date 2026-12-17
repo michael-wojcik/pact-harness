@@ -779,12 +779,14 @@ test('AskUserQuestion results carry the canonical answers dict for the hooks', (
     answers: { 'Approve merge?': 'Merge PR #3 when green' },
   });
 
-  // Multiple labels selected for one question are joined with ', '.
+  // Round-8 SEC: multiple labels for one question are never admitted as a raw
+  // clickable answer. Even on this single-select fixture the extra selection is
+  // deterministically tagged as a nonmatching value for the pinned hook.
   const multi = events.toolEvent('tool.post', exec, {}, {
     value: { answers: [{ id: 'q1', selected: ['Merge PR #3 when green', 'Also tag it'] }] },
   });
   assert.deepEqual(multi.tool.result, {
-    answers: { 'Approve merge?': 'Merge PR #3 when green, Also tag it' },
+    answers: { 'Approve merge?': '[PACT selected] Merge PR #3 when green, Also tag it' },
   });
 
   // The failure path keeps the error shape, and other tools keep { value }.

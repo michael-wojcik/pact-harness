@@ -32,6 +32,7 @@ export const SUPPORTED_ENVELOPE_VERSIONS = Object.freeze([1, 2]);
 export const REQUIRED_DIRECTIVES = Object.freeze(['turn_stop']);
 export const WORKER_CAPABILITY_MISSING = 'worker_capability_missing';
 export const WORKER_CAPABILITY_MALFORMED = 'worker_capability_malformed';
+export const WORKER_SOCKET_PATH_TOO_LONG = 'WORKER_SOCKET_PATH_TOO_LONG';
 
 /** A structured failure of worker capability negotiation (never silent success). */
 export class WorkerCapabilityError extends Error {
@@ -42,6 +43,25 @@ export class WorkerCapabilityError extends Error {
   }
 }
 
+// AF_UNIX sockaddr_un.sun_path includes the terminating NUL. macOS/Darwin and
+// the BSDs allow 103 path bytes (104-byte buffer); Linux allows 107 (108-byte
+// buffer). A path that does not fit fails at bind time, never by selecting an
+// insecure fallback directory.
+const AF_UNIX_SUN_PATH_BYTES = process.platform === 'linux' ? 108 : 104;
+
+/** A deterministic, non-retryable refusal of an overlong AF_UNIX socket path. */
+export class WorkerSocketPathError extends Error {
+  constructor(message, { path: socketPath, actualBytes, limitBytes, maxPathBytes, cause } = {}) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'WorkerSocketPathError';
+    this.code = WORKER_SOCKET_PATH_TOO_LONG;
+    this.path = socketPath;
+    this.actualBytes = actualBytes;
+    this.limitBytes = limitBytes;
+    this.maxPathBytes = maxPathBytes;
+  }
+}
+
 //: How many tree moves one evaluation may absorb. The worker refuses a stale
 //: request BEFORE it dispatches any hook, so a retry cannot double-apply a
 //: gate; the bound only stops a pathological tree that keeps changing.
@@ -49,7 +69,7 @@ export const MAX_TREE_RETRIES = 4;
 
 let socketCounter = 0;
 
-/** A per-process socket path short enough for a unix socket. */
+/** Derive the next per-process socket path; preparePrivateSocketPath enforces its AF_UNIX byte limit. */
 export function socketPathFor(stateRoot, pid = process.pid) {
   socketCounter += 1;
   const stem = `dsh-${pid}-${socketCounter}.sock`;
@@ -73,6 +93,15 @@ export function socketPathFor(stateRoot, pid = process.pid) {
 export function preparePrivateSocketPath(socketPath, stateRoot, { configured = false } = {}) {
   if (typeof configured !== 'boolean') throw new TypeError('pact-dsh: configured socket parent mode must be a boolean');
   const absoluteSocket = path.resolve(String(socketPath));
+  const actualBytes = Buffer.byteLength(absoluteSocket, 'utf8');
+  const limitBytes = AF_UNIX_SUN_PATH_BYTES;
+  const maxPathBytes = limitBytes - 1;
+  if (actualBytes > maxPathBytes) {
+    throw new WorkerSocketPathError(
+      `pact-dsh: worker socket path requires ${actualBytes} UTF-8 bytes, exceeding the AF_UNIX sun_path limit on ${process.platform} (${limitBytes} bytes including the terminating NUL; maximum ${maxPathBytes} path bytes); configure a shorter stateRoot or socketPath`,
+      { path: absoluteSocket, actualBytes, limitBytes, maxPathBytes },
+    );
+  }
   const parent = path.dirname(absoluteSocket);
   const privateOptions = { mode: 0o700, strictExisting: configured };
   let canonicalDir;
@@ -212,6 +241,15 @@ export function staleTreeError(message) {
 
 function workerStartFailure(error) {
   const message = `worker failed to start: ${error?.message ?? error}`;
+  if (error instanceof WorkerSocketPathError) {
+    return new WorkerSocketPathError(message, {
+      path: error.path,
+      actualBytes: error.actualBytes,
+      limitBytes: error.limitBytes,
+      maxPathBytes: error.maxPathBytes,
+      cause: error,
+    });
+  }
   if (error instanceof StatePathError) {
     const failure = new Error(message, { cause: error });
     failure.code = error.code;

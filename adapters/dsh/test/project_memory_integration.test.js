@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -22,7 +21,9 @@ const OWNER_A = { raw: 'session-aaaaaaaa-1111-4000-8000-000000000001', sid: 'aaa
 const OWNER_B = { raw: 'session-bbbbbbbb-2222-4000-8000-000000000002', sid: 'bbbbbbbb-2222-4000-8000-000000000002', team: 'session-bbbbbbbb' };
 
 function scratch(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pact-a18-')));
+  // Workers bind AF_UNIX sockets below stateRoot. On macOS os.tmpdir() is long
+  // enough to exceed sun_path, so this test owns a short root directly in /tmp.
+  const root = fs.realpathSync(fs.mkdtempSync('/tmp/pact-a18-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
   const stateRoot = path.join(root, 'claude');

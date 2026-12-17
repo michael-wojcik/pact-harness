@@ -686,7 +686,7 @@ def _assert_receipt_identity(receipt: dict, receipt_id: str, lane: str, rows: li
 
 
 def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
-    """Final Round-7: actual enforced/proven/eligible:true stands on the emitted, audited, source-bound runtime receipt.
+    """Round-8: actual enforced/proven/eligible:true stands on the emitted, audited, source-bound runtime receipt.
 
     Counts and identities are stable measured facts; the live source fingerprint is
     computed dynamically and mutable hashes/HEAD are never hardcoded here.
@@ -699,25 +699,31 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     receipt_rel = f"{REM}/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
     assert any(receipt_rel in witness for witness in row.witness)
     expected_opening = (
-        "The Round-7 runtime contract and promotion condition records the row's actual enforced/proven mode and eligible:true only when the final official runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json "
-        "is emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source. "
-        "Promotion eligibility is declarative static matrix metadata checked by gates.py and verified by the evidence audit and tests, not an executable runtime rollback switch; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot support eligible:true, and stale evidence never rewrites live gate behavior."
+        "The Round-8 runtime contract and promotion condition records the row's actual enforced/proven mode and eligible:true only when the final official runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json "
+        "is emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source. "
+        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility. gates.py checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior."
     )
     assert any(expected_opening in witness for witness in row.witness)
     for phrase in (
         "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
         "these are the deterministic measures the official final receipt verifies",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts.",
-        "The Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts.",
+        "The Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
         "The earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm for native bash without its own kind, never for pwsh and not as an installed-host emission claim.",
         "Canonical Bash from native pwsh is normalized by the same strict closed foreground-success contract and an affirmative pwsh success therefore retires the token.",
         "pwsh rejects remote, unknown keys and mistyped optionals.",
-        "A custom-bearing answer therefore never equals an offered label, so the pinned hook refuses with its mismatch advisory without minting or consuming a token.",
+        "any true, null, number, string, conflicting values or malformed/non-plain mode record fails closed as hook-facing multiSelect:true. Valid installed snake_case multi_select projects to camelCase multiSelect:true or false without mutating native values.",
+        "Without custom, a raw selected-only answer retains the ordinary clicked label only when the question is proven single-select, has no duplicate offered string labels and raw selected has exactly one non-empty string element.",
+        "An exact match to an offered label wins; otherwise if the installed UI-normalized submitted label matches exactly one offered label, the original offered label is restored.",
+        "Any other selected-only shape — multi-select even with one element, multi-element or mixed or trailing-empty arrays, unoffered, malformed or ambiguous labels, or duplicate offered labels in any attribution order — is tagged, never taken as raw consent.",
+        "A tagged answer therefore never equals an offered label and is never omitted when selected-bearing; the pinned hook refuses a nonmatching answer with its mismatch advisory without minting or consuming a token.",
+        "An ordinary proven single-select click on an offered label, including unambiguous Recommended-suffix restoration, can mint and a successful guarded Bash merge consumes it; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint.",
+        "These are hook-facing pinned-hook facts, not live UI claims.",
         "Raw-argument admission is descriptor-only plain JSON",
         "Malformed raw arguments normalize to {} and cannot impersonate an omitted terminal submit",
         "Result admission is likewise descriptor-only plain JSON for installed Bash and terminal DTOs",
         "never execute a getter, leaving the raw { value } wrapper",
-        "The row keeps its actual enforced/proven mode and records eligible:true only under that final official emitted-and-audited Round-7 receipt condition: schemaVersion 2, every emitted predicate, the full arm matrix of 27 unique arms and binding to the exact frozen Round-7 source tree.",
+        "The row keeps its actual enforced/proven mode and records eligible:true only under that final official emitted-and-audited Round-8 receipt condition: schemaVersion 2, every emitted predicate, the full arm matrix of 27 unique arms and binding to the exact frozen Round-8 source tree.",
         "Missing, stale, unaudited or mismatching evidence, any schema, predicate or missing-arm mismatch supplies no current proof and cannot support eligible:true.",
         "Owned tests, dated candidate counts such as the js-bridge-reported full Node candidate and superseded receipts alone never supply that eligibility.",
     ):
@@ -739,11 +745,14 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         "only the strict affirmative installed rc.4 foreground terminal_send result with trustable original descriptor-only plain JSON input having own string text and own submit === true or no own submit property at all (the installed default submits) retires",
         "the exactly seven uncertain terminal arms — nonzero exitCode 1, still-running inferred_idle, timeout while running, timeout with exited status and exitCode 0 under a non-session_exit waitReason, exited with non-null signal SIGTERM, explicit submit:false, and contradictory session_exit with exited running status — plus broader non-affirmative results stay wrapped and keep it active",
         "conflict/interruption/background/promoted controls keep the token active",
-        "AskUserQuestion pure selected offered-label approval mints; custom-only and mixed answers use the exact PACT tags and collision suffix never equal to an offered label, so they are refused with no mint and no consumed token while the model-facing result stays untouched.",
-        "Round-7 corrections, the Round-6 external rc.3 to rc.4 re-baseline and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts.",
-        "Only the final official emitted-and-audited Round-7 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-7 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source supplies current proof; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot support eligible:true.",
-        "Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2 matched, flat-only and Round-1 rc.3 generations are superseded historical evidence and cannot retain eligibility.",
-        "The row keeps its actual enforced/proven mode and records eligible:true only when that final official audited Round-7 receipt meets schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source binding; that promotion field is declarative evidence-audit metadata verified by the audit and tests, not an executable runtime rollback switch, and stale evidence never rewrites live gate behavior.",
+        "AskUserQuestion ordinary proven single-select click on an exact offered label, or an unambiguous installed Recommended-suffix restoration to an offered label, can mint; a successful guarded Bash merge consumes that token.",
+        "Multi-select even with one element, multi-element/mixed/malformed/unoffered/duplicate offered-label or custom-bearing answers are never raw consent",
+        "so tagged outputs never equal an offered label and cannot mint or consume a token; the model-facing result stays untouched.",
+        "These are real pinned-hook results, not live UI claims.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external rc.3 to rc.4 re-baseline and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts.",
+        "Only the final official emitted-and-audited Round-8 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-8 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source supplies current proof; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot support eligible:true.",
+        "Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2 matched, flat-only and Round-1 rc.3 generations are superseded historical evidence and cannot retain eligibility.",
+        "The row keeps its actual enforced/proven mode and records eligible:true only when that final official audited Round-8 receipt meets schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source binding; that promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts; the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility, gates.py checks static parity/blocker consistency only, and stale evidence never rewrites live gate behavior.",
     ):
         assert phrase in side_effects, phrase
     assert "timeout/abort/truncation" not in side_effects
@@ -757,7 +766,7 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         "The earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm for native bash without its own kind, never for pwsh and not as an installed-host emission claim.",
         "native input must be a trustable original plain JSON record read descriptor-only from raw arguments, with own string text and either own submit === true or no own submit property at all (lookup yields undefined, so the installed default true submits)",
         "a present own submit: undefined, inherited value, false or any other value is not affirmative, and untrusted accessor/proxy/exotic raw arguments never qualify.",
-        "The row keeps its actual enforced/proven mode and records eligible:true only under that final official emitted-and-audited Round-7 receipt condition: schemaVersion 2, every emitted predicate, the full arm matrix of 27 unique arms and binding to the exact frozen Round-7 source tree.",
+        "The row keeps its actual enforced/proven mode and records eligible:true only under that final official emitted-and-audited Round-8 receipt condition: schemaVersion 2, every emitted predicate, the full arm matrix of 27 unique arms and binding to the exact frozen Round-8 source tree.",
         "Missing, stale, unaudited or mismatching evidence, any schema, predicate or missing-arm mismatch supplies no current proof and cannot support eligible:true.",
         "Owned tests, dated candidate counts such as the js-bridge-reported full Node candidate and superseded receipts alone never supply that eligibility.",
         "The exactly seven uncertain terminal arms in the runtime-witness suite are: exited with nonzero exitCode 1; still-running inferred_idle; waitReason timeout while running; timeout with exited status kind exited and exitCode 0 (non-session_exit waitReason); exited with non-null signal SIGTERM; explicit input submit:false; and contradictory waitReason session_exit with exited running status.",
@@ -771,6 +780,15 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     assert "Seven uncertain terminal controls" not in witness_text
     assert "absent submit undefined default submission" not in witness_text
     assert "own submit === true or no own submit property at all" in witness_text
+    # F-TR-01: the row must not overstate what the generic audit or gates.py verifies.
+    for forbidden in (
+        "verified by the evidence audit and tests",
+        "verified by the audit and tests",
+        "checked by gates.py and verified by the evidence audit and tests",
+        "declarative evidence-audit",
+    ):
+        assert forbidden not in witness_text and forbidden not in side_effects, forbidden
+    assert "bound by owned governance docs and tests rather than enforced or verified by audit_receipts" in witness_text
 
     receipt = _fresh_receipt(receipt_rel)
     predicates = _assert_receipt_identity(
@@ -899,7 +917,7 @@ def test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully() -> None
 
 
 def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts() -> None:
-    """Final Round-7: D7 stays shadow/blocked/ineligible on bound runtime and external-limit evidence.
+    """Final Round-8: D7 stays shadow/blocked/ineligible on bound runtime and external-limit evidence.
 
     The on-disk receipts are structurally and semantically validated and bound
     dynamically to the live canonical source fingerprint. No mutable HEAD,
@@ -914,21 +932,21 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     assert any(runtime_rel in witness for witness in row.witness)
     assert any(boundary_rel in witness for witness in row.witness)
     assert any(
-        "Current deterministic evidence is the final official Round-7 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json "
-        "only when emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; "
+        "Current deterministic evidence is the final official Round-8 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json "
+        "only when emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; "
         "missing, stale, unaudited or mismatching evidence supplies no current proof." in witness
         for witness in row.witness
     )
     assert any(
-        "Current boundary evidence is the final official Round-7 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json "
-        "for EXT-F05 only when emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source, "
+        "Current boundary evidence is the final official Round-8 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json "
+        "for EXT-F05 only when emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source, "
         "with its identical mirror boundaries/ext-f05.json regenerated from the same evidence." in witness
         for witness in row.witness
     )
     for phrase in (
         "The runtime-witness suite exercises real adapter wire → real HarnessWorker → Python worker → pinned acceptance_stall_launcher in fresh state for calls 1–6 under enforce and shadow paths, and the matching official receipt confirms the measured calls 1–6 behavior.",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility.",
-        "The final official emitted and audited Round-7 receipt meeting that condition confirms the real-bridge + pinned-launcher behavior on the exact frozen Round-7 source tree; it is never a live installed-host/model turn.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility.",
+        "The final official emitted and audited Round-8 receipt meeting that condition confirms the real-bridge + pinned-launcher behavior on the exact frozen Round-8 source tree; it is never a live installed-host/model turn.",
         "This gate stays shadow, parity blocked and ineligible even when the receipt matches, because the external host limit below is independent of evidence freshness.",
         "the external host limit below remains ineligible regardless",
     ):
@@ -941,14 +959,14 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
         "closed_documented_external_limit",
         "stays shadow, parity blocked and ineligible",
         "never a claim of host-managed graceful termination",
-        "current boundary evidence is the final official Round-7 EV-BOUND-F05",
+        "current boundary evidence is the final official Round-8 EV-BOUND-F05",
         "only when emitted and audited on that source",
-        "schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to the exact frozen Round-7 source",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
-        "Current deterministic runtime evidence is the final official Round-7 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof.",
+        "schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to the exact frozen Round-8 source",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "Current deterministic runtime evidence is the final official Round-8 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof.",
         "Even a deterministic receipt cannot witness an installed live host/model turn actually ending",
         "keeps the gate shadow, parity blocked and ineligible",
-        "the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 and rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 and rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
     ):
         assert phrase in blockers, phrase
     side_effects = "\n".join(row.side_effects)
@@ -1028,17 +1046,17 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     block = gates.extract_docs_block(page)
     assert block is not None
     assert runtime_rel in block and boundary_rel in block
-    assert "only when emitted and audited on the exact frozen Round-7 source tree" in block
-    assert "Current deterministic evidence is the final official Round-7 runtime receipt" in block
-    assert "Current boundary evidence is the final official Round-7 boundary receipt" in block
-    assert "the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility" in block
+    assert "only when emitted and audited on the exact frozen Round-8 source tree" in block
+    assert "Current deterministic evidence is the final official Round-8 runtime receipt" in block
+    assert "Current boundary evidence is the final official Round-8 boundary receipt" in block
+    assert "the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility" in block
     assert "pending emission and audit" not in block
     assert "Fresh final Round-4" not in block
     assert "Final official Round-3 runtime receipt" not in block
     flat_page = re.sub(r"\s+", " ", page)
-    assert "Round-7 final evidence status" in flat_page
-    assert "Current official evidence is the final Round-7 evidence generation only when emitted and audited on the exact frozen Round-7 source tree." in flat_page
-    for stale in ("Round-4 pre-freeze evidence status", "Fresh final Round-4 receipts have not yet been emitted", "prospective", "Round-4 final evidence status", "Round-5 final evidence status", "Round-6 final evidence status"):
+    assert "Round-8 final evidence status" in flat_page
+    assert "Current official evidence is the final Round-8 evidence generation only when emitted and audited on the exact frozen Round-8 source tree." in flat_page
+    for stale in ("Round-4 pre-freeze evidence status", "Fresh final Round-4 receipts have not yet been emitted", "prospective", "Round-4 final evidence status", "Round-5 final evidence status", "Round-6 final evidence status", "Round-7 final evidence status"):
         assert stale not in flat_page, stale
     claim_matrix = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     limit = claim_matrix["capabilities"]["control.turn.block"]["honestLimit"]
@@ -1048,19 +1066,19 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
         "not a host-managed graceful ending",
         "shadow never enforces, steers or ends the turn",
         "stays shadow, parity blocked and ineligible",
-        "Current deterministic runtime evidence is the final official Round-7 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-7 source tree",
+        "Current deterministic runtime evidence is the final official Round-8 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-8 source tree",
         "schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source",
-        "current boundary evidence is the final official Round-7 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-7 source tree",
+        "current boundary evidence is the final official Round-8 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-8 source tree",
         "all 16 emitted predicates true and bound to that final source",
         "closed_documented_external_limit",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
     ):
         assert phrase in limit, phrase
     assert "pending emission and audit" not in limit
 
 
 def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scope() -> None:
-    """Final Round-7: D8 stays shadow/blocked/ineligible; the emitted additive boundary receipt and manifest bind dynamically to live source.
+    """Final Round-8: D8 stays shadow/blocked/ineligible; the emitted additive boundary receipt and manifest bind dynamically to live source.
 
     Additive receipts omit per-receipt source hashes/counts by design, so their
     recorded bytes/inventory and the final manifest baseline are validated
@@ -1073,16 +1091,16 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     receipt_rel = f"{REM}/receipts/EV-BOUND-D08.json"
     assert any(receipt_rel in witness for witness in row.witness)
     expected_opening = (
-        "The current boundary proof condition is the final official Round-7 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json "
-        "emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source, "
+        "The current boundary proof condition is the final official Round-8 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json "
+        "emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source, "
         "with its identical mirror boundaries/ext-d08.json regenerated from the same evidence. Missing, stale, unaudited or mismatching evidence proves no current boundary."
     )
     assert any(expected_opening in witness for witness in row.witness)
     for phrase in (
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
         "the adapter emits no runtime warning — the product-scope limit is documentation-level only",
         "This proves the external host boundary, not semantic HANDOFF validation parity.",
-        "Only that final official emitted and audited Round-7 receipt bound to the exact frozen source proves the current boundary; it binds the external host limit and does not promote the gate.",
+        "Only that final official emitted and audited Round-8 receipt bound to the exact frozen source proves the current boundary; it binds the external host limit and does not promote the gate.",
     ):
         assert any(phrase in witness for witness in row.witness), phrase
     assert any("W-APR-1" in witness for witness in row.witness)
@@ -1090,11 +1108,11 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     blockers = "\n".join(row.promotion.blocked_by)
     for phrase in (
         "product-scope external limit",
-        "P4 product-scope external limit: current boundary evidence is the final official Round-7 EV-BOUND-D08",
-        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to the exact frozen Round-7 source",
+        "P4 product-scope external limit: current boundary evidence is the final official Round-8 EV-BOUND-D08",
+        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to the exact frozen Round-8 source",
         "only when emitted and audited on that source",
         "missing, stale or mismatching evidence proves no current boundary and this external limit remains ineligible regardless",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
         "no DSH SubagentStop hook-control channel",
         "never supplied",
         "not promotable",
@@ -1154,14 +1172,14 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
 
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     flat_page = re.sub(r"\s+", " ", page)
-    assert "Round-7 final evidence status" in flat_page
-    assert "Current official evidence is the final Round-7 evidence generation only when emitted and audited on the exact frozen Round-7 source tree." in flat_page
-    assert "Current boundary evidence is the final official Round-7 boundary receipt " + tick + "EV-BOUND-D08" + tick + " only when emitted and audited on the exact frozen Round-7 source tree: schemaVersion 2, " + tick + "comparison.result: match" + tick + ", all 11 emitted predicates true and bound to that source." in flat_page
+    assert "Round-8 final evidence status" in flat_page
+    assert "Current official evidence is the final Round-8 evidence generation only when emitted and audited on the exact frozen Round-8 source tree." in flat_page
+    assert "Current boundary evidence is the final official Round-8 boundary receipt " + tick + "EV-BOUND-D08" + tick + " only when emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, " + tick + "comparison.result: match" + tick + ", all 11 emitted predicates true and bound to that source." in flat_page
     assert "Missing, stale, unaudited or mismatching evidence supplies no current boundary and cannot change this product-scope external limit." in flat_page
-    assert "Round-7 parser, native " + tick + "pwsh" + tick + " normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts. The Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 " + tick + "rc.3" + tick + " receipts are superseded historical evidence and cannot retain eligibility." in flat_page
+    assert "Round-8 consent-projection corrections and overlong worker socket-path refusal, Round-7 parser, native " + tick + "pwsh" + tick + " normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts. The Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 " + tick + "rc.3" + tick + " receipts are superseded historical evidence and cannot retain eligibility." in flat_page
     assert "on the frozen Round-2 tree" not in flat_page
     assert receipt_rel in flat_page
-    for stale in ("Round-4 pre-freeze evidence status", "Fresh final Round-4 boundary receipt", "pending emission and audit", "prospective", "Round-4 final evidence status", "The final official Round-4 evidence generation was emitted", "The final official Round-4 boundary receipt ", "Round-5 final evidence status", "Round-6 final evidence status", "The final official Round-6 evidence generation was emitted", "The final official Round-6 boundary receipt "):
+    for stale in ("Round-4 pre-freeze evidence status", "Fresh final Round-4 boundary receipt", "pending emission and audit", "prospective", "Round-4 final evidence status", "The final official Round-4 evidence generation was emitted", "The final official Round-4 boundary receipt ", "Round-5 final evidence status", "Round-6 final evidence status", "The final official Round-6 evidence generation was emitted", "The final official Round-6 boundary receipt ", "Round-7 final evidence status", "The final official Round-7 evidence generation was emitted", "The final official Round-7 boundary receipt "):
         assert stale not in flat_page, stale
     assert "forwards only " + tick + "provider" + tick + " and " + tick + "stopReason" + tick in flat_page
     assert "emits no runtime warning" in flat_page
@@ -1174,9 +1192,9 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     assert "EV-BOUND-D08" in stop_limit and "no runtime warning" in stop_limit
     assert "scoped UNSUPPORTED_VERIFIED" in stop_limit
     for phrase in (
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-7 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-7 source tree",
+        "Current boundary evidence for the separate product-scope external limit is the final official Round-8 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-8 source tree",
         "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source",
-        "Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 boundary receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 boundary receipts are superseded historical evidence and cannot retain eligibility.",
         "installed observe-only subagent/end",
     ):
         assert phrase in stop_limit, phrase

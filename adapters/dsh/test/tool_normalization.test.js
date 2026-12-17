@@ -284,7 +284,7 @@ test('non_bash_value_not_unwrapped', () => {
   }
   const edit = pre(execFor('edit', { file_path: '/tmp/a', old_string: 'a', new_string: 'b' }), { value: { ok: true } });
   assert.deepEqual(edit.tool.result, { value: { ok: true } });
-  const ask = pre(execFor('ask_user_question', { questions: [{ id: 'q', question: 'Pick?' }] }),
+  const ask = pre(execFor('ask_user_question', { questions: [{ id: 'q', question: 'Pick?', options: [{ label: 'yes', description: 'Affirmative' }] }] }),
     { value: { answers: [{ id: 'q', selected: ['yes'] }] } });
   assert.deepEqual(ask.tool.result, { answers: { 'Pick?': 'yes' } });
 });
@@ -428,7 +428,9 @@ test('terminal_foreground_requires_affirmative_exited_success_and_submitted_inpu
 
 test('answers_by_question_keeps_prototype_named_keys_as_own_properties', () => {
   // A question literally named __proto__ must survive as an own enumerable
-  // answer, not mutate the result prototype and vanish from Object.keys.
+  // answer, not mutate the result prototype and vanish from Object.keys. A
+  // multi-label selection without a proven single-select offered click is
+  // tagged, and the resulting prototype-named key is still ordinary own data.
   const input = { questions: [{ id: 'q-proto', question: '__proto__' }] };
   const value = { answers: [{ id: 'q-proto', selected: ['__proto__', 'safe'] }] };
   const answers = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
@@ -436,7 +438,7 @@ test('answers_by_question_keeps_prototype_named_keys_as_own_properties', () => {
   assert.equal(Object.getPrototypeOf(answers.answers), Object.prototype);
   assert.equal(Object.prototype.hasOwnProperty.call(answers.answers, '__proto__'), true);
   assert.equal(Object.getOwnPropertyDescriptor(answers.answers, '__proto__').enumerable, true);
-  assert.equal(answers.answers.__proto__, '__proto__, safe');
+  assert.equal(answers.answers.__proto__, '[PACT selected] __proto__, safe');
   assert.deepEqual(Object.keys(answers.answers), ['__proto__']);
   assert.equal(({}).safe, undefined, 'no prototype pollution occurs');
   // constructor/toString/ordinary names remain own answers alongside it.
@@ -455,13 +457,13 @@ test('answers_by_question_keeps_prototype_named_keys_as_own_properties', () => {
   const many = normalizeToolResult('AskUserQuestion', manyInput, manyValue, 'ask_user_question');
   assert.equal(Object.getPrototypeOf(many.answers), Object.prototype);
   assert.deepEqual(Object.keys(many.answers).sort(), ['__proto__', 'constructor', 'toString', 'Pick one?'].sort());
-  assert.equal(many.answers.__proto__, 'proto-yes');
-  assert.equal(many.answers.constructor, 'ctor-yes');
-  assert.equal(many.answers.toString, 'string-yes');
-  assert.equal(many.answers['Pick one?'], 'normal-yes');
+  assert.equal(many.answers.__proto__, '[PACT selected] proto-yes');
+  assert.equal(many.answers.constructor, '[PACT selected] ctor-yes');
+  assert.equal(many.answers.toString, '[PACT selected] string-yes');
+  assert.equal(many.answers['Pick one?'], '[PACT selected] normal-yes');
   assert.equal(({}).proto, undefined);
   const event = pre(execFor('ask_user_question', input), { value });
-  assert.equal(event.tool.result.answers.__proto__, '__proto__, safe');
+  assert.equal(event.tool.result.answers.__proto__, '[PACT selected] __proto__, safe');
 });
 
 test('ask_user_question_preserves_custom_and_mixed_answers_with_deterministic_tags', () => {
@@ -590,6 +592,11 @@ function pinnedMergeApprovalFrame(answer) {
   const input = { questions: [MERGE_APPROVAL_QUESTION] };
   const event = pre(execFor('ask_user_question', input), { isError: false, value: { answers: [answer] } });
   return { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: event.tool.input, tool_response: event.tool.result };
+}
+
+function pinnedAskFrame(questions, answers) {
+  const event = pre(execFor('ask_user_question', { questions }), { isError: false, value: { answers } });
+  return { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: event.tool.input, tool_response: event.tool.result, cwd: '/tmp/project' };
 }
 
 function pinnedBashPostFrame(command, toolResponse) {
@@ -1375,6 +1382,337 @@ test('apply_patch_plan_never_invokes_accessors_and_rejects_exotic_raw_records', 
   assert.equal(projectedNull.file_path, 'src/ok.js');
   assert.equal(projectedNull.input, payload);
   assert.equal(getterCalls, 0);
+});
+
+test('ask_user_question_projects_snake_case_selection_mode_to_hook_facing_camel_case', () => {
+  const sharedOptions = [{ label: 'Yes, merge', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }];
+  const modes = [
+    ['snake true', { id: 'snake-true', multi_select: true }, true],
+    ['snake false', { id: 'snake-false', multi_select: false }, false],
+    ['absent both', { id: 'absent' }, false],
+    ['camel true', { id: 'camel-true', multiSelect: true }, true],
+    ['camel false', { id: 'camel-false', multiSelect: false }, false],
+    ['snake malformed string', { id: 'snake-string', multi_select: 'true' }, true],
+    ['snake malformed null', { id: 'snake-null', multi_select: null }, true],
+    ['snake malformed number', { id: 'snake-number', multi_select: 0 }, true],
+    ['camel malformed string', { id: 'camel-string', multiSelect: 'false' }, true],
+    ['camel malformed zero', { id: 'camel-zero', multiSelect: 0 }, true],
+    ['conflict snake true camel false', { id: 'conflict-one', multi_select: true, multiSelect: false }, true],
+    ['conflict snake false camel true', { id: 'conflict-two', multi_select: false, multiSelect: true }, true],
+    ['conflict malformed snake with valid camel', { id: 'conflict-three', multi_select: 'false', multiSelect: false }, true],
+  ];
+  const rawQuestions = modes.map(([name, overrides]) => ({ id: overrides.id, question: name + '?', options: sharedOptions, ...overrides }));
+  const rawArgs = { questions: rawQuestions, extra: { keep: true } };
+  const snapshot = structuredClone(rawArgs);
+  const projected = normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question');
+  assert.notDeepEqual(projected.questions, rawQuestions, 'hook-facing questions are fresh records');
+  assert.deepEqual(projected.extra, { keep: true });
+  for (const [index, [name, , expectedMulti]] of modes.entries()) {
+    const hookQuestion = projected.questions[index];
+    assert.equal(hookQuestion.multiSelect, expectedMulti, name + ' projects the pinned mode');
+    assert.deepEqual(hookQuestion.options, sharedOptions, name + ' keeps offered options intact');
+    assert.equal(hookQuestion.question, rawQuestions[index].question);
+    if (!Object.hasOwn(rawQuestions[index], 'multiSelect')) {
+      assert.equal(Object.hasOwn(rawQuestions[index], 'multiSelect'), false, name + ' raw model-facing question is not projected in place');
+    }
+  }
+  assert.deepEqual(rawArgs, snapshot, 'raw native arguments and nested questions/options are untouched');
+  assert.deepEqual(normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question'), projected, 'projection is deterministic');
+  const exec = execFor('ask_user_question', rawArgs);
+  const event = events.toolEvent('tool.pre', exec, ctx, {});
+  assert.deepEqual(event.tool.input.questions.map((question) => question.multiSelect), modes.map(([, , expected]) => expected));
+  assert.deepEqual(exec.arguments, snapshot, 'exec.arguments stays the native model-facing record');
+  assert.deepEqual(rawArgs, snapshot);
+});
+
+test('selected_only_raw_click_requires_proven_single_select_unique_offered_label', () => {
+  const options = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ];
+  const base = { id: 'q', question: 'Question?', options };
+  const tagged = (labels) => '[PACT selected] ' + labels.join(', ');
+  const resultFor = (question, answer) => normalizeToolResult('AskUserQuestion', { questions: [question] }, { answers: [answer] }, 'ask_user_question')?.answers?.['Question?'];
+  const cases = [
+    ['ordinary single-select offered click', {}, ['Yes, merge'], 'Yes, merge'],
+    ['explicit installed snake false', { multi_select: false }, ['Yes, merge'], 'Yes, merge'],
+    ['explicit camel false', { multiSelect: false }, ['Yes, merge'], 'Yes, merge'],
+    ['installed snake true even with one offered label', { multi_select: true }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['camel true even with one offered label', { multiSelect: true }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['installed multi-select composition', { multi_select: true }, ['Yes, merge', 'Cancel'], tagged(['Yes, merge', 'Cancel'])],
+    ['single-select multi-element selection is not a raw click', {}, ['Yes, merge', 'Cancel'], tagged(['Yes, merge', 'Cancel'])],
+    ['shipped array with trailing empty is not exactly one label', {}, ['Yes, merge', ''], tagged(['Yes, merge'])],
+    ['malformed snake string fails closed', { multi_select: 'false' }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['malformed snake number fails closed', { multi_select: 0 }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['malformed snake null fails closed', { multi_select: null }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['malformed camel string fails closed', { multiSelect: 'false' }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['malformed camel number fails closed', { multiSelect: 1 }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['conflicting snake true camel false fails closed', { multi_select: true, multiSelect: false }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['conflicting snake false camel true fails closed', { multi_select: false, multiSelect: true }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['unoffered selected-only fails closed', {}, ['Approve'], tagged(['Approve'])],
+    ['single-select with no offered options fails closed', { options: undefined }, ['Yes, merge'], tagged(['Yes, merge'])],
+    ['single-select with empty offered options fails closed', { options: [] }, ['Yes, merge'], tagged(['Yes, merge'])],
+  ];
+  for (const [label, overrides, selected, expected] of cases) {
+    const question = { ...base, ...overrides };
+    if (label.includes('no offered options')) delete question.options;
+    const result = resultFor(question, { id: 'q', selected });
+    assert.equal(result, expected, label);
+    if (Array.isArray(question.options) && result !== 'Yes, merge') {
+      assert.equal(question.options.some((option) => option.label === result), false, label + ' nonmatching encoded value never equals an offered label');
+    }
+  }
+  // Only exact literal false or absence is single-select in direct normalization too.
+  assert.equal(resultFor({ ...base, multi_select: false }, { id: 'q', selected: ['Yes, merge'] }), 'Yes, merge');
+  // Blank custom is absent, so a real proven click stays raw; explicit skip stays unmapped.
+  assert.equal(resultFor(base, { id: 'q', selected: ['Yes, merge'], custom: ' \t\n' }), 'Yes, merge');
+  assert.equal(resultFor(base, { id: 'q', selected: [] }), undefined);
+  assert.equal(resultFor(base, { id: 'q', selected: [], custom: '   ' }), undefined);
+  assert.equal(resultFor(base, { id: 'q', selected: 'Yes, merge' }), undefined, 'non-array selected never becomes a raw click');
+
+  // A malicious offered label equal to the selected-only tagged base forces the
+  // next deterministic collision suffix; raw stays wrapped but never matches.
+  const singleTag = '[PACT selected] Yes, merge';
+  const singleCollision = resultFor({
+    ...base, multi_select: true, options: [options[0], { label: singleTag, description: 'Trap' }],
+  }, { id: 'q', selected: ['Yes, merge'] });
+  assert.equal(singleCollision, singleTag + ' [collision 2]');
+  const multiTag = '[PACT selected] Yes, merge, Cancel';
+  const crowdedQuestion = {
+    ...base, multi_select: true, options: [
+      options[0], options[1], { label: multiTag, description: 'Trap one' }, { label: multiTag + ' [collision 2]', description: 'Trap two' },
+    ],
+  };
+  const crowded = resultFor(crowdedQuestion, { id: 'q', selected: ['Yes, merge', 'Cancel'] });
+  assert.equal(crowded, multiTag + ' [collision 3]');
+  for (const value of [singleCollision, crowded]) {
+    assert.equal(crowdedQuestion.options.some((option) => option.label === value), false);
+  }
+});
+
+test('duplicate_offered_labels_fail_closed_for_selected_only_answers', () => {
+  const orders = [
+    [{ label: 'Cancel', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }],
+    [{ label: 'Cancel', description: 'Do not merge' }, { label: 'Cancel', description: 'Run `gh pr merge 42`' }],
+  ];
+  for (const options of orders) {
+    const question = { id: 'q', question: 'Cancel?', options };
+    const result = normalizeToolResult('AskUserQuestion', { questions: [question] }, { answers: [{ id: 'q', selected: ['Cancel'] }] }, 'ask_user_question');
+    assert.equal(result.answers['Cancel?'], '[PACT selected] Cancel');
+    assert.equal(options.some((option) => option.label === result.answers['Cancel?']), false);
+    // Even an ambiguous tagged-base label offers no escape: the next suffix is chosen.
+    const crowded = { ...question, options: [...options, { label: '[PACT selected] Cancel', description: 'Trap' }] };
+    const crowdedResult = normalizeToolResult('AskUserQuestion', { questions: [crowded] }, { answers: [{ id: 'q', selected: ['Cancel'] }] }, 'ask_user_question');
+    assert.equal(crowdedResult.answers['Cancel?'], '[PACT selected] Cancel [collision 2]');
+    assert.equal(crowded.options.some((option) => option.label === crowdedResult.answers['Cancel?']), false);
+  }
+});
+
+test('ask_user_question_restores_only_unambiguous_recommended_original_offered_label', () => {
+  const normalizedAnswer = (question, selected, custom) => {
+    const answer = { id: question.id, selected };
+    if (custom !== undefined) answer.custom = custom;
+    return normalizeToolResult('AskUserQuestion', { questions: [question] }, { answers: [answer] }, 'ask_user_question')?.answers?.[question.question];
+  };
+  const offeredSuffixLabels = [
+    'Ship (Recommended)', 'Ship (recommended)', 'Ship (RECOMMENDED)', 'Ship (推荐)',
+    'Ship（推荐）', 'Ship（Recommended）', 'Ship (Recommended)   ',
+  ];
+  for (const label of offeredSuffixLabels) {
+    const question = { id: 'q', question: 'Mode?', options: [{ label, description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }] };
+    assert.equal(normalizedAnswer(question, ['Ship']), label, label + ': unambiguous installed-UI-stripped submit restores original offered label');
+    assert.equal(question.options[0].label, label);
+  }
+  // Already exact offered string stays exact and is never remapped to another Recommended option.
+  const exactAndRecommended = {
+    id: 'q', question: 'Mode?', options: [
+      { label: 'Ship', description: 'Run `gh pr merge 41`' },
+      { label: 'Ship (Recommended)', description: 'Run `gh pr merge 42`' },
+    ],
+  };
+  assert.equal(normalizedAnswer(exactAndRecommended, ['Ship']), 'Ship');
+  assert.equal(normalizedAnswer(exactAndRecommended, ['Ship (Recommended)']), 'Ship (Recommended)', 'installed UI submits original label when stripped text is itself offered');
+  // Two distinct offered labels normalizing to the same stripped value are ambiguous.
+  const ambiguous = {
+    id: 'q', question: 'Mode?', options: [
+      { label: 'Ship (Recommended)', description: 'Run `gh pr merge 42`' },
+      { label: 'Ship（推荐）', description: 'Run `gh pr merge 43`' }, { label: 'Cancel', description: 'Do not merge' },
+    ],
+  };
+  assert.equal(normalizedAnswer(ambiguous, ['Ship']), '[PACT selected] Ship');
+  assert.equal(ambiguous.options.some((option) => option.label === normalizedAnswer(ambiguous, ['Ship'])), false);
+  const ambiguousCrowded = { ...ambiguous, options: [...ambiguous.options, { label: '[PACT selected] Ship', description: 'Trap' }] };
+  assert.equal(normalizedAnswer(ambiguousCrowded, ['Ship']), '[PACT selected] Ship [collision 2]');
+  // Duplicate offered labels fail closed even when only one normalized form seems to match.
+  for (const options of [
+    [{ label: 'Ship (Recommended)', description: 'One' }, { label: 'Ship (Recommended)', description: 'Two' }],
+    [{ label: 'Ship (Recommended)', description: 'One' }, { label: 'Ship（推荐）', description: 'Two' }],
+  ]) {
+    const duplicate = { id: 'q', question: 'Mode?', options };
+    assert.equal(normalizedAnswer(duplicate, ['Ship']), '[PACT selected] Ship');
+  }
+  // Multi-select never gets recommended restoration.
+  const multiRecommended = { id: 'q', question: 'Mode?', multi_select: true, options: [{ label: 'Ship (Recommended)', description: 'Run `gh pr merge 42`' }] };
+  assert.equal(normalizedAnswer(multiRecommended, ['Ship']), '[PACT selected] Ship');
+  // Unoffered text is not restored; blank custom keeps a genuine restored click raw.
+  assert.equal(normalizedAnswer(ambiguous, ['Other']), '[PACT selected] Other');
+  assert.equal(normalizedAnswer({ id: 'q', question: 'Mode?', options: [{ label: 'Ship（推荐）', description: 'Run `gh pr merge 42`' }] }, ['Ship'], '  '), 'Ship（推荐）');
+});
+
+test('real_pinned_merge_guard_multi_select_and_malformed_modes_never_mint_or_consume', () => {
+  const options = [{ label: 'Yes, merge', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }];
+  const makeQuestion = (overrides = {}) => ({ id: 'approve-merge-42', question: 'Approve merging PR #42?', options, ...overrides });
+  const controlQuestion = makeQuestion();
+  const successPost = pinnedBashPostFrame('gh pr merge 42', { stdout: 'Merged pull request #42', stderr: '', interrupted: false });
+  const controlFrame = pinnedAskFrame([controlQuestion], [{ id: controlQuestion.id, selected: ['Yes, merge'] }]);
+  assert.equal(controlFrame.tool_input.questions[0].multiSelect, false);
+  assert.equal(controlFrame.tool_response.answers[controlQuestion.question], 'Yes, merge');
+  const cases = [[controlFrame, successPost]];
+  const labels = ['ordinary single-select offered click'];
+  const variants = [
+    ['installed snake multi_select true single label', { multi_select: true }, ['Yes, merge'], '[PACT selected] Yes, merge'],
+    ['camel multiSelect true single label', { multiSelect: true }, ['Yes, merge'], '[PACT selected] Yes, merge'],
+    ['malformed snake string fails closed', { multi_select: 'false' }, ['Yes, merge'], '[PACT selected] Yes, merge'],
+    ['malformed camel number fails closed', { multiSelect: 1 }, ['Yes, merge'], '[PACT selected] Yes, merge'],
+    ['conflicting snake true camel false fails closed', { multi_select: true, multiSelect: false }, ['Yes, merge'], '[PACT selected] Yes, merge'],
+    ['multi-select two offered labels', { multi_select: true }, ['Yes, merge', 'Cancel'], '[PACT selected] Yes, merge, Cancel'],
+  ];
+  for (const [label, mode, selected, expectedAnswer] of variants) {
+    const question = makeQuestion(mode);
+    const frame = pinnedAskFrame([question], [{ id: question.id, selected }]);
+    assert.equal(frame.tool_input.questions[0].multiSelect, true, label + ' projects hooked question as multi-select');
+    assert.equal(frame.tool_response.answers[question.question], expectedAnswer, label);
+    assert.equal(options.some((option) => option.label === expectedAnswer), false, label + ' normalized answer cannot match an offered label');
+    cases.push([frame]);
+    labels.push(label);
+  }
+  const composition = {
+    id: 'compose', question: 'Which modes should I enable?', multi_select: true,
+    options: [
+      { label: 'A', description: 'Enable mode A' }, { label: 'B', description: 'Enable mode B' },
+      { label: 'A, B', description: 'Run `gh pr merge 42`' },
+    ],
+  };
+  const compositionFrame = pinnedAskFrame([composition], [{ id: composition.id, selected: ['A', 'B'] }]);
+  assert.equal(compositionFrame.tool_input.questions[0].multiSelect, true);
+  assert.equal(compositionFrame.tool_response.answers[composition.question], '[PACT selected] A, B');
+  assert.notEqual(compositionFrame.tool_response.answers[composition.question], 'A, B', 'joined raw labels must not impersonate command-bearing option label');
+  cases.push([compositionFrame]);
+  labels.push('multi-select composition must not become offered command label A, B');
+  const runs = runPinnedMergeGuardPost(cases);
+  for (const [index, events] of runs.entries()) {
+    assert.equal(events[0].code, 0, labels[index] + ': ' + events[0].stderr);
+  }
+  assert.equal(runs[0][0].activeTokens.length, 1, 'ordinary single-select offered click mints');
+  const minted = JSON.parse(runs[0][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(minted.includes('an approval was recorded for a merge on PR #42'), minted);
+  assert.equal(runs[0][1].code, 0, runs[0][1].stderr);
+  assert.equal(runs[0][1].activeTokens.length, 0, 'approved destructive action retires the token');
+  assert.equal(runs[0][1].consumedTokens.length, 1);
+  for (let index = 1; index < runs.length; index++) {
+    assert.equal(runs[index][0].activeTokens.length, 0, labels[index] + ' must not mint');
+    assert.equal(runs[index][0].consumedTokens.length, 0, labels[index] + ' must not consume');
+    const advisory = JSON.parse(runs[index][0].stdout).hookSpecificOutput.additionalContext;
+    assert.ok(advisory.startsWith('PACT merge-guard: no approval was recorded from this question'), labels[index] + ': ' + advisory);
+    // Hook-facing multiSelect:true causes the pinned minter to skip this question as a mint source; it emits its generic no-command refusal advisory, never an approval.
+    assert.ok(advisory.includes('no recognized merge/close/force-push/branch-delete command was found in the selected option'), labels[index] + ': ' + advisory);
+  }
+});
+
+test('real_pinned_merge_guard_duplicate_offered_labels_fail_closed_both_orders_and_bundle', () => {
+  const commandFirst = { id: 'dup-command-first', question: 'Cancel which action?', options: [
+    { label: 'Cancel', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const benignFirst = { id: 'dup-benign-first', question: 'Cancel which action?', options: [
+    { label: 'Cancel', description: 'Do not merge' }, { label: 'Cancel', description: 'Run `gh pr merge 42`' },
+  ] };
+  assert.equal(commandFirst.question, benignFirst.question, 'same question text can carry different duplicate option orders');
+  const mergeQuestion = { id: 'approve-merge-42', question: 'Approve merging PR #42?', options: [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const cases = [];
+  const labels = [];
+  for (const question of [commandFirst, benignFirst]) {
+    const frame = pinnedAskFrame([question], [{ id: question.id, selected: ['Cancel'] }]);
+    assert.equal(frame.tool_response.answers[question.question], '[PACT selected] Cancel');
+    assert.equal(question.options.some((option) => option.label === frame.tool_response.answers[question.question]), false);
+    cases.push([frame]);
+    labels.push(question.id + ' standalone duplicate labels');
+  }
+  for (const [bundleLabel, bundleQuestions, duplicateQuestion] of [
+    ['duplicate question first then legitimate approver', [commandFirst, mergeQuestion], commandFirst],
+    ['legitimate approver first then duplicate question', [mergeQuestion, benignFirst], benignFirst],
+  ]) {
+    const answers = bundleQuestions.map((question) => ({ id: question.id, selected: [question.id === mergeQuestion.id ? 'Yes, merge' : 'Cancel'] }));
+    const bundleQuestionsSnapshot = structuredClone(bundleQuestions);
+    const frame = pinnedAskFrame(bundleQuestions, answers);
+    assert.equal(frame.tool_input.questions[0].multiSelect, false, bundleLabel + ' first hooked question is single-select');
+    assert.equal(frame.tool_response.answers[mergeQuestion.question], 'Yes, merge', bundleLabel + ' legitimate answer preserved');
+    assert.equal(frame.tool_response.answers[duplicateQuestion.question], '[PACT selected] Cancel', bundleLabel + ' duplicate question answer fails closed');
+    assert.deepEqual(bundleQuestions, bundleQuestionsSnapshot, bundleLabel + ' native questions untouched');
+    cases.push([frame]);
+    labels.push(bundleLabel);
+  }
+  const runs = runPinnedMergeGuardPost(cases);
+  for (const [index, events] of runs.entries()) {
+    assert.equal(events[0].code, 0, labels[index] + ': ' + events[0].stderr);
+    assert.equal(events[0].activeTokens.length, 0, labels[index] + ' must not mint');
+    assert.equal(events[0].consumedTokens.length, 0, labels[index] + ' must not consume');
+    const advisory = JSON.parse(events[0].stdout).hookSpecificOutput.additionalContext;
+    assert.ok(advisory.startsWith('PACT merge-guard: no approval was recorded from this question'), labels[index] + ': ' + advisory);
+    assert.ok(advisory.includes('did not exactly match an option label'), labels[index] + ': ' + advisory);
+  }
+});
+
+test('real_pinned_merge_guard_recommended_restoration_mints_only_unambiguous_click', () => {
+  const success = pinnedBashPostFrame('gh pr merge 42', { stdout: 'Merged pull request #42', stderr: '', interrupted: false });
+  const recommendedQuestion = { id: 'approve-merge-42', question: 'Approve merging PR #42?', options: [
+    { label: 'Yes, merge (Recommended)', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const recommendedFrame = pinnedAskFrame([recommendedQuestion], [{ id: recommendedQuestion.id, selected: ['Yes, merge'] }]);
+  assert.equal(recommendedFrame.tool_response.answers[recommendedQuestion.question], 'Yes, merge (Recommended)', 'installed UI stripped suffix restored to original offered label');
+  assert.equal(recommendedFrame.tool_input.questions[0].options[0].label, 'Yes, merge (Recommended)', 'pinned hook still sees original offered option label');
+  assert.equal(recommendedFrame.tool_input.questions[0].multiSelect, false);
+  const ambiguousQuestion = { id: 'ambiguous-recommended', question: 'Ship which release?', options: [
+    { label: 'Ship (Recommended)', description: 'Run `gh pr merge 42`' },
+    { label: 'Ship（推荐）', description: 'Run `gh pr merge 43`' }, { label: 'Cancel', description: 'Cancel shipping' },
+  ] };
+  const ambiguousFrame = pinnedAskFrame([ambiguousQuestion], [{ id: ambiguousQuestion.id, selected: ['Ship'] }]);
+  assert.equal(ambiguousFrame.tool_response.answers[ambiguousQuestion.question], '[PACT selected] Ship');
+  assert.equal(ambiguousQuestion.options.some((option) => option.label === ambiguousFrame.tool_response.answers[ambiguousQuestion.question]), false);
+  const exactCollisionQuestion = { id: 'exact-collision', question: 'Approve merging?', options: [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 41`' },
+    { label: 'Yes, merge (Recommended)', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const exactLabelFrame = pinnedAskFrame([exactCollisionQuestion], [{ id: exactCollisionQuestion.id, selected: ['Yes, merge'] }]);
+  assert.equal(exactLabelFrame.tool_response.answers[exactCollisionQuestion.question], 'Yes, merge', 'exact offered label is not remapped to Recommended option');
+  const recommendedWhenExactFrame = pinnedAskFrame([exactCollisionQuestion], [{ id: exactCollisionQuestion.id, selected: ['Yes, merge (Recommended)'] }]);
+  assert.equal(recommendedWhenExactFrame.tool_response.answers[exactCollisionQuestion.question], 'Yes, merge (Recommended)', 'original recommended label submitted by installed UI stays exact');
+  const cases = [[recommendedFrame, success], [ambiguousFrame], [exactLabelFrame], [recommendedWhenExactFrame]];
+  const labels = ['unambiguous restored recommended click', 'ambiguous recommended normalizations', 'exact-label collision clicked exact label', 'exact-label collision clicked recommended option'];
+  const runs = runPinnedMergeGuardPost(cases);
+  for (const [index, events] of runs.entries()) {
+    assert.equal(events[0].code, 0, labels[index] + ': ' + events[0].stderr);
+  }
+  assert.equal(runs[0][0].activeTokens.length, 1, 'legitimate restored recommended click mints');
+  const minted = JSON.parse(runs[0][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(minted.includes('an approval was recorded for a merge on PR #42'), minted);
+  assert.equal(runs[0][1].code, 0, runs[0][1].stderr);
+  assert.equal(runs[0][1].activeTokens.length, 0);
+  assert.equal(runs[0][1].consumedTokens.length, 1, 'the minted approval is retired only by the approved destructive action');
+  assert.equal(runs[1][0].activeTokens.length, 0, 'ambiguous recommended submissions never mint');
+  assert.equal(runs[1][0].consumedTokens.length, 0);
+  const refusal = JSON.parse(runs[1][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(refusal.startsWith('PACT merge-guard: no approval was recorded from this question'), refusal);
+  assert.ok(refusal.includes('did not exactly match an option label'), refusal);
+  assert.equal(runs[2][0].activeTokens.length, 1, 'exact offered label remains a legitimate click for its own option');
+  const exactMint = JSON.parse(runs[2][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(exactMint.includes('an approval was recorded for a merge on PR #41'), exactMint);
+  assert.equal(exactMint.includes('PR #42'), false, 'exact label is never remapped to the recommended option command');
+  assert.equal(runs[3][0].activeTokens.length, 1, 'recommended option still mints when installed UI submits its full original label');
+  const recommendedMint = JSON.parse(runs[3][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(recommendedMint.includes('an approval was recorded for a merge on PR #42'), recommendedMint);
+  assert.equal(recommendedMint.includes('PR #41'), false);
 });
 
 test('terminal_affirmative_requires_trustable_original_arguments_and_never_invokes_getters', () => {

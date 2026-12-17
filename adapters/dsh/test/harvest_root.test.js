@@ -36,6 +36,9 @@ test('an agent-shell-equivalent process resolves the seeded session dir', () => 
     // host process environment. exportHarvestRoot is what puts the state root
     // into it, and the vendored resolver is what proves the copy resolves.
     const env = { ...process.env };
+    // This test exercises exportHarvestRoot's export when the child has no
+    // operator override. Do not inherit a developer's ambient PACT state.
+    delete env.CLAUDE_CONFIG_DIR;
     const result = exportHarvestRoot({ stateRoot: seed.stateRoot }, env);
     assert.equal(result.set, true);
     assert.equal(env.CLAUDE_CONFIG_DIR, seed.stateRoot);
