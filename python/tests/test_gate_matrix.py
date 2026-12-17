@@ -8,6 +8,7 @@ docs block drifts from the file the lead commits.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -685,11 +686,11 @@ def _assert_receipt_identity(receipt: dict, receipt_id: str, lane: str, rows: li
 
 
 def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
-    """Pre-freeze Round 3: actual enforced/proven/prospective eligible row; the Round-2 receipt is historical only.
+    """Final Round 3: the enforced/proven/eligible row binds the official emitted final runtime receipt dynamically to the current frozen source.
 
-    Round-3 changes invalidated the Round-2 fingerprint. The old receipt remains
-    structurally validated as historical evidence and must not bind this tree;
-    current final eligibility waits for fresh emission and audit.
+    Every emitted predicate and the full corrected arm matrix are validated on
+    disk; freshness is checked against the live source fingerprint rather than a
+    committed HEAD or emitted-file hash that a docs-only commit would invalidate.
     """
     root = harness_root()
     row = matrix().by_id["merge_guard_pre"]
@@ -699,15 +700,15 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     receipt_rel = f"{REM}/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
     assert any(receipt_rel in witness for witness in row.witness)
     assert any(
-        "on the exact frozen Round-3 tree is pending emission and audit; it must report schemaVersion 2, comparison.result: match, every emitted predicate true and its full corrected arm matrix of 20 unique arms, bound to that final source fingerprint" in witness
+        "on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 596 emitted predicates true, and its full corrected arm matrix of 20 unique arms matched pinned-hook expectations." in witness
         for witness in row.witness
     )
-    assert any("earlier Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
+    assert any("Earlier Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
     assert any(
         "the earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm, not an installed-host emission claim" in witness
         for witness in row.witness
     )
-    assert any("pending emission and audit" in witness for witness in row.witness)
+    assert not any("pending emission and audit" in witness or "pending fresh" in witness.lower() for witness in row.witness)
     assert any("worker.test.js" in witness for witness in row.witness)
     assert any("approval.test.js" in witness for witness in row.witness)
     side_effects = "\n".join(row.side_effects)
@@ -724,17 +725,18 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     ):
         assert phrase in side_effects, phrase
     assert "timeout/abort/truncation" not in side_effects
-    assert "Round-3 changes invalidated that receipt" in side_effects and "Fresh final Round-3 EV-RUNTIME-F01-ARMS emission and audit is pending" in side_effects
-    assert "earlier Round-2 receipt reported comparison.result: match on the historically frozen Round-2 tree" in side_effects
-    assert "final Round-3 eligibility only follows the fresh emitted, audited receipt bound to the exact frozen Round-3 source" in side_effects
+    assert "the final official Round-3 EV-RUNTIME-F01-ARMS receipt reports comparison.result: match, with all 596 emitted predicates true and all 20 unique arms matched, audited and bound to the exact frozen Round-3 source tree" in side_effects
+    assert "the earlier Round-2 matched receipt, flat-only and Round-1 rc.3 generations are superseded historical evidence and cannot retain eligibility" in side_effects
+    assert "The row keeps its actual enforced/proven mode and its final promotion is proven and eligible on that audited receipt bound to the exact frozen Round-3 source; any schema, predicate, arm or binding mismatch rolls eligibility back." in side_effects
+    assert "pending emission and audit" not in side_effects
     witness_text = "\n".join(row.witness)
     for phrase in (
         "Installed foreground Bash success is accepted only as its strict nested DTO",
         "the native value is untouched",
         "timedOut/aborted true, malformed or unknown fields keep it",
         "the earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm, not an installed-host emission claim",
-        "The row keeps its actual enforced/proven mode and prospective eligible:true promotion gate, but final Round-3 eligibility stands only after the newly emitted final receipt is audited against schemaVersion 2, every predicate and the full corrected arm matrix on the exact frozen Round-3 tree and bound to that final source",
-        "any schema, predicate, arm or binding mismatch rolls eligibility back",
+        "The row keeps its actual enforced/proven mode and its final promotion is proven and eligible: the official emitted and audited receipt meets schemaVersion 2, every emitted predicate, the full corrected arm matrix of 20 unique arms and binding to the exact frozen Round-3 source tree.",
+        "Any schema, predicate, arm or binding mismatch rolls eligibility back.",
         "Owned tests and superseded receipts alone never supply final eligibility",
     ):
         assert phrase in witness_text, phrase
@@ -744,9 +746,9 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     predicates = _assert_receipt_identity(
         receipt, "EV-RUNTIME-F01-ARMS", "runtime-witnesses", ["F-01", "A05", "A08", "A10", "D2"]
     )
-    # Round-1 correction: the full matrix expands from the superseded flat-DTO generation.
-    # Do not pin the emitted predicate total here; every emitted predicate must be true.
-    assert len(predicates) > 0
+    # Final Round-3 matrix: all 596 emitted predicates are true; do not pin
+    # volatile emitted-file hashes or the forthcoming docs-truth commit HEAD.
+    assert len(predicates) == 596
     arms = [arm["name"] for arm in receipt["inputs"]["arms"]]
     assert receipt["inputs"]["armCount"] == 20 and len(arms) == 20 and len(set(arms)) == 20
     for name in (
@@ -797,14 +799,21 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         assert phrase in negative, phrase
     assert "truncation" not in negative and "truncated" not in negative
     current = _final_fingerprint(root)
-    assert receipt["baseline"]["sourceTreeSha256"] == "37e2ba1d86ff792fd7474d6fae5aca7c2e7f4ccc3bc1d18744e5aa5a11eaedd7"
-    assert receipt["baseline"]["sourceTreeFileCount"] == 342
-    assert receipt["baseline"]["head"] == "dfaeb5a13a557dc3f2dc3891806387d738d8fc5b"
-    assert receipt["baseline"]["sourceTreeSha256"] != current["sha256"], "historical Round-2 receipt must never present as current Round-3 binding"
-    stale = json.loads(json.dumps(receipt))
-    stale["baseline"]["sourceTreeSha256"] = "0" * 64
-    assert stale["baseline"]["sourceTreeSha256"] != current["sha256"]
-    assert stale["baseline"]["sourceTreeSha256"] != receipt["baseline"]["sourceTreeSha256"]
+    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert receipt["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    # In-memory stale/forged controls: a receipt from an earlier tree or with a
+    # zero/mutated baseline cannot satisfy the current freshness comparison.
+    historical_sha = receipt["baseline"]["sourceTreeSha256"]
+    predecessor_sha = ("0" if historical_sha[0] != "0" else "1") + historical_sha[1:]
+    for altered_sha, altered_count in (
+        ("0" * 64, current["fileCount"]),
+        (predecessor_sha, max(0, current["fileCount"] - 1)),
+        ("f" * 64, current["fileCount"]),
+    ):
+        stale = json.loads(json.dumps(receipt))
+        stale["baseline"]["sourceTreeSha256"] = altered_sha
+        stale["baseline"]["sourceTreeFileCount"] = altered_count
+        assert (stale["baseline"]["sourceTreeSha256"], stale["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
 
 
 def test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully() -> None:
@@ -839,7 +848,7 @@ def test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully() -> None
 
 
 def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts() -> None:
-    """Pre-freeze Round 3: landed deterministic behavior and external limit stay unchanged; fresh receipts are pending, while the Round-2 runtime receipt is historical only."""
+    """Final Round 3: landed deterministic behavior and the external limit stay unchanged; the official runtime and F05 boundary receipts bind dynamically to the current frozen source."""
     root = harness_root()
     row = matrix().by_id["acceptance_stall_launcher"]
     assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
@@ -847,10 +856,11 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     boundary_rel = f"{REM}/receipts/EV-BOUND-F05.json"
     assert any(runtime_rel in witness for witness in row.witness)
     assert any(boundary_rel in witness for witness in row.witness)
-    assert any("Fresh final runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json on the exact frozen Round-3 tree is pending emission and audit" in witness for witness in row.witness)
-    assert any("Fresh final boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 on the exact frozen Round-3 tree is pending emission and audit" in witness for witness in row.witness)
-    assert any("Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
-    assert all("superseded historical evidence" in witness for witness in row.witness if "Fresh final " in witness)
+    assert any("Final official Round-3 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 209 emitted predicates true" in witness for witness in row.witness)
+    assert any("Final official Round-3 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 16 emitted predicates true" in witness for witness in row.witness)
+    assert any("Earlier Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
+    assert all("superseded historical evidence" in witness for witness in row.witness if "Final official Round-3" in witness)
+    assert not any("pending emission and audit" in witness or "pending fresh" in witness.lower() for witness in row.witness)
     assert any("W-APR-1" in witness for witness in row.witness)
     blockers = "\n".join(row.promotion.blocked_by)
     for phrase in (
@@ -869,9 +879,8 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     predicates = _assert_receipt_identity(
         receipt, "EV-RUNTIME-D7-CALLS", "runtime-witnesses", ["D7", "F-05", "A11", "A14", "EXT-F05"]
     )
-    # The final corrected runtime generation is receipt-bound by structure and freshness,
-    # not by a hard-coded predicate total from the superseded round.
-    assert len(predicates) > 0
+    # Official final Round-3 runtime generation: all 209 emitted predicates true.
+    assert len(predicates) == 209
     expected = receipt["expected"]
     assert expected["thresholds"] == {
         "allowCalls": [1, 2],
@@ -901,17 +910,22 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     for phrase in ("host", "graceful"):
         assert phrase in json.dumps(boundary, ensure_ascii=False).lower(), phrase
     current = _final_fingerprint(root)
-    assert receipt["baseline"]["sourceTreeSha256"] == "37e2ba1d86ff792fd7474d6fae5aca7c2e7f4ccc3bc1d18744e5aa5a11eaedd7"
-    assert receipt["baseline"]["sourceTreeFileCount"] == 342
-    assert receipt["baseline"]["head"] == "dfaeb5a13a557dc3f2dc3891806387d738d8fc5b"
-    assert receipt["baseline"]["sourceTreeSha256"] != current["sha256"], "historical Round-2 D7 receipt must never present as current Round-3 binding"
-    assert any("fresh final Round-3 EV-BOUND-F05 on the exact frozen Round-3 tree" in item for item in row.promotion.blocked_by)
-    assert any("schemaVersion 2, comparison.result: match" in item and "pending emission and audit" in item for item in row.promotion.blocked_by)
+    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert receipt["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    stale = json.loads(json.dumps(receipt))
+    stale["baseline"]["sourceTreeSha256"] = "0" * 64
+    stale["baseline"]["sourceTreeFileCount"] = max(0, current["fileCount"] - 1)
+    assert (stale["baseline"]["sourceTreeSha256"], stale["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
+    forged = json.loads(json.dumps(receipt))
+    forged["baseline"]["sourceTreeSha256"] = "f" * 64
+    assert forged["baseline"]["sourceTreeSha256"] != current["sha256"]
+    assert any("final official Round-3 EV-BOUND-F05" in item and "schemaVersion 2, comparison.result: match, all 16 emitted predicates true" in item for item in row.promotion.blocked_by)
     assert any("closed_documented_external_limit" in item and "cannot retain eligibility" in item for item in row.promotion.blocked_by)
     assert any(
-        "fresh final Round-3 EV-RUNTIME-D7-CALLS is pending emission and audit" in item
+        "final official Round-3 EV-RUNTIME-D7-CALLS is emitted, audited and bound to the exact frozen Round-3 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true" in item
         for item in row.promotion.blocked_by
     )
+    assert not any("pending emission and audit" in item for item in row.promotion.blocked_by)
     assert any("cannot witness an installed live host/model turn actually ending" in item and "keeps the gate shadow, parity blocked and ineligible" in item for item in row.promotion.blocked_by)
     assert any("superseded Round-2 and rc.3 receipts cannot retain eligibility" in item for item in row.promotion.blocked_by)
 
@@ -920,10 +934,13 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     assert block is not None
     assert runtime_rel in block
     assert boundary_rel in block
-    assert "Fresh final Round-3 receipts have not yet been emitted at this pre-freeze checkpoint" in re.sub(r"\s+", " ", page)
-    assert "on the exact frozen Round-3 tree is pending emission and audit" in block
-    assert "fresh final Round-3 EV-BOUND-F05 on the exact frozen Round-3 tree" in block
+    flat_page = re.sub(r"\s+", " ", page)
+    assert "Round-3 final evidence status" in flat_page
+    assert "is emitted and audited on the exact frozen Round-3 source tree" in flat_page
+    assert "on the exact frozen Round-3 source tree is emitted, audited and bound" in block
+    assert "final official Round-3 EV-BOUND-F05" in block
     assert "superseded historical evidence and cannot retain eligibility" in block
+    assert "pending emission and audit" not in block and "pending emission and audit" not in flat_page
     claim_matrix = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     limit = claim_matrix["capabilities"]["control.turn.block"]["honestLimit"]
     for phrase in (
@@ -937,25 +954,25 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
 
 
 def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scope() -> None:
-    """Pre-freeze Round 3: D8 stays shadow/blocked/ineligible; the Round-2 boundary receipt is historical only and fresh emission/audit is pending."""
+    """Final Round 3: D8 stays shadow/blocked/ineligible; the official additive boundary receipt and manifest bind dynamically to the current frozen source."""
     root = harness_root()
     tick = chr(96)
     row = matrix().by_id["validate_handoff"]
     assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
     receipt_rel = f"{REM}/receipts/EV-BOUND-D08.json"
     assert any(receipt_rel in witness for witness in row.witness)
-    assert any("Fresh final boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json on the exact frozen Round-3 tree is pending emission and audit" in witness for witness in row.witness)
-    assert any("schemaVersion 2, comparison.result: match, all predicates true, bound to that final source" in witness for witness in row.witness)
-    assert any("completed Round-2 boundary receipt and earlier Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
-    assert any("Fresh final Round-3 EV-BOUND-D08 emission and audit on the exact frozen Round-3 tree is pending; only that bound receipt can prove the current final boundary" in witness for witness in row.witness)
+    assert any("Final official Round-3 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 11 emitted predicates true, and bound to that final source" in witness for witness in row.witness)
+    assert any("Earlier Round-2 final boundary and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in witness for witness in row.witness)
+    assert any("Only the final emitted audited receipt bound to the exact frozen Round-3 source proves this current boundary" in witness for witness in row.witness)
+    assert not any("pending emission and audit" in witness or "pending fresh" in witness.lower() for witness in row.witness)
     assert any("W-APR-1" in witness for witness in row.witness)
     blockers = "\n".join(row.promotion.blocked_by)
     for phrase in (
         "product-scope external limit",
-        "fresh final Round-3 EV-BOUND-D08 on the exact frozen Round-3 tree",
-        "pending emission and audit",
+        "final official Round-3 EV-BOUND-D08",
+        "is emitted and audited",
         "cannot retain eligibility",
-        "schemaVersion 2, comparison.result: match",
+        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true",
         "no DSH SubagentStop hook-control channel",
         "never supplied",
         "not promotable",
@@ -966,7 +983,7 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
         assert phrase in blockers, phrase
     receipt = _fresh_receipt(receipt_rel)
     predicates = _assert_receipt_identity(receipt, "EV-BOUND-D08", "BOUNDARIES", ["EXT-D08"])
-    assert len(predicates) >= 4
+    assert len(predicates) == 11
     expected = receipt["expected"]
     assert expected["forwardedPayloadKeys"] == ["provider", "stopReason"]
     assert expected["adapterRuntimeWarnings"] == []
@@ -982,14 +999,34 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     for phrase in ("no Claude-Code SubagentStop hook-control channel", "observe-only", "documentation"):
         assert phrase in flat, phrase
 
+    # Additive boundary receipts omit per-receipt source hashes by design; bind
+    # them dynamically through the final manifest baseline and recorded bytes.
+    current = _final_fingerprint(root)
+    manifest = json.loads((root / f"{REM}/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert manifest["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    entry = manifest["additiveReceipts"]["EV-BOUND-D08"]
+    raw = (root / receipt_rel).read_bytes()
+    assert entry["receiptId"] == "EV-BOUND-D08" and entry["lane"] == "BOUNDARIES"
+    assert entry["path"] == "receipts/EV-BOUND-D08.json"
+    assert entry["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert entry["bytes"] == len(raw)
+    inventory = {e["receiptId"]: e for e in manifest["receiptInventory"]["entries"]}
+    assert inventory["EV-BOUND-D08"]["sha256"] == entry["sha256"]
+    mutated = json.loads(json.dumps(manifest))
+    mutated["baseline"]["sourceTreeSha256"] = "0" * 64
+    mutated["baseline"]["sourceTreeFileCount"] = max(0, current["fileCount"] - 1)
+    assert (mutated["baseline"]["sourceTreeSha256"], mutated["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
+
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     flat_page = re.sub(r"\s+", " ", page)
-    assert "EV-BOUND-D08" in flat_page
-    assert "Fresh final Round-3 receipts have not yet been emitted at this pre-freeze checkpoint" in flat_page
-    assert "The final boundary receipt " + tick + "EV-BOUND-D08" + tick + " under " + tick + "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/" + tick not in flat_page
-    assert "schemaVersion 2, " + tick + "comparison.result: match" + tick + " on the frozen Round-2 tree" not in flat_page
-    assert "fresh final Round-3 `EV-BOUND-D08`" in flat_page or "fresh final Round-3 EV-BOUND-D08" in flat_page
-    assert "pending emission and audit" in flat_page
+    assert "Round-3 final evidence status" in flat_page
+    assert "The final official Round-3 boundary receipt " + tick + "EV-BOUND-D08" + tick + " under " + tick + "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/" + tick in flat_page
+    assert "is emitted and audited on the exact frozen Round-3 source tree" in flat_page
+    assert "all 11 emitted predicates true, and bound to that final source" in flat_page
+    assert "The earlier Round-2 final receipt and Round-1 " + tick + "rc.3" + tick + " receipt are superseded historical evidence and cannot retain eligibility." in flat_page
+    assert "on the frozen Round-2 tree" not in flat_page
+    assert "pending emission and audit" not in flat_page
     assert receipt_rel in flat_page
     assert "forwards only " + tick + "provider" + tick + " and " + tick + "stopReason" + tick in flat_page
     assert "emits no runtime warning" in flat_page
@@ -1001,5 +1038,7 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     stop_limit = claim_matrix["capabilities"]["event.agent.stop"]["honestLimit"]
     assert "EV-BOUND-D08" in stop_limit and "no runtime warning" in stop_limit
     assert "scoped UNSUPPORTED_VERIFIED" in stop_limit
-    assert "fresh final Round-3 EV-BOUND-D08 emission and audit on the exact frozen Round-3 tree" in stop_limit and "which is pending" in stop_limit
-    assert "Round-2 final and earlier Round-1 rc.3 boundary receipts are superseded historical evidence and cannot retain eligibility" in stop_limit
+    assert "final official Round-3 EV-BOUND-D08 receipt and audit on the exact frozen Round-3 source tree" in stop_limit
+    assert "all 11 emitted predicates true, bound to final source" in stop_limit
+    assert "Earlier Round-2 final and Round-1 rc.3 boundary receipts are superseded historical evidence and cannot retain eligibility" in stop_limit
+    assert "pending" not in stop_limit.lower()

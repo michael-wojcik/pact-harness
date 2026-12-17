@@ -613,10 +613,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "hostile dual-key bypass",
         "live installed-host jobs and live LLM steering remain UNOBSERVED",
         "Round-3 installed-authoritative and state corrections",
-        "Fresh final Round-3 evidence has not yet been emitted at this pre-freeze checkpoint",
-        "final Round-3 eligibility is prospective pending the newly emitted and audited receipt on the exact frozen Round-3 tree",
-        "The prior final Round-2 receipt is superseded historical evidence and cannot retain eligibility.",
-        "a schema mismatch, failed predicate, missing arm or stale binding rolls eligibility back",
+        "the official final Round-3 evidence generation has been emitted and audited on the exact frozen Round-3 source tree",
+        "all 596 emitted predicates true, all 20 unique arms matched pinned-hook expectations",
+        "a schema, predicate, arm or binding mismatch rolls eligibility back",
+        "All Round-2 and earlier flat-DTO/Round-1 `rc.3` receipts are superseded historical evidence and cannot retain eligibility",
+        "the actual current source fingerprint",
         "`TOOL_ABORTED_BEFORE_DISPATCH`",
         "hookFacingJobStatus(kind, status)",
         "conservative canonical single-file subset",
@@ -642,10 +643,13 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "earlier flat-only", "superseded", "cannot retain eligibility",
         "Only a strict verified installed foreground success DTO",
         "the native result stays untouched",
-        "Round-3 adapter and state changes invalidated the Round-2 receipts and bindings",
-        "pending fresh final re-emission of `EV-RUNTIME-F01-ARMS` on the exact frozen Round-3 tree",
-        "The Round-2 final receipts and the earlier flat-only and Round-1 `rc.3` generations are superseded historical evidence and cannot retain eligibility.",
-        "The matrix row keeps its actual enforced/proven mode and prospective eligible promotion gate",
+        "The final official Round-3",
+        "all 596 emitted predicates true, and all 20 unique arms matched pinned-hook expectations",
+        "The earlier flat-only, Round-1 `rc.3` and Round-2 receipts are superseded historical evidence and cannot retain eligibility.",
+        "The final receipt ran the real adapter wire through the real",
+        "The matrix row keeps its actual",
+        "and its promotion is proven and eligible",
+        "a schema, predicate, arm or binding mismatch rolls eligibility back.",
         "Owned tests or superseded receipts alone never supply that eligibility",
         "legacy pinned-worker compatibility fixture",
         "`is_interrupt: false`",
@@ -674,8 +678,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "PATCH_TRACKING_LIMITED (`",
         "adapter fail-closed boundary, not hook-side multi-file tracking",
         "Under shadow or mode off the call may proceed with only that honest warning",
-        "Round-3 pre-freeze evidence status",
-        "Fresh final Round-3 receipts have not yet been emitted at this pre-freeze checkpoint",
+        "Round-3 final evidence status",
+        "official final Round-3 evidence generation",
+        "is emitted and audited on the exact frozen Round-3 source tree",
+        "74 comparisons `match`",
+        "one honest bounded divergence is `EV-L8-016`",
+        "30 of 32 frozen recorder checks",
+        "the raw recorder exit 1 and outputs are retained untouched",
+        "all 596 emitted predicates true",
         "hookFacingJobStatus(kind, status)",
         "installed `stopping`→`running`",
         "conservative canonical `Begin Patch` subset",
@@ -711,9 +721,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert _missing(wrong_plan, ["Authored provenance comes from the raw payload"]) != []
     assert _missing(plan.replace("it is not race-free recovery", "recovery is race-free"), ["it is not race-free recovery"]) != []
     assert _missing(page.replace("recovery is not race-free", "recovery is race-free"), ["recovery is not race-free"]) != []
-    assert _missing(plan.replace("Fresh final Round-3 evidence has not yet been emitted", "Fresh final Round-3 evidence is emitted"), ["Fresh final Round-3 evidence has not yet been emitted at this pre-freeze checkpoint"]) != []
-    assert _missing(readme.replace("pending fresh final re-emission", "completed final re-emission"), ["pending fresh final re-emission of `EV-RUNTIME-F01-ARMS`"]) != []
-    assert _missing(page.replace("Fresh final Round-3 receipts have not yet been emitted", "Fresh final Round-3 receipts are emitted"), ["Fresh final Round-3 receipts have not yet been emitted at this pre-freeze checkpoint"]) != []
+    assert _missing(plan.replace("a schema, predicate, arm or binding mismatch rolls eligibility back", "eligibility is unaffected by mismatches"), ["a schema, predicate, arm or binding mismatch rolls eligibility back"]) != []
+    assert _missing(readme.replace("all 596 emitted predicates", "all emitted predicates"), ["all 596 emitted predicates true, and all 20 unique arms matched pinned-hook expectations"]) != []
+    assert _missing(page.replace("Round-3 final evidence status", "Round-3 provisional evidence status"), ["Round-3 final evidence status"]) != []
+    for text in (plan, readme, page):
+        flat_text = _normalise(text)
+        assert "Fresh final Round-3 evidence has not yet been emitted at this pre-freeze checkpoint" not in flat_text
+        assert "pending fresh final re-emission of" not in flat_text
+        assert "Fresh final Round-3 receipts have not yet been emitted at this pre-freeze checkpoint" not in flat_text
 
     gates = json.loads((root / "docs/conformance/gate-matrix.json").read_text(encoding="utf-8"))
     by_gate = {row["gate"]: row for row in gates["rows"]}
@@ -724,43 +739,46 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "either boolean value" in " ".join(merge["witness"])
     worktree = by_gate["worktree_guard"]
     assert (worktree["mode"], worktree["parity"], worktree["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert "Fresh final runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json on the exact frozen Round-3 tree is pending emission and audit" in merge["witness"][0]
-    assert "schemaVersion 2, comparison.result: match" in merge["witness"][0] and "20 unique arms" in merge["witness"][0]
-    assert "earlier Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in merge["witness"][0]
-    assert "prospective eligible:true promotion gate" in merge["witness"][0] and "cannot retain eligibility" in merge["witness"][0]
-    assert "Fresh final Round-3 EV-RUNTIME-F01-ARMS emission and audit is pending" in merge["sideEffects"][1]
-    assert "Round-3 changes invalidated that receipt" in merge["sideEffects"][1] and "cannot retain eligibility" in merge["sideEffects"][1]
+    assert "Final official Round-3 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 596 emitted predicates true, and its full corrected arm matrix of 20 unique arms matched pinned-hook expectations." in merge["witness"][0]
+    assert "Earlier Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in merge["witness"][0]
+    assert "The row keeps its actual enforced/proven mode and its final promotion is proven and eligible" in merge["witness"][0]
+    assert "Any schema, predicate, arm or binding mismatch rolls eligibility back" in merge["witness"][0]
+    assert "the final official Round-3 EV-RUNTIME-F01-ARMS receipt reports comparison.result: match, with all 596 emitted predicates true and all 20 unique arms matched, audited and bound to the exact frozen Round-3 source tree" in merge["sideEffects"][1]
+    assert "superseded historical evidence and cannot retain eligibility" in merge["sideEffects"][1]
+    assert "pending emission and audit" not in " ".join(merge["witness"]) + " " + " ".join(merge["sideEffects"])
     worktree = by_gate["worktree_guard"]
     assert (worktree["mode"], worktree["parity"], worktree["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert worktree["witness"][2].startswith("Round-3 F07 adapter fail-closed boundary (conservative canonical recognizer; fresh final Round-3 evidence pending)")
+    assert worktree["witness"][2].startswith("Round-3 F07 adapter fail-closed boundary (conservative canonical recognizer; final official Round-3 receipt emitted and audited)")
     assert "PATCH_TRACKING_LIMITED" in worktree["witness"][2] and "never pick the first target" in worktree["witness"][2]
     assert "conflicting_native_fields" in worktree["witness"][2]
     assert "synthetic legacy {patch} fixture is never accepted as an installed DTO" in worktree["witness"][2]
     assert "hostile dual-key bypass carrying both valid input and forged patch/file_path is denied before worker/ask/next" in worktree["witness"][2]
     assert "deliberately conservative canonical Begin Patch subset" in worktree["witness"][2] and "not a claim to full installed grammar" in worktree["witness"][2]
-    assert "Fresh final Round-3 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json on the exact frozen Round-3 tree is pending emission and audit" in worktree["witness"][2]
-    assert "The earlier Round-2 receipt is superseded historical evidence and cannot retain eligibility" in worktree["witness"][2]
+    assert "The final official Round-3 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json on the exact frozen Round-3 source tree is emitted and audited: schemaVersion 2, comparison.result: match, all 25 emitted predicates true, and bound to that final source." in worktree["witness"][2]
+    assert "The earlier Round-2 receipt is superseded historical evidence and cannot retain eligibility." in worktree["witness"][2]
+    assert "pending" not in worktree["witness"][2].lower()
     assert "shadow or off" in worktree["sideEffects"][0] and "still shadow, parity blocked, promotion ineligible" in worktree["sideEffects"][0]
     assert "separate boundary control" in worktree["promotion"]["blockedBy"][-1]
     stall = by_gate["acceptance_stall_launcher"]
     assert (stall["mode"], stall["parity"], stall["promotion"]["eligible"]) == ("shadow", "blocked", False)
     assert "strictly valid envelope v2 with exactly one turn_stop" in stall["sideEffects"][1]
-    assert "fresh final Round-3 EV-BOUND-F05 on the exact frozen Round-3 tree" in stall["promotion"]["blockedBy"][0]
-    assert "schemaVersion 2, comparison.result: match" in stall["promotion"]["blockedBy"][0] and "pending emission and audit" in stall["promotion"]["blockedBy"][0]
+    assert "final official Round-3 EV-BOUND-F05" in stall["promotion"]["blockedBy"][0]
+    assert "schemaVersion 2, comparison.result: match" in stall["promotion"]["blockedBy"][0] and "is emitted and audited" in stall["promotion"]["blockedBy"][0]
     assert "closed_documented_external_limit" in stall["promotion"]["blockedBy"][0] and "cannot retain eligibility" in stall["promotion"]["blockedBy"][0]
-    assert "Fresh final runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json on the exact frozen Round-3 tree is pending emission and audit" in stall["witness"][0]
-    assert "Fresh final boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 on the exact frozen Round-3 tree is pending emission and audit" in stall["witness"][1]
-    assert "fresh final Round-3 EV-RUNTIME-D7-CALLS is pending emission and audit" in stall["promotion"]["blockedBy"][1]
-    assert "superseded" in " ".join(stall["witness"]).lower() and "pending emission and audit" in " ".join(stall["witness"])
+    assert "Final official Round-3 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 209 emitted predicates true" in stall["witness"][0]
+    assert "Final official Round-3 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 16 emitted predicates true" in stall["witness"][1]
+    assert "final official Round-3 EV-RUNTIME-D7-CALLS is emitted, audited and bound to the exact frozen Round-3 source tree" in stall["promotion"]["blockedBy"][1]
+    assert "superseded" in " ".join(stall["witness"]).lower() and "pending emission and audit" not in " ".join(stall["witness"]) + " " + " ".join(stall["promotion"]["blockedBy"])
     assert "cannot witness an installed live host/model turn actually ending" in stall["promotion"]["blockedBy"][1]
     assert "keeps the gate shadow, parity blocked and ineligible" in stall["promotion"]["blockedBy"][1]
     assert "cannot retain eligibility" in stall["promotion"]["blockedBy"][1]
     d8 = by_gate["validate_handoff"]
     assert (d8["mode"], d8["parity"], d8["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert "Fresh final boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json on the exact frozen Round-3 tree is pending emission and audit" in d8["witness"][0]
-    assert "completed Round-2 boundary receipt and earlier Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in d8["witness"][0]
-    assert "fresh final Round-3 EV-BOUND-D08 on the exact frozen Round-3 tree" in d8["promotion"]["blockedBy"][0]
-    assert "pending emission and audit" in d8["promotion"]["blockedBy"][0] and "cannot retain eligibility" in d8["promotion"]["blockedBy"][0]
+    assert "Final official Round-3 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json on the exact frozen Round-3 source tree is emitted, audited and bound: schemaVersion 2, comparison.result: match, all 11 emitted predicates true" in d8["witness"][0]
+    assert "Earlier Round-2 final boundary and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility" in d8["witness"][0]
+    assert "final official Round-3 EV-BOUND-D08" in d8["promotion"]["blockedBy"][0]
+    assert "is emitted and audited" in d8["promotion"]["blockedBy"][0] and "cannot retain eligibility" in d8["promotion"]["blockedBy"][0]
+    assert "pending emission and audit" not in " ".join(d8["witness"]) + " " + " ".join(d8["promotion"]["blockedBy"])
     assert "scoped UNSUPPORTED_VERIFIED" in d8["promotion"]["blockedBy"][0]
     claims = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     block = claims["capabilities"]["control.turn.block"]
@@ -769,17 +787,25 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "Authored provenance comes from the raw payload" in block["honestLimit"]
     assert "no hook authored any reason" in block["honestLimit"]
     assert "EV-RUNTIME-D7-CALLS" in block["honestLimit"] and "1952" in block["honestLimit"]
-    assert "Fresh final Round-3 EV-RUNTIME-D7-CALLS emission and audit on the exact frozen Round-3 tree (schemaVersion 2, comparison.result: match, every predicate true, bound to final source) is pending" in block["honestLimit"]
-    assert "The EXT-F05 external limit must be established by fresh final Round-3 EV-BOUND-F05 emission and audit" in block["honestLimit"]
-    assert "superseded historical evidence and cannot retain eligibility" in block["honestLimit"] and "pending fresh emitted and bound receipts" in block["honestLimit"]
+    assert "Final official Round-3 EV-RUNTIME-D7-CALLS receipt and audit on the exact frozen Round-3 source tree reports schemaVersion 2, comparison.result: match, all 209 emitted predicates true, bound to final source." in block["honestLimit"]
+    assert "The EXT-F05 external limit is established by the final official Round-3 EV-BOUND-F05 receipt and audit on the exact frozen Round-3 source tree" in block["honestLimit"]
+    assert "all 16 emitted predicates true, bound to final source" in block["honestLimit"]
+    assert "superseded historical evidence and cannot retain eligibility" in block["honestLimit"]
+    assert "not a host-managed graceful ending" in block["honestLimit"] and "closed_documented_external_limit" in block["honestLimit"]
+    assert "no installed live host/model turn-end claim is made" in block["honestLimit"]
+    assert "pending" not in block["honestLimit"].lower()
     veto = claims["capabilities"]["control.tool.veto"]
     assert "truncation" not in veto["honestLimit"].lower()
-    assert "Fresh final Round-3 EV-RUNTIME-F01-ARMS emission and audit on the exact frozen Round-3 tree is pending" in veto["honestLimit"]
-    assert "prospective eligible:true promotion gate" in veto["honestLimit"] and "any mismatch rolls eligibility back" in veto["honestLimit"]
+    assert "The final official Round-3 EV-RUNTIME-F01-ARMS receipt and audit on the exact frozen Round-3 source tree reports schemaVersion 2, comparison.result: match, all 596 emitted predicates true and its full corrected arm matrix of 20 unique arms, bound to that final source." in veto["honestLimit"]
+    assert "promotion eligible:true stands on that emitted, audited, bound receipt" in veto["honestLimit"]
+    assert "any schema, predicate, arm or binding mismatch rolls eligibility back" in veto["honestLimit"]
     assert "cannot retain eligibility" in veto["honestLimit"] and "superseded historical evidence" in veto["honestLimit"]
+    assert "pending" not in veto["honestLimit"].lower()
     stop = claims["capabilities"]["event.agent.stop"]
-    assert "fresh final Round-3 EV-BOUND-D08 emission and audit on the exact frozen Round-3 tree" in stop["honestLimit"]
-    assert "superseded historical evidence and cannot retain eligibility" in stop["honestLimit"] and "which is pending" in stop["honestLimit"]
+    assert "final official Round-3 EV-BOUND-D08 receipt and audit on the exact frozen Round-3 source tree" in stop["honestLimit"]
+    assert "all 11 emitted predicates true, bound to final source" in stop["honestLimit"]
+    assert "superseded historical evidence and cannot retain eligibility" in stop["honestLimit"]
+    assert "pending" not in stop["honestLimit"].lower()
     failure = claims["capabilities"]["event.tool.fail"]
     assert "exec.signal?.aborted === true" in failure["honestLimit"] and "error.info?.name === AbortError" in failure["honestLimit"]
     assert "installed bare codes ABORTED / ABORTED_BEFORE_DISPATCH" in failure["honestLimit"]

@@ -988,13 +988,12 @@ def _assert_receipt_bound(receipt: dict, payload: dict, current: dict, expected_
 
 
 def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> None:
-    """Pre-freeze Round 3: the excluded sidecar is the superseded historical Round-2 pin.
+    """Final Round 3: the regenerated excluded sidecar binds the official emitted receipts dynamically to the current frozen source.
 
-    Round-3 tracked changes invalidated that final generation. The sidecar still
-    describes the exact frozen Round-2 tree it was bound to; it must never match
-    the changed current tree or supply final Round-3 eligibility. Strict
-    structural/binding validation remains in force against that historical pin,
-    and the post-emission sidecar regeneration returns this test to current.
+    No docs-truth commit HEAD, emitted receipt hash or source fingerprint is
+    hardcoded here: freshness compares the sidecar's final pin, each actual
+    receipt on disk and the live source fingerprint. Earlier generations are
+    retained only inside the sidecar's explicitly superseded historical notes.
     """
     root = harness_root()
     payload = _correction_payload(root)
@@ -1003,7 +1002,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert payload["plan"] == {
         "path": "docs/plans/dsh-behavioral-parity-remediation.md",
-        "revision": 4,
+        "revision": 5,
     }
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1034,21 +1033,17 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     current = _final_fingerprint(root)
     binding = payload["codeBinding"]
     assert binding["receiptId"] == "EV-RUNTIME-F01-ARMS"
-    assert payload["plan"]["revision"] == 4  # historical Round-2 pin, not current Revision 5
+    assert payload["plan"]["revision"] == 5  # controlling final Round-3 Revision 5
     assert binding["verifiedAgainstCurrentFingerprint"] is True
     final_audit_run = payload["finalEvidenceAudit"]["run"]
-    assert final_audit_run == "final-round2-37e2ba1d"
-    historical = {"sha256": binding["sourceTreeSha256"], "fileCount": binding["fileCount"]}
-    assert binding["sourceTreeSha256"] == "37e2ba1d86ff792fd7474d6fae5aca7c2e7f4ccc3bc1d18744e5aa5a11eaedd7"
-    assert binding["head"] == "dfaeb5a13a557dc3f2dc3891806387d738d8fc5b"
-    assert historical["sha256"] != current["sha256"], (
-        "Round 3 is pending fresh final emission: the historical Round-2 pin must not be presented as current"
-    )
+    assert final_audit_run == f"final-round3-{binding['sourceTreeSha256'][:8]}"
+    assert binding["sourceTreeSha256"] == current["sha256"]
+    assert binding["fileCount"] == current["fileCount"]
     binding_path = root / binding["path"]
     binding_raw = binding_path.read_bytes()
     assert hashlib.sha256(binding_raw).hexdigest() == binding["receiptSha256"]
     runtime_receipt = json.loads(binding_raw)
-    _assert_receipt_bound(runtime_receipt, payload, historical, "EV-RUNTIME-F01-ARMS")
+    _assert_receipt_bound(runtime_receipt, payload, current, "EV-RUNTIME-F01-ARMS")
 
     corrections = payload["corrections"]
     ids = [item["id"] for item in corrections]
@@ -1081,7 +1076,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
             receipt_path = root / receipt_ref["path"]
             assert receipt_path.is_file(), str(receipt_path)
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            _assert_receipt_bound(receipt, payload, historical, receipt_ref["id"])
+            _assert_receipt_bound(receipt, payload, current, receipt_ref["id"])
             assert hashlib.sha256(receipt_path.read_bytes()).hexdigest() == receipt_ref["sha256"]
             if "predicates" in receipt_ref:
                 assert receipt_ref["predicates"] == len(receipt["comparison"]["predicateResults"])
@@ -1100,8 +1095,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     evidence = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence"
     final_audit = payload["finalEvidenceAudit"]
     assert final_audit["evidenceRoot"] == "docs/review/dsh-parity-remediation-2026-12-17/evidence"
-    assert final_audit["canonicalSourceTreeSha256"] == historical["sha256"]
-    assert final_audit["canonicalSourceTreeSha256"] != current["sha256"]
+    assert final_audit["canonicalSourceTreeSha256"] == current["sha256"]
     artifacts = {
         "manifest": final_audit["manifest"],
         "audit": final_audit["audit"],
@@ -1115,9 +1109,8 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
         assert len(raw) == artifact["bytes"], key
 
     manifest = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["baseline"]["sourceTreeSha256"] == historical["sha256"]
-    assert manifest["baseline"]["sourceTreeFileCount"] == historical["fileCount"]
-    assert manifest["baseline"]["sourceTreeSha256"] != current["sha256"]
+    assert manifest["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert manifest["baseline"]["sourceTreeFileCount"] == current["fileCount"]
     assert manifest["baseline"]["head"] == binding["head"]
     assert manifest["receiptCount"] == 68
     assert manifest["freshEquivalentCount"] == 63 and manifest["freshL8Count"] == 5
@@ -1192,30 +1185,40 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
 
 
 def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
-    """Pre-freeze Round 3: strict binding passes only for the historical pin it belongs to; changed current code, zero, forged or inconsistent hashes fail closed."""
+    """Final Round 3: strict binding accepts the actual current final pin; earlier-tree, zero, forged, mutated or inconsistent controls fail closed in memory."""
     root = harness_root()
     payload = _correction_payload(root)
     current = _final_fingerprint(root)
     receipt_path = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
     real = json.loads(receipt_path.read_text(encoding="utf-8"))
     binding = payload["codeBinding"]
-    historical = {"sha256": binding["sourceTreeSha256"], "fileCount": binding["fileCount"]}
-    assert historical["sha256"] != current["sha256"]
-    assert real["baseline"]["sourceTreeSha256"] == historical["sha256"]
-    _assert_receipt_bound(real, payload, historical, "EV-RUNTIME-F01-ARMS")
-    # The old official receipt must not pass for the modified Round-3 tree.
-    with pytest.raises(AssertionError, match="stale receipt/code hash"):
-        _assert_receipt_bound(real, payload, current, "EV-RUNTIME-F01-ARMS")
+    assert binding["sourceTreeSha256"] == current["sha256"]
+    assert binding["fileCount"] == current["fileCount"]
+    assert real["baseline"]["sourceTreeSha256"] == current["sha256"]
+    _assert_receipt_bound(real, payload, current, "EV-RUNTIME-F01-ARMS")
+    # In-memory negative controls: earlier-tree or fabricated freshness data
+    # cannot inherit the positive eligibility of the actual bound receipt.
+    current_sha = current["sha256"]
+    predecessor_sha = ("0" if current_sha[0] != "0" else "1") + current_sha[1:]
     stale = deepcopy(real)
-    stale["baseline"]["sourceTreeSha256"] = "0" * 64
-    with pytest.raises(AssertionError, match="stale receipt/code hash"):
-        _assert_receipt_bound(stale, payload, historical, "EV-RUNTIME-F01-ARMS")
+    stale["baseline"]["sourceTreeSha256"] = predecessor_sha
+    stale["baseline"]["sourceTreeFileCount"] = max(0, current["fileCount"] - 1)
     with pytest.raises(AssertionError, match="stale receipt/code hash"):
         _assert_receipt_bound(stale, payload, current, "EV-RUNTIME-F01-ARMS")
+    zero = deepcopy(real)
+    zero["baseline"]["sourceTreeSha256"] = "0" * 64
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_receipt_bound(zero, payload, current, "EV-RUNTIME-F01-ARMS")
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_receipt_bound(zero, payload, {"sha256": "0" * 64, "fileCount": current["fileCount"]}, "EV-RUNTIME-F01-ARMS")
     forged_binding = deepcopy(payload)
     forged_binding["codeBinding"]["sourceTreeSha256"] = "0" * 64
     with pytest.raises(AssertionError, match="stale receipt/code hash"):
-        _assert_receipt_bound(real, forged_binding, historical, "EV-RUNTIME-F01-ARMS")
-    mutated_code = {**historical, "sha256": "f" * 64}
+        _assert_receipt_bound(real, forged_binding, current, "EV-RUNTIME-F01-ARMS")
+    mutated_code = {**current, "sha256": "f" * 64}
     with pytest.raises(AssertionError, match="stale receipt/code hash"):
         _assert_receipt_bound(real, payload, mutated_code, "EV-RUNTIME-F01-ARMS")
+    wrong_count = deepcopy(real)
+    wrong_count["baseline"]["sourceTreeFileCount"] = current["fileCount"] + 1
+    with pytest.raises(AssertionError):
+        _assert_receipt_bound(wrong_count, payload, current, "EV-RUNTIME-F01-ARMS")
