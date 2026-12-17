@@ -185,14 +185,15 @@ identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
 enforced and the adapter lifecycle behavior is proven by landed tests. The
 installed DSH executable was externally re-baselined from `rc.3` to `rc.4`
-during verification; this worktree did not patch the host, and the re-baseline
-superseded the Round-5 staged generation, which is not current official
-evidence. Round-5
-descriptor-only argument admission, owned-process cleanup, progress-aware runtime
-supervision and reclaim-guard safety changes invalidated earlier official receipts
-and bindings. Current proof is the final official Round-6
+during verification; this worktree did not patch the host. Round-7 corrections to
+the conservative apply_patch recognizer, native pwsh result normalization and
+AskUserQuestion hook-facing projection, together with the Round-6 external host
+re-baseline and Round-5 descriptor-only argument admission, owned-process
+cleanup, progress-aware runtime supervision and reclaim-guard safety changes,
+changed the source or target host and invalidated earlier official receipts and
+bindings. Current proof is the final official Round-7
 `EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen
-Round-6 source tree: schemaVersion 2, `comparison.result: match`, all 801
+Round-7 source tree: schemaVersion 2, `comparison.result: match`, all 801
 emitted predicates true and its full arm matrix of 27 unique arms matched
 pinned-hook expectations, bound to that source. Missing, stale, unaudited or
 mismatching evidence supplies no current proof. The runtime-witness suite
@@ -200,9 +201,10 @@ exercises 27 arms and 801 predicates: the affirmative installed terminal arm plu
 exactly seven uncertain terminal arms, each carrying a success-looking viewport and
 preserving the wrapped raw DTO and active real token; the exact seven arm shapes
 and the broader direct-test negatives are listed below. These are the deterministic
-measures a matching official receipt verifies. The Round-4 official, Round-3
-official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded
-historical evidence and cannot retain eligibility. The receipt runs
+measures a matching official receipt verifies. The Round-6 official, Round-5
+staged (never official), Round-4 official, Round-3 official, Round-2, Round-1
+`rc.3` and flat-only receipts are superseded historical evidence and cannot
+retain eligibility. The receipt runs
 the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
 against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix.
 
@@ -217,17 +219,25 @@ complete Bash argument matrix.
 A successful guarded merge retires the token immediately (the next identical
 call is denied); a compound command whose guarded merge succeeded and whose later
 leg failed as a typed non-interruption (`is_interrupt: false`) also retires.
-The installed DSH foreground Bash result is a nested DTO: `stdout` and
-`stderr` are `{text, truncated}` objects inside a verified completed foreground
-result. Only a strict verified installed foreground success DTO is projected at
-the adapter boundary to the flat `{stdout, stderr, interrupted: false}`
-hook-facing result the pinned post-hook reads; the native result stays untouched.
-The earlier synthetic flat success shape is retained only as a legacy pinned-worker
-compatibility fixture and is not a claim that the installed host emits that shape.
+An installed DSH foreground result for native `bash` or `pwsh` is a nested DTO:
+`stdout` and `stderr` are `{text, truncated}` objects inside a verified
+completed foreground result. Both natives map to canonical Bash; only a strict
+verified installed foreground success DTO is projected at the adapter boundary to
+the flat `{stdout, stderr, interrupted: false}` hook-facing result the pinned
+post-hook reads, so an affirmative native `pwsh` success retires the pinned merge
+token just as native `bash` does. The native result stays untouched. When a
+`sandbox` field is present it uses a closed native-specific whitelist: both accept
+`mode` (string), `denied` (boolean), optional `enforcement` (string) and
+optional `runnerFailed` (boolean); only native `bash` also accepts optional
+`remote` (boolean). Native `pwsh` rejects `remote` and any unknown or mistyped
+sandbox field. The earlier synthetic flat success shape is accepted only for
+native `bash` as a legacy pinned-worker compatibility fixture; native `pwsh`
+never accepts it, and it is not a claim that the installed host emits that shape.
 Nonzero or non-numeric exit codes, a present signal, timeout/abort/interruption,
-missing or mistyped stream fields, and unknown fields stay wrapped. `truncated` is
-a boolean metadata flag, so a verified completed DTO may carry either boolean
-value; it is not an interruption signal.
+missing or mistyped stream or optional fields, non-foreground results and unknown
+fields stay wrapped and keep the token active. `truncated` is a boolean metadata
+flag, so a verified completed DTO may carry either boolean value; it is not an
+interruption signal.
 
 Raw argument admission is descriptor-only plain JSON: a non-array object with
 `Object.prototype` or a `null` prototype may expose only own enumerable string-key
@@ -237,9 +247,10 @@ throwing. Malformed raw arguments normalize to `{}` and cannot impersonate an
 omitted terminal submit; recognized fields are snapshotted with prototype-named
 keys installed as own data properties, without prototype pollution, and raw native
 values remain untouched. Result admission is likewise descriptor-only plain JSON
-for installed Bash and terminal DTOs: inherited, accessor, symbol-keyed,
-non-enumerable, exotic-prototype or malformed results never flatten and never
-execute a getter, leaving the raw `{ value }` wrapper.
+for installed native `bash` and `pwsh` foreground results and terminal DTOs:
+inherited, accessor, symbol-keyed, non-enumerable, exotic-prototype or malformed
+results never flatten and never execute a getter, leaving the raw `{ value }`
+wrapper.
 
 The `terminal_send` command projection and result retirement are separate
 contracts. Canonical Bash args always delete raw `command` and derive
@@ -277,16 +288,37 @@ active.
 The raw native result and arguments stay untouched. Background, promoted
 and absent session exit statuses also keep the token. Conflict/non-merge failure,
 known interruption, unknown interruption (fail-closed `is_interrupt: true`) and
-un-normalized shapes keep it active; approval mints it and cancellation does not.
-This is deterministic evidence from the real bridge, worker and pinned hooks, not a
-live GitHub merge or a claim of installed-host model behaviour.
+un-normalized shapes keep it active; a genuine offered-label approval mints the
+token and cancellation does not.
+
+For AskUserQuestion the hook-facing dict is keyed by question text and is separate
+from the untouched model-facing result. Questions qualify only with string `id`
+and string `question`; answers match by `id`, selected entries are truthy strings,
+and offered option labels that are strings form the collision set. A selected-only
+answer uses `selected.join(', ')`, so a pure offered-label click still mints.
+A non-blank string `custom` is preserved verbatim, including surrounding
+whitespace; a non-string, absent or whitespace-only `custom` is no custom text.
+An answer with neither selected strings nor custom text is skipped. A custom-only
+answer projects as `[PACT custom answer] ` plus the raw custom text; a mixed
+answer projects as `[PACT selected] ` plus `selected.join(', ')`, then
+`; [PACT custom answer] `, then the raw custom text. If that encoding equals any
+offered label, append ` [collision N]` to the base encoding with the smallest
+integer `N` starting at 2 that avoids every offered label. Thus a custom-bearing
+encoding never equals an offered label: the pinned hook sees a mismatch and gives
+its refusal advisory without minting or consuming a token, even when the offered
+labels include the base encoding or proposed suffixed forms. The dict keys are own
+enumerable data properties (including prototype-named question text), with no
+prototype pollution.
 
 The matrix row keeps its actual enforced/proven mode and records `eligible: true`
-only when that final official emitted and audited Round-6 receipt meets
+only when that final official emitted and audited Round-7 receipt meets
 schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source
-binding. Missing, stale, unaudited or mismatching evidence, or any schema,
-predicate or missing-arm mismatch, rolls eligibility back. Owned tests, local
-candidate counts or superseded receipts alone never supply that eligibility.
+binding. This `promotion.eligible` is a declarative static matrix field checked by
+`gates.py` and verified by the evidence audit and tests; it is not an executable
+runtime rollback switch, and stale evidence does not rewrite live gate behavior.
+Missing, stale, unaudited or mismatching evidence supplies no current proof and
+cannot support `eligible: true`. Owned tests, local candidate counts or superseded
+receipts alone never supply that eligibility.
 Every other gate remains `shadow` and
 promotion-ineligible for the reasons recorded per row in the matrices; a matching
 deterministic runtime receipt does not promote a gate whose host control channel
@@ -382,11 +414,18 @@ change to production socket paths.
 Test-only installed-ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js`
 reads the installed rc.4 `parsePatch` function from the ASAR read-only in memory,
 without extraction or writing, and executes that real installed parser by default
-over a deterministic generated corpus. Two real-oracle lanes (measured read-only
-identity and admitted-single soundness) check that every adapter-admitted single
-plan is accepted by the installed parser with the same sole target. The installed
+over a deterministic generated corpus. The recognizer admits at most one
+`*** End of File` anchor per hunk; repeated EOF markers after an anchored hunk
+make the whole patch `limited` with reason `malformed_patch`, bounded
+`targetCount` and no `file_path`, never an additional anchor or picked target.
+Single valid EOF anchors and the other canonical controls remain accepted. Two
+real-oracle lanes (measured read-only identity and admitted-single soundness) check
+that every adapter-admitted single plan is accepted by the installed parser with
+the same sole target; real-oracle controls also record agreement where both the
+recognizer and the installed parser reject the repeated-EOF forms. The installed
 parser may accept more shapes than the deliberately conservative recognizer, so
-this is one-sided soundness coverage, not full installed-grammar parity. When the
+this is one-sided soundness coverage over the deterministic corpus, not full
+installed-grammar parity or a complete adversarial grammar proof. When the
 ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a
 separate static observed snapshot/fixture test still runs without executing the
 installed parser. This is a real installed-parser differential oracle, not a live

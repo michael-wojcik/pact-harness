@@ -251,6 +251,13 @@ export function inspectPatchTargets(native, args) {
           hasMalformedSyntax = true;
           continue;
         }
+        if (lastHunk.isEndOfFile) {
+          // Installed readUpdate accepts at most one End of File marker per
+          // hunk; a second marker after an already-anchored hunk is a parse
+          // error, never another EOF anchor. Keep the whole patch limited.
+          hasMalformedSyntax = true;
+          continue;
+        }
         lastHunk.isEndOfFile = true;
         continue;
       }
@@ -650,19 +657,22 @@ export function normalizeToolResult(canonical, input, value, native) {
       if (viewport !== null) return { stdout: viewport, stderr: '', interrupted: false };
       return { value };
     }
-    // Native Bash completed-success admission is descriptor-only too: two
-    // strict plain-JSON forms are accepted for the native bash tool only:
+    // Native shell completed-success admission is descriptor-only too. For
+    // native bash two strict plain-JSON forms are accepted:
     //   1. the installed host's nested foreground DTO
     //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
     //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
     //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
     //   2. the legacy synthetic flat {stdout:string, stderr:string,
-    //      exitCode:0} fixture (no own kind field).
-    // Inherited, accessor, symbol-keyed, non-enumerable, exotic-prototype or
-    // malformed records never flatten and never execute a getter; uncertain
-    // results keep the raw { value } wrapper so approval tokens are not retired.
-    if (canonical === 'Bash' && native === 'bash') {
-      const normalized = normalizeNativeBashSuccess(value);
+    //      exitCode:0} fixture (no own kind field), for bash only.
+    // Installed pwsh emits the same strict foreground DTO (with its sandbox
+    // projection, which has no remote field), so native pwsh admits only that
+    // closed installed form. Inherited, accessor, symbol-keyed, non-enumerable,
+    // exotic-prototype or malformed records never flatten and never execute a
+    // getter; uncertain results keep the raw { value } wrapper so approval
+    // tokens are not retired.
+    if (canonical === 'Bash' && (native === 'bash' || native === 'pwsh')) {
+      const normalized = normalizeNativeShellSuccess(value, native);
       if (normalized) return normalized;
     }
     return { value };
@@ -676,8 +686,11 @@ const INSTALLED_BASH_KEYS = new Set([
   'stdout', 'stderr', 'stopped', 'sandbox',
 ]);
 const INSTALLED_STREAM_KEYS = new Set(['text', 'truncated', 'spillPath']);
-const INSTALLED_SANDBOX_KEYS = new Set([
+const INSTALLED_BASH_SANDBOX_KEYS = new Set([
   'mode', 'denied', 'enforcement', 'runnerFailed', 'remote',
+]);
+const INSTALLED_PWSH_SANDBOX_KEYS = new Set([
+  'mode', 'denied', 'enforcement', 'runnerFailed',
 ]);
 
 function hasOnlyFields(fields, allowed) {
@@ -694,9 +707,9 @@ function installedOutputStream(value) {
   return fields;
 }
 
-function isInstalledSandbox(value) {
+function isInstalledSandbox(value, allowedKeys) {
   const fields = readPlainJsonFields(value);
-  if (!fields || !hasOnlyFields(fields, INSTALLED_SANDBOX_KEYS)) return false;
+  if (!fields || !hasOnlyFields(fields, allowedKeys)) return false;
   if (typeof fields.get('mode') !== 'string' || typeof fields.get('denied') !== 'boolean') return false;
   if (fields.has('enforcement') && typeof fields.get('enforcement') !== 'string') return false;
   for (const key of ['runnerFailed', 'remote']) {
@@ -705,8 +718,9 @@ function isInstalledSandbox(value) {
   return true;
 }
 
-/** Map an already-descriptor-read installed Bash foreground DTO to flat, else null. */
-function installedForegroundBashSuccess(fields) {
+/** Map an already-descriptor-read installed foreground DTO to flat, else null. */
+function installedForegroundShellSuccess(fields, native) {
+  const sandboxKeys = native === 'pwsh' ? INSTALLED_PWSH_SANDBOX_KEYS : INSTALLED_BASH_SANDBOX_KEYS;
   if (!fields || !hasOnlyFields(fields, INSTALLED_BASH_KEYS)) return null;
   if (fields.get('kind') !== 'foreground') return null;
   if (typeof fields.get('cwd') !== 'string') return null;
@@ -720,7 +734,7 @@ function installedForegroundBashSuccess(fields) {
   const stderr = installedOutputStream(fields.get('stderr'));
   if (!stdout || !stderr) return null;
   if (fields.has('stopped') && typeof fields.get('stopped') !== 'string') return null;
-  if (fields.has('sandbox') && !isInstalledSandbox(fields.get('sandbox'))) return null;
+  if (fields.has('sandbox') && !isInstalledSandbox(fields.get('sandbox'), sandboxKeys)) return null;
   return { stdout: stdout.get('text'), stderr: stderr.get('text'), interrupted: false };
 }
 
@@ -735,12 +749,14 @@ function hasRecognizedInterruptFields(fields) {
   return false;
 }
 
-function normalizeNativeBashSuccess(value) {
+function normalizeNativeShellSuccess(value, native) {
   const fields = readPlainJsonFields(value);
   if (!fields) return null;
-  const installed = installedForegroundBashSuccess(fields);
+  const installed = installedForegroundShellSuccess(fields, native);
   if (installed) return installed;
-  if (fields.has('kind')) return null;
+  // The synthetic flat fixture is an accepted legacy shape for bash only;
+  // installed pwsh has no such result form.
+  if (native !== 'bash' || fields.has('kind')) return null;
   if (typeof fields.get('stdout') !== 'string' || typeof fields.get('stderr') !== 'string') return null;
   if (fields.get('exitCode') !== 0 || hasRecognizedInterruptFields(fields)) return null;
   return { stdout: fields.get('stdout'), stderr: fields.get('stderr'), interrupted: false };
@@ -787,29 +803,69 @@ function installedTerminalSuccessViewport(value, input) {
   return viewport;
 }
 
+/**
+ * Encode a nonblank custom answer (alone or alongside clicked labels) as a
+ * deterministic tagged string containing the original custom text and every
+ * selected label. A custom-bearing value must never equal any option label
+ * offered by that question: free-form/user text is not a click and must not
+ * mint an approval. If the base encoding itself collides with an offered
+ * label, append the lowest deterministic collision suffix that is not equal
+ * to any offered label for the question.
+ */
+function encodeCustomAnswer(selected, custom, offeredLabels) {
+  const base = selected.length
+    ? `[PACT selected] ${selected.join(', ')}; [PACT custom answer] ${custom}`
+    : `[PACT custom answer] ${custom}`;
+  let encoded = base;
+  let collision = 2;
+  while (offeredLabels.has(encoded)) {
+    encoded = `${base} [collision ${collision}]`;
+    collision += 1;
+  }
+  return encoded;
+}
+
 function answersByQuestion(input, value) {
   const questions = Array.isArray(input?.questions) ? input.questions : [];
   const answers = Array.isArray(value?.answers) ? value.answers : [];
   if (!questions.length || !answers.length) return undefined;
-  const textById = new Map();
+  const byId = new Map();
   for (const question of questions) {
     if (question && typeof question.id === 'string' && typeof question.question === 'string') {
-      textById.set(question.id, question.question);
+      const offeredLabels = new Set();
+      if (Array.isArray(question.options)) {
+        for (const option of question.options) {
+          if (option && typeof option.label === 'string') offeredLabels.add(option.label);
+        }
+      }
+      byId.set(question.id, { text: question.question, offeredLabels });
     }
   }
   const byText = {};
   for (const answer of answers) {
     if (!answer || typeof answer !== 'object') continue;
-    const text = textById.get(typeof answer.id === 'string' ? answer.id : '');
-    if (!text) continue;
+    const entry = byId.get(typeof answer.id === 'string' ? answer.id : '');
+    if (!entry) continue;
     const selected = Array.isArray(answer.selected)
       ? answer.selected.filter((label) => typeof label === 'string' && label)
       : [];
-    if (!selected.length) continue;
+    const customText = typeof answer.custom === 'string' && answer.custom.trim().length > 0
+      ? answer.custom
+      : null;
+    if (!selected.length && customText === null) continue;
+    // Selected-only stays byte-for-byte the clicked labels so pinned hooks can
+    // still match exact option labels and mint legitimate approvals. A
+    // nonblank custom value is always encoded, including when clicked labels
+    // are also present, so it can never impersonate a pure click. Blank custom
+    // is absent and an explicit skip (no selected labels, no custom) stays
+    // unmapped.
+    const normalized = customText === null
+      ? selected.join(', ')
+      : encodeCustomAnswer(selected, customText, entry.offeredLabels);
     // defineProperty keeps keys such as __proto__ as own enumerable answers
     // instead of invoking Object.prototype.__proto__ setter semantics.
-    Object.defineProperty(byText, text, {
-      value: selected.join(', '), enumerable: true, configurable: true, writable: true,
+    Object.defineProperty(byText, entry.text, {
+      value: normalized, enumerable: true, configurable: true, writable: true,
     });
   }
   return Object.keys(byText).length ? byText : undefined;

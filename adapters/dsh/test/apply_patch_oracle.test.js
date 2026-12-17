@@ -223,6 +223,9 @@ function buildDifferentialCorpus() {
     ['Update multiple hunks', patch('*** Update File: foo.txt', '@@', '-old', '+new', '@@ second', '-left', '+right')],
     ['Update anchored EOF', patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File')],
     ['Update anchored EOF then blank', patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File', '')],
+    ['Update anchored EOF then new hunk', patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File', '@@', '-x', '+y')],
+    ['Update anchored EOF then blank then new hunk', patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File', '', '@@', '-x', '+y')],
+    ['Update new hunk anchored EOF on final hunk', patch('*** Update File: src/old.txt', '@@', '-a', '+b', '@@', '-x', '+y', '*** End of File')],
     ['simple Add', patch('*** Add File: src/new.txt', '+hello')],
     ['Add multiple lines', patch('*** Add File: src/new.txt', '+a', '+b', '+c')],
     ['Add empty added line', patch('*** Add File: src/new.txt', '+')],
@@ -245,6 +248,15 @@ function buildDifferentialCorpus() {
   addCase('hostile-malformed', 'Update without hunk', patch('*** Update File: foo.txt'));
   addCase('hostile-malformed', 'empty hunk before EOF marker',
     patch('*** Update File: foo.txt', '@@', '*** End of File'));
+  // F-R6-RT-01: installed readUpdate accepts at most one End of File marker
+  // per hunk and rejects a second one. These are not conservative false
+  // negatives: both the installed oracle and the adapter must refuse them.
+  addCase('hostile-repeated-eof', 'repeated End of File in the same hunk',
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '*** End of File'));
+  addCase('hostile-repeated-eof', 'repeated End of File with trailing whitespace on second marker',
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '*** End of File   '));
+  addCase('hostile-repeated-eof', 'repeated End of File separated by a blank line',
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '', '*** End of File'));
   addCase('hostile-malformed', 'Add content line not starting plus',
     patch('*** Add File: foo.txt', 'not-plus'));
   addCase('hostile-malformed', 'bad Update hunk line',
@@ -412,6 +424,39 @@ test('installed_oracle_admitted_single_is_sound_for_deterministic_generated_corp
   assert.ok(hidden && hidden.total > 0, 'hidden multi-op negatives must be generated');
   assert.equal(hidden.adapterSingle, 0, 'no hidden multi-op hostile input may be adapter-admitted as single: ' + JSON.stringify(hidden));
   assert.equal(hidden.oracleMultiple, hidden.total, 'every hidden multi-op shape must be seen as multiple targets by the oracle: ' + JSON.stringify(hidden));
+  const repeatedEof = stats.byCategory['hostile-repeated-eof'];
+  assert.ok(repeatedEof && repeatedEof.total === 3, 'all repeated-EOF forms must be exercised: ' + JSON.stringify(repeatedEof));
+  assert.equal(repeatedEof.adapterSingle, 0, 'no repeated-EOF patch may be admitted as a single target: ' + JSON.stringify(repeatedEof));
+  assert.equal(repeatedEof.oracleAccepted, 0, 'installed parser must reject every repeated-EOF form: ' + JSON.stringify(repeatedEof));
+  assert.equal(repeatedEof.adapterLimitedOracleAccepted, 0, 'repeated-EOF refusals are agreement, not conservative false negatives: ' + JSON.stringify(repeatedEof));
+  // Explicit F-R6-RT-01 witnesses against the live installed parser: a second
+  // EOF marker is over-admission, while the three controls remain admitted
+  // by both sides and yield the same sole target.
+  const repeatedForms = [
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '*** End of File'),
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '*** End of File   '),
+    patch('*** Update File: foo.txt', '@@', '-old', '+new', '*** End of File', '', '*** End of File'),
+  ];
+  for (const raw of repeatedForms) {
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
+    assert.deepEqual(plan, { kind: 'limited', reason: 'malformed_patch', targetCount: 1 });
+    assert.equal(Object.prototype.hasOwnProperty.call(plan, 'file_path'), false);
+    assert.throws(() => ORACLE.parsePatch(raw), /Expected '@@' after '\*\*\* End of File'/,
+      'installed parser rejects repeated EOF: ' + JSON.stringify(raw));
+  }
+  const eofControls = [
+    patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File'),
+    patch('*** Update File: src/old.txt', '@@', '-a', '+b', '*** End of File', '@@', '-x', '+y'),
+    patch('*** Update File: src/old.txt', '@@', '-a', '+b', '@@', '-x', '+y', '*** End of File'),
+  ];
+  for (const raw of eofControls) {
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
+    assert.deepEqual(plan, { kind: 'single', file_path: 'src/old.txt', targetCount: 1 });
+    const operations = ORACLE.parsePatch(raw);
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0].kind, 'update');
+    assert.equal(operations[0].path, 'src/old.txt');
+  }
 });
 
 test('hermetic_behavior_snapshot_from_installed_rc3_is_static_not_live_oracle', () => {

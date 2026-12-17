@@ -29,6 +29,44 @@ const execFor = (name, args, extra = {}) => ({
 });
 const pre = (exec, result) => events.toolEvent('tool.pre', exec, ctx, result);
 const patch = (...body) => '*** Begin Patch\n' + body.join('\n') + '\n*** End Patch\n';
+const hooksRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../vendor/pact-plugin/pact-plugin/hooks');
+
+// Run the real pinned merge_guard_post.main() with an isolated token directory
+// per case. Each case is a sequence of hook frames sharing that token directory;
+// every frame reports stdout/stderr, exit code and the token files on disk.
+function runPinnedMergeGuardPost(cases) {
+  const script = [
+    'import contextlib, io, json, pathlib, sys, tempfile',
+    'from unittest.mock import patch',
+    'import merge_guard_post as hook',
+    'cases = json.load(sys.stdin)',
+    'results = []',
+    'for frames in cases:',
+    '    with tempfile.TemporaryDirectory() as td:',
+    '        token_dir = pathlib.Path(td)',
+    '        events = []',
+    '        with patch.object(hook, \'TOKEN_DIR\', token_dir):',
+    '            for frame in frames:',
+    '                out = io.StringIO()',
+    '                err = io.StringIO()',
+    '                code = None',
+    '                with patch.object(sys, \'stdin\', io.StringIO(json.dumps(frame))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):',
+    '                    try:',
+    '                        hook.main()',
+    '                    except SystemExit as exc:',
+    '                        code = exc.code',
+    '                names = sorted(p.name for p in token_dir.iterdir() if p.is_file() and p.name.startswith(\'merge-authorized-\'))',
+    '                events.append({\'code\': code, \'stdout\': out.getvalue(), \'stderr\': err.getvalue(), \'activeTokens\': [n for n in names if not n.endswith(\'.consumed\')], \'consumedTokens\': [n for n in names if n.endswith(\'.consumed\')]})',
+    '        results.append(events)',
+    'print(json.dumps(results))',
+  ].join('\n');
+  const run = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', script], {
+    input: JSON.stringify(cases), encoding: 'utf8', timeout: 30000,
+    env: { ...process.env, PYTHONPATH: hooksRoot },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+}
 
 test('native bash success normalizes flat', () => {
   const value = { stdout: 'ok\n', stderr: '', exitCode: 0 };
@@ -73,9 +111,97 @@ test('installed_foreground_bash_dto_normalizes_flat_with_strict_boundary', () =>
   assert.deepEqual(normalizeToolResult('Bash', {}, rich, 'bash'), { stdout: 'stream tail', stderr: 'warnings', interrupted: false });
   const minimalSandbox = { ...structuredClone(dto), sandbox: { mode: 'danger-full-access', denied: true } };
   assert.deepEqual(normalizeToolResult('Bash', {}, minimalSandbox, 'bash'), flat);
-  // Only native bash + canonical Bash qualify.
-  for (const [canonical, native] of [['Bash', 'pwsh'], ['Bash', 'terminal_send'], ['Edit', 'bash'], ['Shell', 'bash']]) {
+  // For this DTO only canonical Bash with native bash or pwsh qualifies.
+  for (const [canonical, native] of [['Bash', 'terminal_send'], ['Bash', 'node'], ['Edit', 'bash'], ['Shell', 'bash'], ['Bash', undefined]]) {
     assert.deepEqual(normalizeToolResult(canonical, {}, dto, native), { value: dto }, canonical + '/' + native);
+  }
+});
+
+test('installed_foreground_pwsh_dto_uses_strict_closed_foreground_normalization', () => {
+  // Verbatim installed dsh-tool-pwsh canonicalPwshResult foreground producer
+  // shape: same closed foreground DTO as bash, with no legacy flat form.
+  const dto = {
+    kind: 'foreground', cwd: '/tmp/project', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #321', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  const flat = { stdout: 'Merged pull request #321', stderr: '', interrupted: false };
+  const snapshot = structuredClone(dto);
+  assert.deepEqual(normalizeToolResult('Bash', { command: 'gh pr merge 321' }, dto, 'pwsh'), flat);
+  assert.deepEqual(dto, snapshot, 'native pwsh DTO is never mutated');
+  const event = pre(execFor('pwsh', { command: 'gh pr merge 321' }), { isError: false, value: dto });
+  assert.equal(event.tool.canonical, 'Bash');
+  assert.equal(event.tool.native, 'pwsh');
+  assert.equal(event.tool.input.command, 'gh pr merge 321');
+  assert.deepEqual(event.tool.result, flat);
+  assert.deepEqual(dto, snapshot);
+  // Optional pwsh fields admitted by the installed producer: truncated/spilled
+  // streams, stopped outcome string, and a strict sandbox without remote.
+  const rich = {
+    ...structuredClone(dto), stopped: 'user',
+    stdout: { text: 'stream tail', truncated: true, spillPath: '/tmp/out.log' },
+    stderr: { text: 'warnings', truncated: true, spillPath: '/tmp/err.log' },
+    sandbox: { mode: 'workspace-write', denied: false, enforcement: 'sandbox', runnerFailed: false },
+  };
+  assert.deepEqual(normalizeToolResult('Bash', {}, rich, 'pwsh'), { stdout: 'stream tail', stderr: 'warnings', interrupted: false });
+  assert.deepEqual(normalizeToolResult('Bash', {}, { ...structuredClone(dto), sandbox: { mode: 'danger-full-access', denied: true } }, 'pwsh'), flat);
+  // The synthetic legacy flat fixture is bash-only and never admitted for pwsh.
+  const legacyFlat = { stdout: 'Merged pull request #321', stderr: '', exitCode: 0 };
+  assert.deepEqual(normalizeToolResult('Bash', {}, legacyFlat, 'pwsh'), { value: legacyFlat });
+  assert.deepEqual(pre(execFor('pwsh', { command: 'gh pr merge 321' }), { isError: false, value: legacyFlat }).tool.result, { value: legacyFlat });
+  // Only canonical Bash + native pwsh uses this arm.
+  for (const [canonical, native] of [['Edit', 'pwsh'], ['Shell', 'pwsh'], ['Bash', 'pwsh.exe'], ['Bash', 'bash']]) {
+    if (canonical === 'Bash' && native === 'bash') continue;
+    assert.deepEqual(normalizeToolResult(canonical, {}, dto, native), { value: dto }, canonical + '/' + native);
+  }
+});
+
+test('installed_pwsh_malformed_uncertain_and_nonforeground_results_stay_wrapped', () => {
+  const base = {
+    kind: 'foreground', cwd: '/tmp/project', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #321', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  const mutate = (fn) => { const value = structuredClone(base); fn(value); return value; };
+  const cases = [
+    ['background decorated like foreground', mutate((v) => { v.kind = 'background'; })],
+    ['promoted decorated like foreground', mutate((v) => { v.kind = 'promoted'; })],
+    ['missing kind', mutate((v) => { delete v.kind; })],
+    ['nonzero exit', mutate((v) => { v.exitCode = 1; })],
+    ['pending null exit', mutate((v) => { v.exitCode = null; })],
+    ['string zero exit', mutate((v) => { v.exitCode = '0'; })],
+    ['terminated signal', mutate((v) => { v.signal = 'SIGTERM'; })],
+    ['missing signal', mutate((v) => { delete v.signal; })],
+    ['timed out', mutate((v) => { v.timedOut = true; })],
+    ['missing timedOut', mutate((v) => { delete v.timedOut; })],
+    ['aborted', mutate((v) => { v.aborted = true; })],
+    ['missing aborted', mutate((v) => { delete v.aborted; })],
+    ['missing cwd', mutate((v) => { delete v.cwd; })],
+    ['negative timeoutMs', mutate((v) => { v.timeoutMs = -1; })],
+    ['missing timeoutMs', mutate((v) => { delete v.timeoutMs; })],
+    ['flat string stdout', mutate((v) => { v.stdout = 'Merged pull request #321'; })],
+    ['missing stdout truncated', mutate((v) => { delete v.stdout.truncated; })],
+    ['nonboolean stdout truncated', mutate((v) => { v.stdout.truncated = 0; })],
+    ['unknown stream field', mutate((v) => { v.stdout.extra = true; })],
+    ['nonstring spillPath', mutate((v) => { v.stdout.spillPath = 7; })],
+    ['malformed stderr', mutate((v) => { v.stderr = { text: '' }; })],
+    ['missing stderr', mutate((v) => { delete v.stderr; })],
+    ['nonstring stopped', mutate((v) => { v.stopped = false; })],
+    ['unknown top-level field', mutate((v) => { v.extra = true; })],
+    ['legacy interrupted field', mutate((v) => { v.interrupted = false; })],
+    ['pwsh sandbox remote', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, remote: false }; })],
+    ['pwsh sandbox wrong denied type', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: 'false' }; })],
+    ['pwsh sandbox unknown field', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, extra: 1 }; })],
+    ['malformed sandbox', mutate((v) => { v.sandbox = { mode: 'workspace-write' }; })],
+  ];
+  for (const [label, value] of cases) {
+    const snapshot = structuredClone(value);
+    assert.deepEqual(normalizeToolResult('Bash', {}, value, 'pwsh'), { value }, label);
+    const event = pre(execFor('pwsh', { command: 'gh pr merge 321' }), { isError: false, value });
+    assert.deepEqual(event.tool.result, { value }, label + ' through events.toolEvent');
+    assert.deepEqual(value, snapshot, label + ' untouched');
   }
 });
 
@@ -336,6 +462,237 @@ test('answers_by_question_keeps_prototype_named_keys_as_own_properties', () => {
   assert.equal(({}).proto, undefined);
   const event = pre(execFor('ask_user_question', input), { value });
   assert.equal(event.tool.result.answers.__proto__, '__proto__, safe');
+});
+
+test('ask_user_question_preserves_custom_and_mixed_answers_with_deterministic_tags', () => {
+  const input = { questions: [
+    { id: 'q-custom', question: 'Deployment mode?', options: [{ label: 'Ship now', description: 'Run `deploy`' }, { label: 'Hold', description: 'Wait' }] },
+    { id: 'q-mixed', question: 'Approve merging PR #42?', options: [{ label: 'Yes, merge', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }] },
+    { id: 'q-blank', question: 'Colour?', options: [{ label: 'Blue', description: 'Blue' }] },
+    { id: 'q-space', question: 'Whitespace caveat?', options: [{ label: 'Yes', description: 'Allow' }] },
+    { id: 'q-empty', question: 'Empty custom?', options: [{ label: 'Yes', description: 'Allow' }] },
+    { id: 'q-nonstring', question: 'Malformed custom?', options: [{ label: 'Yes', description: 'Allow' }] },
+    { id: 'q-skip', question: 'Skipped?', options: [{ label: 'Yes', description: 'Allow' }] },
+    { id: 'q-multiline', question: 'Notes?', options: [{ label: 'Accept', description: 'Accept' }] },
+  ] };
+  const value = { answers: [
+    { id: 'q-custom', selected: [], custom: 'Canary first, then 10%' },
+    { id: 'q-mixed', selected: ['Yes, merge'], custom: 'but only after CI passes' },
+    { id: 'q-blank', selected: ['Blue'], custom: '   \t\n' },
+    { id: 'q-space', selected: ['Yes'], custom: ' \n\t ' },
+    { id: 'q-empty', selected: [], custom: '' },
+    { id: 'q-nonstring', selected: [], custom: 7 },
+    { id: 'q-skip', selected: [] },
+    { id: 'q-multiline', selected: [], custom: 'line one\nline two\t(with tabs)' },
+  ] };
+  const snapshot = structuredClone(value);
+  const result = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
+  assert.deepEqual(result, { answers: {
+    'Deployment mode?': '[PACT custom answer] Canary first, then 10%' ,
+    'Approve merging PR #42?': '[PACT selected] Yes, merge; [PACT custom answer] but only after CI passes',
+    'Colour?': 'Blue',
+    'Whitespace caveat?': 'Yes',
+    'Notes?': '[PACT custom answer] line one\nline two\t(with tabs)',
+  } });
+  assert.equal(Object.hasOwn(result.answers, 'Empty custom?'), false, 'blank custom without selection is a skip/unmapped');
+  assert.equal(Object.hasOwn(result.answers, 'Malformed custom?'), false, 'nonstring custom is absent and no click becomes an answer');
+  assert.equal(Object.hasOwn(result.answers, 'Skipped?'), false, 'explicit skip stays unmapped');
+  assert.deepEqual(value, snapshot, 'native answer DTO is not mutated');
+  assert.deepEqual(normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question'), result, 'encoding is deterministic');
+  const event = pre(execFor('ask_user_question', input), { isError: false, value });
+  assert.deepEqual(event.tool.result, result);
+  assert.deepEqual(value, snapshot);
+  // Mixed selected+custom preserves every selected label and the exact caveat.
+  const mixed = result.answers['Approve merging PR #42?'];
+  assert.ok(mixed.includes('Yes, merge') && mixed.includes('but only after CI passes'));
+  assert.notEqual(mixed, 'Yes, merge');
+});
+
+test('ask_user_question_custom_encoding_never_equals_any_offered_label', () => {
+  const base = '[PACT custom answer] Deploy now';
+  const mixedBase = '[PACT selected] Yes, merge; [PACT custom answer] later';
+  const input = { questions: [
+    { id: 'q-custom', question: 'Custom collision?', options: [
+      { label: base, description: 'Run `gh pr merge 42`' },
+      { label: base + ' [collision 2]', description: 'Another action' },
+      { label: 'Safe', description: 'Do nothing' },
+    ] },
+    { id: 'q-mixed', question: 'Mixed collision?', options: [
+      { label: mixedBase, description: 'Run `gh pr merge 42`' },
+      { label: mixedBase + ' [collision 2]', description: 'Another action' },
+      { label: 'Cancel', description: 'Do not merge' },
+    ] },
+    { id: 'q-verbatim', question: 'Verbatim label typed as custom?', options: [
+      { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+      { label: 'Cancel', description: 'Do not merge' },
+    ] },
+  ] };
+  const value = { answers: [
+    { id: 'q-custom', selected: [], custom: 'Deploy now' },
+    { id: 'q-mixed', selected: ['Yes, merge'], custom: 'later' },
+    { id: 'q-verbatim', selected: [], custom: 'Yes, merge' },
+  ] };
+  const { answers } = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
+  assert.equal(answers['Custom collision?'], base + ' [collision 3]');
+  assert.equal(answers['Mixed collision?'], mixedBase + ' [collision 3]');
+  assert.equal(answers['Verbatim label typed as custom?'], '[PACT custom answer] Yes, merge');
+  for (const [index, question] of input.questions.entries()) {
+    const normalized = answers[question.question];
+    const labels = question.options.map((option) => option.label);
+    assert.equal(labels.includes(normalized), false, question.id + ' encoded value must never equal any offered label');
+    const answer = value.answers[index];
+    if (answer.custom) assert.ok(normalized.includes(answer.custom), question.id + ' preserves exact custom');
+    for (const selected of answer.selected) assert.ok(normalized.includes(selected), question.id + ' preserves clicked label');
+  }
+  // A forged collision suffix label cannot force equality; the next suffix is chosen.
+  const crowded = { questions: [{ id: 'q', question: 'Pick?', options: [
+    { label: base, description: 'One' }, { label: base + ' [collision 2]', description: 'Two' },
+    { label: base + ' [collision 3]', description: 'Three' }, { label: 'Plain', description: 'Four' },
+  ] }] };
+  const crowdedAnswer = normalizeToolResult('AskUserQuestion', crowded, { answers: [{ id: 'q', selected: [], custom: 'Deploy now' }] }, 'ask_user_question');
+  assert.equal(crowdedAnswer.answers['Pick?'], base + ' [collision 4]');
+  assert.equal(crowded.questions[0].options.some((option) => option.label === crowdedAnswer.answers['Pick?']), false);
+  // Blank custom is absent, so a real click stays the exact pure label.
+  const clicked = normalizeToolResult('AskUserQuestion', crowded, { answers: [{ id: 'q', selected: ['Plain'], custom: ' \n\t ' }] }, 'ask_user_question');
+  assert.equal(clicked.answers['Pick?'], 'Plain');
+});
+
+test('ask_user_question_custom_encoding_keeps_prototype_named_questions_as_own_data', () => {
+  const input = { questions: [
+    { id: 'q-proto', question: '__proto__', options: [{ label: 'Safe', description: 'Safe' }] },
+    { id: 'q-ctor', question: 'constructor', options: [{ label: 'Safe', description: 'Safe' }] },
+  ] };
+  const value = { answers: [
+    { id: 'q-proto', selected: [], custom: 'custom proto text' },
+    { id: 'q-ctor', selected: ['Safe'], custom: 'custom ctor text' },
+  ] };
+  const event = pre(execFor('ask_user_question', input), { isError: false, value });
+  const { answers } = event.tool.result;
+  assert.equal(Object.getPrototypeOf(answers), Object.prototype);
+  assert.equal(Object.hasOwn(answers, '__proto__'), true);
+  assert.equal(Object.getOwnPropertyDescriptor(answers, '__proto__').enumerable, true);
+  assert.equal(answers.__proto__, '[PACT custom answer] custom proto text');
+  assert.equal(answers.constructor, '[PACT selected] Safe; [PACT custom answer] custom ctor text');
+  assert.equal(({}).safe, undefined);
+  assert.equal(({}).custom, undefined);
+});
+
+const MERGE_APPROVAL_QUESTION = {
+  id: 'approve-merge-42',
+  question: 'Approve merging PR #42?',
+  options: [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ],
+};
+
+function pinnedMergeApprovalFrame(answer) {
+  const input = { questions: [MERGE_APPROVAL_QUESTION] };
+  const event = pre(execFor('ask_user_question', input), { isError: false, value: { answers: [answer] } });
+  return { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: event.tool.input, tool_response: event.tool.result };
+}
+
+function pinnedBashPostFrame(command, toolResponse) {
+  return { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command }, cwd: '/tmp', tool_response: toolResponse };
+}
+
+test('real_pinned_merge_guard_refuses_custom_and_mixed_answers_but_mints_pure_click', () => {
+  const customOnly = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: [], custom: 'Yes, merge' });
+  const mixed = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: ['Yes, merge'], custom: 'but only after CI passes' });
+  const pureClick = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: ['Yes, merge'] });
+  const blankCustomClick = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: ['Yes, merge'], custom: ' \t\n' });
+  const explicitSkip = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: [] });
+  assert.equal(customOnly.tool_response.answers[MERGE_APPROVAL_QUESTION.question], '[PACT custom answer] Yes, merge');
+  assert.equal(mixed.tool_response.answers[MERGE_APPROVAL_QUESTION.question], '[PACT selected] Yes, merge; [PACT custom answer] but only after CI passes');
+  assert.equal(pureClick.tool_response.answers[MERGE_APPROVAL_QUESTION.question], 'Yes, merge');
+  assert.equal(blankCustomClick.tool_response.answers[MERGE_APPROVAL_QUESTION.question], 'Yes, merge', 'blank custom is absent, so the real click is unchanged');
+  const benignQuestion = { id: 'benign-logging', question: 'Should I add logging?', options: [{ label: 'Yes', description: 'Enable debug logs' }, { label: 'No', description: 'Keep quiet' }] };
+  const benignEvent = pre(execFor('ask_user_question', { questions: [benignQuestion] }), { isError: false, value: { answers: [{ id: benignQuestion.id, selected: [], custom: 'Only at debug level' }] } });
+  const benignCustom = { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: benignEvent.tool.input, tool_response: benignEvent.tool.result };
+  assert.equal(benignCustom.tool_response.answers[benignQuestion.question], '[PACT custom answer] Only at debug level');
+  const frames = [pureClick, customOnly, mixed, benignCustom, blankCustomClick, explicitSkip];
+  const runs = runPinnedMergeGuardPost(frames.map((frame) => [frame]));
+  for (const events of runs) assert.equal(events[0].code, 0, events[0].stderr);
+  // A real selected-only click still mints exactly one approval token.
+  assert.equal(runs[0][0].activeTokens.length, 1);
+  const minted = JSON.parse(runs[0][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(minted.includes('an approval was recorded for a merge on PR #42'), minted);
+  // Custom-only (even typing an offered label verbatim) and selected+custom are
+  // nonmatching free-form answers: label_mismatch refusal advisory, no token.
+  for (const index of [1, 2]) {
+    assert.equal(runs[index][0].activeTokens.length, 0, 'no approval token for custom-bearing answer');
+    assert.equal(runs[index][0].consumedTokens.length, 0);
+    const advisory = JSON.parse(runs[index][0].stdout).hookSpecificOutput.additionalContext;
+    assert.ok(advisory.startsWith('PACT merge-guard: no approval was recorded from this question'), advisory);
+    assert.ok(advisory.includes('did not exactly match an option label'), advisory);
+  }
+  // Benign custom text is preserved to the hook and mints nothing silently.
+  assert.equal(runs[3][0].activeTokens.length, 0);
+  assert.equal(JSON.parse(runs[3][0].stdout).suppressOutput, true);
+  // Blank custom is absent: the actual selected click still mints.
+  assert.equal(runs[4][0].activeTokens.length, 1, 'blank custom does not downgrade a real click');
+  // Explicit skip remains unmapped and never mints. The command-bearing
+  // question still yields the pinned no-mint advisory, not a fabricated click.
+  assert.equal(runs[5][0].activeTokens.length, 0);
+  assert.equal(runs[5][0].consumedTokens.length, 0);
+  const skipAdvisory = JSON.parse(runs[5][0].stdout).hookSpecificOutput.additionalContext;
+  assert.ok(skipAdvisory.startsWith('PACT merge-guard: no approval was recorded from this question'), skipAdvisory);
+});
+
+test('real_pinned_merge_guard_retires_pwsh_success_but_keeps_uncertain_tokens_active', () => {
+  const command = 'gh pr merge 42';
+  const mintFrame = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: ['Yes, merge'] });
+  const dto = {
+    kind: 'foreground', cwd: '/tmp/project', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #42', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  const normalized = pre(execFor('pwsh', { command }), { isError: false, value: dto });
+  assert.equal(normalized.tool.canonical, 'Bash');
+  assert.equal(normalized.tool.native, 'pwsh');
+  const successResponse = normalized.tool.result;
+  assert.deepEqual(successResponse, { stdout: 'Merged pull request #42', stderr: '', interrupted: false });
+  const mutate = (fn) => { const value = structuredClone(dto); fn(value); return value; };
+  const uncertain = [
+    ['nonzero exit', mutate((v) => { v.exitCode = 1; })],
+    ['timed out', mutate((v) => { v.timedOut = true; })],
+    ['aborted', mutate((v) => { v.aborted = true; })],
+    ['terminated signal', mutate((v) => { v.signal = 'SIGTERM'; })],
+    ['promoted job', { kind: 'promoted', jobId: 'job-42', stdout: { text: 'Merged pull request #42', truncated: false } }],
+    ['background job', { kind: 'background', jobId: 'job-43', stdout: { text: 'Merged pull request #42', truncated: false } }],
+    ['missing aborted field', mutate((v) => { delete v.aborted; })],
+    ['missing stderr stream', mutate((v) => { delete v.stderr; })],
+    ['malformed stdout stream', mutate((v) => { delete v.stdout.truncated; })],
+    ['nonboolean stream truncated', mutate((v) => { v.stdout.truncated = 'false'; })],
+    ['pwsh sandbox remote field', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, remote: false }; })],
+    ['unknown top-level field', mutate((v) => { v.extra = true; })],
+  ];
+  const cases = [[mintFrame, pinnedBashPostFrame(command, successResponse)]];
+  const labels = ['normalized pwsh foreground success'];
+  for (const [label, value] of uncertain) {
+    const event = pre(execFor('pwsh', { command }), { isError: false, value });
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' remains wrapped');
+    assert.equal(event.tool.result.value, value);
+    cases.push([mintFrame, pinnedBashPostFrame(command, event.tool.result)]);
+    labels.push(label);
+  }
+  const legacyFlat = { stdout: 'Merged pull request #42', stderr: '', exitCode: 0 };
+  cases.push([mintFrame, pinnedBashPostFrame(command, pre(execFor('pwsh', { command }), { isError: false, value: legacyFlat }).tool.result)]);
+  labels.push('legacy synthetic flat pwsh result');
+  const runs = runPinnedMergeGuardPost(cases);
+  for (const [index, events] of runs.entries()) {
+    assert.equal(events[0].code, 0, labels[index] + ' mint: ' + events[0].stderr);
+    assert.equal(events[0].activeTokens.length, 1, labels[index] + ' starts with one approval token');
+    assert.equal(events[1].code, 0, labels[index] + ' post: ' + events[1].stderr);
+  }
+  assert.equal(runs[0][1].activeTokens.length, 0, 'successful pwsh retires the approval token');
+  assert.equal(runs[0][1].consumedTokens.length, 1);
+  assert.match(runs[0][1].stderr, /merge-authorization token retired/);
+  for (let index = 1; index < runs.length; index++) {
+    assert.equal(runs[index][1].activeTokens.length, 1, labels[index] + ' must keep the approval token active');
+    assert.equal(runs[index][1].consumedTokens.length, 0, labels[index] + ' must not consume the token');
+  }
 });
 
 test('native_pin_alias_maps_skill', () => {
@@ -1172,37 +1529,43 @@ test('native_bash_dto_admission_rejects_accessors_exotic_records_and_proxies_wit
   variants.push(['top non-enumerable key', hiddenDto]);
   variants.push(['top unknown key', { ...structuredClone(base), extra: true }]);
 
-  for (const [label, value] of variants) {
-    const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, value, 'bash');
-    assert.deepEqual(Object.keys(normalized), ['value'], label + ' direct wrapper');
-    assert.equal(normalized.value, value, label + ' direct keeps exact raw value');
-    const event = pre(execFor('bash', { command: 'echo ok' }), { isError: false, value });
-    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' event wrapper');
-    assert.equal(event.tool.result.value, value, label + ' event keeps exact raw value');
+  for (const native of ['bash', 'pwsh']) {
+    for (const [label, value] of variants) {
+      const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, value, native);
+      assert.deepEqual(Object.keys(normalized), ['value'], native + ' ' + label + ' direct wrapper');
+      assert.equal(normalized.value, value, native + ' ' + label + ' direct keeps exact raw value');
+      const event = pre(execFor(native, { command: 'echo ok' }), { isError: false, value });
+      assert.deepEqual(Object.keys(event.tool.result), ['value'], native + ' ' + label + ' event wrapper');
+      assert.equal(event.tool.result.value, value, native + ' ' + label + ' event keeps exact raw value');
+    }
   }
   assert.equal(getterCalls, 0, 'native DTO accessors are never executed');
   assert.deepEqual(base, snapshot, 'honest base fixture remains unchanged');
 
-  // Honest null-prototype and frozen records are still accepted.
+  // Honest null-prototype and frozen records are still accepted for both producers.
   const nullStream = Object.assign(Object.create(null), { text: 'ok', truncated: false });
   const nullDto = Object.assign(Object.create(null), { ...structuredClone(base), stdout: nullStream });
-  assert.deepEqual(normalizeToolResult('Bash', {}, nullDto, 'bash'), { stdout: 'ok', stderr: '', interrupted: false });
   const frozen = Object.freeze({
     ...structuredClone(base),
     stdout: Object.freeze({ text: 'ok', truncated: false }),
     stderr: Object.freeze({ text: '', truncated: false }),
   });
-  assert.deepEqual(normalizeToolResult('Bash', {}, frozen, 'bash'), { stdout: 'ok', stderr: '', interrupted: false });
+  for (const native of ['bash', 'pwsh']) {
+    assert.deepEqual(normalizeToolResult('Bash', {}, nullDto, native), { stdout: 'ok', stderr: '', interrupted: false });
+    assert.deepEqual(normalizeToolResult('Bash', {}, frozen, native), { stdout: 'ok', stderr: '', interrupted: false });
+  }
 
   // Proxy trap failures fail closed to the untouched raw value without throwing.
   for (const trap of ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor']) {
     const hostile = new Proxy(structuredClone(base), { [trap]() { throw new Error(trap + ' trap'); } });
-    const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, hostile, 'bash');
-    assert.deepEqual(Object.keys(normalized), ['value']);
-    assert.equal(normalized.value, hostile);
-    const event = pre(execFor('bash', { command: 'echo ok' }), { isError: false, value: hostile });
-    assert.deepEqual(Object.keys(event.tool.result), ['value']);
-    assert.equal(event.tool.result.value, hostile);
+    for (const native of ['bash', 'pwsh']) {
+      const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, hostile, native);
+      assert.deepEqual(Object.keys(normalized), ['value']);
+      assert.equal(normalized.value, hostile);
+      const event = pre(execFor(native, { command: 'echo ok' }), { isError: false, value: hostile });
+      assert.deepEqual(Object.keys(event.tool.result), ['value']);
+      assert.equal(event.tool.result.value, hostile);
+    }
   }
   assert.equal(getterCalls, 0);
 });
