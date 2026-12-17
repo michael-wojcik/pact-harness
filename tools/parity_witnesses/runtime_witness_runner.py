@@ -41,6 +41,7 @@ LEGACY_TOOLS_LOGICAL = f"git:{LEGACY_TOOLS_COMMIT}:{LEGACY_TOOLS_PATH}"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 STALL_TEAM = "session-acceptance-stall"
 OK_LINE = "\u2713 Merged pull request #42 (Fix things)"
+MERGE_COMMAND = "gh pr merge 42 --squash"
 DENY_PREFIX = "Merge/close/force-push/branch-delete requires user approval."
 TURN_LOG_PREFIX = "pact-dsh: turn_stop_requested "
 STALL_SHADOW_PREFIX = "pact-dsh: PACT would have denied (acceptance_stall_launcher): "
@@ -170,13 +171,31 @@ NEGATIVE_DTO_ARMS = [
     "negative-dto-string-exitCode-keeps-token",
     "negative-dto-background-kind-keeps-token",
 ]
+# Round-4 truthful completion controls: affirmative terminal_send succeeds only
+# for a submitted foreground run whose installed DTO proves exited-zero,
+# signal-free normal completion (waitReason session_exit). These uncertain or
+# non-affirmative foreground outcomes still carry success-looking viewport text
+# but MUST remain wrapped {value:<raw>} and leave the real approval token live.
+UNCERTAIN_TERMINAL_ARMS = [
+    "negative-terminal-exited-nonzero-keeps-token",
+    "negative-terminal-running-inferred-idle-keeps-token",
+    "negative-terminal-timeout-running-keeps-token",
+    "negative-terminal-timeout-exited-zero-keeps-token",
+    "negative-terminal-nonnull-signal-keeps-token",
+    "negative-terminal-submit-false-keeps-token",
+    "negative-terminal-exited-running-contradiction-keeps-token",
+]
+TERMINAL_PASSTHROUGH_ARMS = [
+    "background-terminal-send-keeps-token",
+    "promoted-terminal-send-keeps-token",
+    *UNCERTAIN_TERMINAL_ARMS,
+]
 KEEP_ARMS = [
     "conflict-failed-call-keeps-token",
     UNRELATED_ARM,
     "known-interruption-keeps-token",
     "unknown-interruption-fails-closed-keeps-token",
-    "background-terminal-send-keeps-token",
-    "promoted-terminal-send-keeps-token",
+    *TERMINAL_PASSTHROUGH_ARMS,
     *NEGATIVE_DTO_ARMS,
 ]
 CANCEL_ARM = "negative-ask-cancel-does-not-mint"
@@ -188,6 +207,7 @@ ARM_ORDER = [
     "known-interruption-keeps-token",
     "unknown-interruption-fails-closed-keeps-token",
     "foreground-terminal-send-retires",
+    *UNCERTAIN_TERMINAL_ARMS,
     "background-terminal-send-keeps-token",
     "promoted-terminal-send-keeps-token",
     "ask-user-question-positive-mint-control",
@@ -217,9 +237,40 @@ def terminal_foreground_dto() -> dict:
     """
     return {
         "kind": "foreground", "viewport": OK_LINE + "\r\n[exit 0]",
-        "waitReason": "inferred_idle", "sessionStatus": {"kind": "running"},
+        "waitReason": "session_exit",
+        "sessionStatus": {"kind": "exited", "exitCode": 0, "signal": None},
         "truncated": False,
     }
+
+
+def uncertain_terminal_dto(name: str) -> dict:
+    """Installed-schema non-affirmative foreground terminal outcomes.
+
+    Each is the same affirmative fixture with one completion/submission factor
+    changed (or, for the contradiction control, malformed status coherence).
+    Success-looking viewport text is retained so a correct normalizer cannot
+    pass merely because the text looks successful. All must stay wrapped.
+    """
+    dto = terminal_foreground_dto()
+    if name == "negative-terminal-exited-nonzero-keeps-token":
+        dto["sessionStatus"]["exitCode"] = 1
+    elif name == "negative-terminal-running-inferred-idle-keeps-token":
+        dto["waitReason"] = "inferred_idle"
+        dto["sessionStatus"] = {"kind": "running"}
+    elif name == "negative-terminal-timeout-running-keeps-token":
+        dto["waitReason"] = "timeout"
+        dto["sessionStatus"] = {"kind": "running"}
+    elif name == "negative-terminal-timeout-exited-zero-keeps-token":
+        dto["waitReason"] = "timeout"
+    elif name == "negative-terminal-nonnull-signal-keeps-token":
+        dto["sessionStatus"]["signal"] = "SIGTERM"
+    elif name == "negative-terminal-submit-false-keeps-token":
+        pass  # Raw DTO is affirmative; the submitted input differs (submit:false).
+    elif name == "negative-terminal-exited-running-contradiction-keeps-token":
+        dto["sessionStatus"] = {"kind": "running"}
+    else:
+        raise KeyError(name)
+    return dto
 
 
 def mutated_dto_for_negative(name: str, cwd: str) -> dict:
@@ -265,6 +316,8 @@ def expected_raw_post_result(name: str, project_dir: str) -> dict:
         return {"isError": True, "error": {"message": "Killed after command output:\n" + OK_LINE}}
     if name == "foreground-terminal-send-retires":
         return {"value": terminal_foreground_dto()}
+    if name in UNCERTAIN_TERMINAL_ARMS:
+        return {"value": uncertain_terminal_dto(name)}
     if name == "background-terminal-send-keeps-token":
         return {"value": {"kind": "background", "jobId": "job-42"}}
     if name == "promoted-terminal-send-keeps-token":
@@ -442,7 +495,7 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
             ev, event = envs[0], evs[0]
             tool = event.get("tool", {})
             normalized = tool.get("error") if expected_event_kinds[i] == "tool.fail" else tool.get("result")
-            expected_normalized = ({"value": expected_raw["value"]} if name in NEGATIVE_DTO_ARMS else NORMALIZED_EXPECT.get(name))
+            expected_normalized = ({"value": expected_raw["value"]} if name in (*NEGATIVE_DTO_ARMS, *UNCERTAIN_TERMINAL_ARMS) else NORMALIZED_EXPECT.get(name))
             summary["calls"].append({
                 "position": i + 1, "eventKind": event.get("kind"), "canonicalTool": tool.get("canonical"), "nativeTool": tool.get("native"),
                 "normalizedToolPayload": normalized, "expectedNormalizedToolPayload": expected_normalized,
@@ -477,6 +530,9 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
                 elif name in RETIRE_ARMS:
                     if name == "foreground-terminal-send-retires":
                         check(f"f01.{name}.terminal_send_canonicalizes_to_bash", tool.get("canonical") == "Bash" and tool.get("native") == "terminal_send")
+                        ti = tool.get("input") if isinstance(tool.get("input"), dict) else {}
+                        check(f"f01.{name}.terminal_submit_omitted_defaults_to_submitted",
+                              "submit" not in ti and ti.get("text") == arm.get("command") and ti.get("command") == arm.get("command"))
                     else:
                         check(f"f01.{name}.bash_stays_bash", tool.get("canonical") == "Bash" and tool.get("native") == "bash")
                     inject = (
@@ -487,12 +543,17 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
                     texts = accepted_texts(c.get("result"))
                     check(f"f01.{name}.post_hook_inject_delivered", inject and texts is not None and texts == [ds[0].get("text")])
                 else:
-                    if name in ("background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token"):
-                        kind = "background" if "background" in name else "promoted"
-                        native = {"kind": kind, "jobId": "job-42"}
-                        if kind == "promoted":
-                            native["output"] = ""
-                        check(f"f01.{name}.terminal_nonforeground_not_unwrapped", tool.get("canonical") == "Bash" and tool.get("native") == "terminal_send" and tool.get("result") == {"value": native})
+                    if name in TERMINAL_PASSTHROUGH_ARMS:
+                        wrapped_ok = (tool.get("canonical") == "Bash" and tool.get("native") == "terminal_send"
+                                      and tool.get("result") == {"value": expected_raw["value"]})
+                        if name in UNCERTAIN_TERMINAL_ARMS:
+                            check(f"f01.{name}.terminal_uncertain_not_unwrapped", wrapped_ok)
+                            if name == "negative-terminal-submit-false-keeps-token":
+                                ti = tool.get("input") if isinstance(tool.get("input"), dict) else {}
+                                check(f"f01.{name}.terminal_submit_false_input_preserved",
+                                      ti.get("submit") is False and ti.get("text") == arm.get("command") and ti.get("command") == arm.get("command"))
+                        else:
+                            check(f"f01.{name}.terminal_nonforeground_not_unwrapped", wrapped_ok)
                     else:
                         check(f"f01.{name}.bash_negative_shape_passthrough", tool.get("canonical") == "Bash" and tool.get("native") == "bash")
                     # Unrelated pinned track_files post hook still delivers an inject on these successful tool envelopes.
@@ -870,21 +931,21 @@ def main(argv=None) -> int:
                 preds, observed = evaluate_f01(trace)
                 rows = ["F-01", "A05", "A08", "A10", "D2"]
                 scopes = [
-                    {"rowId": "F-01", "aspect": "real_worker_pinned_hook_arm_matrix", "statement": "Real adapter wire/HarnessWorker/Python worker/pinned merge_guard_pre+post executed 20 fresh-state arms. Arms cover an installed-schema foreground Bash DTO success (raw {value:DTO} -> flat normalized -> immediate retirement), typed non-interrupt post-success failure, conflict and unrelated typed failures, known/unknown interruption, rc.3 installed foreground/background terminal_send plus a synthetic unknown non-foreground kind 'promoted' negative control, AskUserQuestion mint/cancel, nine malformed or unsafe installed-DTO negatives that stay wrapped and keep the token, and an archived pre-fix d5ae normalizer discriminator on the same real DTO that wraps it and leaves the token active in the real downstream worker/hook."},
-                    {"rowId": "A05", "aspect": "normalized_event_result_shapes", "statement": "Normalized EventV1 tool.result observed exactly as flat {stdout,stderr,interrupted:false} for canonical Bash native bash when given the complete, non-interrupted, non-timed-out installed foreground DTO with exitCode 0 and nested text streams (and a complete rc.3 installed foreground terminal_send result with viewport/waitReason/sessionStatus/truncated). Nonzero/string/missing exitCode, timedOut/aborted/signal, malformed/missing streams, background kind, background terminal_send and synthetic unknown non-foreground kind 'promoted' passed through as {value:<native>} and did not retire. Raw native DTO/result is recorded and predicated separately from normalized output."},
+                    {"rowId": "F-01", "aspect": "real_worker_pinned_hook_arm_matrix", "statement": "Real adapter wire/HarnessWorker/Python worker/pinned merge_guard_pre+post executed 27 fresh-state arms. Arms cover an installed-schema affirmative foreground Bash DTO success (raw {value:DTO} -> flat normalized -> immediate retirement), typed non-interrupt post-success failure, conflict and unrelated typed failures, known/unknown interruption, a truthful affirmative foreground terminal_send completion fixture (waitReason session_exit, sessionStatus exited numeric exitCode 0 signal null, submitted input default, success viewport -> flat -> immediate retirement), seven uncertain/non-affirmative foreground terminal_send controls that carry success-looking viewport but stay wrapped {value:<native>} and keep the token (exited nonzero, running inferred-idle, timeout while running, timeout with exited-zero status, non-null signal, explicit submit:false, contradictory session_exit/running), installed background terminal_send, a synthetic unknown promoted-kind negative control, AskUserQuestion mint/cancel, nine malformed or unsafe installed Bash DTO negatives that stay wrapped and keep the token, and an archived pre-fix d5ae normalizer discriminator on the same real foreground Bash DTO that wraps it and leaves the token active in the real downstream worker/hook."},
+                    {"rowId": "A05", "aspect": "normalized_event_result_shapes", "statement": "Normalized EventV1 tool.result observed exactly as flat {stdout,stderr,interrupted:false} for canonical Bash native bash when given the complete, non-interrupted, non-timed-out installed foreground DTO with exitCode 0 and nested text streams, and for native terminal_send only when given the installed-schema affirmative foreground completion fixture (kind foreground, viewport, waitReason session_exit, sessionStatus exited with numeric exitCode 0 and signal null, boolean truncated) with submitted input (submit omitted). Native terminal_send nonzero/string/missing Bash exitCode, timedOut/aborted/signal, malformed/missing Bash streams, background Bash kind, and terminal_send exited-nonzero/running/timeout/non-null-signal/submit:false/contradictory/background/synthetic-promoted outcomes passed through as {value:<native>} and did not retire. Raw native DTO/result is recorded and predicated separately from normalized output."},
                     {"rowId": "A08", "aspect": "typed_tool_failure_interrupt_classification", "statement": "Normalized EventV1 tool.error observed with string message and typed is_interrupt: false for CommandFailedError non-interrupt failures, true for AbortError/aborted signal, and null for the unknown interruption shape (then fail-closed to legacy true by adapter)."},
                     {"rowId": "A10", "aspect": "legacy_hook_frame_failure_projection", "statement": "The real Python adapter/worker projected typed tool.error into pinned hook frames such that typed false non-interrupt post-success failure retired the token, while known/unknown interruption fail-closed kept it; no arbitrary object was stringified as error."},
-                    {"rowId": "D2", "aspect": "merge_guard_pre_fresh_runtime_eligibility_evidence", "statement": "Fresh final-code receipt evidence for D2 merge_guard_pre eligibility includes installed foreground DTO immediate retirement, post-success-failure retirement, conflict and unrelated failed-call keep, known/unknown interruption fail-closed keep, rc.3 foreground terminal retire, background terminal and synthetic unknown-kind promoted keep, AskUserQuestion mint/cancel controls, nine malformed/unsafe DTO negatives, and the archived pre-fix d5ae normalizer discriminator that fails to retire the same real DTO. This receipt records evidence only; it does not itself edit gate-matrix status."},
+                    {"rowId": "D2", "aspect": "merge_guard_pre_fresh_runtime_eligibility_evidence", "statement": "Fresh final-code receipt evidence for D2 merge_guard_pre eligibility includes installed foreground Bash DTO immediate retirement, post-success-failure retirement, conflict and unrelated failed-call keep, known/unknown interruption fail-closed keep, affirmative completed foreground terminal_send retirement (truthful session_exit/exited-zero/no-signal/submitted-input fixture), seven uncertain or failed foreground terminal_send outcomes that keep the token (exited nonzero, running inferred-idle, timeout running, timeout exited-zero, non-null signal, submit:false, contradictory exited-running), background terminal and synthetic unknown-kind promoted keep, AskUserQuestion mint/cancel controls, nine malformed/unsafe Bash DTO negatives, and the archived pre-fix d5ae normalizer discriminator that fails to retire the same real Bash DTO. This receipt records evidence only; it does not itself edit gate-matrix status."},
                 ]
                 inputs = {
                     "mode": "f01", "driverScript": driver_info, "executedArgv": run["argv"], "scratchRoot": str(scratch),
                     "workerEnvExport": {"CLAUDE_CONFIG_DIR": "stateRoot"}, "armCount": len(ARM_ORDER), "archivedPreFixNormalizer": legacy_info,
                     "installedForegroundDtoFixture": "Installed 0.3.0-rc.3 foreground Bash result field shape (kind,cwd,exitCode,signal,timedOut,aborted,timeoutMs,stdout:{text,truncated},stderr:{text,truncated}) reviewed directly in @deepseek-ai/dsh-tool-bash, passed as native value into real events.toolEvent/tools.normalizeToolResult -> real HarnessWorker/Python worker -> pinned hooks; cwd is the fresh scratch arm project path.",
-                    "installedTerminalForegroundDtoFixture": "Complete installed 0.3.0-rc.3 tool-terminal foreground output {kind,viewport,waitReason,sessionStatus,truncated} reviewed directly in @deepseek-ai/dsh-tool-terminal; terminal_send normalizes the foreground viewport/result to the flat Bash hook shape. Installed rc.3 has no promoted return kind; that arm is a synthetic unknown-kind negative control.",
+                    "installedTerminalForegroundDtoFixture": "Round-4 affirmative completion fixture in the installed 0.3.0-rc.3 tool-terminal foreground output shape {kind,viewport,waitReason,sessionStatus,truncated} reviewed directly in @deepseek-ai/dsh-tool-terminal: waitReason session_exit, sessionStatus exited with numeric exitCode 0 and signal null, boolean truncated, success-looking viewport, with terminal_send submitted input default (submit omitted). Only this affirmative completion normalizes to flat Bash success. Seven adjacent terminal arms pass success-looking viewports for uncertain/failed/submit:false/malformed outcomes and must remain wrapped. The promoted arm is a synthetic unknown-kind negative control.",
                     "nativeAskUserQuestionFixture": "Installed 0.3.0-rc.3 dsh-tool-ask-user uses questions[].multi_select (snake_case), not the earlier camelCase fixture; native result answers[].{id,selected} is mapped by tools.js to the pinned hook's answers map by question text.",
                     "installedHostSchemaReview": {"hostVersion": baseline["hostVersion"], "hostArtifact": baseline.get("hostArtifact"), "packages": ["@deepseek-ai/dsh-tool-bash@0.3.0-rc.3", "@deepseek-ai/dsh-tool-terminal@0.3.0-rc.3", "@deepseek-ai/dsh-tool-ask-user@0.3.0-rc.3"]},
                     "arms": [{"index": i + 1, "name": nm, "expectedBucket": "ask-cancel-negative" if nm == CANCEL_ARM else ("retire" if nm in RETIRE_ARMS else "keep")} for i, nm in enumerate(ARM_ORDER)],
-                    "syntheticInputs": "In-process native tool result/error objects built to installed host schemas (including the installed foreground Bash DTO fixture), plus an AskUserQuestion merge confirmation fixture; no live GitHub network merge or installed GUI host process execution",
+                    "syntheticInputs": "In-process native tool result/error objects built to installed host schemas (including the installed-shaped affirmative foreground Bash and terminal completion fixtures and seven uncertain/non-affirmative terminal controls), plus an AskUserQuestion merge confirmation fixture; no live GitHub network merge, PTY session, or installed GUI host process execution",
                 }
                 oracle = {
                     "kind": "real pinned upstream merge_guard_pre and merge_guard_post hooks reached only through real DSH adapter worker", "vendorCommit": baseline["vendorCommit"],
@@ -895,6 +956,7 @@ def main(argv=None) -> int:
                     "retireAfterPost": RETIRE_ARMS, "keepActiveAfterPostUntilNextAllowedCall": KEEP_ARMS, "neverMinted": CANCEL_ARM,
                     "installedForegroundDtoTemplate": foreground_dto("<scratch>/aNN/project"),
                     "installedTerminalForegroundDtoTemplate": terminal_foreground_dto(),
+                    "installedTerminalUncertainDtoTemplates": {nm: uncertain_terminal_dto(nm) for nm in UNCERTAIN_TERMINAL_ARMS},
                     "syntheticUnknownKindControl": {"arm": "promoted-terminal-send-keeps-token", "value": {"kind": "promoted", "jobId": "job-42", "output": ""}, "note": "not an installed rc.3 return kind; unknown/non-foreground wrapper must not retire"},
                     "tokenLifecycle": {"retireAfterPostRoles": ["consumed", "use-1"], "keepAfterPostRoles": ["base", "use-1"], "keepAfterNextAllowedCallRoles": ["consumed", "use-1", "use-2"], "unrelatedFailureControl": {"afterAsk": ["base"], "afterUnrelatedPre": ["base"], "afterPost": ["base"], "afterNextIdenticalMergePre": ["base", "use-1"], "note": "unrelated pre and failed call leave the full token active; next identical merge pre consumes one use and base remains active"}},
                     "normalizedToolPayloads": NORMALIZED_EXPECT,
@@ -902,8 +964,8 @@ def main(argv=None) -> int:
                     "archivedOldNormalizerExpected": {"oldNormalizedOutput": "{value:<native installed DTO>}", "afterLegacyPost": ["base", "use-1"], "afterNextIdenticalPre": ["consumed", "use-1", "use-2"]},
                     "decisions": {"retireArmsNextIdenticalPre": "deny with pinned merge_guard_pre reason", "keepArmsNextIdenticalPre": "allowed silent, consuming/retiring token", "unrelatedFailureArmNextIdenticalPre": "allowed silent, token stays active with one use consumed", "askCancel": "no token ever minted; final pre denied"},
                 }
-                positive = ["AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow", "installed foreground Bash DTO {value:DTO} success is normalized to flat {stdout,stderr,interrupted:false} and retires immediately; next identical pre denied", "same installed DTO used in archived control is flattened by current landed normalizeToolResult, unlike old wrapper", "complete installed rc.3 foreground terminal_send result {kind,viewport,waitReason,sessionStatus,truncated} normalizes its viewport to flat Bash success and retires; next identical pre denied", "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately"]
-                negative = ["conflict/failed merge keeps token active; next identical pre allowed", "unrelated typed non-interrupt failed Bash call keeps full token active; next identical merge pre allowed while base remains", "known interruption (AbortError + aborted signal) keeps token despite success-looking text", "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text", "installed rc.3 background terminal_send keeps token", "synthetic unknown non-foreground kind promoted (not emitted by installed rc.3 terminal tool) stays wrapped and keeps token", "AskUserQuestion Cancel never mints token", "installed DTO mutated to exitCode 1 stays wrapped {value:DTO}, keeps token", "installed DTO mutated to string exitCode '0' stays wrapped, keeps token", "installed DTO with missing stderr stays wrapped, keeps token", "installed DTO with signal SIGTERM stays wrapped, keeps token", "installed DTO with timedOut true stays wrapped, keeps token", "installed DTO with aborted true stays wrapped, keeps token", "installed DTO with bare-string stdout stays wrapped, keeps token", "installed DTO with bare-string stderr stays wrapped, keeps token", "installed DTO with kind background stays wrapped, keeps token", "archived pre-fix d5ae normalizer on real installed DTO outputs {value:DTO}; real downstream pinned post leaves token active and next merge pre consumes terminal use (witness discriminates regression)"]
+                positive = ["AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow", "installed foreground Bash DTO {value:DTO} success is normalized to flat {stdout,stderr,interrupted:false} and retires immediately; next identical pre denied", "same installed DTO used in archived control is flattened by current landed normalizeToolResult, unlike old wrapper", "truthful affirmative terminal_send completion fixture (session_exit, exited numeric exitCode 0 signal null, boolean truncated, success viewport, submit omitted defaults to submitted) at latest landed tools.js normalizes its viewport to flat Bash success and retires immediately; next identical pre denied", "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately"]
+                negative = ["conflict/failed merge keeps token active; next identical pre allowed", "unrelated typed non-interrupt failed Bash call keeps full token active; next identical merge pre allowed while base remains", "known interruption (AbortError + aborted signal) keeps token despite success-looking text", "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text", "terminal_send with success-looking viewport but sessionStatus exited nonzero (exitCode 1, signal null) stays wrapped {value:<native>} and keeps token active", "terminal_send with success-looking viewport but waitReason inferred_idle and sessionStatus running stays wrapped and keeps token active", "terminal_send with success-looking viewport but waitReason timeout and sessionStatus running stays wrapped and keeps token active", "terminal_send with success-looking viewport, waitReason timeout, and sessionStatus exited exitCode 0 signal null stays wrapped and keeps token active because the wait did not affirmatively finish normally", "terminal_send with success-looking viewport, waitReason session_exit, exited numeric exitCode 0 but non-null signal SIGTERM stays wrapped and keeps token active", "terminal_send with the exact affirmative exited-zero/session_exit DTO but explicit input submit:false stays wrapped {value:<native>} and keeps token active; real worker input still carries submit:false", "contradictory terminal_send waitReason session_exit with sessionStatus still running (malformed negative control) stays wrapped and keeps token active", "installed rc.3 background terminal_send keeps token", "synthetic unknown non-foreground kind promoted (not emitted by installed rc.3 terminal tool) stays wrapped and keeps token", "AskUserQuestion Cancel never mints token", "installed DTO mutated to exitCode 1 stays wrapped {value:DTO}, keeps token", "installed DTO mutated to string exitCode '0' stays wrapped, keeps token", "installed DTO with missing stderr stays wrapped, keeps token", "installed DTO with signal SIGTERM stays wrapped, keeps token", "installed DTO with timedOut true stays wrapped, keeps token", "installed DTO with aborted true stays wrapped, keeps token", "installed DTO with bare-string stdout stays wrapped, keeps token", "installed DTO with bare-string stderr stays wrapped, keeps token", "installed DTO with kind background stays wrapped, keeps token", "archived pre-fix d5ae normalizer on real installed DTO outputs {value:DTO}; real downstream pinned post leaves token active and next merge pre consumes terminal use (witness discriminates regression)"]
                 state_diff = {
                     "liveHostStateTouched": False, "scratchRoot": str(scratch), "scratchUnderTmpOnly": str(scratch).startswith("/tmp/"),
                     "tokenTransitionsScopedToPerArmStateRoot": [{ "arm": s["arm"], "rolesByStage": s["tokensByStage"]} for s in observed.get("arms", [])],
@@ -911,15 +973,16 @@ def main(argv=None) -> int:
                 }
                 limitations = [
                     "Harness calls the real exported adapter wire()/dependenciesFor() with a capturing Cordis-like ctx instead of booting the installed DSH GUI host; process/tool execution outside the adapter is not exercised.",
-                    "Native tool result/error objects are constructed in-process as fixtures following installed host schemas reviewed directly in the rc.3 ASAR: foreground Bash DTO with nested streams and strict fields; foreground terminal_send with full required viewport/waitReason/sessionStatus/truncated; background terminal_send {kind:'background',jobId}; AskUserQuestion questions use rc.3 snake_case multi_select:false and native answers[].{id,selected} output. These are intentionally not live GitHub network merges or a launched installed host tool; real normalization/worker/pinned hooks act on those typed outputs.",
+                    "Native tool result/error objects are constructed in-process as fixtures following installed host schemas reviewed directly in the rc.3 ASAR: foreground Bash DTO with nested streams and strict fields; foreground terminal_send with full required viewport/waitReason/sessionStatus/truncated, using the Round-4 affirmative session_exit/exited-zero/no-signal fixture with success viewport and submitted-input default, plus uncertain timeout/running/nonzero/non-null-signal/explicit-submit:false fixtures; background terminal_send {kind:'background',jobId}; AskUserQuestion questions use rc.3 snake_case multi_select:false and native answers[].{id,selected} output. These are intentionally not live GitHub network merges, PTY runs, or a launched installed host tool; real normalization/worker/pinned hooks act on those typed outputs.",
                     "Installed rc.3 dsh-tool-terminal emits only foreground or background results, not 'promoted'. The promoted arm is explicitly a synthetic unknown/non-foreground kind negative control; its wrapped passthrough/keep-token behavior is not claimed to be an installed rc.3 return shape.",
+                    "Round-4 terminal completion policy: the affirmative foreground terminal_send fixture uses the installed output shape with waitReason session_exit, sessionStatus exited numeric exitCode 0 signal null, viewport string, and boolean truncated false; its submitted input omits submit (host default true). Exit-nonzero, running inferred-idle, timeout-running, timeout-with-exited-zero, non-null-signal and explicit submit:false are non-affirmative outcomes that must keep wrapped {value} and keep the real pinned token; the contradictory session_exit/running control is a deliberately malformed negative fixture. None is a live PTY run; product code under real events/normalizer/worker/pinned hooks decides each outcome.",
                     "The F-RC-01 old-normalizer control is a discriminating negative control, not a full execution of the old adapter: pinned git blob d5ae tools.js is archived read-only, loaded from a scratch copy, and only its normalizeToolResult output is injected into an otherwise-current real worker/pinned-hook event. Old output wraps the real DTO, leaves the token active after post, and lets the next identical merge pre consume terminal use; the current landed arm retires immediately.",
                     "Each real HarnessWorker is launched with {...process.env, CLAUDE_CONFIG_DIR: stateRoot}. Production apply() exports stateRoot when the operator did not set CLAUDE_CONFIG_DIR; the evidence harness globally uses a scratch CLAUDE_CONFIG_DIR, so this per-arm export prevents cross-arm contamination. Operator-configured differing CLAUDE_CONFIG_DIR behavior is outside this receipt.",
                     "macOS Node adds __CF_USER_TEXT_ENCODING to process.env; the receipt whitelist is the actual observed sorted key set (all 13 forwarded keys plus that platform-added key), verified against the trace.",
                     "Only scratch directories under TMPDIR/scratch are mutated and the runner removes scratch after capture; no live PACT, Claude, or DSH profile/state is read or written. Raw trace retains all nondeterministic scratch paths, UUIDs, elapsed_ms, and token timestamps.",
                     "This receipt supplies fresh runtime evidence on installed rc.3 using the current landed normalizer; it does not itself change gate-matrix eligibility or claim coverage of F-01 aspects outside the listed scope statements.",
                 ]
-                observed_extra = {"normalizedToolPayloadExpectations": NORMALIZED_EXPECT, "installedForegroundDtoTemplate": foreground_dto("<scratch>/aNN/project"), "installedTerminalForegroundDtoTemplate": terminal_foreground_dto()}
+                observed_extra = {"normalizedToolPayloadExpectations": NORMALIZED_EXPECT, "installedForegroundDtoTemplate": foreground_dto("<scratch>/aNN/project"), "installedTerminalForegroundDtoTemplate": terminal_foreground_dto(), "installedTerminalUncertainDtoTemplates": {nm: uncertain_terminal_dto(nm) for nm in UNCERTAIN_TERMINAL_ARMS}}
             else:
                 preds, observed = evaluate_d7(trace)
                 rows = ["D7", "F-05", "A11", "A14", "EXT-F05"]

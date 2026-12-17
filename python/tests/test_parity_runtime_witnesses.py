@@ -90,14 +90,38 @@ def test_fingerprint_changes_reports_changed_added_and_removed_paths():
     assert rw.fingerprint_changes(before, before) == []
 
 
+def _expected_f01_predicate_count():
+    """Derive the reviewed F-01 predicate total from the declared arm order.
+
+    The evaluator emits 2 structure predicates, 25 archived-normalizer control
+    predicates, and per-arm predicates. Most arms contribute 29. The explicit
+    per-arm overrides below capture the extra retirement/terminal predicates
+    and the fewer checks in typed-failure and cancel-control arms; an unknown
+    arm name cannot silently inherit the default.
+    """
+    per_arm = {name: 29 for name in rw.ARM_ORDER}
+    per_arm.update({
+        "compound-merge-success-notify-failure-retires": 28,
+        "conflict-failed-call-keeps-token": 28,
+        "unrelated-failed-call-keeps-token": 33,
+        "known-interruption-keeps-token": 28,
+        "unknown-interruption-fails-closed-keeps-token": 28,
+        "foreground-terminal-send-retires": 30,
+        "negative-terminal-submit-false-keeps-token": 30,
+        "negative-ask-cancel-does-not-mint": 18,
+    })
+    assert set(per_arm) == set(rw.ARM_ORDER)
+    return 2 + 25 + sum(per_arm.values())
+
+
 def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     preds, observed = rw.evaluate_f01(traces["f01"])
     assert [k for k, v in preds.items() if not v] == []
-    assert len(preds) == 596
+    assert len(preds) == _expected_f01_predicate_count()
     assert observed["allPredicatesPassed"] is True
     assert observed["failedPredicates"] == []
     assert [a["arm"] for a in observed["arms"]] == rw.ARM_ORDER
-    assert len(observed["arms"]) == 20
+    assert len(observed["arms"]) == len(rw.ARM_ORDER) == 27
     by_name = {a["arm"]: a for a in observed["arms"]}
     # F-RC-01: the successful native arm must carry the real installed foreground
     # DTO shape in rawPostResult, while the normalized event payload is flat.
@@ -132,16 +156,22 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     assert raw_terminal == expected_terminal
     assert terminal["rawNativePostResult"] == terminal["expectedRawNativePostResult"]
     assert set(expected_terminal) == {"kind", "viewport", "waitReason", "sessionStatus", "truncated"}
-    assert expected_terminal["waitReason"] == "inferred_idle" and expected_terminal["sessionStatus"] == {"kind": "running"}
+    assert expected_terminal["waitReason"] == "session_exit"
+    assert expected_terminal["sessionStatus"] == {"kind": "exited", "exitCode": 0, "signal": None}
+    assert expected_terminal["truncated"] is False
     assert terminal["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE + "\r\n[exit 0]", "stderr": "", "interrupted": False}
     assert terminal["tokensByStage"]["afterPost"] == ["consumed", "use-1"]
+    assert preds["f01.foreground-terminal-send-retires.terminal_submit_omitted_defaults_to_submitted"] is True
+    terminal_input = _arm(traces["f01"], "foreground-terminal-send-retires")["calls"][3]["events"][0]["tool"]["input"]
+    assert "submit" not in terminal_input
+    assert terminal_input["text"] == rw.MERGE_COMMAND and terminal_input["command"] == rw.MERGE_COMMAND
     # Installed rc.3 emits no promoted terminal result; this arm is explicitly
     # an unknown-kind synthetic negative control, not a native-shape claim.
     promoted = by_name["promoted-terminal-send-keeps-token"]
     assert promoted["rawNativePostResult"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
     assert promoted["calls"][3]["normalizedToolPayload"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
     assert "base" not in by_name["compound-merge-success-notify-failure-retires"]["tokensByStage"]["afterPost"]
-    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.NEGATIVE_DTO_ARMS):
+    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.UNCERTAIN_TERMINAL_ARMS, *rw.NEGATIVE_DTO_ARMS):
         assert "base" in by_name[name]["tokensByStage"]["afterPost"], name
         assert by_name[name]["tokensByStage"]["afterNextPre"] == ["consumed", "use-1", "use-2"], name
     unrelated = by_name["unrelated-failed-call-keeps-token"]
@@ -158,6 +188,25 @@ def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
         assert arm["calls"][3]["normalizedToolPayload"] == {"value": raw}, name
         assert arm["calls"][3]["expectedNormalizedToolPayload"] == {"value": raw}, name
         assert "base" in arm["tokensByStage"]["afterPost"], name
+    # Round-4: success-looking terminal viewports are not affirmative completion
+    # for these seven uncertain/failed/submit:false/contradictory outcomes. Each
+    # raw fixture is exact, stays wrapped as {value:raw}, and keeps the token.
+    for name in rw.UNCERTAIN_TERMINAL_ARMS:
+        arm = by_name[name]
+        raw = arm["rawNativePostResult"]["value"]
+        assert raw == rw.uncertain_terminal_dto(name), name
+        assert arm["rawNativePostResult"] == arm["expectedRawNativePostResult"], name
+        assert arm["calls"][3]["normalizedToolPayload"] == {"value": raw}, name
+        assert arm["calls"][3]["expectedNormalizedToolPayload"] == {"value": raw}, name
+        assert arm["tokensByStage"]["afterPost"] == ["base", "use-1"], name
+        assert preds[f"f01.{name}.terminal_uncertain_not_unwrapped"] is True, name
+        assert preds[f"f01.{name}.normalized_event_payload_exact"] is True, name
+        assert preds[f"f01.{name}.token_retired_iff_expected_after_post"] is True, name
+    submit_false_name = "negative-terminal-submit-false-keeps-token"
+    assert preds[f"f01.{submit_false_name}.terminal_submit_false_input_preserved"] is True
+    submit_false_input = _arm(traces["f01"], submit_false_name)["calls"][3]["events"][0]["tool"]["input"]
+    assert submit_false_input["submit"] is False
+    assert submit_false_input["text"] == rw.MERGE_COMMAND and submit_false_input["command"] == rw.MERGE_COMMAND
     # The archived old normalizer control shows a real pinned downstream consequence.
     legacy = observed["legacyNormalizerControl"]
     assert legacy["oldNormalizerLoadedSha256"] == rw.LEGACY_TOOLS_SHA256
@@ -201,6 +250,56 @@ def test_f01_rejects_incomplete_stale_terminal_fixture(traces):
         preds, observed = rw.evaluate_f01(bad)
         assert preds["f01.foreground-terminal-send-retires.raw_native_post_result_exact"] is False, missing
         assert observed["allPredicatesPassed"] is False, missing
+
+
+def test_f01_rejects_non_affirmative_terminal_fixture_used_as_success(traces):
+    # A running, timed-out, failed, signaled, or contradictory terminal result is
+    # stale/wrong for the affirmative arm even when its viewport looks like a
+    # successful merge and the normalized flat result would otherwise match.
+    for stale_name in (
+        "negative-terminal-exited-nonzero-keeps-token",
+        "negative-terminal-running-inferred-idle-keeps-token",
+        "negative-terminal-timeout-running-keeps-token",
+        "negative-terminal-timeout-exited-zero-keeps-token",
+        "negative-terminal-nonnull-signal-keeps-token",
+        "negative-terminal-exited-running-contradiction-keeps-token",
+    ):
+        bad = copy.deepcopy(traces["f01"])
+        arm = _arm(bad, "foreground-terminal-send-retires")
+        arm["rawPostResult"]["value"] = copy.deepcopy(rw.uncertain_terminal_dto(stale_name))
+        preds, observed = rw.evaluate_f01(bad)
+        assert preds["f01.foreground-terminal-send-retires.raw_native_post_result_exact"] is False, stale_name
+        assert observed["allPredicatesPassed"] is False, stale_name
+
+
+def test_f01_rejects_uncertain_terminal_unwrapped_or_input_tampering(traces):
+    # Flattening any uncertain terminal result would falsely retire the real
+    # pinned approval token; the exact raw/wrapped checks must reject it.
+    for name in rw.UNCERTAIN_TERMINAL_ARMS:
+        bad = copy.deepcopy(traces["f01"])
+        arm = _arm(bad, name)
+        arm["calls"][3]["events"][0]["tool"]["result"] = {"stdout": rw.OK_LINE + "\r\n[exit 0]", "stderr": "", "interrupted": False}
+        preds, observed = rw.evaluate_f01(bad)
+        assert preds[f"f01.{name}.normalized_event_payload_exact"] is False, name
+        assert preds[f"f01.{name}.terminal_uncertain_not_unwrapped"] is False, name
+        assert observed["allPredicatesPassed"] is False, name
+    # Explicit submit:false remains non-submitting even with the exited-zero
+    # completion DTO; changing just the real worker input must fail the witness.
+    bad = copy.deepcopy(traces["f01"])
+    submit_false_name = "negative-terminal-submit-false-keeps-token"
+    arm = _arm(bad, submit_false_name)
+    arm["calls"][3]["events"][0]["tool"]["input"]["submit"] = True
+    preds, observed = rw.evaluate_f01(bad)
+    assert preds[f"f01.{submit_false_name}.terminal_submit_false_input_preserved"] is False
+    assert observed["allPredicatesPassed"] is False
+    # Omission defaults to host submission, but an explicit false on the
+    # affirmative arm contradicts the submitted-input fixture.
+    bad2 = copy.deepcopy(traces["f01"])
+    arm2 = _arm(bad2, "foreground-terminal-send-retires")
+    arm2["calls"][3]["events"][0]["tool"]["input"]["submit"] = False
+    preds2, observed2 = rw.evaluate_f01(bad2)
+    assert preds2["f01.foreground-terminal-send-retires.terminal_submit_omitted_defaults_to_submitted"] is False
+    assert observed2["allPredicatesPassed"] is False
 
 
 def test_f01_rejects_any_negative_dto_mutated_into_flat_success(traces):
@@ -268,7 +367,7 @@ def test_f01_rejects_wrong_failure_interrupt_classification(traces):
 
 
 def test_f01_rejects_wrongful_retirement_for_conflict_and_interruption(traces):
-    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.NEGATIVE_DTO_ARMS):
+    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.UNCERTAIN_TERMINAL_ARMS, *rw.NEGATIVE_DTO_ARMS):
         bad = copy.deepcopy(traces["f01"])
         arm = _arm(bad, name)
         base = next(p for p in arm["tokens"]["afterPost"] if not p.endswith(".use-1"))

@@ -41,8 +41,22 @@ const block = (reason = 'Background work is still running') =>
   envelope([{ kind: 'block', reason, gate: 'stop_background_gate' }]);
 const empty = () => envelope([]);
 
+// AF_UNIX socket paths are length-bounded; macOS os.tmpdir() is a long
+// per-user /var/folders path, so keep fixture state roots and worker sockets
+// under a short OS temp root.
+function shortTempDir(prefix) {
+  const candidates = process.platform === 'darwin' ? ['/private/tmp', '/tmp'] : ['/tmp', '/private/tmp'];
+  for (const base of candidates) {
+    try {
+      fs.accessSync(base, fs.constants.W_OK | fs.constants.X_OK);
+      if (fs.statSync(base).isDirectory()) return fs.mkdtempSync(path.join(base, prefix));
+    } catch { /* try next short root */ }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
 function makeHarness(t, opts = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-turn-stopping-'));
+  const root = shortTempDir('pact-turn-stopping-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = opts.cwd ?? root;
   const services = opts.services ?? {};
@@ -409,8 +423,8 @@ function realEngineAvailable() {
 }
 
 test('test_turn_stopping_real_worker_pinned_hook', { skip: !realEngineAvailable() }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-real-'));
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-proj-'));
+  const root = shortTempDir('pact-stop-real-');
+  const project = shortTempDir('pact-stop-proj-');
   const stateRoot = path.join(root, 'state');
   const worker = new HarnessWorker({
     python: process.env.PACT_TEST_PYTHON ?? 'python3',
@@ -484,8 +498,8 @@ test('installed_bash_pwsh_pty_send_and_workflow_reach_real_pinned_guard_with_con
     { label: 'unknown custom kind', kind: 'custom-job', expectedType: 'custom-job', refused: false },
   ];
   for (const variant of variants) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-kind-'));
-    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-kind-proj-'));
+    const root = shortTempDir('pact-stop-kind-');
+    const project = shortTempDir('pact-stop-kind-proj-');
     const stateRoot = path.join(root, 'state');
     const worker = new HarnessWorker({
       python: process.env.PACT_TEST_PYTHON ?? 'python3',
@@ -571,8 +585,8 @@ test('installed_stopping_jobs_reach_real_pinned_guard_with_untranslated_controls
     { label: 'unknown status keeps raw value', kind: 'bash', status: 'paused-custom', expectedType: 'shell', expectedStatus: 'paused-custom', refused: false },
   ];
   for (const variant of variants) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-state-'));
-    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-state-proj-'));
+    const root = shortTempDir('pact-stop-state-');
+    const project = shortTempDir('pact-stop-state-proj-');
     const stateRoot = path.join(root, 'state');
     const worker = new HarnessWorker({
       python: process.env.PACT_TEST_PYTHON ?? 'python3',

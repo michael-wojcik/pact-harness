@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1581,3 +1582,133 @@ def test_fixture_provenance_refuses_tampered_extraction_and_wrong_mode_labels(tm
     monkeypatch.setenv(frozen_fixture.ENV_OVERRIDE, str(tmp_path))
     with pytest.raises(frozen_fixture.FrozenFixtureError, match="frozen verification report absent"):
         frozen_fixture.default_frozen_report()
+
+
+def test_live_fingerprint_never_observes_retained_l8_staging_under_concurrent_run(tmp_path):
+    """A real retained-recorder run stages below the worktree only while it
+    exclusively owns the worktree fingerprint lock.  An overlapping reader
+    waits for cleanup and sees exactly the unchanged source snapshot; this is
+    a real cross-process execution, not a mock of the recorder or lock."""
+    before = receipts.source_tree_fingerprint(ROOT)
+    prefix = ".parity-evidence-l8-stage-"
+    assert not list(ROOT.glob(prefix + "*")), "an earlier run left staging debris"
+    out = tmp_path / "overlap-evidence"
+    out.mkdir()
+    frozen = _frozen_evidence()
+    child = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "root, out, frozen = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+        "sys.path.insert(0, str(root))\n"
+        "from tools.parity_evidence import receipts\n"
+        "baseline = receipts._baseline(root)\n"
+        "result = receipts._run_l8(out, root, frozen, baseline)\n"
+        "assert len(result) == 5\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "-c", child, str(ROOT), str(out), str(frozen)],
+        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    marker = None
+    observed_alive = False
+    stdout = stderr = ""
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            candidates = list(ROOT.glob(prefix + "*"))
+            if candidates:
+                candidate = candidates[0] / "a" / "b" / "c" / "l8-work" / "scripts" / "record.mjs"
+                if candidate.is_file():
+                    marker = candidate
+                    observed_alive = proc.poll() is None
+                    break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.002)
+        assert marker is not None, "child never exposed its retained-recorder staging"
+        assert observed_alive is True, "recorder finished before overlap could be measured"
+        staged_rel = marker.relative_to(ROOT).as_posix()
+        assert staged_rel not in {entry["path"] for entry in before["files"]}
+        # The fingerprint must wait for cleanup, then see the same real tree.
+        started = time.monotonic()
+        during = receipts.source_tree_fingerprint(ROOT)
+        waited_seconds = time.monotonic() - started
+        assert waited_seconds >= 0.05, "reader did not wait for the active recorder snapshot"
+        assert not marker.exists() and not marker.parents[5].exists()
+        assert not any(entry["path"].startswith(prefix) for entry in during["files"])
+        before_files = {entry["path"]: entry for entry in before["files"]}
+        during_files = {entry["path"]: entry for entry in during["files"]}
+        during_changed = [path for path in sorted(before_files.keys() | during_files.keys()) if before_files.get(path) != during_files.get(path)]
+        # The shared worktree can receive legitimate edits from other workers.
+        # Any observed difference is confined to ordinary source paths; the
+        # transient staging prefix is never represented in the snapshot.
+        assert all(not path.startswith(prefix) for path in during_changed)
+        if not during_changed:
+            assert during["sha256"] == before["sha256"] and during["fileCount"] == before["fileCount"]
+        stdout, stderr = proc.communicate(timeout=60)
+        assert proc.returncode == 0, (stdout, stderr)
+        # The actual retained recorder outcomes survive the concurrent run.
+        expected = {"015": "match", "016": "divergence", "017": "match", "018": "match", "019": "match"}
+        for suffix, result in expected.items():
+            rec = _receipt(out, "EV-L8-" + suffix)
+            assert rec["comparison"]["result"] == result
+            assert rec["commands"][0]["exitCode"] == (1 if suffix == "016" else 0)
+            if suffix == "016":
+                assert rec["comparison"]["predicateResults"] == {"recorderAllChecksPassed": False, "recorderCommandExitedZero": False}
+                recorder_raw = json.loads((out / "raw" / "EV-L8-016" / "recorder-stdout.txt").read_text(encoding="utf-8"))
+                outcomes = {item.rpartition(":")[0]: item.rpartition(":")[2] == "true" for item in recorder_raw["checks"]}
+                assert len(outcomes) == 32 and sum(outcomes.values()) == 30
+                assert {name for name, ok in outcomes.items() if not ok} == {"create-aliases", "update-claim-aliases-and-drops-unapplied"}
+            else:
+                assert rec["comparison"]["predicateResults"] == {"recorderAllChecksPassed": True, "recorderCommandExitedZero": True}
+        assert not list(ROOT.glob(prefix + "*")), "recorder staging was not cleaned up"
+        after = receipts.source_tree_fingerprint(ROOT)
+        assert not any(entry["path"].startswith(prefix) for entry in after["files"])
+        after_files = {entry["path"]: entry for entry in after["files"]}
+        after_changed = [path for path in sorted(before_files.keys() | after_files.keys()) if before_files.get(path) != after_files.get(path)]
+        assert all(not path.startswith(prefix) for path in after_changed)
+        if not after_changed:
+            assert after["sha256"] == before["sha256"] and after["fileCount"] == before["fileCount"]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=30)
+        if marker is not None:
+            stage_host = marker.parents[5]
+            if stage_host.exists() and stage_host.is_dir() and stage_host.is_relative_to(ROOT):
+                frozen_fixture._force_rmtree(stage_host)
+
+
+def test_source_fingerprint_never_excludes_staging_named_untracked_source(tmp_path):
+    """The fix is locking, not hiding a temporary prefix.  A persistent file
+    with the same staging-shaped path remains part of the source snapshot."""
+    repo = tmp_path / "staging-like-source"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, capture_output=True, timeout=30)
+    source = repo / "source.txt"
+    source.write_text("actual tracked source\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "source.txt"], check=True, capture_output=True, timeout=30)
+    before = receipts.source_tree_fingerprint(repo)
+    staged_like = repo / ".parity-evidence-l8-stage-not-ephemeral" / "a" / "b" / "c" / "l8-work" / "scripts" / "record.mjs"
+    staged_like.parent.mkdir(parents=True)
+    staged_like.write_text("real file that must never be hidden\n", encoding="utf-8")
+    after = receipts.source_tree_fingerprint(repo)
+    rel = staged_like.relative_to(repo).as_posix()
+    assert after["sha256"] != before["sha256"]
+    assert after["fileCount"] == before["fileCount"] + 1
+    entry = next(item for item in after["files"] if item["path"] == rel)
+    assert entry["kind"] == "file"
+    assert entry["sha256"] == hashlib.sha256(staged_like.read_bytes()).hexdigest()
+    assert after["scope"]["trackedAndUntrackedNonIgnoredPaths"] == before["scope"]["trackedAndUntrackedNonIgnoredPaths"] + 1
+    for unchanged in ("excludedPrefix", "algorithm", "excludedPaths"):
+        assert after["scope"][unchanged] == before["scope"][unchanged]
+    assert after["scope"]["excludedPaths"] == [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json",
+    ]
+    # Ordinary source edits remain visible too; no prefix was added to exclusions.
+    source.write_text("edited actual source\n", encoding="utf-8")
+    edited = receipts.source_tree_fingerprint(repo)
+    assert edited["sha256"] not in {before["sha256"], after["sha256"]}
+    assert edited["fileCount"] == before["fileCount"] + 1
+    assert rel in {item["path"] for item in edited["files"]}

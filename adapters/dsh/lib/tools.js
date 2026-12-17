@@ -560,20 +560,18 @@ export function normalizeToolResult(canonical, input, value, native) {
     const answers = answersByQuestion(input, value);
     if (answers) return { answers };
   }
-  // A terminal_send result describes a wait outcome, not a Bash response. Only a
-  // foreground result that returned a viewport is a run whose success shape the
-  // Bash post hooks can read: merge_guard_post.py retires a consumed merge token
-  // on a response carrying stdout and interrupted: false. Background and
-  // promoted results mean the command was dispatched, not finished -- keeping
-  // the {value} wrapper makes that hook see no success shape and keep its token
-  // (fail-closed on uncertainty) rather than treat the dispatch as the run.
-  if (
-    canonical === 'Bash' &&
-    native === 'terminal_send' &&
-    value?.kind === 'foreground' &&
-    typeof value.viewport === 'string'
-  ) {
-    return { stdout: value.viewport, stderr: '', interrupted: false };
+  // A terminal_send result describes a wait outcome, not a Bash response. Only
+  // an installed foreground DTO proving an exited-zero/signal-free session and
+  // submitted input is an affirmative success the Bash post hooks can read:
+  // merge_guard_post.py retires a consumed merge token on stdout + interrupted:false.
+  // Running, inferred-idle, timed-out, stdin-read, nonzero/signaled, malformed,
+  // unknown-field, background, promoted, and staged (submit:false) results keep
+  // the {value} wrapper so no uncertain dispatch is treated as a completed run.
+  if (canonical === 'Bash' && native === 'terminal_send') {
+    if (isAffirmativeInstalledTerminalSend(value, input)) {
+      return { stdout: value.viewport, stderr: '', interrupted: false };
+    }
+    return { value };
   }
   // Native Bash completed-success shape (F-01/A05 + F-RC-01). Two strict
   // forms are accepted for the native bash tool only:
@@ -654,6 +652,65 @@ function isInstalledForegroundBashSuccess(value) {
   return true;
 }
 
+const INSTALLED_TERMINAL_FOREGROUND_KEYS = Object.freeze([
+  'kind', 'viewport', 'waitReason', 'sessionStatus', 'truncated',
+]);
+const INSTALLED_TERMINAL_EXITED_STATUS_KEYS = Object.freeze([
+  'kind', 'exitCode', 'signal',
+]);
+
+function isPlainJsonRecord(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasExactOwnKeys(value, expected) {
+  try {
+    const own = Reflect.ownKeys(value);
+    if (own.length !== expected.length) return false;
+    return own.every((key) => typeof key === 'string' && expected.includes(key));
+  } catch {
+    return false;
+  }
+}
+
+function terminalInputSubmitted(input) {
+  try {
+    if (!isPlainJsonRecord(input)) return false;
+    if (Object.prototype.hasOwnProperty.call(input, 'submit')) return input.submit === true;
+    // An omitted own key qualifies only when no inherited submit value leaks in.
+    return input.submit === undefined;
+  } catch {
+    return false;
+  }
+}
+
+function isAffirmativeInstalledTerminalSend(value, input) {
+  try {
+    if (!isPlainJsonRecord(value)
+      || !hasExactOwnKeys(value, INSTALLED_TERMINAL_FOREGROUND_KEYS)) return false;
+    if (value.kind !== 'foreground') return false;
+    if (typeof value.viewport !== 'string' || typeof value.truncated !== 'boolean') return false;
+    if (value.waitReason !== 'session_exit') return false;
+    const status = value.sessionStatus;
+    if (!isPlainJsonRecord(status)
+      || !hasExactOwnKeys(status, INSTALLED_TERMINAL_EXITED_STATUS_KEYS)) return false;
+    if (status.kind !== 'exited') return false;
+    // Installed schema: exited requires integer|null exitCode and string|null signal.
+    // Only a numeric integer zero with a null signal is an affirmative completion.
+    if (!Number.isInteger(status.exitCode) || status.exitCode !== 0) return false;
+    if (status.signal !== null) return false;
+    return terminalInputSubmitted(input);
+  } catch {
+    return false;
+  }
+}
+
 function hasRecognizedInterrupt(value) {
   for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted', 'timedOut']) {
     if (Object.prototype.hasOwnProperty.call(value, key)
@@ -687,7 +744,11 @@ function answersByQuestion(input, value) {
       ? answer.selected.filter((label) => typeof label === 'string' && label)
       : [];
     if (!selected.length) continue;
-    byText[text] = selected.join(', ');
+    // defineProperty keeps keys such as __proto__ as own enumerable answers
+    // instead of invoking Object.prototype.__proto__ setter semantics.
+    Object.defineProperty(byText, text, {
+      value: selected.join(', '), enumerable: true, configurable: true, writable: true,
+    });
   }
   return Object.keys(byText).length ? byText : undefined;
 }

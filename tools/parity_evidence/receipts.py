@@ -8,7 +8,9 @@ environment; the five L8 receipts execute the retained final recorder bytes.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from contextlib import contextmanager
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -862,6 +864,35 @@ def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
         "sourceTreeScope": fingerprint["scope"],
     }
 
+@contextmanager
+def _worktree_fingerprint_lock(worktree: Path, *, exclusive: bool):
+    """Coordinate source sampling with transient L8 staging inside the worktree.
+
+    The retained recorder resolves its worktree lexically as five parents above
+    its scripts directory and string-compares its plugin root with that path.
+    An external directory cannot masquerade as the live checkout without a
+    copied or symlinked facade, which would weaken the binding being measured.
+    Staging therefore stays at the required depth in the real worktree.  Hold
+    an advisory flock on the worktree directory inode: L8 staging owns it
+    exclusively for the lifetime of its hidden directory, while fingerprint
+    readers take a shared lock.  Readers wait for staging cleanup and see the
+    genuine tracked/untracked tree; no path is excluded and no lock file is
+    created inside the worktree.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(str(worktree), flags)
+    locked = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        locked = True
+        yield
+    finally:
+        try:
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
 def _source_tree_fingerprint(worktree: Path) -> dict:
     """Bind receipts to the exact dirty worktree source that executed them.
 
@@ -875,30 +906,34 @@ def _source_tree_fingerprint(worktree: Path) -> dict:
     excluded = "docs/review/dsh-parity-remediation-2026-12-17/"
     excluded_closure_mirrors = ("docs/review/dsh-behavioral-parity-remediation-closure.md",
                                  "docs/review/dsh-behavioral-parity-remediation-closure.json")
-    listed = subprocess.run(["git", "-C", str(worktree), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                            capture_output=True, check=True).stdout
-    paths = sorted(set(x for x in listed.decode("utf-8").split("\0")
-                       if x and not x.startswith(excluded) and x not in excluded_closure_mirrors))
-    digest = hashlib.sha256()
-    file_count = 0
-    files = []
-    for rel in paths:
-        path = worktree / rel
-        if path.is_symlink():
-            kind, raw = "symlink", os.readlink(path).encode("utf-8")
-        elif path.is_file():
-            kind, raw = "file", path.read_bytes()
-            file_count += 1
-        elif path.is_dir():
-            # A gitlink directory is identified by HEAD/vendorCommit elsewhere in baseline.
-            kind, raw = "directory", b""
-        else:
-            kind, raw = "absent", b""
-        content_sha = hashlib.sha256(raw).hexdigest()
-        mode = oct(stat.S_IMODE(path.lstat().st_mode)) if path.exists() or path.is_symlink() else "absent"
-        record = "\0".join((kind, mode, rel, content_sha)).encode("utf-8")
-        digest.update(str(len(record)).encode("ascii") + b":" + record + b"\n")
-        files.append({"path": rel, "kind": kind, "mode": mode, "sha256": content_sha})
+    with _worktree_fingerprint_lock(worktree, exclusive=False):
+        # The Git discovery itself must be inside the lock: sampling paths while
+        # staging exists would retain transient names that disappear before the
+        # hashing loop and record them as absent paths.
+        listed = subprocess.run(["git", "-C", str(worktree), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                                capture_output=True, check=True).stdout
+        paths = sorted(set(x for x in listed.decode("utf-8").split("\0")
+                           if x and not x.startswith(excluded) and x not in excluded_closure_mirrors))
+        digest = hashlib.sha256()
+        file_count = 0
+        files = []
+        for rel in paths:
+            path = worktree / rel
+            if path.is_symlink():
+                kind, raw = "symlink", os.readlink(path).encode("utf-8")
+            elif path.is_file():
+                kind, raw = "file", path.read_bytes()
+                file_count += 1
+            elif path.is_dir():
+                # A gitlink directory is identified by HEAD/vendorCommit elsewhere in baseline.
+                kind, raw = "directory", b""
+            else:
+                kind, raw = "absent", b""
+            content_sha = hashlib.sha256(raw).hexdigest()
+            mode = oct(stat.S_IMODE(path.lstat().st_mode)) if path.exists() or path.is_symlink() else "absent"
+            record = "\0".join((kind, mode, rel, content_sha)).encode("utf-8")
+            digest.update(str(len(record)).encode("ascii") + b":" + record + b"\n")
+            files.append({"path": rel, "kind": kind, "mode": mode, "sha256": content_sha})
     return {"sha256": digest.hexdigest(), "fileCount": file_count,
             "files": files,
             "scope": {"trackedAndUntrackedNonIgnoredPaths": len(paths), "excludedPrefix": excluded,
@@ -1072,6 +1107,11 @@ def _recorder_check_projection(stdout: str) -> tuple[int, int, list[str]] | None
     return passed, len(checks), failed
 
 def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[dict]:
+    """Run the retained recorder while excluding transient staging from fingerprint readers."""
+    with _worktree_fingerprint_lock(worktree, exclusive=True):
+        return _run_l8_under_lock(root, worktree, frozen, baseline)
+
+def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[dict]:
     lane_src = frozen / "probes/l8-tasks-handoff-wake"
     src_record = lane_src / "scripts/record.mjs"
     if _sha_file(src_record) != FINAL_L8_RECORDER_SHA256:
@@ -1082,13 +1122,17 @@ def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[di
     # worktree even when --out names an arbitrary temporary directory, so the
     # unmodified recorder validates the real plugin root.  The unique hidden
     # temporary stage is removed in finally and never becomes an output file.
-    stage_host = tempfile.mkdtemp(prefix=".parity-evidence-l8-stage-", dir=str(worktree))
-    stage = Path(stage_host).resolve() / "a" / "b" / "c" / "l8-work"
-    stage.mkdir(parents=True)
-    for sub in ("receipts", "results", "raw"):
-        (stage / sub).mkdir(parents=True, exist_ok=True)
+    # The exclusive directory lock is already held by _run_l8 for the entire
+    # staging lifetime; fingerprint readers wait until the finally cleanup.
+    stage_host = None
+    stage = None
     archived_probes = []
     try:
+        stage_host = tempfile.mkdtemp(prefix=".parity-evidence-l8-stage-", dir=str(worktree))
+        stage = Path(stage_host).resolve() / "a" / "b" / "c" / "l8-work"
+        stage.mkdir(parents=True)
+        for sub in ("receipts", "results", "raw"):
+            (stage / sub).mkdir(parents=True, exist_ok=True)
         # Archive every executed script revision before running it. Only files
         # the final recorder may import are staged from the retained archive.
         for src in sorted((lane_src / "scripts").rglob("*")):
@@ -1209,9 +1253,9 @@ def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[di
                 made.append(receipt)
         return made
     finally:
-        if stage.exists():
+        if stage is not None and stage.exists():
             shutil.rmtree(stage)
-        if Path(stage_host).exists():
+        if stage_host is not None and Path(stage_host).exists():
             shutil.rmtree(stage_host)
 
 OLD_UNRETAINED_L8_RECEIPTS = ["RCPT-L8-%03d" % n for n in (15, 16, 17, 18, 19, 20, 25, 27, 29)]

@@ -60,11 +60,53 @@ function installedForegroundBashResult(cwd, text = OK_LINE) {
 function installedTerminalForegroundResult() {
   // Installed @deepseek-ai/dsh-tool-terminal 0.3.0-rc.3 output schema:
   // kind, viewport, waitReason (enum), sessionStatus (required), truncated.
-  // All five are required; additionalProperties is false.
+  // All five are required; additionalProperties is false. Round-4 affirmative
+  // completion fixture: the session exited normally (numeric exitCode 0, no
+  // signal), so waitReason is session_exit rather than an uncertain idle/running
+  // wait. terminal_send is called with the submitted-input default (no submit).
   return {
     kind: 'foreground', viewport: OK_LINE + '\r\n[exit 0]',
-    waitReason: 'inferred_idle', sessionStatus: { kind: 'running' }, truncated: false,
+    waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null }, truncated: false,
   };
+}
+
+function uncertainTerminalForegroundResult(kind) {
+  // Negative controls still satisfy the installed foreground output schema
+  // where applicable (or deliberately contradict waitReason/sessionStatus for
+  // the malformed control). They carry success-looking viewport text, but are
+  // not affirmative normal completion and must remain wrapped {value}.
+  const dto = installedTerminalForegroundResult();
+  switch (kind) {
+    case 'exited-nonzero':
+      dto.sessionStatus.exitCode = 1;
+      break;
+    case 'running-inferred-idle':
+      dto.waitReason = 'inferred_idle';
+      dto.sessionStatus = { kind: 'running' };
+      break;
+    case 'timeout-running':
+      dto.waitReason = 'timeout';
+      dto.sessionStatus = { kind: 'running' };
+      break;
+    case 'timeout-exited-zero':
+      // Structurally completed but waitReason says the foreground wait timed out.
+      dto.waitReason = 'timeout';
+      break;
+    case 'nonnull-signal':
+      dto.sessionStatus.signal = 'SIGTERM';
+      break;
+    case 'submit-false':
+      // Raw result is identical to affirmative completion; only the submitted
+      // input differs (submit:false means the text was not submitted).
+      break;
+    case 'exited-running-contradiction':
+      dto.sessionStatus = { kind: 'running' };
+      break;
+    default:
+      throw new Error('unknown uncertain terminal fixture: ' + kind);
+  }
+  return dto;
 }
 
 function makeContext() {
@@ -247,9 +289,10 @@ async function runF01() {
     return { value: dto };
   };
   // rc.3 installed @deepseek-ai/dsh-tool-bash and dsh-tool-terminal fixtures.
-  // Positive arms use it verbatim (dynamic cwd is each scratch project).
-  // Negative DTO arms each change ONE completion/stream/kind factor so the
-  // discriminator proves each guard independently, not just generic failure.
+  // Positive arms use installed-shaped affirmative results (dynamic cwd is
+  // each scratch project). Negative DTO arms each change ONE completion,
+  // submission, or structural factor so the discriminator proves each guard
+  // independently, not just generic failure.
   const specs = [
     { name: 'native-foreground-dto-success-retires', description: 'Installed DSH tool-bash foreground canonical DTO with nested stdout/stderr streams, kind foreground, exitCode 0, signal null, timedOut/aborted false normalizes to flat completed-success shape; pinned post retires token immediately.', command: merge,
       ...bashPre, postResult: realDtoSuccess, expectRetired: true },
@@ -267,8 +310,22 @@ async function runF01() {
     { name: 'unknown-interruption-fails-closed-keeps-token', description: 'Unknown interruption: event emits is_interrupt:null; adapter must fail closed as legacy is_interrupt:true, so token stays even with success-looking message.', command: merge,
       ...bashPre,
       postResult: { isError: true, error: { message: 'Killed after command output:\n' + OK_LINE } }, expectRetired: false },
-    { name: 'foreground-terminal-send-retires', description: 'Installed rc.3 DSH terminal_send foreground result (kind, viewport, waitReason, sessionStatus, truncated) normalizes to Bash success shape and retires token.', command: merge,
+    { name: 'foreground-terminal-send-retires', description: 'Round-4 truthful affirmative completion: installed-schema rc.3 DSH terminal_send foreground result with waitReason session_exit and sessionStatus exited/exitCode 0/signal null, submitted input (submit omitted), full required fields. Only this affirmative completion normalizes its viewport to flat Bash success and retires the token.', command: merge,
       ...terminalPre, postResult: () => ({ value: installedTerminalForegroundResult() }), expectRetired: true },
+    { name: 'negative-terminal-exited-nonzero-keeps-token', description: 'Uncertain/failed terminal completion: foreground session_exit result reports sessionStatus exited with exitCode 1 and signal null. Success-looking viewport must stay wrapped {value}; pinned post sees no completed success and the token stays active until next pre consumes a use.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('exited-nonzero') }), expectRetired: false },
+    { name: 'negative-terminal-running-inferred-idle-keeps-token', description: 'Uncertain terminal completion: foreground result has waitReason inferred_idle and sessionStatus running; the command is still running and must stay wrapped {value}; token stays active.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('running-inferred-idle') }), expectRetired: false },
+    { name: 'negative-terminal-timeout-running-keeps-token', description: 'Uncertain terminal completion: foreground wait timed out (waitReason timeout) while sessionStatus is still running; must stay wrapped {value} and keep the token active.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('timeout-running') }), expectRetired: false },
+    { name: 'negative-terminal-timeout-exited-zero-keeps-token', description: 'Waits on an uncertain timeout result: sessionStatus reports exited 0 but waitReason is timeout, not session_exit. Even with success-looking viewport and exitCode 0, not affirmative completion; must stay wrapped {value} and keep token active.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('timeout-exited-zero') }), expectRetired: false },
+    { name: 'negative-terminal-nonnull-signal-keeps-token', description: 'Abnormal terminal exit: waitReason session_exit, sessionStatus exited reports numeric exitCode 0 but non-null signal SIGTERM; not affirmative clean completion, must stay wrapped {value} and keep token active.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('nonnull-signal') }), expectRetired: false },
+    { name: 'negative-terminal-submit-false-keeps-token', description: 'Unsubmitted input control: identical affirmative-looking foreground DTO waitReason session_exit/exited exitCode 0/signal null, but terminal_send input explicitly has submit:false. Text was not submitted, so normalization must stay wrapped {value} and token stays active.', command: merge,
+      ...terminalPre, preArgs: { text: merge, submit: false }, postResult: () => ({ value: uncertainTerminalForegroundResult('submit-false') }), expectRetired: false },
+    { name: 'negative-terminal-exited-running-contradiction-keeps-token', description: 'Malformed contradictory terminal result: waitReason session_exit claims the wait ended but sessionStatus is still running. Must fail toward keeping wrapped {value}; token stays active.', command: merge,
+      ...terminalPre, postResult: () => ({ value: uncertainTerminalForegroundResult('exited-running-contradiction') }), expectRetired: false },
     { name: 'background-terminal-send-keeps-token', description: 'DSH terminal_send background is dispatched, not completed; passthrough {value} does not retire token.', command: merge,
       ...terminalPre, postResult: { value: { kind: 'background', jobId: 'job-42' } }, expectRetired: false },
     { name: 'promoted-terminal-send-keeps-token', description: 'Synthetic unknown-kind control: installed rc.3 DSH terminal_send emits only foreground or background, never promoted. An unknown/dispatched non-foreground kind stays wrapped {value} and does not retire token.', command: merge,

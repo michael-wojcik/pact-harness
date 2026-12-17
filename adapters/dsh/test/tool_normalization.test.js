@@ -196,16 +196,146 @@ test('nonzero_and_unknown_exit_remain_wrapped', () => {
 });
 
 test('terminal_foreground_still_retires', () => {
-  const value = { kind: 'foreground', viewport: 'done', sessionId: 't1' };
-  assert.deepEqual(
-    normalizeToolResult('Bash', { text: 'git status' }, value, 'terminal_send'),
-    { stdout: 'done', stderr: '', interrupted: false },
-  );
-  assert.deepEqual(value, { kind: 'foreground', viewport: 'done', sessionId: 't1' });
+  // Installed rc.3 terminal foreground DTO: waitReason session_exit, exited
+  // status with numeric integer exitCode 0 and signal null, boolean truncated.
+  const value = {
+    kind: 'foreground', viewport: 'done', waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null }, truncated: false,
+  };
+  const snapshot = structuredClone(value);
+  const flat = { stdout: 'done', stderr: '', interrupted: false };
+  // Host default submit=true when omitted from input: omitted own key qualifies.
+  assert.deepEqual(normalizeToolResult('Bash', { sessionId: 't1', text: 'git status' }, value, 'terminal_send'), flat);
+  assert.deepEqual(normalizeToolResult('Bash', { sessionId: 't1', text: 'git status', submit: true }, value, 'terminal_send'), flat);
   const event = pre(execFor('terminal_send', { sessionId: 't1', text: 'true' }), { value });
   assert.equal(event.tool.native, 'terminal_send');
   assert.equal(event.tool.input.command, 'true');
-  assert.deepEqual(event.tool.result, { stdout: 'done', stderr: '', interrupted: false });
+  assert.deepEqual(event.tool.result, flat);
+  assert.deepEqual(value, snapshot, 'native terminal DTO is never mutated');
+  // Boolean truncation is a display fact, not failure; -0 is numeric 0.
+  const truncated = { ...structuredClone(value), viewport: 'tail', truncated: true, sessionStatus: { kind: 'exited', exitCode: -0, signal: null } };
+  assert.deepEqual(normalizeToolResult('Bash', { text: 'tail', submit: true }, truncated, 'terminal_send'), { stdout: 'tail', stderr: '', interrupted: false });
+});
+
+test('terminal_foreground_requires_affirmative_exited_success_and_submitted_input', () => {
+  const base = {
+    kind: 'foreground', viewport: 'Merged pull request #7', waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null }, truncated: false,
+  };
+  const clone = () => structuredClone(base);
+  const withStatus = (status) => ({ ...clone(), sessionStatus: status });
+  const submitted = { sessionId: 't1', text: 'gh pr merge 7 --squash', submit: true };
+  const cases = [
+    ['background kind', { kind: 'background', jobId: 'job-1' }, submitted],
+    ['promoted kind', { kind: 'promoted', jobId: 'job-2' }, submitted],
+    ['missing kind', (() => { const v = clone(); delete v.kind; return v; })(), submitted],
+    // Every running waitReason (including the session_exit+running contradiction).
+    ['running stdin_read', withStatus({ kind: 'running' }), submitted],
+    ['running inferred_idle', { ...withStatus({ kind: 'running' }), waitReason: 'inferred_idle' }, submitted],
+    ['running timeout', { ...withStatus({ kind: 'running' }), waitReason: 'timeout' }, submitted],
+    ['running session_exit contradiction', withStatus({ kind: 'running' }), submitted],
+    ['exited inferred_idle', { ...clone(), waitReason: 'inferred_idle' }, submitted],
+    ['exited stdin_read', { ...clone(), waitReason: 'stdin_read' }, submitted],
+    ['exited timeout', { ...clone(), waitReason: 'timeout' }, submitted],
+    ['unknown waitReason', { ...clone(), waitReason: 'idle' }, submitted],
+    ['missing waitReason', (() => { const v = clone(); delete v.waitReason; return v; })(), submitted],
+    ['nonstring waitReason', { ...clone(), waitReason: 7 }, submitted],
+    // Only an exited status with numeric integer 0 / null signal is affirmative.
+    ['exited nonzero', withStatus({ kind: 'exited', exitCode: 1, signal: null }), submitted],
+    ['exited negative', withStatus({ kind: 'exited', exitCode: -1, signal: null }), submitted],
+    ['exited null pending', withStatus({ kind: 'exited', exitCode: null, signal: null }), submitted],
+    ['exited string zero', withStatus({ kind: 'exited', exitCode: '0', signal: null }), submitted],
+    ['exited fractional', withStatus({ kind: 'exited', exitCode: 0.5, signal: null }), submitted],
+    ['exited boolean false', withStatus({ kind: 'exited', exitCode: false, signal: null }), submitted],
+    ['exited missing exitCode', withStatus({ kind: 'exited', signal: null }), submitted],
+    ['exited signal', withStatus({ kind: 'exited', exitCode: 0, signal: 'SIGTERM' }), submitted],
+    ['exited empty signal', withStatus({ kind: 'exited', exitCode: 0, signal: '' }), submitted],
+    ['exited null-ish signal', withStatus({ kind: 'exited', exitCode: 0, signal: 'null' }), submitted],
+    ['exited missing signal', withStatus({ kind: 'exited', exitCode: 0 }), submitted],
+    ['status unknown kind', withStatus({ kind: 'stopped', exitCode: 0, signal: null }), submitted],
+    ['status missing kind', withStatus({ exitCode: 0, signal: null }), submitted],
+    ['status extra property', withStatus({ kind: 'exited', exitCode: 0, signal: null, sessionId: 't1' }), submitted],
+    ['status running with stray exit fields', withStatus({ kind: 'running', exitCode: 0, signal: null }), submitted],
+    ['missing sessionStatus', (() => { const v = clone(); delete v.sessionStatus; return v; })(), submitted],
+    ['null sessionStatus', { ...clone(), sessionStatus: null }, submitted],
+    ['array sessionStatus', { ...clone(), sessionStatus: [] }, submitted],
+    // Required viewport/truncated and closed top-level shape.
+    ['missing viewport', (() => { const v = clone(); delete v.viewport; return v; })(), submitted],
+    ['nonstring viewport', { ...clone(), viewport: 42 }, submitted],
+    ['null viewport', { ...clone(), viewport: null }, submitted],
+    ['missing truncated', (() => { const v = clone(); delete v.truncated; return v; })(), submitted],
+    ['string truncated', { ...clone(), truncated: 'false' }, submitted],
+    ['numeric truncated', { ...clone(), truncated: 0 }, submitted],
+    ['null truncated', { ...clone(), truncated: null }, submitted],
+    ['extra top-level sessionId', { ...clone(), sessionId: 't1' }, submitted],
+    ['extra top-level property', { ...clone(), extra: true }, submitted],
+    // Only omitted own submit or literal true is submitted; stage/control input keeps wrapped.
+    ['staged submit false', clone(), { sessionId: 't1', text: 'gh pr merge 7 --squash', submit: false }],
+    ['submit null', clone(), { text: 'x', submit: null }],
+    ['submit zero', clone(), { text: 'x', submit: 0 }],
+    ['submit one', clone(), { text: 'x', submit: 1 }],
+    ['submit string true', clone(), { text: 'x', submit: 'true' }],
+    ['submit string false', clone(), { text: 'x', submit: 'false' }],
+    ['submit object', clone(), { text: 'x', submit: {} }],
+    ['own submit undefined', clone(), { text: 'x', submit: undefined }],
+    ['missing input', clone(), undefined],
+    ['null input', clone(), null],
+  ];
+  const directOnly = new Set(['missing input', 'null input']);
+  for (const [label, value, input] of cases) {
+    const snapshot = structuredClone(value);
+    assert.deepEqual(normalizeToolResult('Bash', input, value, 'terminal_send'), { value }, label);
+    if (directOnly.has(label)) {
+      assert.deepEqual(value, snapshot, label + ' raw DTO untouched');
+      continue;
+    }
+    const event = pre(execFor('terminal_send', input), { isError: false, value });
+    assert.deepEqual(event.tool.result, { value }, label + ' through events.toolEvent');
+    assert.deepEqual(value, snapshot, label + ' raw DTO untouched');
+  }
+  // Non-terminal native names never take this arm, even with a valid foreground DTO.
+  for (const native of ['bash', 'pwsh', undefined]) {
+    assert.deepEqual(normalizeToolResult('Bash', submitted, base, native), { value: base }, String(native));
+  }
+  assert.deepEqual(normalizeToolResult('Edit', submitted, base, 'terminal_send'), { value: base });
+});
+
+test('answers_by_question_keeps_prototype_named_keys_as_own_properties', () => {
+  // A question literally named __proto__ must survive as an own enumerable
+  // answer, not mutate the result prototype and vanish from Object.keys.
+  const input = { questions: [{ id: 'q-proto', question: '__proto__' }] };
+  const value = { answers: [{ id: 'q-proto', selected: ['__proto__', 'safe'] }] };
+  const answers = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
+  assert.ok(answers && answers.answers, '__proto__ answer must produce an answers object');
+  assert.equal(Object.getPrototypeOf(answers.answers), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(answers.answers, '__proto__'), true);
+  assert.equal(Object.getOwnPropertyDescriptor(answers.answers, '__proto__').enumerable, true);
+  assert.equal(answers.answers.__proto__, '__proto__, safe');
+  assert.deepEqual(Object.keys(answers.answers), ['__proto__']);
+  assert.equal(({}).safe, undefined, 'no prototype pollution occurs');
+  // constructor/toString/ordinary names remain own answers alongside it.
+  const manyInput = { questions: [
+    { id: 'q-proto', question: '__proto__' },
+    { id: 'q-ctor', question: 'constructor' },
+    { id: 'q-toString', question: 'toString' },
+    { id: 'q-normal', question: 'Pick one?' },
+  ] };
+  const manyValue = { answers: [
+    { id: 'q-proto', selected: ['proto-yes'] },
+    { id: 'q-ctor', selected: ['ctor-yes'] },
+    { id: 'q-toString', selected: ['string-yes'] },
+    { id: 'q-normal', selected: ['normal-yes'] },
+  ] };
+  const many = normalizeToolResult('AskUserQuestion', manyInput, manyValue, 'ask_user_question');
+  assert.equal(Object.getPrototypeOf(many.answers), Object.prototype);
+  assert.deepEqual(Object.keys(many.answers).sort(), ['__proto__', 'constructor', 'toString', 'Pick one?'].sort());
+  assert.equal(many.answers.__proto__, 'proto-yes');
+  assert.equal(many.answers.constructor, 'ctor-yes');
+  assert.equal(many.answers.toString, 'string-yes');
+  assert.equal(many.answers['Pick one?'], 'normal-yes');
+  assert.equal(({}).proto, undefined);
+  const event = pre(execFor('ask_user_question', input), { value });
+  assert.equal(event.tool.result.answers.__proto__, '__proto__, safe');
 });
 
 test('native_pin_alias_maps_skill', () => {

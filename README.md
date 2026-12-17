@@ -183,17 +183,26 @@ session. Both have `parity: proven` in the
 `merge_guard_pre` reads that key too, but its parity is not inferred from key
 identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
-enforced and the adapter lifecycle behavior is proven. The final official Round-3
-`EV-RUNTIME-F01-ARMS` receipt is emitted and audited on the exact frozen Round-3
-source tree: schemaVersion 2, `comparison.result: match`, all 596 emitted predicates
-true, and all 20 unique arms matched pinned-hook expectations. The earlier flat-only,
-Round-1 `rc.3` and Round-2 receipts are superseded historical evidence and cannot
-retain eligibility. The final receipt ran the real adapter wire through the real
-`HarnessWorker` and pinned pre/post hooks against fresh-state synthetic DSH-shaped
-envelopes and covered the full corrected arm matrix. A successful guarded merge retires the token immediately (the next
-identical call is denied); a compound command whose guarded merge succeeded and
-whose later leg failed as a typed non-interruption (`is_interrupt: false`) also
-retires. The installed DSH foreground Bash result is a nested DTO: `stdout` and
+enforced and the adapter lifecycle behavior is proven by landed tests. Round-4
+terminal-result normalization and evidence/test-isolation changes invalidated
+the earlier official receipts and bindings. The final Round-4 promotion remains
+pending fresh final re-emission and audit of `EV-RUNTIME-F01-ARMS` on the exact
+frozen Round-4 source tree. The landed Round-4 runtime-witness suite defines 27
+arms and 801 predicates: the affirmative installed terminal arm plus exactly
+seven uncertain terminal arms, each carrying a success-looking viewport and
+preserving the wrapped raw DTO and active real token; the exact seven arm shapes
+and the broader direct-test negatives are listed below. Those are landed
+candidate facts, not an official final emitted receipt. The Round-3 final receipt
+and earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded
+historical evidence and cannot retain eligibility. The final receipt must run
+the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
+against fresh-state synthetic DSH-shaped envelopes and cover the full corrected
+arm matrix.
+
+A successful guarded merge retires the token immediately (the next identical
+call is denied); a compound command whose guarded merge succeeded and whose later
+leg failed as a typed non-interruption (`is_interrupt: false`) also retires.
+The installed DSH foreground Bash result is a nested DTO: `stdout` and
 `stderr` are `{text, truncated}` objects inside a verified completed foreground
 result. Only a strict verified installed foreground success DTO is projected at
 the adapter boundary to the flat `{stdout, stderr, interrupted: false}`
@@ -203,20 +212,56 @@ compatibility fixture and is not a claim that the installed host emits that shap
 Nonzero or non-numeric exit codes, a present signal, timeout/abort/interruption,
 missing or mistyped stream fields, and unknown fields stay wrapped. `truncated` is
 a boolean metadata flag, so a verified completed DTO may carry either boolean
-value; it is not an interruption signal. A foreground `terminal_send`
-canonicalized to Bash follows the same retirement path. Conflict/non-merge failure,
-known interruption, unknown interruption (fail-closed `is_interrupt: true`),
-background or promoted terminal calls, and un-normalized shapes keep the token
-active; approval mints it and cancellation does not. This is deterministic
-evidence from the real bridge, worker and pinned hooks, not a live GitHub merge or
-a claim of installed-host model behaviour. The matrix row keeps its actual
-enforced/proven mode and its promotion is proven and eligible because the final
-official receipt meets its schemaVersion 2, every-predicate and full corrected
-arm-matrix requirements and is bound to the exact frozen source tree; a schema,
-predicate, arm or binding mismatch rolls eligibility back. Owned tests or superseded
-receipts alone never supply that eligibility. Every other gate remains `shadow` and promotion-ineligible for the
-reasons recorded per row in the matrices; a matching deterministic runtime receipt
-does not promote a gate whose host control channel remains an external limit.
+value; it is not an interruption signal.
+
+The `terminal_send` command projection and result retirement are separate
+contracts. Canonical Bash args always delete raw `command` and derive
+`tool_input.command` from the native string `text` alone, including
+`submit: false` and staged pending calls, so pre-execute gates see the command.
+Result retirement requires the strict affirmative installed rc.3 foreground terminal
+DTO and an affirmative native input: a plain object with exactly `kind`, `viewport`,
+`waitReason`, `sessionStatus` and `truncated`; `kind: "foreground"`; string
+`viewport`; boolean `truncated`; `waitReason: "session_exit"`; a plain
+`sessionStatus` with exactly `kind`, `exitCode`, `signal`; and
+`sessionStatus.kind: "exited"`, integer zero `exitCode` and `signal: null`.
+The native input must be a plain object that has either own `submit === true` or
+no own `submit` property at all (lookup yields `undefined`, so the installed
+default `true` submits); a present own `submit: undefined`, inherited value,
+`false` or any other value is not affirmative. Only then does the foreground
+viewport become the canonical Bash stdout shape.
+
+The exactly seven uncertain terminal arms in the landed runtime suite are:
+(a) exited with nonzero `exitCode: 1`; (b) still-running `inferred_idle`;
+(c) `waitReason: "timeout"` while running; (d) timeout with exited status
+`kind: "exited"` and `exitCode: 0` (non-`session_exit` waitReason); (e) exited
+with non-null signal `SIGTERM`; (f) explicit input `submit: false`; and
+(g) contradictory `waitReason: "session_exit"` with exited running status. Each
+uncertain arm carries a success-looking viewport and preserves the wrapped raw
+DTO and the active real token. Direct owned tests additionally cover broader
+negative shapes: present own `submit: undefined`, `null`, `0`, `1`, `"true"`
+or `false`, inherited or non-object submit; missing, extra or mistyped keys;
+non-plain or prototype records; nonzero or non-integer exit; non-null signal;
+wrong kind, waitReason or status; and non-string viewport or non-boolean
+truncated. These direct-test negatives also stay wrapped and keep the token
+active.
+
+The raw native result and arguments stay untouched. Background, promoted
+and absent session exit statuses also keep the token. Conflict/non-merge failure,
+known interruption, unknown interruption (fail-closed `is_interrupt: true`) and
+un-normalized shapes keep it active; approval mints it and cancellation does not.
+This is deterministic evidence from the real bridge, worker and pinned hooks, not a
+live GitHub merge or a claim of installed-host model behaviour.
+
+The matrix row keeps its actual enforced/proven mode and its prospective promotion
+`eligible: true` gate. Final Round-4 eligibility stands only after the newly
+emitted final receipt is audited against schemaVersion 2, every emitted predicate
+and the full corrected arm matrix on the exact frozen Round-4 source tree and is
+bound to that source; a schema, predicate, arm or binding mismatch rolls
+eligibility back. Owned tests, local candidate counts or superseded receipts alone
+never supply that eligibility. Every other gate remains `shadow` and
+promotion-ineligible for the reasons recorded per row in the matrices; a matching
+deterministic runtime receipt does not promote a gate whose host control channel
+remains an external limit.
 
 ## Measured decisions
 
@@ -295,6 +340,29 @@ PYTHONPATH=python/src python3 -m pytest python/tests -q
 (cd adapters/dsh && node --test test/*.test.js)
 tools/check-vendor-pin.sh
 ```
+
+Those are portable examples, not a promise that ambient user state is isolated.
+Hermetic acceptance runs require a clean isolated environment with scratch
+`HOME`, `PACT_HOME` (suffix `.pact`), `DSH_HOME`, XDG directories and a short
+socket-safe `TMPDIR` under `/tmp` (macOS `AF_UNIX` path limit), explicit
+`PYTHONPATH` pointing at this checkout's absolute `python/src`, and no inherited
+`CLAUDE_CONFIG_DIR` for Node commands. Keep Git configuration and other ambient
+state out of tests; short test-only socket roots are a portability boundary, not a
+change to production socket paths.
+
+Test-only installed-ASAR coverage in `adapters/dsh/test/apply_patch_oracle.test.js`
+reads the installed rc.3 `parsePatch` function from the ASAR read-only in memory,
+without extraction or writing, and executes that real installed parser by default
+over a deterministic generated corpus. Two real-oracle lanes (measured read-only
+identity and admitted-single soundness) check that every adapter-admitted single
+plan is accepted by the installed parser with the same sole target. The installed
+parser may accept more shapes than the deliberately conservative recognizer, so
+this is one-sided soundness coverage, not full installed-grammar parity. When the
+ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a
+separate static observed snapshot/fixture test still runs without executing the
+installed parser. This is a real installed-parser differential oracle, not a live
+installed-host invocation, native tool execution or enforcement claim, production
+behavior or a reason to promote `worktree_guard`.
 
 To run against a working checkout instead of the pin — for testing an upstream
 change before it is tagged — link it once:

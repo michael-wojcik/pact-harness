@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1325  # re-measured on the final tree by fresh isolated hermetic collection on 2026-12-17: 1325 tests collected
+P8_COLLECTED = 1329  # re-measured on the final tree by fresh isolated hermetic collection on 2026-12-17: 1329 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
