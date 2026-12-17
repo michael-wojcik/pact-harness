@@ -991,11 +991,9 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     )
     assert runtime_entry["sha256"] == hashlib.sha256(raw_runtime).hexdigest()
     assert runtime_entry["bytes"] == len(raw_runtime)
-    inventory_entry = next(
-        entry for entry in manifest["receiptInventory"]["entries"]
-        if entry["receiptId"] == "EV-RUNTIME-D7-CALLS"
-    )
-    assert inventory_entry["sha256"] == hashlib.sha256(raw_runtime).hexdigest()
+    direct_inventory_ids = {entry.get("receiptId") for entry in manifest["receiptInventory"]["entries"]}
+    assert "EV-RUNTIME-D7-CALLS" not in direct_inventory_ids
+    assert "EV-RUNTIME-F01-ARMS" not in direct_inventory_ids
     current_sha = current["sha256"]
     predecessor_sha = ("0" if current_sha[0] != "0" else "1") + current_sha[1:]
     for altered_sha, altered_count in (
@@ -1036,10 +1034,10 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
         "stays shadow, parity blocked and ineligible",
         "The final official Round-4 EV-RUNTIME-D7-CALLS receipt was emitted and audited on the exact frozen Round-4 source tree",
         "schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source",
-        "Final official Round-4 EV-BOUND-F05 boundary evidence was emitted and audited on the exact frozen Round-4 source tree",
+        "the final official Round-4 EV-BOUND-F05 evidence was emitted and audited on the exact frozen Round-4 source tree",
         "all 16 emitted predicates true and bound to that final source",
         "closed_documented_external_limit",
-        "Earlier Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility",
+        "Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
     ):
         assert phrase in limit, phrase
     assert "pending emission and audit" not in limit
@@ -1142,7 +1140,7 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     assert "Round-4 final evidence status" in flat_page
     assert "The final official Round-4 evidence generation was emitted and audited on the exact frozen Round-4 source tree." in flat_page
     assert "The final official Round-4 boundary receipt " + tick + "EV-BOUND-D08" + tick + " under " + tick + "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/" + tick in flat_page
-    assert "was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, " + tick + "comparison.result: match" + tick + ", all 11 emitted predicates true and bound to that final source" in flat_page
+    assert "was emitted and audited on the exact frozen Round-4 source tree: schemaVersion 2, " + tick + "comparison.result: match" + tick + ", all 11 emitted predicates true and bound to that source." in flat_page
     assert "Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence on this Round-4 tree and cannot retain eligibility" in flat_page
     assert "on the frozen Round-2 tree" not in flat_page
     assert receipt_rel in flat_page
