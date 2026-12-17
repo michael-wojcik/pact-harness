@@ -203,3 +203,66 @@ def test_v2_rejects_malformed_turn_stop_on_wire() -> None:
     # Unknown top-level fields are still rejected in v2.
     with pytest.raises(ContractError, match="unknown field"):
         envelope_from_dict({**base, "extra": 1})
+
+
+def test_envelope_rejects_multiple_turn_stops() -> None:
+    first = Directive.turn_stop("first stop")
+    second = Directive.turn_stop("second stop")
+    # Construction rejects duplicates, including when other directives sit
+    # between them; v1 still rejects the first for its missing capability.
+    with pytest.raises(ContractError, match=r"directives\[1\].*multiple turn_stop"):
+        EnvelopeV2(meta=meta(), directives=(first, second))
+    with pytest.raises(ContractError, match=r"directives\[2\].*multiple turn_stop"):
+        EnvelopeV2(meta=meta(), directives=(Directive.deny("blocked", rule="g"), first, second))
+    with pytest.raises(ContractError, match=r"directives\[1\]|does not provide"):
+        EnvelopeV1(meta=meta(), directives=(first, second))
+    # envelope_for and both wire decode paths use the same contract validator.
+    with pytest.raises(ContractError, match="multiple turn_stop"):
+        envelope_for(meta(), (first, second))
+    wire = {
+        "v": 2,
+        "meta": meta().to_dict(),
+        "directives": [
+            {"kind": "block", "reason": "turn refused", "gate": "stop_gate"},
+            first.to_dict(),
+            second.to_dict(),
+        ],
+    }
+    with pytest.raises(ContractError, match=r"directives\[2\].*multiple turn_stop"):
+        EnvelopeV2.from_dict(wire)
+    with pytest.raises(ContractError, match=r"directives\[2\].*multiple turn_stop"):
+        envelope_from_dict(wire)
+    with pytest.raises(ContractError, match=r"directives\[2\].*multiple turn_stop"):
+        loads_envelope(json.dumps(wire))
+    # Exactly one stop still passes construction, round-trip and wire decode.
+    single = EnvelopeV2(meta=meta(), directives=(Directive.block("turn refused", gate="stop_gate"), first))
+    assert loads_envelope(dumps_envelope(single)) == single
+
+
+def test_turn_stop_reason_bound_counts_unicode_code_points() -> None:
+    """The 2000-character bound counts code points, not UTF-16 code units."""
+    astral = "\U0001f600"  # one code point, two UTF-16 code units
+    at_bound = astral * TURN_STOP_REASON_MAX_CHARS
+    assert len(at_bound) == 2000
+    accepted = Directive.turn_stop(at_bound)
+    assert accepted.stop_reason == at_bound
+    assert len(accepted.stop_reason) == TURN_STOP_REASON_MAX_CHARS
+    envelope = EnvelopeV2(meta=meta(), directives=(accepted,))
+    wire = json.dumps(envelope.to_dict(), ensure_ascii=False)
+    assert loads_envelope(wire) == envelope
+    assert loads_envelope(dumps_envelope(envelope)).directives[0].stop_reason == at_bound
+    # Also exercise the boundary where a UTF-16 based counter would still
+    # accept the value en route to rejecting the genuinely oversize one.
+    below_a_utf16_count = astral * (TURN_STOP_REASON_MAX_CHARS // 2 + 1)
+    assert len(below_a_utf16_count) == 1001
+    assert Directive.turn_stop(below_a_utf16_count).stop_reason == below_a_utf16_count
+    over = astral * (TURN_STOP_REASON_MAX_CHARS + 1)
+    with pytest.raises(ContractError, match="exceeds 2000 characters"):
+        Directive.turn_stop(over)
+    with pytest.raises(ContractError, match="exceeds 2000 characters"):
+        Directive.from_dict({"kind": "turn_stop", "continue": False, "stop_reason": over})
+    bad_wire = {"v": 2, "meta": meta().to_dict(), "directives": [{"kind": "turn_stop", "continue": False, "stop_reason": over}]}
+    with pytest.raises(ContractError, match="exceeds 2000 characters"):
+        envelope_from_dict(bad_wire)
+    with pytest.raises(ContractError, match="exceeds 2000 characters"):
+        loads_envelope(json.dumps(bad_wire, ensure_ascii=False))

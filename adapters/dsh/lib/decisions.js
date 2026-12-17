@@ -243,70 +243,213 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Strip control characters and bound text for visible diagnostics/advisories. */
+/** Number of Unicode code points (mirrors Python str length for bounds). */
+export function codePointLength(value) {
+  return Array.from(String(value ?? '')).length;
+}
+
+/** Strip control characters and bound text by Unicode code points. */
 export function boundAdvisoryText(value, max = ADVISORY_TEXT_MAX_CHARS) {
   const text = String(value ?? '')
     .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '');
   const limit = Number.isInteger(max) && max > 0 ? max : ADVISORY_TEXT_MAX_CHARS;
-  if (text.length <= limit) return text;
+  const chars = Array.from(text);
+  if (chars.length <= limit) return text;
   const marker = '… [truncated]';
-  return text.slice(0, Math.max(0, limit - marker.length)) + marker;
+  const markerChars = Array.from(marker);
+  if (limit <= markerChars.length) return chars.slice(0, limit).join('');
+  return chars.slice(0, limit - markerChars.length).join('') + marker;
+}
+
+const DIRECTIVE_KEYS = new Set([
+  'kind', 'reason', 'rule', 'info', 'text', 'target', 'source', 'level',
+  'hook', 'stage', 'message', 'fatal', 'gate', 'continue', 'stop_reason',
+]);
+const DIRECTIVE_OPTIONAL_STRINGS = Object.freeze([
+  'reason', 'rule', 'text', 'target', 'source', 'level', 'hook', 'stage',
+  'message', 'gate', 'stop_reason',
+]);
+const DIRECTIVE_KIND_FIELDS = Object.freeze({
+  deny: new Set(['reason', 'rule', 'info']),
+  ask: new Set(['reason']),
+  cancel: new Set(),
+  allow: new Set(),
+  inject: new Set(['text', 'target', 'source', 'gate']),
+  notify: new Set(['text', 'level', 'gate']),
+  block: new Set(['reason', 'gate']),
+  compact_instructions: new Set(['text']),
+  silent: new Set(),
+  hook_error: new Set(['hook', 'stage', 'message', 'fatal']),
+  turn_stop: new Set(['continue', 'stop_reason']),
+});
+const DIRECTIVE_KIND_REQUIRED = Object.freeze({
+  deny: new Set(['reason']),
+  ask: new Set(),
+  cancel: new Set(),
+  allow: new Set(),
+  inject: new Set(['text', 'target', 'source']),
+  notify: new Set(['text', 'level']),
+  block: new Set(['reason']),
+  compact_instructions: new Set(['text']),
+  silent: new Set(),
+  hook_error: new Set(['hook', 'stage', 'message']),
+  turn_stop: new Set(['continue', 'stop_reason']),
+});
+const INJECT_TARGETS = Object.freeze(['step', 'turn', 'user']);
+const NOTIFY_LEVELS = Object.freeze(['info', 'warning']);
+const HOOK_ERROR_STAGES = Object.freeze(['launch', 'exit', 'decode']);
+const ENVELOPE_META_KEYS = new Set([
+  'hook', 'event', 'adapter', 'tier', 'exit', 'elapsed_ms',
+  'raw_stdout_bytes', 'gate_skips',
+]);
+const ENVELOPE_TIERS = Object.freeze(['T0', 'T1', 'T2', 'T3']);
+
+function hasOwn(value, key) {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function pyTruthy(value) {
+  if (value === null || value === undefined || value === false || value === 0 || value === '') return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isPlainObject(value)) return Object.keys(value).length > 0;
+  return true;
+}
+
+function validateEnvelopeMeta(meta) {
+  if (!isPlainObject(meta)) return { ok: false, reason: 'meta must be an object' };
+  for (const key of Object.keys(meta)) {
+    if (!ENVELOPE_META_KEYS.has(key)) return { ok: false, reason: `unknown meta field: ${key}` };
+  }
+  for (const key of ['hook', 'event', 'adapter']) {
+    if (typeof meta[key] !== 'string' || meta[key].length === 0) {
+      return { ok: false, reason: `meta.${key} must be a non-empty string` };
+    }
+  }
+  const tier = hasOwn(meta, 'tier') ? meta.tier : 'T0';
+  if (typeof tier !== 'string' || !ENVELOPE_TIERS.includes(tier)) {
+    return { ok: false, reason: `meta.tier is invalid: ${String(tier)}` };
+  }
+  if (meta.exit !== undefined && meta.exit !== null && !Number.isInteger(meta.exit)) {
+    return { ok: false, reason: 'meta.exit must be an integer' };
+  }
+  for (const key of ['elapsed_ms', 'raw_stdout_bytes']) {
+    const value = meta[key];
+    if (value !== undefined && value !== null && (!Number.isInteger(value) || value < 0)) {
+      return { ok: false, reason: `meta.${key} must be a non-negative integer` };
+    }
+  }
+  const skips = hasOwn(meta, 'gate_skips') ? meta.gate_skips : [];
+  if (!Array.isArray(skips)) return { ok: false, reason: 'meta.gate_skips must be an array' };
+  for (let index = 0; index < skips.length; index += 1) {
+    const skip = skips[index];
+    const label = `meta.gate_skips[${index}]`;
+    if (!isPlainObject(skip)) return { ok: false, reason: `${label} must be an object` };
+    for (const key of Object.keys(skip)) {
+      if (key !== 'gate' && key !== 'reason') return { ok: false, reason: `${label}: unknown field ${key}` };
+    }
+    if (typeof skip.gate !== 'string' || skip.gate.length === 0) {
+      return { ok: false, reason: `${label}.gate must be a non-empty string` };
+    }
+    if (typeof skip.reason !== 'string' || skip.reason.length === 0) {
+      return { ok: false, reason: `${label}.reason must be a non-empty string` };
+    }
+  }
+  return { ok: true };
+}
+
+function validateDirective(directive, label) {
+  if (!isPlainObject(directive)) return `${label} must be an object`;
+  for (const key of Object.keys(directive)) {
+    if (!DIRECTIVE_KEYS.has(key)) return `${label}: unknown field ${key}`;
+  }
+  const kind = directive.kind;
+  if (typeof kind !== 'string' || !DIRECTIVE_KINDS.includes(kind)) {
+    return `${label}.kind is unknown: ${String(kind)}`;
+  }
+  const supplied = new Set();
+  for (const key of DIRECTIVE_OPTIONAL_STRINGS) {
+    const value = directive[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string' || value.length === 0) {
+      return `${label}.${key} must be a non-empty string`;
+    }
+    supplied.add(key);
+  }
+  if (directive.info !== undefined && directive.info !== null) {
+    if (!isPlainObject(directive.info)) return `${label}.info must be an object`;
+    supplied.add('info');
+  }
+  const rawFatal = hasOwn(directive, 'fatal') ? directive.fatal : false;
+  if (kind === 'hook_error') {
+    if (typeof rawFatal !== 'boolean') return `${label}.fatal must be a boolean`;
+  }
+  if (rawFatal === true) supplied.add('fatal');
+  else if (pyTruthy(rawFatal)) supplied.add('fatal');
+  if (directive.continue !== undefined && directive.continue !== null) supplied.add('continue');
+  const allowed = DIRECTIVE_KIND_FIELDS[kind];
+  for (const field of supplied) {
+    if (!allowed.has(field)) return `${label}: field ${field} does not belong to kind ${kind}`;
+  }
+  const required = DIRECTIVE_KIND_REQUIRED[kind];
+  for (const field of required) {
+    if (!supplied.has(field)) return `${label}: kind ${kind} requires ${field}`;
+  }
+  if (kind === 'inject') {
+    if (!INJECT_TARGETS.includes(directive.target)) return `${label}.target is invalid`;
+  }
+  if (kind === 'notify') {
+    if (!NOTIFY_LEVELS.includes(directive.level)) return `${label}.level is invalid`;
+  }
+  if (kind === 'hook_error') {
+    if (!HOOK_ERROR_STAGES.includes(directive.stage)) return `${label}.stage is invalid`;
+  }
+  if (kind === 'turn_stop') {
+    if (typeof directive.continue !== 'boolean') return `${label}.continue must be a boolean`;
+    if (directive.continue !== false) return `${label}.continue must be exactly false`;
+    if (codePointLength(directive.stop_reason) > TURN_STOP_REASON_MAX_CHARS) {
+      return `${label}.stop_reason must be a non-empty string of at most ${TURN_STOP_REASON_MAX_CHARS} characters`;
+    }
+  }
+  return null;
 }
 
 /**
- * Validate one decoded envelope before any directive is trusted.
+ * Validate one decoded envelope before any directive is trusted (Cold#3/#4).
  *
- * Strict on version, directive array, directive object/kind, and the v2-only
- * turn_stop capability. Returns {ok:true, v, directives} on success and
- * {ok:false, reason} on rejection; never mutates the input.
+ * Strict full v1/v2 schema matching python/src/pact_harness/contract/directives.py:
+ * required envelope version/meta, per-kind allowed/required fields and enum
+ * values, bounded turn_stop (Unicode code points, at most one, v2 only).
+ * Returns {ok:true, v, directives} or {ok:false, reason}; never mutates input.
  */
 export function validateEnvelope(envelope) {
   if (!isPlainObject(envelope)) return { ok: false, reason: 'envelope must be an object' };
   for (const key of Object.keys(envelope)) {
     if (!ENVELOPE_KEYS.has(key)) return { ok: false, reason: `unknown envelope field: ${key}` };
   }
-  const { v, directives, meta } = envelope;
-  if (!Number.isInteger(v) || !SUPPORTED_ENVELOPE_VERSIONS.includes(v)) {
+  if (!hasOwn(envelope, 'v')) return { ok: false, reason: 'envelope.v is required' };
+  if (!hasOwn(envelope, 'meta')) return { ok: false, reason: 'envelope.meta is required' };
+  const v = envelope.v;
+  if (typeof v !== 'number' || !Number.isInteger(v) || !SUPPORTED_ENVELOPE_VERSIONS.includes(v)) {
     return { ok: false, reason: `unsupported envelope version: ${String(v)}` };
   }
+  const metaCheck = validateEnvelopeMeta(envelope.meta);
+  if (!metaCheck.ok) return { ok: false, reason: metaCheck.reason };
+  const directives = hasOwn(envelope, 'directives') ? envelope.directives : [];
   if (!Array.isArray(directives)) return { ok: false, reason: 'directives must be an array' };
-  if (meta !== undefined && !isPlainObject(meta)) {
-    return { ok: false, reason: 'meta must be an object when supplied' };
-  }
   const available = ENVELOPE_VERSIONS[v].directives;
   let turnStops = 0;
   for (let index = 0; index < directives.length; index += 1) {
     const directive = directives[index];
     const label = `directives[${index}]`;
-    if (!isPlainObject(directive)) return { ok: false, reason: `${label} must be an object` };
-    if (typeof directive.kind !== 'string' || !DIRECTIVE_KINDS.includes(directive.kind)) {
-      return { ok: false, reason: `${label}.kind is unknown: ${String(directive.kind)}` };
-    }
+    const problem = validateDirective(directive, label);
+    if (problem) return { ok: false, reason: problem };
     if (directive.kind === 'turn_stop') {
       if (!available.includes(TURN_STOP_CAPABILITY)) {
         return { ok: false, reason: `${label}: turn_stop requires envelope v2` };
       }
       turnStops += 1;
       if (turnStops > 1) return { ok: false, reason: 'multiple turn_stop directives' };
-      for (const key of Object.keys(directive)) {
-        if (!TURN_STOP_KEYS.has(key)) {
-          return { ok: false, reason: `${label}: unknown turn_stop field ${key}` };
-        }
-      }
-      if (directive.continue !== false) {
-        return { ok: false, reason: `${label}.continue must be exactly false` };
-      }
-      if (
-        typeof directive.stop_reason !== 'string' ||
-        directive.stop_reason.length === 0 ||
-        directive.stop_reason.length > TURN_STOP_REASON_MAX_CHARS
-      ) {
-        return {
-          ok: false,
-          reason: `${label}.stop_reason must be a non-empty string of at most ${TURN_STOP_REASON_MAX_CHARS} characters`,
-        };
-      }
     }
   }
   return { ok: true, v, directives };

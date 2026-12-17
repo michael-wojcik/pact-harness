@@ -66,6 +66,11 @@ from .worker_identity import (
 #: Frame cap, mirroring the decoder's document bound.
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 
+#: How long one accepted connection may take to deliver its complete request.
+#: The worker is serial, so a partial or trickling frame must not hold the
+#: accept loop indefinitely. Local clients send tiny frames immediately.
+REQUEST_IO_TIMEOUT_S = 2.0
+
 #: How long a client waits for a worker to accept before giving up.
 WORKER_START_TIMEOUT_S = 15.0
 
@@ -505,13 +510,29 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                 continue
             with connection:
                 try:
-                    data = b""
-                    while b"\n" not in data:
+                    # Bound the complete frame read, not just each recv: a peer
+                    # that trickles bytes within the idle timeout would otherwise
+                    # hold this serial worker indefinitely without a newline.
+                    deadline = time.monotonic() + REQUEST_IO_TIMEOUT_S
+                    # Buffer with a bytearray and scan only each newly received
+                    # chunk: re-scanning the growing frame on every small read
+                    # made a legal large frame hit the deadline before its cap.
+                    data = bytearray()
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("warm worker request read timed out")
+                        connection.settimeout(remaining)
                         chunk = connection.recv(65536)
                         if not chunk:
                             break
-                        data += chunk
+                        data.extend(chunk)
                         if len(data) > MAX_FRAME_BYTES:
+                            # Never parse an oversized frame: a complete JSON
+                            # document without a trailing newline used to slip
+                            # past the old break-and-parse path.
+                            raise ValueError("warm worker request exceeds the frame cap")
+                        if b"\n" in chunk:
                             break
                     request = json.loads(data.split(b"\n", 1)[0])
                     response = _handle(request, plugin_root, started)
@@ -529,6 +550,8 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                         "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
                     }
                 try:
+                    # A peer that stops reading its response is bounded too.
+                    connection.settimeout(REQUEST_IO_TIMEOUT_S)
                     connection.sendall((json.dumps(response) + "\n").encode("utf-8"))
                 except OSError:
                     pass

@@ -44,6 +44,96 @@ test('native bash success normalizes flat', () => {
   assert.deepEqual(value, snapshot);
 });
 
+test('installed_foreground_bash_dto_normalizes_flat_with_strict_boundary', () => {
+  // Verbatim installed dsh-tool-bash foreground DTO (review F-RC-01 fixture).
+  const dto = {
+    kind: 'foreground', cwd: '/tmp', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #123', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  const snapshot = structuredClone(dto);
+  const flat = { stdout: 'Merged pull request #123', stderr: '', interrupted: false };
+  assert.deepEqual(normalizeToolResult('Bash', { command: 'gh pr merge 123' }, dto, 'bash'), flat);
+  assert.deepEqual(dto, snapshot, 'the native DTO is never mutated');
+  const event = pre(execFor('bash', { command: 'gh pr merge 123' }), { isError: false, value: dto });
+  assert.deepEqual(event.tool.result, flat, 'events.toolEvent retires the merge token through the flat success shape');
+  assert.deepEqual(dto, snapshot);
+  // Truncated streams are still a completed foreground success; optional installed fields are validated too.
+  const rich = {
+    kind: 'foreground', cwd: '/work', exitCode: 0, signal: null, timedOut: false, aborted: false,
+    timeoutMs: 0, stopped: 'user',
+    stdout: { text: 'stream tail', truncated: true, spillPath: '/tmp/out.log' },
+    stderr: { text: 'warnings', truncated: true, spillPath: '/tmp/err.log' },
+    sandbox: { mode: 'workspace-write', denied: false, enforcement: 'landlock', runnerFailed: false, remote: false },
+  };
+  assert.deepEqual(normalizeToolResult('Bash', {}, rich, 'bash'), { stdout: 'stream tail', stderr: 'warnings', interrupted: false });
+  const minimalSandbox = { ...structuredClone(dto), sandbox: { mode: 'danger-full-access', denied: true } };
+  assert.deepEqual(normalizeToolResult('Bash', {}, minimalSandbox, 'bash'), flat);
+  // Only native bash + canonical Bash qualify.
+  for (const [canonical, native] of [['Bash', 'pwsh'], ['Bash', 'terminal_send'], ['Edit', 'bash'], ['Shell', 'bash']]) {
+    assert.deepEqual(normalizeToolResult(canonical, {}, dto, native), { value: dto }, canonical + '/' + native);
+  }
+});
+
+test('installed_dto_negatives_never_flatten', () => {
+  const base = {
+    kind: 'foreground', cwd: '/tmp', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'ok', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  const mutate = (fn) => { const value = structuredClone(base); fn(value); return value; };
+  const cases = [
+    ['background decorated like foreground', mutate((v) => { v.kind = 'background'; })],
+    ['promoted decorated like foreground', mutate((v) => { v.kind = 'promoted'; })],
+    ['kind undefined', mutate((v) => { v.kind = undefined; })],
+    ['nonzero exit', mutate((v) => { v.exitCode = 1; })],
+    ['pending/timed-out null exit', mutate((v) => { v.exitCode = null; })],
+    ['string exit', mutate((v) => { v.exitCode = '0'; })],
+    ['terminated signal', mutate((v) => { v.signal = 'SIGTERM'; })],
+    ['missing signal', mutate((v) => { delete v.signal; })],
+    ['timed out', mutate((v) => { v.timedOut = true; })],
+    ['missing timedOut', mutate((v) => { delete v.timedOut; })],
+    ['aborted', mutate((v) => { v.aborted = true; })],
+    ['missing aborted', mutate((v) => { delete v.aborted; })],
+    ['missing cwd', mutate((v) => { delete v.cwd; })],
+    ['numeric cwd', mutate((v) => { v.cwd = 7; })],
+    ['missing timeoutMs', mutate((v) => { delete v.timeoutMs; })],
+    ['negative timeoutMs', mutate((v) => { v.timeoutMs = -1; })],
+    ['infinite timeoutMs', mutate((v) => { v.timeoutMs = Infinity; })],
+    ['string stdout instead of nested stream', mutate((v) => { v.stdout = 'ok'; })],
+    ['null stdout', mutate((v) => { v.stdout = null; })],
+    ['missing stdout', mutate((v) => { delete v.stdout; })],
+    ['nonstring stdout text', mutate((v) => { v.stdout.text = 7; })],
+    ['missing stdout text', mutate((v) => { delete v.stdout.text; })],
+    ['missing stdout truncated', mutate((v) => { delete v.stdout.truncated; })],
+    ['string truncated', mutate((v) => { v.stdout.truncated = 'false'; })],
+    ['unknown stream field', mutate((v) => { v.stdout.extra = true; })],
+    ['nonstring spillPath', mutate((v) => { v.stdout.truncated = true; v.stdout.spillPath = 9; })],
+    ['malformed stderr stream', mutate((v) => { v.stderr = { text: 'x' }; })],
+    ['missing stderr', mutate((v) => { delete v.stderr; })],
+    ['nonstring stopped', mutate((v) => { v.stopped = 42; })],
+    ['null stopped', mutate((v) => { v.stopped = null; })],
+    ['unknown top-level field', mutate((v) => { v.extra = true; })],
+    ['legacy interruption flag on DTO', mutate((v) => { v.interrupted = false; })],
+    ['sandbox missing denied', mutate((v) => { v.sandbox = { mode: 'workspace-write' }; })],
+    ['sandbox wrong denied type', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: 'false' }; })],
+    ['sandbox missing mode', mutate((v) => { v.sandbox = { denied: false }; })],
+    ['sandbox unknown field', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, extra: true }; })],
+    ['sandbox nonstring enforcement', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, enforcement: 1 }; })],
+    ['sandbox nonboolean runnerFailed', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, runnerFailed: 'no' }; })],
+    ['sandbox null remote', mutate((v) => { v.sandbox = { mode: 'workspace-write', denied: false, remote: null }; })],
+  ];
+  for (const [label, value] of cases) {
+    const snapshot = structuredClone(value);
+    assert.deepEqual(normalizeToolResult('Bash', {}, value, 'bash'), { value }, label);
+    const event = pre(execFor('bash', { command: 'gh pr merge 123' }), { isError: false, value });
+    assert.deepEqual(event.tool.result, { value }, label + ' through events.toolEvent');
+    assert.deepEqual(value, snapshot, label + ' untouched');
+  }
+});
+
 test('native_value_untouched', () => {
   const value = { stdout: 'sensitive', stderr: 'err', exitCode: 0, extra: { keep: true } };
   const exec = execFor('bash', { command: 'echo sensitive' });

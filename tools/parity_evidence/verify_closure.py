@@ -65,6 +65,19 @@ reports baselineHead, currentHead, headRelation, and headAccepted explicitly;
 moving HEAD is never silently ignored, and ancestry alone cannot excuse stale
 source content.
 
+Host artifact binding
+---------------------
+The manifest and all 68 owned plus both runtime receipts also carry
+baseline.hostArtifact, measured live by receipts.host_identity(): the resolved
+dsh command/executable, reported version, CLI byte length/SHA-256, and (when the
+CLI is shipped inside the Electron bundle) app.asar path/byte length/SHA-256.
+verify_closure measures the installed host afresh and requires those recorded
+artifacts to equal it. A matching version string with a different asar digest
+is stale. receipts_final_host_matches_actual, host_binding_pass and hostBinding
+report the live and recorded identities explicitly. The seven boundary additive
+receipts are authored by another owner and are disclosed as not covered by this
+core host-artifact field; their own evidence binds the host they measured.
+
 Exit and output contract
 ------------------------
 verify-closure emits one structured JSON object. pass/ok are true only when all
@@ -228,6 +241,12 @@ REPORT_HELP = """closure report JSON (strict exact keys; see verify_closure.py d
     equal the recorded values for manifest, 68 owned and two runtime receipts.
     Unrelated/diverged/unknown h0 or stale source content fails. finalCode
     exposes baselineHead, currentHead, headRelation and headAccepted.
+  Installed-host binding: manifest, all 68 owned and two runtime receipts carry
+    baseline.hostArtifact (resolved executable, reported version, CLI hash,
+    app.asar path/hash/bytes when bundled). The verifier measures the live host
+    afresh and requires exact equality; same version with a different asar hash
+    is stale. receipts_final_host_matches_actual and hostBinding disclose it.
+    Boundary additive receipts do not carry this core field and are disclosed.
   Unknown/missing keys, stale audit/evidence/source hashes or frozen mutations fail.
   Exit 0 only when pass:true; 1 when verification fails; 2 on malformed input.
   Read-only on evidence/frozen; optional --out writes only the result JSON.
@@ -823,7 +842,11 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
     e = (raw_evidence if raw_evidence.is_absolute() else w / raw_evidence).resolve()
     raw_report = Path(report_path)
     report_file = (raw_report if raw_report.is_absolute() else w / raw_report).resolve()
-    f = Path(frozen_root).resolve() if frozen_root is not None else (w.parent / "dsh-behavioral-parity-analysis-2026-12-16").resolve()
+    if frozen_root is not None:
+        f = Path(frozen_root).expanduser().resolve()
+    else:
+        from . import frozen_fixture
+        f, _frozen_mode = frozen_fixture.resolve_frozen_analysis_root()
 
     errors: list[dict] = []
     result = {
@@ -835,6 +858,7 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
         "action_checks": [], "action_checks_passed": False,
         "schema_audit_pass": False, "report_schema_pass": False,
         "receipts_final_code_hashes_match": False,
+        "receipts_final_host_matches_actual": False, "host_binding_pass": False,
         "frozen_mismatches": 0, "frozenMismatches": [], "frozenChecked": {},
     }
 
@@ -1032,14 +1056,24 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
 
     # ---- final-code binding: manifest + 68 owned + 2 runtime, boundary additive disclosed ----
     binding_errors: list[dict] = []
+    host_binding_errors: list[dict] = []
     bound_ids: list[str] = []
     unbound_ids: list[str] = []
     stale: list[dict] = []
+    host_bound_ids: list[str] = []
+    host_mismatches: list[dict] = []
     manifest_baseline = manifest.get("baseline") if isinstance(manifest, dict) and isinstance(manifest.get("baseline"), dict) else None
     head_state = _assess_recorded_head(w, manifest_baseline.get("head") if manifest_baseline is not None else None)
     current_head = head_state["currentHead"]
     recorded_head = head_state["baselineHead"]
     head_ok = head_state["headAccepted"]
+    try:
+        live_host = receipts.host_identity()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        live_host = None
+        host_binding_errors.append(_err("final_code_host_unresolvable", "dsh", str(exc)))
+    if live_host is not None and manifest_baseline is not None and manifest_baseline.get("hostArtifact") != live_host:
+        host_binding_errors.append(_err("final_code_manifest_host_mismatch", "manifest.json", "manifest baseline hostArtifact differs from the actual installed DSH host", recordedHost=manifest_baseline.get("hostArtifact"), liveHost=live_host))
     if fingerprint is None:
         binding_errors.append(_err("final_code_unresolvable", str(w), "cannot compute source fingerprint"))
     else:
@@ -1060,6 +1094,11 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
             except (UnicodeDecodeError, json.JSONDecodeError):
                 rec = None
             baseline = rec.get("baseline") if isinstance(rec, dict) and isinstance(rec.get("baseline"), dict) else {}
+            if live_host is not None and baseline.get("hostArtifact") == live_host:
+                host_bound_ids.append(rid)
+            else:
+                host_mismatches.append({"receiptId": rid, "family": "owned_evidence_core"})
+                host_binding_errors.append(_err("receipt_final_host_mismatch", "receipts/" + rid + ".json", "owned receipt hostArtifact is absent or differs from the actual installed DSH host", receiptId=rid, recordedHost=baseline.get("hostArtifact"), liveHost=live_host))
             if baseline.get("sourceTreeSha256") == fingerprint["sha256"] and baseline.get("sourceTreeFileCount") == fingerprint["fileCount"] and manifest_baseline is not None and baseline == manifest_baseline:
                 bound_ids.append(rid)
             else:
@@ -1090,6 +1129,11 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     rec = None
                 baseline = rec.get("baseline") if isinstance(rec, dict) and isinstance(rec.get("baseline"), dict) else {}
+                if live_host is not None and baseline.get("hostArtifact") == live_host:
+                    host_bound_ids.append(rid)
+                else:
+                    host_mismatches.append({"receiptId": rid, "family": "runtime_witness"})
+                    host_binding_errors.append(_err("receipt_final_host_mismatch", RUNTIME_ROOT + "/receipts/" + rid + ".json", "runtime receipt hostArtifact is absent or differs from the actual installed DSH host", receiptId=rid, recordedHost=baseline.get("hostArtifact"), liveHost=live_host))
                 if head_ok and baseline.get("sourceTreeSha256") == fingerprint["sha256"] and baseline.get("sourceTreeFileCount") == fingerprint["fileCount"] and baseline.get("head") == recorded_head:
                     bound_ids.append(rid)
                 else:
@@ -1100,6 +1144,19 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
     binding_ok = not binding_errors and fingerprint is not None and len(bound_ids) == 70 and sorted(unbound_ids) == additive_ids and not runtime_absent_or_invalid
     errors.extend(binding_errors)
     result["receipts_final_code_hashes_match"] = bool(binding_ok)
+    manifest_host_ok = bool(live_host is not None and manifest_baseline is not None and manifest_baseline.get("hostArtifact") == live_host)
+    host_binding_ok = bool(not host_binding_errors and manifest_host_ok and sorted(host_bound_ids) == sorted(set(owned_ids) | set(runtime_ids)))
+    result["receipts_final_host_matches_actual"] = host_binding_ok
+    result["host_binding_pass"] = host_binding_ok
+    errors.extend(host_binding_errors)
+    result["hostBinding"] = {
+        "liveHost": live_host,
+        "recordedManifestHost": manifest_baseline.get("hostArtifact") if manifest_baseline is not None else None,
+        "manifestMatchesActualHost": manifest_host_ok,
+        "receiptsBoundToActualHost": sorted(set(host_bound_ids)), "receiptsBoundToActualHostCount": len(set(host_bound_ids)),
+        "expectedReceiptCount": 70, "staleHostReceipts": sorted(host_mismatches, key=lambda x: x["receiptId"]),
+        "boundaryAdditiveDisclosure": "The seven boundary additive receipts are authored by boundary-proof and do not carry this core baseline.hostArtifact field; the final manifest and all 68 evidence-core receipts plus both runtime-witness receipts must bind the actual installed host measured afresh.",
+    }
     result["finalCode"] = {
         "worktree": str(w), "head": current_head,
         "baselineHead": recorded_head, "currentHead": current_head,
@@ -1132,6 +1189,7 @@ def verify_closure(evidence_root: Path, report_path: Path, *, worktree: Path | N
     result["errors"] = errors
     passed = (report is not None and result["report_schema_pass"] and result["schema_audit_pass"]
               and result["action_checks_passed"] and result["receipts_final_code_hashes_match"]
+              and result["receipts_final_host_matches_actual"]
               and result["frozen_mismatches"] == 0 and not errors
               and result["closure_open_items"] == 0 and result["closure_rows_total"] == 41)
     result["pass"] = bool(passed)

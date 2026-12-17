@@ -182,23 +182,35 @@ session. Both have `parity: proven` in the
 
 `merge_guard_pre` reads that key too, but its parity is not inferred from key
 identity: a merge approval is one-use and its retirement happens in
-`merge_guard_post` after the guarded tool result. A fresh final-code runtime
-receipt, `EV-RUNTIME-F01-ARMS` under
-`docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/`,
-runs the real adapter wire through the real worker and pinned pre/post hooks
-over a 14-arm matrix. A successful guarded merge retires the token immediately
-(the next identical call is denied); a compound command whose guarded merge
-succeeded and whose later leg failed as a typed non-interruption
-(`is_interrupt: false`) also retires. DSH native Bash success is normalized at
-the adapter boundary to the flat result the pinned post-hook expects, and a
-foreground `terminal_send` canonicalized to Bash follows the same path.
-Conflict/non-merge failure, known interruption, unknown interruption
-(fail-closed `is_interrupt: true`), background or promoted terminal calls,
-and four un-normalized result shapes keep the token active; approval mints it
-and cancellation does not. This is deterministic evidence from the real bridge,
-worker and pinned hooks, not a live GitHub merge or a claim of installed-host
-model behaviour. Every other refusing gate remains shadow/ineligible until the
-mapping is proven.
+`merge_guard_post` after the guarded tool result. The controlling fresh
+final-code runtime receipt is `EV-RUNTIME-F01-ARMS` under
+`docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/`
+(schemaVersion 2, `comparison.result: match` on the frozen post-correction
+tree). It runs the real adapter wire through the real worker and pinned pre/post
+hooks against fresh-state synthetic DSH-shaped envelopes. A successful guarded
+merge retires the token immediately (the next identical call is denied); a
+compound command whose guarded merge succeeded and whose later leg failed as a
+typed non-interruption (`is_interrupt: false`) also retires. The installed DSH
+foreground Bash result is a nested DTO: `stdout` and `stderr` are
+`{text, truncated}` objects inside a verified completed foreground result.
+Only a strict verified installed foreground success DTO (and the earlier
+synthetic flat success shape) is projected at the adapter boundary to the flat
+`{stdout, stderr, interrupted: false}` hook-facing result the pinned post-hook
+reads; the native result stays untouched. Nonzero or non-numeric exit codes,
+a present signal, timeout/abort/interruption, missing or mistyped stream fields,
+and unknown fields stay wrapped. `truncated` is a boolean metadata flag, so a
+verified completed DTO may carry either boolean value; it is not an
+interruption signal. A foreground `terminal_send` canonicalized to
+Bash follows the same retirement path. Conflict/non-merge failure, known
+interruption, unknown interruption (fail-closed `is_interrupt: true`),
+background or promoted terminal calls, and un-normalized shapes keep the token
+active; approval mints it and cancellation does not. The earlier flat-only
+runtime generation is superseded historical evidence and cannot retain
+eligibility. This is deterministic evidence from the real bridge, worker and
+pinned hooks, not a live GitHub merge or a claim of installed-host model
+behaviour, and eligibility is contingent on the issued final receipt meeting
+its schema and full corrected arm matrix. Every other refusing gate remains
+shadow/ineligible until the mapping is proven.
 
 ## Measured decisions
 

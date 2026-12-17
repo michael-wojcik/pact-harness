@@ -10,18 +10,26 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from typing import Any, Callable
 
-FORK_VERSION = "af-01-probe-fork-v1"
-FROZEN_BASELINE_WT = Path("/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16")
+FORK_VERSION = "af-01-probe-fork-v2"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_ARCHIVE_REL = Path("python/tests/fixtures/frozen-baseline-98959a6.tar.gz")
+FIXTURE_ARCHIVE_PATH = REPO_ROOT / FIXTURE_ARCHIVE_REL
+FIXTURE_ARCHIVE_SHA256 = "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad"
+FIXTURE_ARCHIVE_BYTES = 1550908
+FIXTURE_MEMBER_COUNT = 211
+FIXTURE_BASELINE_HEAD = "98959a6f2682f71ee35c705dddbdfed29d3964b3"
 FROZEN_LANE_REL = Path("docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor")
 FROZEN_SCRIPTS_REL = FROZEN_LANE_REL / "scripts"
 FROZEN_HASHES = {
@@ -227,196 +235,293 @@ def normalized_forge_state(
     }
 
 
-# Executed in a fresh subprocess. The original driver imports copied frozen
-# bytes and calls the frozen host_evidence + probe_g58 unchanged.
-ORIGINAL_DRIVER = r'''import json, os, sys, traceback
+# Executed in a fresh subprocess against an extracted baseline fixture. The
+# original driver passes a controlled explicit forge=None to the byte-identical
+# frozen probe_g58. It does not start the host or measure live timing.
+ORIGINAL_DRIVER = r'''import json, sys, traceback
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import l1_core as core
 import scenarios_a as a
-out = {"driver": "original-frozen", "ok": False}
+
+WT = Path(sys.argv[1]).resolve()
+CONTROLLED_SESSION_ID = "af01-controlled-explicit-absent-session"
+report = {
+    "ok": False,
+    "mode": "original-frozen",
+    "driver": "original",
+    "controlledEvidence": True,
+    "liveHostTimingMeasured": False,
+}
+exit_code = 5
 try:
-    ev = a.host_evidence()
-    out.update({
-        "forgePresent": ev.get("forge") is not None,
-        "forgeValue": ev.get("forge"),
-        "activationPresent": ev.get("activation") is not None,
-        "forgePathExists": ev["forgePath"].is_file(),
-        "commands": [ev["install"], ev["host"]],
+    ctx = core.make_env("af01-controlled-absent")
+    forge_path = Path(ctx["base"]) / "pact-home" / "pact-harness" / "forge-readiness.json"
+    activation = {"sessionId": CONTROLLED_SESSION_ID, "source": "controlled-explicit-absent-input"}
+    ev = {
+        "ctx": ctx,
+        "forge": None,
+        "forgePath": forge_path,
+        "activation": activation,
+        "install": None,
+        "host": None,
+    }
+    report.update({
+        "forgePresent": False,
+        "forgeInputWasNone": True,
+        "activationPresent": True,
+        "activationSource": activation["source"],
+        "controlledSessionId": CONTROLLED_SESSION_ID,
+        "forgePath": str(forge_path),
+        "forgePathExists": forge_path.is_file(),
     })
-    result = a.probe_g58(ev)
-    out["ok"] = True
-    out["receiptResult"] = result.get("comparison", {}).get("result") if isinstance(result, dict) else None
-except Exception as exc:
-    out["observed_error"] = {
+    # Byte-identical frozen scenarios_a.py: inspect record_ok precedence by
+    # calling probe_g58 unchanged. No host_evidence() or live install is run.
+    a.probe_g58(ev)
+    report.update({"unexpectedCompletion": True, "error": "frozen probe_g58 completed without raising"})
+    exit_code = 5
+except AttributeError as exc:
+    report["observed_error"] = {
         "type": type(exc).__name__,
         "message": str(exc),
         "traceback": traceback.format_exc(),
     }
-import l1_core as core
-out["l1ScratchRoot"] = str(core.ROOT)
-print(json.dumps(out, sort_keys=True))
-raise SystemExit(0 if out.get("ok") else 4)
+    exit_code = 4
+except Exception as exc:
+    report["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+    report["unexpectedError"] = True
+    exit_code = 5
+finally:
+    report["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(report, sort_keys=True))
+sys.exit(exit_code)
 '''
 
-# Executed in a fresh subprocess. The corrected fork preserves copied frozen
-# scenarios_a.py byte-for-byte for host_evidence, then replaces only the
-# record_ok/absent decision with bounded typed readiness + explicit None branch.
-CORRECTED_DRIVER = r'''import json, os, sys, traceback
+# Corrected retry: same controlled explicit forge=None and frozen l1_core.py
+# bytes, but explicit absent normalization and the bounded readiness waiter.
+CORRECTED_DRIVER = r'''import json, sys, traceback
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import l1_core as core
-import scenarios_a as a
-from probe_fork_helpers import await_forge_readiness, normalized_forge_state, READINESS_TIMEOUT_SECONDS, READINESS_POLL_SECONDS, FORK_VERSION
-out = {"driver": "corrected-fork", "forkVersion": FORK_VERSION, "ok": False}
+from probe_fork_helpers import (
+    await_forge_readiness,
+    normalized_forge_state,
+    corrected_record_ok,
+    READINESS_TIMEOUT_SECONDS,
+    READINESS_POLL_SECONDS,
+    FORK_VERSION,
+)
+
+WT = Path(sys.argv[1]).resolve()
+CONTROLLED_SESSION_ID = "af01-controlled-explicit-absent-session"
+report = {
+    "ok": False,
+    "mode": "corrected-fork",
+    "driver": "corrected",
+    "forkVersion": FORK_VERSION,
+    "controlledEvidence": True,
+    "liveHostTimingMeasured": False,
+    "observed_error": None,
+}
+exit_code = 6
 try:
-    ev = a.host_evidence()
-    ctx = ev["ctx"]
-    activation = ev["activation"] or {}
+    ctx = core.make_env("af01-controlled-absent")
+    forge_path = Path(ctx["base"]) / "pact-home" / "pact-harness" / "forge-readiness.json"
+    activation = {"sessionId": CONTROLLED_SESSION_ID, "source": "controlled-explicit-absent-input"}
+    forge = None
+
     def read_record():
-        path = ev["forgePath"]
-        if not path.is_file():
+        if not forge_path.is_file():
             return None
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return None
-    readiness = await_forge_readiness(read_record, timeout_s=READINESS_TIMEOUT_SECONDS, poll_interval=READINESS_POLL_SECONDS)
-    record = readiness.get("record") if isinstance(readiness, dict) else None
-    if record is None and isinstance(ev.get("forge"), dict):
-        record = ev["forge"]
-    normalized = normalized_forge_state(record, readiness=readiness, activation=activation, ctx=ctx, root=core.ROOT)
-    rid = "RCPT-L1-009"
-    core.clean_raw(rid)
-    doctor = core.run(ctx, [core.PINNED_PYTHON, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"])
-    core.raw_artifact(rid, "forge-readiness.observed.json", normalized["record"] if normalized["record"] is not None else {"absent": True, "reason": "forge-service-absent", "explicitForgeNone": True})
-    core.raw_artifact(rid, "doctor.stdout.json", core.json_load(doctor["stdout"]) or {"raw": doctor["stdout"][:20000]})
-    core.raw_artifact(rid, "doctor.stderr.txt", doctor["stderr"])
-    dj = core.json_load(doctor["stdout"]) or {}
-    fr = dj.get("forge_readiness") or {}
-    warnings = dj.get("warnings", [])
-    source_matches = []
-    tokens = ("forge-readiness", "forge_readiness", "forge.readiness", "recordForgeReadinessWhenReady", "writeForgeReadinessRecord", "FORGE_READINESS_STATES")
-    for base in (core.WT / "adapters" / "dsh", core.WT / "python" / "src"):
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or "test" in path.parts or path.suffix not in (".js", ".mjs", ".py", ".json"):
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for tok in tokens:
-                if tok in text:
-                    source_matches.append({"path": str(path.relative_to(core.WT)), "token": tok})
-    core.raw_artifact(rid, "forge-source-scan.json", {"matches": source_matches})
-    forge = normalized["record"]
-    record_ok = normalized["recordOk"]
-    observed = {
-        "forge_absent": bool(normalized["forgeAbsent"]),
-        "forge_present": forge is not None,
-        "forge": forge,
-        "typed_state": normalized["typedState"],
-        "readiness": {k: readiness.get(k) for k in ("status", "reason", "attempts", "elapsedMs", "timedOut", "timeoutMs")},
-        "recordOk": record_ok,
-        "recordFileExists": ev["forgePath"].is_file(),
-        "doctorExitCode": doctor["exitCode"],
-        "doctorTier": fr.get("tier"),
-        "doctorErrors": dj.get("errors", []),
-        "doctorForgeStatus": fr.get("status"),
-        "doctorForgeReason": fr.get("reason"),
-        "doctorForgeDisplay": fr.get("display"),
-        "doctorForgeRecordStatus": fr.get("recordStatus"),
-        "doctorForgeStale": fr.get("stale"),
-        "forgeWarnings": [w for w in warnings if "forge readiness" in str(w).lower()],
-        "warnings": warnings,
-        "sourceMatches": source_matches,
-    }
-    # The frozen probe's doctor expectations describe a live host run; this
-    # corrected retry isolates the probe's explicit forge-absent branch under
-    # the bounded wait. Doctor output is retained verbatim as a supplementary
-    # observation and is not forced to claim a record exists.
-    produced_ok = (
-        normalized["forgeAbsent"] is True
-        and normalized["typedState"]["status"] == "not_applicable"
-        and normalized["typedState"]["reason"] == "forge-service-absent"
-        and record_ok is False
-        and observed["forgeWarnings"] == []
-        and isinstance(readiness, dict)
-        and readiness.get("status") in ("timeout", "not_applicable", "unavailable")
-        and readiness.get("timedOut") is True
+        return json.loads(forge_path.read_text(encoding="utf-8"))
+
+    readiness = await_forge_readiness(
+        read_record,
+        timeout_s=READINESS_TIMEOUT_SECONDS,
+        poll_interval=READINESS_POLL_SECONDS,
     )
-    out.update({
-        "forkVersion": FORK_VERSION,
-        "ok": True,
+    normalized = normalized_forge_state(
+        forge,
+        readiness=readiness,
+        activation=activation,
+        ctx=ctx,
+        root=core.ROOT,
+    )
+    safe_none_precedence = corrected_record_ok(None, activation=activation, ctx=ctx, root=core.ROOT)
+    observed = {
+        "forge_absent": normalized["forgeAbsent"],
+        "typed_state": normalized["typedState"],
+        "observedAt": normalized["observedAt"],
+        "recordOk": normalized["recordOk"],
+        "corrected_record_ok_none": safe_none_precedence,
         "forgePresent": forge is not None,
-        "activationPresent": ev.get("activation") is not None,
-        "forgePathExists": ev["forgePath"].is_file(),
+        "controlledInput": {
+            "forge": "explicit Python None",
+            "forgePath": str(forge_path),
+            "forgePathExists": forge_path.is_file(),
+            "sessionId": activation["sessionId"],
+            "activationSource": activation["source"],
+        },
+        "readiness": readiness,
+        "readinessTimeoutSeconds": READINESS_TIMEOUT_SECONDS,
+        "readinessPollSeconds": READINESS_POLL_SECONDS,
+        "liveHostTimingMeasured": False,
+        "controlledEvidence": True,
+        "no_unhandled_rejection": True,
+    }
+    timed_out_ms = readiness.get("timeoutMs")
+    bounded = (
+        readiness.get("status") == "timeout"
+        and readiness.get("timedOut") is True
+        and readiness.get("reason") == "forge-readiness-record-not-observed-within-bound"
+        and timed_out_ms == round(READINESS_TIMEOUT_SECONDS * 1000)
+        and readiness.get("attempts", 0) >= 2
+        and isinstance(readiness.get("elapsedMs"), (int, float))
+        and timed_out_ms <= readiness.get("elapsedMs", -1) <= timed_out_ms + 1000
+    )
+    predicates = {
+        "noObservedError": report["observed_error"] is None,
+        "explicitForgeAbsent": observed["forge_absent"] is True,
+        "typedNotApplicable": observed["typed_state"].get("status") == "not_applicable",
+        "typedReasonForgeServiceAbsent": observed["typed_state"].get("reason") == "forge-service-absent",
+        "recordOkFalse": observed["recordOk"] is False and safe_none_precedence is False,
+        "boundedWaitTypedTimeout": bounded,
+        "controlledEvidenceDisclosed": observed["controlledEvidence"] is True,
+        "liveHostTimingMeasuredFalse": observed["liveHostTimingMeasured"] is False,
+    }
+    all_ok = all(predicates.values())
+    report.update({
+        "ok": all_ok,
         "observed": observed,
-        "comparison": {"result": "match" if produced_ok else "divergence", "summary": "Corrected fork observed explicit forge_absent typed state without dereferencing None; bounded readiness wait returned " + str(readiness.get("status")) + "."},
-        "commands": [ev["install"], ev["host"], doctor],
+        "comparison": {"result": "match" if all_ok else "divergence", "predicateResults": predicates},
+        "forgePresent": False,
+        "activationPresent": True,
+        "observedAt": normalized["observedAt"],
     })
+    exit_code = 0 if all_ok else 6
 except Exception as exc:
-    out["observed_error"] = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc()}
-out["l1ScratchRoot"] = str(core.ROOT)
-print(json.dumps(out, sort_keys=True))
-raise SystemExit(0 if out.get("ok") and out.get("comparison", {}).get("result") == "match" else 5)
+    report["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+    exit_code = 6
+finally:
+    report["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(report, sort_keys=True))
+sys.exit(exit_code)
 '''
 
 
-def verify_frozen_inputs() -> dict[str, bytes]:
-    scripts = FROZEN_BASELINE_WT / FROZEN_SCRIPTS_REL
-    if not scripts.is_dir():
-        raise RuntimeError(f"frozen baseline scripts not found: {scripts}")
-    result: dict[str, bytes] = {}
+def fixture_archive_path() -> Path:
+    override = os.environ.get("PACT_AF01_FIXTURE_ARCHIVE")
+    return Path(override).resolve() if override else FIXTURE_ARCHIVE_PATH
+
+
+def load_fixture(archive: Path | None = None) -> tuple[dict[str, bytes], dict[str, Any]]:
+    """Verify the committed baseline archive and read regular members in memory.
+
+    Fails closed on missing/tampered archives, links or special tar members,
+    absolute or parent-traversing names, duplicates, and pinned script hash
+    mismatches. Nothing is extracted to the filesystem here.
+    """
+    path = Path(archive).resolve() if archive is not None else fixture_archive_path()
+    if not path.is_file():
+        raise RuntimeError(f"pinned baseline fixture archive missing: {path}")
+    data = path.read_bytes()
+    actual = sha256_bytes(data)
+    if actual != FIXTURE_ARCHIVE_SHA256 or len(data) != FIXTURE_ARCHIVE_BYTES:
+        raise RuntimeError(
+            f"pinned baseline fixture mismatch: expected sha256 {FIXTURE_ARCHIVE_SHA256} / {FIXTURE_ARCHIVE_BYTES} bytes, "
+            f"actual {actual} / {len(data)} bytes"
+        )
+    members: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    raise RuntimeError(f"fixture archive member is not a regular file: {member.name!r} type={member.type!r}")
+                name = member.name
+                posix = PurePosixPath(name)
+                if (
+                    not name
+                    or name.startswith("/")
+                    or "\\" in name
+                    or any(part in ("", ".", "..") for part in posix.parts)
+                    or posix.as_posix() != name
+                ):
+                    raise RuntimeError(f"unsafe fixture archive member name: {name!r}")
+                if name in members:
+                    raise RuntimeError(f"duplicate fixture archive member: {name}")
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise RuntimeError(f"fixture archive member unreadable: {name}")
+                with extracted:
+                    payload = extracted.read()
+                if len(payload) != member.size:
+                    raise RuntimeError(f"fixture archive member length mismatch: {name}")
+                members[name] = payload
+    except tarfile.TarError as exc:
+        raise RuntimeError(f"pinned baseline fixture is not a valid gzip tar: {exc}") from exc
+    if len(members) != FIXTURE_MEMBER_COUNT:
+        raise RuntimeError(f"fixture member count mismatch: expected {FIXTURE_MEMBER_COUNT}, actual {len(members)}")
     for name, expected in FROZEN_HASHES.items():
-        path = scripts / name
-        if not path.is_file():
-            raise RuntimeError(f"frozen input missing: {path}")
-        data = path.read_bytes()
-        actual = sha256_bytes(data)
-        if actual != expected:
-            raise RuntimeError(f"frozen input hash mismatch for {name}: expected {expected}, actual {actual}")
-        result[name] = data
-    return result
+        member_path = (FROZEN_SCRIPTS_REL / name).as_posix()
+        if member_path not in members:
+            raise RuntimeError(f"fixture missing frozen script member: {member_path}")
+        member_sha = sha256_bytes(members[member_path])
+        if member_sha != expected:
+            raise RuntimeError(f"frozen input hash mismatch for {name}: expected {expected}, actual {member_sha}")
+    try:
+        logical = path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        logical = path.name
+    info: dict[str, Any] = {
+        "archivePath": logical,
+        "absoluteArchivePath": str(path),
+        "archiveSha256": actual,
+        "archiveBytes": len(data),
+        "archiveMemberCount": len(members),
+        "uncompressedBytes": sum(len(v) for v in members.values()),
+        "baselineCommit": FIXTURE_BASELINE_HEAD,
+        "frozenScriptMemberPaths": {name: (FROZEN_SCRIPTS_REL / name).as_posix() for name in FROZEN_HASHES},
+    }
+    return members, info
 
 
-def _ignore(_dir: str, names: list[str]) -> set[str]:
-    return {n for n in names if n in ("__pycache__", ".pytest_cache") or n.endswith((".pyc", ".pyo"))}
+def verify_frozen_inputs(fixture_archive: Path | None = None) -> dict[str, bytes]:
+    """Return pinned frozen scripts read from the verified committed archive."""
+    members, _info = load_fixture(fixture_archive)
+    return {name: members[(FROZEN_SCRIPTS_REL / name).as_posix()] for name in FROZEN_HASHES}
 
 
-def materialize_snapshot(root: Path) -> dict[str, Any]:
-    base = FROZEN_BASELINE_WT
+def materialize_snapshot(root: Path, members: dict[str, bytes]) -> Path:
+    """Write validated fixture members into a fresh scratch baseline snapshot."""
     snap = root / "baseline"
     snap.mkdir(parents=True)
-    for rel in (
-        "python/src",
-        "adapters/dsh",
-        "harness",
-        "vendor/pact-plugin/pact-plugin/hooks",
-        "docs/conformance",
-    ):
-        src = base / rel
-        if not src.is_dir():
-            raise RuntimeError(f"frozen baseline directory missing: {src}")
-        shutil.copytree(src, snap / rel, ignore=_ignore)
-    roadmap = base / "docs/roadmap.md"
-    if not roadmap.is_file():
-        raise RuntimeError(f"frozen baseline roadmap missing: {roadmap}")
-    shutil.copyfile(roadmap, snap / "docs/roadmap.md")
+    for name in sorted(members):
+        destination = snap.joinpath(*PurePosixPath(name).parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(members[name])
     return snap
 
 
-def _l1_baseline(snapshot: Path) -> dict[str, str]:
-    hooks_manifest = snapshot / "vendor/pact-plugin/pact-plugin/hooks/hooks.json"
-    version_json = json.loads(Path(FROZEN_BASELINE_WT / "harness/pact-pin.json").read_text(encoding="utf-8"))
-    adapter_pkg = json.loads(Path(FROZEN_BASELINE_WT / "adapters/dsh/package.json").read_text(encoding="utf-8"))
+def _l1_baseline(members: dict[str, bytes], fixture: dict[str, Any]) -> dict[str, str]:
+    hooks_manifest = members["vendor/pact-plugin/pact-plugin/hooks/hooks.json"]
+    version_json = json.loads(members["harness/pact-pin.json"].decode("utf-8"))
+    adapter_pkg = json.loads(members["adapters/dsh/package.json"].decode("utf-8"))
     host_version = subprocess.run(["/usr/local/bin/dsh", "--version"], capture_output=True, text=True, timeout=30)
     host_text = (host_version.stdout + " " + host_version.stderr).strip().split("\n")[0].strip()
     return {
-        "worktree": str(FROZEN_BASELINE_WT),
-        "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "worktree": f"committed-fixture://{fixture['archivePath']}",
+        "head": FIXTURE_BASELINE_HEAD,
         "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
         "pactVersion": str(version_json.get("pactVersion") or "4.9.5"),
-        "hooksManifestSha256": sha256_file(hooks_manifest),
+        "hooksManifestSha256": sha256_bytes(hooks_manifest),
         "frameworkVersion": str(adapter_pkg.get("version") or "0.11.1"),
         "hostVersion": host_text,
     }
@@ -437,7 +542,9 @@ def _remove_l1_scratch(report: dict[str, Any]) -> None:
     shutil.rmtree(resolved, ignore_errors=True)
 
 
-def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes]) -> dict[str, Any]:
+def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes], members: dict[str, bytes], fixture: dict[str, Any]) -> dict[str, Any]:
+    if mode not in ("original", "corrected"):
+        raise ValueError(f"unsupported driver mode: {mode}")
     scratch = Path(tempfile.mkdtemp(prefix=f"pact-af01-{mode}.", dir="/tmp"))
     report: dict[str, Any] = {}
     stdout = ""
@@ -445,7 +552,7 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes]) -> dict[str
     cmd: dict[str, Any] = {}
     started = time.monotonic()
     try:
-        snapshot = materialize_snapshot(scratch)
+        snapshot = materialize_snapshot(scratch, members)
         lane = scratch / "lane"
         scripts = lane / "scripts"
         scripts.mkdir(parents=True)
@@ -478,7 +585,8 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes]) -> dict[str
         report["driverStartedAtUtc"] = started_at
         report["driverEndedAtUtc"] = utcnow()
         report["snapshot"] = {
-            "sourceWorktree": str(FROZEN_BASELINE_WT),
+            "fixtureArchive": fixture["archivePath"],
+            "fixtureSha256": fixture["archiveSha256"],
             "ephemeralScratch": str(scratch),
             "treeFiles": {
                 "scenarios_a.py": sha256_bytes(frozen["scenarios_a.py"]),
@@ -489,6 +597,8 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes]) -> dict[str
         }
         report["driverCommand"] = cmd
         report["driverStderr"] = stderr[-4000:]
+        report["controlledEvidence"] = True
+        report["liveHostTimingMeasured"] = False
     finally:
         _remove_l1_scratch(report)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -574,11 +684,12 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
     if brokered is not None:
         return brokered
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.parity_evidence.archive import archive_script, sha256_bytes as archive_sha
+    from tools.parity_evidence.archive import archive_script
     from tools.parity_evidence.receipts import build_receipt, validate_receipt
 
-    frozen = verify_frozen_inputs()
-    baseline = _l1_baseline(FROZEN_BASELINE_WT)
+    members, fixture = load_fixture()
+    frozen = {name: members[(FROZEN_SCRIPTS_REL / name).as_posix()] for name in FROZEN_HASHES}
+    baseline = _l1_baseline(members, fixture)
     started_at = utcnow()
     script_record = archive_script(Path(__file__).resolve(), root, source_path="tools/parity_evidence/probe_fork.py")
     archived_inputs = {
@@ -589,38 +700,59 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         "driver_original.py": archive_script(ORIGINAL_DRIVER.encode("utf-8"), root, source_path="generated/driver_original.py"),
         "driver_corrected.py": archive_script(CORRECTED_DRIVER.encode("utf-8"), root, source_path="generated/driver_corrected.py"),
     }
+    controlled_evidence = {
+        "controlledEvidence": True,
+        "liveHostTimingMeasured": False,
+        "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+        "fixture": fixture,
+    }
 
-    original_run = _run_driver("original", root, frozen)
+    original_run = _run_driver("original", root, frozen, members, fixture)
     original = original_run["report"]
     original_raw_dir = root / "raw" / ORIGINAL_RECEIPT_ID
     _write_json(original_raw_dir / "report.json", original)
     if original.get("driverStderr"):
         (original_raw_dir / "stderr.txt").write_text(str(original["driverStderr"]), encoding="utf-8")
     original_error = original.get("observed_error")
+    original_error_tb = str(original_error.get("traceback", "")) if isinstance(original_error, dict) else ""
+    frozen_unchanged_original = (
+        sha256_bytes(members[(FROZEN_SCRIPTS_REL / "scenarios_a.py").as_posix()]) == FROZEN_HASHES["scenarios_a.py"]
+        and original.get("snapshot", {}).get("treeFiles", {}).get("scenarios_a.py") == FROZEN_HASHES["scenarios_a.py"]
+    )
+    original_predicates = {
+        "attributeErrorObserved": isinstance(original_error, dict) and original_error.get("type") == "AttributeError",
+        "noneTypeGetMessage": isinstance(original_error, dict) and original_error.get("type") == "AttributeError" and "NoneType" in str(original_error.get("message", "")) and "get" in str(original_error.get("message", "")),
+        "tracebackLine313InProbeG58": "line 313" in original_error_tb and "in probe_g58" in original_error_tb,
+        "controlledForgeNone": original.get("forgePresent") is False and original.get("forgeInputWasNone") is True and original.get("forgePathExists") is False,
+        "activationPresent": original.get("activationPresent") is True,
+        "controlledEvidenceDisclosed": original.get("controlledEvidence") is True,
+        "liveHostTimingMeasuredFalse": original.get("liveHostTimingMeasured") is False,
+        "fixtureArchiveHashPinned": fixture["archiveSha256"] == FIXTURE_ARCHIVE_SHA256 and fixture["archiveMemberCount"] == FIXTURE_MEMBER_COUNT,
+        "frozenHashUnchanged": frozen_unchanged_original,
+    }
+    original_pass = all(original_predicates.values()) and original.get("driverCommand", {}).get("exitCode") == 4
     original_expected = {
-        "originalProbe": "frozen scenarios_a.py probe_g58",
+        "originalProbe": "byte-identical frozen scenarios_a.py probe_g58 called with controlled explicit forge=None",
         "frozenScenariosSha256": FROZEN_HASHES["scenarios_a.py"],
-        "frozenHashUnchanged": sha256_file(FROZEN_BASELINE_WT / FROZEN_SCRIPTS_REL / "scenarios_a.py") == FROZEN_HASHES["scenarios_a.py"],
-        "expectedOutcome": "observed_error.type == AttributeError at record_ok precedence when forge is None; no corrected behavior in original",
+        "fixtureArchiveSha256": FIXTURE_ARCHIVE_SHA256,
+        "controlledEvidence": True,
+        "liveHostTimingMeasured": False,
+        "frozenHashUnchanged": frozen_unchanged_original,
+        "expectedOutcome": "observed_error.type == AttributeError at record_ok precedence line 313 when forge is None; no corrected behavior in original",
     }
     original_observed = {
         "mode": "original-frozen",
+        "controlledEvidence": controlled_evidence,
         "observed_error": original_error,
         "forgePresent": original.get("forgePresent"),
+        "forgeInputWasNone": original.get("forgeInputWasNone"),
         "activationPresent": original.get("activationPresent"),
         "forgePathExists": original.get("forgePathExists"),
+        "liveHostTimingMeasured": False,
+        "frozenHashUnchanged": frozen_unchanged_original,
         "lineage": {"role": "original", "predecessor": None, "successorReceiptId": RETRY_RECEIPT_ID},
         "toolArchives": archived_inputs,
-        "frozenHashUnchanged": original_expected["frozenHashUnchanged"],
     }
-    original_pass = (
-        isinstance(original_error, dict)
-        and original_error.get("type") == "AttributeError"
-        and "NoneType" in str(original_error.get("message", ""))
-        and original.get("forgePresent") is False
-        and original.get("activationPresent") is True
-        and original_expected["frozenHashUnchanged"]
-    )
     original_raw = [_raw_entry(p, root) for p in sorted(original_raw_dir.iterdir()) if p.is_file()]
     original_receipt = build_receipt(
         root,
@@ -630,48 +762,73 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         scope_claims=[{
             "rowId": "AF-01",
             "aspect": "original frozen probe failure lineage",
-            "statement": "The immutable frozen scenarios_a.py probe_g58 raises AttributeError on forge None at the precedence bug; original script bytes are archived unchanged and the failure is retained as predecessor evidence.",
+            "statement": "The immutable frozen scenarios_a.py probe_g58 raises AttributeError on controlled explicit forge None at the precedence bug; original script bytes are archived unchanged and the failure is retained as predecessor evidence. This is controlled explicit-absence input, not a live host timing measurement.",
         }],
         started_at=started_at,
         ended_at=utcnow(),
         baseline=baseline,
-        environment={"mode": "fresh scratch; pinned baseline snapshot; child env whitelist", "cwd": str(Path.cwd()), "envWhitelist": sorted(os.environ.keys()), "liveStateTouched": False},
-        inputs={"forkVersion": FORK_VERSION, "frozenSourceWorktree": str(FROZEN_BASELINE_WT), "frozenHashes": FROZEN_HASHES, "toolArchives": archived_inputs, "snapshot": original.get("snapshot")},
-        oracle={"description": "Byte-identical frozen l1_core.py + scenarios_a.py from baseline commit 98959a6 executed in fresh scratch against an isolated baseline snapshot.", "command": " ".join(original_run["command"].get("argv", [])), "hookPaths": [str(FROZEN_BASELINE_WT / "vendor/pact-plugin/pact-plugin/hooks/hooks.json")]},
+        environment={"mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist", "cwd": str(Path.cwd()), "envWhitelist": sorted(os.environ.keys()), "liveStateTouched": False},
+        inputs={"forkVersion": FORK_VERSION, "controlledEvidence": controlled_evidence, "fixture": fixture, "frozenHashes": FROZEN_HASHES, "toolArchives": archived_inputs, "snapshot": original.get("snapshot")},
+        oracle={"description": "Byte-identical frozen l1_core.py + scenarios_a.py layers from the committed baseline fixture 98959a6, materialized into fresh scratch; frozen probe_g58 invoked with controlled forge=None (no live host invocation).", "command": " ".join(original_run["command"].get("argv", [])), "hookPaths": [f"fixture:{fixture['archivePath']}!/{fixture['frozenScriptMemberPaths']['scenarios_a.py']}"]},
         commands=_commands_from_report(original),
         expected=original_expected,
         observed={**original_observed, "environment": {"cwd": str(Path.cwd()), "envKeys": sorted(os.environ.keys())}},
-        comparison={"result": "match" if original_pass else "divergence", "summary": "Original immutable probe raised AttributeError: 'NoneType' object has no attribute 'get' on absent forge record." if original_pass else "Original probe did not produce the expected AttributeError lineage observation.", "predicateResults": {"forgesNone": original.get("forgePresent") is False, "activationPresent": original.get("activationPresent") is True, "attributeErrorObserved": isinstance(original_error, dict) and original_error.get("type") == "AttributeError", "frozenHashUnchanged": original_expected["frozenHashUnchanged"]}},
+        comparison={"result": "match" if original_pass else "divergence", "summary": "Original immutable probe raised AttributeError: 'NoneType' object has no attribute 'get' at scenarios_a.py:313 on controlled explicit forge None." if original_pass else "Original probe did not produce the expected AttributeError lineage observation for the controlled input.", "predicateResults": original_predicates},
         raw_artifacts=original_raw,
-        controls={"positive": [{"name": "frozen-original-executed", "passed": bool(original), "evidence": "raw/EV-AF01-ORIGINAL/report.json"}], "negative": [{"name": "original-must-fail-with-AttributeError", "passed": isinstance(original_error, dict) and original_error.get("type") == "AttributeError", "observed": original_error.get("type") if isinstance(original_error, dict) else None}]},
-        state_diff={"frozenWorktreeModified": False, "scratchRemoved": True, "writes": ["receipts/EV-AF01-ORIGINAL.json", "raw/EV-AF01-ORIGINAL/", "archive/scripts/"]},
+        controls={"positive": [{"name": "frozen-original-executed-from-pinned-fixture", "passed": bool(original) and original_predicates["frozenHashUnchanged"], "evidence": "raw/EV-AF01-ORIGINAL/report.json"}], "negative": [{"name": "original-must-fail-with-AttributeError-at-line-313", "passed": original_predicates["attributeErrorObserved"] and original_predicates["tracebackLine313InProbeG58"], "observed": original_error.get("type") if isinstance(original_error, dict) else None}]},
+        state_diff={"frozenWorktreeModified": False, "fixtureArchiveModified": False, "scratchRemoved": True, "writes": ["receipts/EV-AF01-ORIGINAL.json", "raw/EV-AF01-ORIGINAL/", "archive/scripts/"]},
         sanitization={"credentialsPresent": False, "redactions": [], "liveStateTouched": False},
         script=script_record,
         replay_command="python3 -m tools.parity_evidence.cli probe-fork --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
-        limitations=["Both runs use an isolated copy of baseline commit 98959a6, independent of A15 runtime fix; headless keyless host writes no forge record.", "The original failure is intentionally retained in predecessor evidence, not repaired in frozen bytes."],
+        limitations=[
+            "Controlled explicit-absence evidence: forge=None is supplied deliberately to the byte-identical frozen probe_g58. No live DSH host, install, forge service or readiness timing is measured here.",
+            "The baseline fixture is a pinned, committed 98959a6 snapshot independent of A15 runtime changes and external read-only worktrees; baseline doctor and source-scan outputs are supplementary to the scored AttributeError lineage.",
+            "The original failure is intentionally retained in predecessor evidence, never repaired in frozen bytes.",
+        ],
         supersedes=None,
     )
     original_file = root / "receipts" / f"{ORIGINAL_RECEIPT_ID}.json"
     original_sha = sha256_file(original_file)
 
-    retry_run = _run_driver("corrected", root, frozen)
+    retry_run = _run_driver("corrected", root, frozen, members, fixture)
     retry = retry_run["report"]
     retry_raw_dir = root / "raw" / RETRY_RECEIPT_ID
-    retry_observed = retry.get("observed") if isinstance(retry.get("observed"), dict) else {}
-    retry_expected = {
-        "mode": "corrected versioned fork",
-        "forkVersion": FORK_VERSION,
-        "expectedOutcome": "No observed_error; forge_absent is explicitly True; typed_state.status not_applicable and reason forge-service-absent; recordOk False; bounded readiness timeout typed.",
+    retry_observed_raw = retry.get("observed") if isinstance(retry.get("observed"), dict) else {}
+    readiness = retry_observed_raw.get("readiness") if isinstance(retry_observed_raw.get("readiness"), dict) else {}
+    retry_error = retry.get("observed_error")
+    retry_driver_predicates = retry.get("comparison", {}).get("predicateResults", {}) if isinstance(retry.get("comparison"), dict) else {}
+    frozen_unchanged_retry = (
+        sha256_bytes(members[(FROZEN_SCRIPTS_REL / "scenarios_a.py").as_posix()]) == FROZEN_HASHES["scenarios_a.py"]
+        and retry.get("snapshot", {}).get("treeFiles", {}).get("scenarios_a.py") == FROZEN_HASHES["scenarios_a.py"]
+    )
+    retry_predicates = {
+        "noObservedError": retry_error is None,
+        "explicitForgeAbsent": retry_observed_raw.get("forge_absent") is True,
+        "typedNotApplicable": isinstance(retry_observed_raw.get("typed_state"), dict) and retry_observed_raw.get("typed_state", {}).get("status") == "not_applicable",
+        "typedReasonForgeServiceAbsent": isinstance(retry_observed_raw.get("typed_state"), dict) and retry_observed_raw.get("typed_state", {}).get("reason") == "forge-service-absent",
+        "recordOkFalse": retry_observed_raw.get("recordOk") is False and retry_observed_raw.get("corrected_record_ok_none") is False,
+        "boundedWaitTypedTimeout": readiness.get("status") == "timeout" and readiness.get("timedOut") is True and readiness.get("reason") == "forge-readiness-record-not-observed-within-bound",
+        "readinessTimedOutWithinBound": readiness.get("timeoutMs") == round(READINESS_TIMEOUT_SECONDS * 1000) and isinstance(readiness.get("elapsedMs"), (int, float)) and round(READINESS_TIMEOUT_SECONDS * 1000) <= readiness.get("elapsedMs", -1) <= round(READINESS_TIMEOUT_SECONDS * 1000) + 1000 and readiness.get("attempts", 0) >= 2,
+        "driverPredicatesAllTrue": bool(retry_driver_predicates) and all(v is True for v in retry_driver_predicates.values()),
+        "controlledEvidenceDisclosed": retry.get("controlledEvidence") is True and retry_observed_raw.get("controlledEvidence") is True,
+        "liveHostTimingMeasuredFalse": retry.get("liveHostTimingMeasured") is False and retry_observed_raw.get("liveHostTimingMeasured") is False,
+        "fixtureArchiveHashPinned": fixture["archiveSha256"] == FIXTURE_ARCHIVE_SHA256,
+        "frozenHashUnchanged": frozen_unchanged_retry,
     }
     retry_pass = (
         retry.get("ok") is True
+        and retry.get("driverCommand", {}).get("exitCode") == 0
         and retry.get("comparison", {}).get("result") == "match"
-        and retry.get("observed_error") is None
-        and retry_observed.get("forge_absent") is True
-        and retry_observed.get("typed_state", {}).get("status") == "not_applicable"
-        and retry_observed.get("typed_state", {}).get("reason") == "forge-service-absent"
-        and retry_observed.get("recordOk") is False
+        and all(retry_predicates.values())
     )
+    retry_expected = {
+        "mode": "corrected versioned fork",
+        "forkVersion": FORK_VERSION,
+        "controlledEvidence": True,
+        "liveHostTimingMeasured": False,
+        "fixtureArchiveSha256": FIXTURE_ARCHIVE_SHA256,
+        "expectedOutcome": "No observed_error; forge_absent is explicitly True; typed_state.status not_applicable and reason forge-service-absent; recordOk False; bounded readiness wait on controlled missing record path returns typed timeout.",
+    }
     lineage = {
         "forkVersion": FORK_VERSION,
         "predecessorReceiptId": ORIGINAL_RECEIPT_ID,
@@ -679,20 +836,24 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         "predecessorReceiptSha256": original_sha,
         "successorReceiptId": RETRY_RECEIPT_ID,
         "originalErrorType": original_error.get("type") if isinstance(original_error, dict) else None,
-        "correctedExplicitAbsent": retry_observed.get("forge_absent") is True,
+        "correctedExplicitAbsent": retry_observed_raw.get("forge_absent") is True,
         "frozenScenariosSha256": FROZEN_HASHES["scenarios_a.py"],
+        "fixtureArchiveSha256": fixture["archiveSha256"],
+        "controlledEvidence": True,
     }
-    lineage_bytes = _write_json(retry_raw_dir / "lineage.json", lineage)
+    _write_json(retry_raw_dir / "lineage.json", lineage)
     if retry.get("driverStderr"):
         (retry_raw_dir / "stderr.txt").write_text(str(retry["driverStderr"]), encoding="utf-8")
     retry_observed = {
-        **retry_observed,
+        **retry_observed_raw,
         "mode": "corrected-fork",
         "forkVersion": FORK_VERSION,
-        "observed_error": retry.get("observed_error"),
+        "observed_error": retry_error,
+        "controlledEvidence": controlled_evidence,
+        "liveHostTimingMeasured": False,
         "lineage": lineage,
         "toolArchives": archived_inputs,
-        "frozenHashUnchanged": sha256_file(FROZEN_BASELINE_WT / FROZEN_SCRIPTS_REL / "scenarios_a.py") == FROZEN_HASHES["scenarios_a.py"],
+        "frozenHashUnchanged": frozen_unchanged_retry,
     }
     _write_json(retry_raw_dir / "report.json", {**retry, "lineage": lineage})
     retry_raw = [_raw_entry(p, root) for p in sorted(retry_raw_dir.iterdir()) if p.is_file()]
@@ -704,25 +865,29 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         scope_claims=[{
             "rowId": "AF-01",
             "aspect": "corrected versioned probe fork explicit absent state",
-            "statement": "Corrected fork preserves frozen bytes, waits boundedly for readiness, and reports forge None as explicit forge_absent typed not-applicable state with corrected record_ok precedence and no unhandled rejection.",
+            "statement": "Corrected fork preserves frozen bytes, waits boundedly for readiness, and reports controlled forge None as explicit forge_absent typed not-applicable state with corrected parenthesized record_ok precedence and no unhandled rejection. Controlled evidence only; no live installed-host timing is claimed.",
         }],
         started_at=started_at,
         ended_at=utcnow(),
         baseline=baseline,
-        environment={"mode": "fresh scratch; pinned baseline snapshot; child env whitelist", "cwd": str(Path.cwd()), "envWhitelist": sorted(os.environ.keys()), "liveStateTouched": False},
-        inputs={"forkVersion": FORK_VERSION, "frozenSourceWorktree": str(FROZEN_BASELINE_WT), "frozenHashes": FROZEN_HASHES, "toolArchives": archived_inputs, "predecessorReceiptId": ORIGINAL_RECEIPT_ID, "predecessorReceiptSha256": original_sha, "snapshot": retry.get("snapshot")},
-        oracle={"description": "Corrected versioned fork in fresh scratch with frozen l1_core.py + scenarios_a.py preserved and only record_ok/absent precedence replaced; bounded readiness wait and explicit None branch.", "command": " ".join(retry_run["command"].get("argv", [])), "hookPaths": [str(FROZEN_BASELINE_WT / "vendor/pact-plugin/pact-plugin/hooks/hooks.json")]},
+        environment={"mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist", "cwd": str(Path.cwd()), "envWhitelist": sorted(os.environ.keys()), "liveStateTouched": False},
+        inputs={"forkVersion": FORK_VERSION, "controlledEvidence": controlled_evidence, "fixture": fixture, "frozenHashes": FROZEN_HASHES, "toolArchives": archived_inputs, "predecessorReceiptId": ORIGINAL_RECEIPT_ID, "predecessorReceiptSha256": original_sha, "snapshot": retry.get("snapshot")},
+        oracle={"description": "Corrected versioned fork helper in fresh scratch with frozen l1_core.py + scenarios_a.py bytes from the committed fixture preserved; controlled forge=None explicit normalization with a bounded readiness waiter; no live host invocation.", "command": " ".join(retry_run["command"].get("argv", [])), "hookPaths": [f"fixture:{fixture['archivePath']}!/{fixture['frozenScriptMemberPaths']['scenarios_a.py']}"]},
         commands=_commands_from_report(retry),
         expected=retry_expected,
         observed={**retry_observed, "environment": {"cwd": str(Path.cwd()), "envKeys": sorted(os.environ.keys())}},
-        comparison={"result": "match" if retry_pass else "divergence", "summary": "Corrected fork returned explicit forge_absent typed not_applicable observation after bounded wait; no exception or unhandled rejection." if retry_pass else "Corrected fork did not return the expected explicit absent typed observation.", "predicateResults": {"noObservedError": retry.get("observed_error") is None, "explicitForgeAbsent": retry_observed.get("forge_absent") is True, "typedNotApplicable": retry_observed.get("typed_state", {}).get("status") == "not_applicable", "recordOkFalse": retry_observed.get("recordOk") is False, "boundedWaitTyped": isinstance(retry_observed.get("readiness"), dict) and retry_observed.get("readiness", {}).get("status") in ("timeout", "not_applicable"), "frozenHashUnchanged": retry_observed["frozenHashUnchanged"]}},
+        comparison={"result": "match" if retry_pass else "divergence", "summary": "Corrected fork returned explicit forge_absent typed not_applicable observation and typed timeout after bounded wait on controlled explicit forge=None; no exception or unhandled rejection." if retry_pass else "Corrected fork did not return the expected explicit absent typed observation on the controlled input.", "predicateResults": retry_predicates},
         raw_artifacts=retry_raw,
-        controls={"positive": [{"name": "corrected-explicit-absent", "passed": retry_pass, "evidence": "raw/EV-AF01-RETRY/report.json"}], "negative": [{"name": "no-AttributeError-on-None", "passed": retry.get("observed_error") is None, "observed": retry.get("observed_error")}]},
-        state_diff={"frozenWorktreeModified": False, "scratchRemoved": True, "writes": ["receipts/EV-AF01-RETRY.json", "raw/EV-AF01-RETRY/", "archive/scripts/"]},
+        controls={"positive": [{"name": "corrected-explicit-absent", "passed": retry_pass, "evidence": "raw/EV-AF01-RETRY/report.json"}, {"name": "bounded-readiness-wait-typed-timeout", "passed": readiness.get("status") == "timeout" and readiness.get("timedOut") is True, "observed": {"status": readiness.get("status"), "timeoutMs": readiness.get("timeoutMs"), "elapsedMs": readiness.get("elapsedMs")}}], "negative": [{"name": "no-AttributeError-on-controlled-None", "passed": retry_error is None, "observed": retry_error}]},
+        state_diff={"frozenWorktreeModified": False, "fixtureArchiveModified": False, "scratchRemoved": True, "writes": ["receipts/EV-AF01-RETRY.json", "raw/EV-AF01-RETRY/", "archive/scripts/"]},
         sanitization={"credentialsPresent": False, "redactions": [], "liveStateTouched": False},
         script=script_record,
         replay_command="python3 -m tools.parity_evidence.cli probe-fork --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
-        limitations=["A24 is probe evidence tooling only; runtime A15 readiness behavior is independent and tested separately.", "Both runs target a fresh isolated baseline snapshot (commit 98959a6) so the original AttributeError is retained deterministically even after product fixes land."],
+        limitations=[
+            "Controlled explicit-absence evidence: the input forge=None and an absent readiness record path are deliberate. This receipt does not claim live DSH host invocation, installed-host readiness timing, or A15 runtime behavior.",
+            "The corrected fork keeps frozen l1_core.py and scenarios_a.py bytes unchanged in fresh scratch; only its separate versioned helpers supply the explicit None branch, parenthesized record_ok validation, and bounded readiness waiter.",
+            "Readiness returned typed timeout because the controlled record path stays absent; independently, the explicit forge=None branch yields typed_state not_applicable / forge-service-absent with recordOk False and no exception.",
+        ],
         supersedes=ORIGINAL_RECEIPT_ID,
     )
     errors = validate_receipt(original_receipt, root) + validate_receipt(retry_receipt, root)

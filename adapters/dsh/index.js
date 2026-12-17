@@ -988,9 +988,19 @@ export function dependenciesFor(ctx, worker) {
 }
 
 /** Ask the harness, converting an infrastructure failure into a policy answer. */
-async function ask(deps, settings, event) {
+function adapterEnvelopeMeta(event) {
+  const kind = typeof event?.kind === 'string' && event.kind.trim() ? event.kind.trim() : 'unknown';
+  return { hook: 'pact-dsh', event: kind.slice(0, 64), adapter: 'dsh' };
+}
+
+function adapterEmptyEnvelope(event) {
+  return { v: 1, directives: [], meta: adapterEnvelopeMeta(event) };
+}
+
+async function ask(deps, settings, event, options = {}) {
+  let raw;
   try {
-    return await deps.evaluate(event);
+    raw = await deps.evaluate(event);
   } catch (error) {
     const message = `PACT harness unavailable: ${error?.message ?? error}`;
     deps.logger?.warn?.(`pact-dsh: ${message}`);
@@ -998,10 +1008,53 @@ async function ask(deps, settings, event) {
     // harness must deny. Testing only the global mode would silently allow a
     // single per-gate `enforce` entry under a global shadow.
     if (decisions.anyGateEnforced(settings)) {
-      return { v: 1, directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }] };
+      return {
+        v: 1,
+        meta: adapterEnvelopeMeta(event),
+        directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }],
+      };
     }
-    return { v: 1, directives: [{ kind: 'notify', level: 'warning', text: message }] };
+    return {
+      v: 1,
+      meta: adapterEnvelopeMeta(event),
+      directives: [{ kind: 'notify', level: 'warning', text: message }],
+    };
   }
+  // Cold#4: the protocol boundary is the single gate for every consumer. A
+  // response that is not a complete, strictly valid v1/v2 envelope contributes
+  // no directives at all -- no embedded deny/ask/block is enforced, no text is
+  // rendered or injected, and no block is used to steer.
+  const checked = decisions.validateEnvelope(raw);
+  if (!checked.ok) {
+    const detail = decisions.boundAdvisoryText(checked.reason ?? 'invalid envelope', 512);
+    const reason = 'ENVELOPE_REJECTED: the harness returned an invalid protocol envelope ('
+      + detail + '); no embedded directive was trusted.';
+    // Report the action actually taken: a prevent-gate denies only while some
+    // gate is effectively enforcing; shadow/off and observe-only consumers
+    // reject the untrusted response without enforcing or rendering it.
+    const failClosed = options.failClosed === true && decisions.anyGateEnforced(settings);
+    deps.logger?.warn?.('pact-dsh: ENVELOPE_REJECTED ' + JSON.stringify({
+      code: 'ENVELOPE_REJECTED',
+      event: adapterEnvelopeMeta(event).event,
+      boundary: options.boundary ?? 'ask',
+      reason: detail,
+      embeddedDirectivesIgnored: true,
+      failClosed,
+    }));
+    // Prevent-before-doing gates (tool execution and prompt admission) deny
+    // with an adapter-authored reason while enforcement is active. Observe /
+    // post-hoc gates receive an empty valid envelope: nothing is rendered or
+    // steered from the rejected response.
+    if (failClosed) {
+      return {
+        v: 1,
+        meta: adapterEnvelopeMeta(event),
+        directives: [{ kind: 'deny', reason, rule: 'pact-harness' }],
+      };
+    }
+    return adapterEmptyEnvelope(event);
+  }
+  return raw;
 }
 
 /**
@@ -1176,8 +1229,8 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
       targetCheck = guard.ensureSafeTarget({
         target: rpc.target,
         resolverSource: rpc.resolverSource,
+        trustedCwd: rawCwd,
         projectDir,
-        expectedProjectRoot: rpc.target.canonicalProjectRoot,
         stateRoot,
         homeDir: deps?.home ?? os.homedir(),
         expectedBaselinePath: rpc.baselinePath,
@@ -1281,7 +1334,11 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
       envelope = await ask(deps, settings, event);
     } catch (error) {
       askError = error;
-      envelope = { v: 1, directives: [] };
+      envelope = adapterEmptyEnvelope(event);
+      if (askError) structuredGuardWarning(logger, 'pact-dsh: upstream session.start evaluation failed', {
+        code: 'UPSTREAM_EVALUATE_FAILED',
+        reason: boundedGuardField(askError?.message ?? String(askError), 512),
+      });
     }
     const conflictRecord = {
       code: 'PACT_PROJECT_MEMORY_CONFLICT',
@@ -1472,6 +1529,7 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
     );
     return {
       v: 1,
+      meta: adapterEnvelopeMeta(event),
       directives: [{
         kind: 'notify',
         level: 'warning',
@@ -2378,15 +2436,18 @@ export function wire(ctx, settings, deps) {
     // A07: a native patch is projected to the pinned single-path trackers only
     // when it unambiguously names one Add/Update File target. Every limited
     // plan gets one structured warning and no fabricated file_path.
+    let limitedPatch = null;
     if (exec?.name === 'apply_patch') {
       const patchPlan = tools.inspectPatchTargets(exec.name, exec.arguments);
       if (patchPlan.kind === 'limited') {
+        limitedPatch = patchPlan;
         deps.logger?.warn?.('pact-dsh: PATCH_TRACKING_LIMITED ' + JSON.stringify({
           code: 'PATCH_TRACKING_LIMITED',
           boundary: 'tools/pre-execute',
           native: 'apply_patch',
           reason: patchPlan.reason,
           targetCount: patchPlan.targetCount,
+          worktreeGuardMode: decisions.modeOf('worktree_guard', settings),
         }));
       }
     }
@@ -2401,6 +2462,20 @@ export function wire(ctx, settings, deps) {
     if (composite) {
       deps.logger?.warn?.('pact-dsh: ' + composite);
       return { kind: 'deny', reason: composite };
+    }
+    // Cold#2: a native patch whose target cannot be tracked unambiguously must
+    // not slip past the pinned worktree guard by dodging file_path tracking.
+    // Under enforcement it is refused before the tool executes; the reason is
+    // adapter-authored and tells the caller how to make the call trackable.
+    if (limitedPatch && decisions.shouldEnforce('worktree_guard', settings)) {
+      return {
+        kind: 'deny',
+        reason: 'PATCH_TRACKING_LIMITED (' + limitedPatch.reason + '): this apply_patch call cannot be '
+          + 'tracked as a single file target, so the worktree guard refused it before execution. '
+          + 'Split the edit into separate apply_patch calls, each with exactly one unambiguous '
+          + 'Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or '
+          + 'multiple files in one patch.',
+      };
     }
     if (event?.tool?.canonical === 'SendMessage') {
       const target = String(event?.tool?.input?.agent ?? event?.tool?.input?.to ?? '').trim();
@@ -2425,15 +2500,17 @@ export function wire(ctx, settings, deps) {
       sandboxPolicy:
         event?.tool?.native === 'run_code' ? resolveSandboxPolicy(ctx, exec) : undefined,
     });
+    let policyShadowed = false;
     if (policy) {
       if (decisions.shouldEnforce(policy.rule, settings)) {
         return { kind: 'deny', reason: policy.reason };
       }
       if (decisions.modeOf(policy.rule, settings) === 'shadow') {
+        policyShadowed = true;
         deps.logger?.warn?.(`pact-dsh: PACT would have denied (${policy.rule}): ${policy.reason}`);
       }
     }
-    const envelope = await ask(deps, settings, event);
+    const envelope = await ask(deps, settings, event, { failClosed: true, boundary: 'tools/pre-execute' });
     const { decision, shadowed } = decisions.decidePre(
       decisions.visibleDirectives(envelope.directives ?? [], settings),
       settings,
@@ -2456,7 +2533,7 @@ export function wire(ctx, settings, deps) {
         const guided = decisions.withTurnStopGuidance(decision.reason, stopIntent.stopReason, attribution);
         return { kind: 'deny', reason: guided };
       }
-      if (shadowed) {
+      if (shadowed || policyShadowed) {
         deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
           code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
           shadowed: true,
@@ -2481,7 +2558,7 @@ export function wire(ctx, settings, deps) {
     // decision allowed the call: an enforced or shadowed refusal/defer wins and
     // suppresses them. Each inject is delivered once, in emitted order; notify
     // is logging only and is never injected.
-    if (!decision && !shadowed) {
+    if (!decision && !shadowed && !policyShadowed) {
       const advisories = decisions.additivePre(envelope.directives ?? [], settings);
       const injects = advisories.filter((advisory) => advisory.kind === 'inject');
       const notices = advisories.filter((advisory) => advisory.kind === 'notify');
@@ -2564,7 +2641,7 @@ export function wire(ctx, settings, deps) {
       if (prior && prior.turnKey.endsWith(':__no_turn__')) turnSteerState.delete(preStepSession);
     }
     const event = events.promptEvent(payload, ctx);
-    const envelope = await ask(deps, settings, event);
+    const envelope = await ask(deps, settings, event, { failClosed: true, boundary: 'agent/pre-step' });
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const refusal = decisions.refusalOf(directives);
     const refusalGate = decisions.directiveGate(refusal);

@@ -2,25 +2,34 @@
 // Runtime witness driver for F-01 (A05/A08/A10 + D2) and D7 (A11-A14).
 // Drives the REAL adapter bridge (wire) over the REAL Node HarnessWorker ->
 // Python worker -> pinned vendor hooks, against fresh scratch state only.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [mode, scratchArg, wtArg] = process.argv.slice(2);
+const [mode, scratchArg, wtArg, legacyToolsArg] = process.argv.slice(2);
 if (!['f01', 'd7'].includes(mode) || !scratchArg || !wtArg) {
-  throw new Error('usage: runtime_witness_driver.mjs <f01|d7> <scratch> <worktree>');
+  throw new Error('usage: runtime_witness_driver.mjs <f01|d7> <scratch> <worktree> [archived-old-tools-mjs-for-f01]');
 }
 const scratch = path.resolve(scratchArg);
 const WT = path.resolve(wtArg);
 const modUrl = (rel) => pathToFileURL(path.join(WT, rel)).href;
 const { wire, normalizeConfig, dependenciesFor } = await import(modUrl('adapters/dsh/index.js'));
 const decisions = await import(modUrl('adapters/dsh/lib/decisions.js'));
+const events = await import(modUrl('adapters/dsh/lib/events.js'));
 const { HarnessWorker } = await import(modUrl('adapters/dsh/lib/worker.js'));
+let legacyTools = null;
+if (mode === 'f01') {
+  if (!legacyToolsArg) throw new Error('f01 requires the runner-provided archived old tools.mjs path');
+  legacyTools = await import(pathToFileURL(path.resolve(legacyToolsArg)).href);
+  if (typeof legacyTools.normalizeToolResult !== 'function') throw new Error('archived old tools module has no normalizeToolResult export');
+}
 
 const pluginRoot = path.join(WT, 'vendor/pact-plugin/pact-plugin');
 const python = 'python3';
 const LEARN_SESSION = 'aaaaaaaa-0000-4000-8000-000000000101';
 const STALL_TEAM = 'session-acceptance-stall';
+const OK_LINE = '\u2713 Merged pull request #42 (Fix things)';
 
 function mkdirp(dir) { fs.mkdirSync(dir, { recursive: true }); }
 function writeJson(file, value) { mkdirp(path.dirname(file)); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n'); }
@@ -40,6 +49,23 @@ function listing(root) {
   return out.sort();
 }
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
+function installedForegroundBashResult(cwd, text = OK_LINE) {
+  // Installed @deepseek-ai/dsh-tool-bash 0.3.0-rc.3 foreground return shape.
+  // This is the real nested DTO, NOT a synthetic flat {stdout,stderr,exitCode}.
+  return {
+    kind: 'foreground', cwd, exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 120000,
+    stdout: { text, truncated: false }, stderr: { text: '', truncated: false },
+  };
+}
+function installedTerminalForegroundResult() {
+  // Installed @deepseek-ai/dsh-tool-terminal 0.3.0-rc.3 output schema:
+  // kind, viewport, waitReason (enum), sessionStatus (required), truncated.
+  // All five are required; additionalProperties is false.
+  return {
+    kind: 'foreground', viewport: OK_LINE + '\r\n[exit 0]',
+    waitReason: 'inferred_idle', sessionStatus: { kind: 'running' }, truncated: false,
+  };
+}
 
 function makeContext() {
   const handlers = new Map();
@@ -144,7 +170,7 @@ async function runF01Arm(spec, index) {
     arm: spec.name, description: spec.description, command: spec.command, expectRetired: spec.expectRetired,
     root: path.basename(armRoot), projectSlug: path.basename(projectDir),
     workerEnvExport: { CLAUDE_CONFIG_DIR: 'stateRoot' },
-    calls: [], tokens: {}, logs: [], finalState: null,
+    calls: [], tokens: {}, logs: [], rawPostResult: null, finalState: null,
   };
   const snapshot = (label) => { trace.tokens[label] = listing(stateRoot); };
   const askQuestion = {
@@ -153,7 +179,7 @@ async function runF01Arm(spec, index) {
       { label: 'Yes, merge', description: 'Run \`' + spec.command + '\`' },
       { label: 'Cancel', description: 'Abort the merge' },
     ],
-    multiSelect: false,
+    multi_select: false,
   };
   try {
     snapshot('initial');
@@ -171,12 +197,32 @@ async function runF01Arm(spec, index) {
       snapshot('afterNegativeControlPre');
       return trace;
     }
+    if (spec.unrelatedFailureControl) {
+      // The approval token is live. An unrelated non-merge Bash command is
+      // allowed by pinned pre (not destructive), then fails with a typed
+      // non-interrupt error. Pinned post must not retire a merge token for a
+      // failed command that is not a merge/close operation. The next identical
+      // merge call must still be allowed by the same live token.
+      const unrelatedArgs = { command: './unrelated.sh' };
+      await recordCall(bridge, trace, (b) => b.pre(execFor('bash', clone(unrelatedArgs), projectDir, 'unrelated-pre')));
+      snapshot('afterUnrelatedPre');
+      const unresolvedRaw = { isError: true, error: { message: 'Exit code 1\n./unrelated.sh: command failed (not a merge operation)', info: { name: 'CommandFailedError' } } };
+      trace.rawPostResult = clone(unresolvedRaw);
+      await recordCall(bridge, trace, (b) => b.post(execFor('bash', clone(unrelatedArgs), projectDir, 'unrelated-pre'), clone(unresolvedRaw)));
+      snapshot('afterPost');
+      await recordCall(bridge, trace, (b) => b.pre(execFor(spec.preTool, clone(spec.preArgs), projectDir, 'next-identical-pre')));
+      snapshot('afterNextPre');
+      trace.finalState = readJson(path.join(stateRoot, 'pact-filler-state', LEARN_SESSION + '.json'));
+      return trace;
+    }
     // Pre with freshly minted approval token.
     await recordCall(bridge, trace, (b) => b.pre(execFor(spec.preTool, clone(spec.preArgs), projectDir, 'approved-pre', spec.execExtra || {})));
     snapshot('afterApprovedPre');
     // Post (success or typed failure) for the same native tool call.
     const postExec = execFor(spec.preTool, clone(spec.preArgs), projectDir, 'approved-pre', spec.execExtra || {});
-    await recordCall(bridge, trace, (b) => b.post(postExec, clone(spec.postResult)));
+    const resolvedPostResult = typeof spec.postResult === 'function' ? spec.postResult(projectDir) : clone(spec.postResult);
+    trace.rawPostResult = clone(resolvedPostResult);
+    await recordCall(bridge, trace, (b) => b.post(postExec, clone(resolvedPostResult)));
     snapshot('afterPost');
     // Next identical call: denied iff the token was retired; allowed iff still active.
     await recordCall(bridge, trace, (b) => b.pre(execFor(spec.preTool, clone(spec.preArgs), projectDir, 'next-identical-pre', spec.execExtra || {})));
@@ -192,46 +238,146 @@ async function runF01Arm(spec, index) {
 async function runF01() {
   const merge = 'gh pr merge 42 --squash';
   const notify = merge + ' && ./notify.sh';
-  const okLine = '\u2713 Merged pull request #42 (Fix things)';
   const bashPre = { preTool: 'bash', preArgs: { command: merge } };
   const terminalPre = { preTool: 'terminal_send', preArgs: { text: merge } };
+  const realDtoSuccess = (projectDir) => ({ value: installedForegroundBashResult(projectDir) });
+  const dtoVariant = (mutate) => (projectDir) => {
+    const dto = installedForegroundBashResult(projectDir);
+    mutate(dto);
+    return { value: dto };
+  };
+  // rc.3 installed @deepseek-ai/dsh-tool-bash and dsh-tool-terminal fixtures.
+  // Positive arms use it verbatim (dynamic cwd is each scratch project).
+  // Negative DTO arms each change ONE completion/stream/kind factor so the
+  // discriminator proves each guard independently, not just generic failure.
   const specs = [
-    { name: 'native-success-retires', description: 'Native DSH bash completed-success shape normalizes and pinned post retires token.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, stderr: '', exitCode: 0 } }, expectRetired: true },
+    { name: 'native-foreground-dto-success-retires', description: 'Installed DSH tool-bash foreground canonical DTO with nested stdout/stderr streams, kind foreground, exitCode 0, signal null, timedOut/aborted false normalizes to flat completed-success shape; pinned post retires token immediately.', command: merge,
+      ...bashPre, postResult: realDtoSuccess, expectRetired: true },
     { name: 'compound-merge-success-notify-failure-retires', description: 'Compound command merge succeeded then notify step failed: typed error message string + typed is_interrupt:false reaches pinned PostToolUseFailure and retires.', command: notify,
       preTool: 'bash', preArgs: { command: notify },
-      postResult: { isError: true, error: { message: 'Exit code 1\n' + okLine + '\nnotify: failed', info: { name: 'CommandFailedError' } } }, expectRetired: true },
+      postResult: { isError: true, error: { message: 'Exit code 1\n' + OK_LINE + '\nnotify: failed', info: { name: 'CommandFailedError' } } }, expectRetired: true },
     { name: 'conflict-failed-call-keeps-token', description: 'Failed merge with typed non-interrupt error showing op failure keeps token for retry.', command: merge,
       ...bashPre,
       postResult: { isError: true, error: { message: 'Exit code 1\nX Pull request #42 is not mergeable: checks failing', info: { name: 'CommandFailedError' } } }, expectRetired: false },
+    { name: 'unrelated-failed-call-keeps-token', description: 'After mint, a separate unrelated non-merge Bash command ./unrelated.sh fails with typed CommandFailedError; pinned failure hook does not retire the merge token, and the next identical merge pre remains allowed by the still-live token.', command: merge,
+      ...bashPre, unrelatedFailureControl: true, postResult: null, expectRetired: false },
     { name: 'known-interruption-keeps-token', description: 'Known interruption (AbortError + aborted signal, is_interrupt:true) keeps token even when message carries a merge success line.', command: merge,
       ...bashPre, execExtra: { signal: AbortSignal.abort() },
-      postResult: { isError: true, error: { message: 'Aborted after command output:\n' + okLine, info: { name: 'AbortError' } } }, expectRetired: false },
+      postResult: { isError: true, error: { message: 'Aborted after command output:\n' + OK_LINE, info: { name: 'AbortError' } } }, expectRetired: false },
     { name: 'unknown-interruption-fails-closed-keeps-token', description: 'Unknown interruption: event emits is_interrupt:null; adapter must fail closed as legacy is_interrupt:true, so token stays even with success-looking message.', command: merge,
       ...bashPre,
-      postResult: { isError: true, error: { message: 'Killed after command output:\n' + okLine } }, expectRetired: false },
-    { name: 'foreground-terminal-send-retires', description: 'DSH terminal_send foreground viewport normalizes to Bash success shape and retires token.', command: merge,
-      ...terminalPre, postResult: { value: { kind: 'foreground', viewport: okLine + '\r\n[exit 0]' } }, expectRetired: true },
+      postResult: { isError: true, error: { message: 'Killed after command output:\n' + OK_LINE } }, expectRetired: false },
+    { name: 'foreground-terminal-send-retires', description: 'Installed rc.3 DSH terminal_send foreground result (kind, viewport, waitReason, sessionStatus, truncated) normalizes to Bash success shape and retires token.', command: merge,
+      ...terminalPre, postResult: () => ({ value: installedTerminalForegroundResult() }), expectRetired: true },
     { name: 'background-terminal-send-keeps-token', description: 'DSH terminal_send background is dispatched, not completed; passthrough {value} does not retire token.', command: merge,
       ...terminalPre, postResult: { value: { kind: 'background', jobId: 'job-42' } }, expectRetired: false },
-    { name: 'promoted-terminal-send-keeps-token', description: 'DSH terminal_send promoted is dispatched, not completed; passthrough {value} does not retire token.', command: merge,
+    { name: 'promoted-terminal-send-keeps-token', description: 'Synthetic unknown-kind control: installed rc.3 DSH terminal_send emits only foreground or background, never promoted. An unknown/dispatched non-foreground kind stays wrapped {value} and does not retire token.', command: merge,
       ...terminalPre, postResult: { value: { kind: 'promoted', jobId: 'job-42', output: '' } }, expectRetired: false },
-    { name: 'ask-user-question-positive-mint-control', description: 'Positive control: affirmative answers still mint a token; foreground success then retires it.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, stderr: '', exitCode: 0 } }, expectRetired: true },
+    { name: 'ask-user-question-positive-mint-control', description: 'Positive control: affirmative answers still mint a token; a real installed foreground Bash DTO success then retires it.', command: merge,
+      ...bashPre, postResult: realDtoSuccess, expectRetired: true },
     { name: 'negative-ask-cancel-does-not-mint', description: 'Negative control: a Cancel answer does not mint a merge approval; pre denied and no token exists.', command: merge,
       ...bashPre, answer: 'Cancel', askNegativeControl: true, postResult: null, expectRetired: true },
-    { name: 'negative-unormalized-exitCode-1-keeps-token', description: 'Discriminating negative shape: native bash result with exitCode 1 keeps {value} wrapper, pinned post sees no normalized stdout, token stays active.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, stderr: '', exitCode: 1 } }, expectRetired: false },
-    { name: 'negative-unormalized-string-exitCode-keeps-token', description: 'Discriminating negative shape: exitCode "0" string is not literal 0, keeps {value} wrapper, token stays active.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, stderr: '', exitCode: '0' } }, expectRetired: false },
-    { name: 'negative-unormalized-missing-stderr-keeps-token', description: 'Discriminating negative shape: missing string stderr keeps {value} wrapper, token stays active.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, exitCode: 0 } }, expectRetired: false },
-    { name: 'negative-unormalized-signal-present-keeps-token', description: 'Discriminating negative shape: present signal even with exitCode 0 keeps {value} wrapper, token stays active.', command: merge,
-      ...bashPre, postResult: { value: { stdout: okLine, stderr: '', exitCode: 0, signal: 'SIGTERM' } }, expectRetired: false },
+    { name: 'negative-dto-nonzero-exitCode-keeps-token', description: 'Malformed/failed foreground DTO mutant: exitCode 1 with success-looking nested stdout must stay wrapped {value}, so pinned post sees no completed success and token stays active until next pre consumes a use.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.exitCode = 1; }), expectRetired: false },
+    { name: 'negative-dto-timedOut-keeps-token', description: 'Foreground DTO mutant: timedOut true even with exitCode 0 and nested success stdout must stay wrapped {value}; token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.timedOut = true; }), expectRetired: false },
+    { name: 'negative-dto-aborted-keeps-token', description: 'Foreground DTO mutant: aborted true even with exitCode 0 and nested success stdout must stay wrapped {value}; token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.aborted = true; }), expectRetired: false },
+    { name: 'negative-dto-signal-keeps-token', description: 'Foreground DTO mutant: non-null signal SIGTERM even with exitCode 0 and nested success stdout must stay wrapped {value}; token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.signal = 'SIGTERM'; }), expectRetired: false },
+    { name: 'negative-dto-wrong-stdout-shape-keeps-token', description: 'Malformed nested DTO mutant: stdout is a bare string instead of the installed {text,truncated} stream object; must stay wrapped {value}, token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.stdout = OK_LINE; }), expectRetired: false },
+    { name: 'negative-dto-wrong-stderr-shape-keeps-token', description: 'Malformed nested DTO mutant: stderr is a bare string instead of the installed {text,truncated} stream object; must stay wrapped {value}, token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.stderr = ''; }), expectRetired: false },
+    { name: 'negative-dto-missing-stderr-keeps-token', description: 'Malformed partial DTO mutant: stderr stream is absent; must stay wrapped {value}, token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { delete dto.stderr; }), expectRetired: false },
+    { name: 'negative-dto-string-exitCode-keeps-token', description: 'Malformed DTO mutant: exitCode is string "0" instead of numeric literal 0; must stay wrapped {value}, token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.exitCode = '0'; }), expectRetired: false },
+    { name: 'negative-dto-background-kind-keeps-token', description: 'Non-success kind mutant: otherwise-success nested DTO with kind background is dispatched-not-complete and must stay wrapped {value}; token stays active.', command: merge,
+      ...bashPre, postResult: dtoVariant((dto) => { dto.kind = 'background'; }), expectRetired: false },
   ];
   const arms = [];
   for (let index = 0; index < specs.length; index += 1) arms.push(await runF01Arm(specs[index], index));
-  return { mode: 'f01', environment: envInfo(), worktree: WT, scratch, arms };
+  const legacyNormalizerControl = await runLegacyNormalizerControl();
+  return { mode: 'f01', environment: envInfo(), worktree: WT, scratch, arms, legacyNormalizerControl };
+}
+
+// Negative discriminator for F-RC-01: load the archived pre-fix normalizer
+// (git d5ae tools.js bytes, sha256 verified by the runner) from an isolated
+// scratch copy. Feed its output into the REAL worker for the same installed
+// foreground DTO that the current arm normalizes. The old shape is {value:DTO},
+// so pinned post must leave the token active; only the current normalized
+// flat result retires. No product file is changed or hot-patched.
+async function runLegacyNormalizerControl() {
+  const merge = 'gh pr merge 42 --squash';
+  const root = path.join(scratch, 'old');
+  const projectDir = path.join(root, 'project');
+  const stateRoot = path.join(root, 'config');
+  mkdirp(projectDir); mkdirp(stateRoot);
+  const legacyPath = path.resolve(legacyToolsArg);
+  const loadedSha256 = createHash('sha256').update(fs.readFileSync(legacyPath)).digest('hex');
+  const bridge = await setupBridge({
+    stateRoot, config: { mode: 'enforce', enforceGates: ['merge_guard_pre'], gates: {} },
+  });
+  const nativeResult = installedForegroundBashResult(projectDir);
+  const control = {
+    kind: 'archived_pre_fix_normalizer_output_into_real_worker',
+    oldNormalizerLoadedSha256: loadedSha256, nativeResult: clone(nativeResult),
+    currentNormalizerOnSameDto: null, oldNormalizedOutput: null, eventSentToWorker: null,
+    legacyPost: null, calls: [], tokens: {}, logs: [], finalState: null,
+  };
+  const snapshot = (label) => { control.tokens[label] = listing(stateRoot); };
+  const askQuestion = {
+    id: 'merge-confirm', question: 'Confirm merge of PR #42 to main?', header: 'Merge',
+    options: [
+      { label: 'Yes, merge', description: 'Run `' + merge + '`' },
+      { label: 'Cancel', description: 'Abort the merge' },
+    ],
+    multi_select: false,
+  };
+  try {
+    snapshot('initial');
+    await recordCall(bridge, control, (b) => b.pre(execFor('bash', { command: merge }, projectDir, 'legacy-baseline-pre')));
+    snapshot('afterBaselinePre');
+    const askExec = execFor('ask_user_question', { questions: [askQuestion] }, projectDir, 'legacy-ask');
+    await recordCall(bridge, control, (b) => b.post(askExec, { value: { answers: [{ id: 'merge-confirm', selected: ['Yes, merge'] }] } }));
+    snapshot('afterAsk');
+    const args = { command: merge };
+    await recordCall(bridge, control, (b) => b.pre(execFor('bash', clone(args), projectDir, 'legacy-approved-pre')));
+    snapshot('afterApprovedPre');
+    const postExec = execFor('bash', clone(args), projectDir, 'legacy-approved-pre');
+    // Build the EventV1 wrapper with current events.js, then replace its
+    // normalized tool.result with the archived old normalizer's output. This
+    // isolates the old normalization behavior while keeping the real current
+    // worker/Python adapter/pinned hook downstream.
+    const currentEvent = events.toolEvent('tool.post', postExec, bridge.cap.ctx, { value: clone(nativeResult) });
+    control.currentNormalizerOnSameDto = currentEvent.tool?.result === undefined ? null : clone(currentEvent.tool.result);
+    const oldOutput = legacyTools.normalizeToolResult('Bash', clone(args), clone(nativeResult), 'bash');
+    control.oldNormalizedOutput = oldOutput === undefined ? null : clone(oldOutput);
+    const oldEvent = JSON.parse(JSON.stringify(currentEvent));
+    oldEvent.tool.result = oldOutput === undefined ? null : clone(oldOutput);
+    control.eventSentToWorker = clone(oldEvent);
+    const evalMark = bridge.evaluations.length;
+    const logMark = bridge.cap.logs.length;
+    let envelope = null; let error = null;
+    try { envelope = await bridge.deps.evaluate(oldEvent); }
+    catch (e) { error = { name: e?.name ?? 'Error', message: String(e?.message ?? e), code: e?.code ?? null }; }
+    const captured = bridge.evaluations.slice(evalMark);
+    control.legacyPost = {
+      envelope: envelope === undefined || envelope === null ? null : clone(envelope),
+      error, events: captured.map((e) => clone(e.event)), evaluations: captured.map((e) => clone(e.envelope)),
+      logs: clone(bridge.cap.logs.slice(logMark)),
+    };
+    control.calls.push({ label: 'archived-old-normalizer-post', result: envelope ? clone(envelope) : null, error, events: captured.map((e) => clone(e.event)), evaluations: captured.map((e) => clone(e.envelope)), logs: clone(bridge.cap.logs.slice(logMark)) });
+    snapshot('afterLegacyPost');
+    await recordCall(bridge, control, (b) => b.pre(execFor('bash', clone(args), projectDir, 'legacy-next-identical-pre')));
+    snapshot('afterNextPre');
+    control.finalState = readJson(path.join(stateRoot, 'pact-filler-state', LEARN_SESSION + '.json'));
+    return control;
+  } finally {
+    control.logs = clone(bridge.cap.logs);
+    await bridge.stop();
+  }
 }
 
 function envInfo() { return { cwd: process.cwd(), envKeys: Object.keys(process.env).sort() }; }

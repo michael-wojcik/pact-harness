@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import frozen_fixture
+
 CLOSED = "closed_verified_not_a_defect"
 
 
@@ -24,9 +26,15 @@ def _now() -> str:
 
 
 def default_frozen_report() -> Path:
-    wt = Path(__file__).resolve().parents[2]
-    return (wt.parent / "dsh-behavioral-parity-analysis-2026-12-16" / "docs" / "review"
-            / "dsh-behavioral-parity-2026-12-16" / "verification" / "verification-report.json")
+    """Default to the hash-verified committed fixture; explicit paths stay live.
+
+    A missing fixture is an input error, never a reason to read an ambient
+    sibling worktree or silently skip dispositions.
+    """
+    try:
+        return frozen_fixture.default_frozen_report()
+    except frozen_fixture.FrozenFixtureError as exc:
+        raise DispositionInputError(str(exc)) from exc
 
 
 def _sha(path: Path) -> str:

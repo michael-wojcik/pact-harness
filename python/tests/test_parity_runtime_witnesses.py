@@ -37,10 +37,23 @@ def traces():
     env = receipts._probe_env(WT, scratch)
     out = {}
     try:
+        # The F-RC-01 discriminating control imports only this scratch copy of the
+        # reviewed pre-fix tools.js blob; the worktree adapter is never modified.
+        old_blob = subprocess.run(
+            ["git", "show", f"{rw.LEGACY_TOOLS_COMMIT}:{rw.LEGACY_TOOLS_PATH}"],
+            cwd=str(WT), capture_output=True, timeout=30,
+        )
+        assert old_blob.returncode == 0, old_blob.stderr[-500:]
+        assert rw.sha_bytes(old_blob.stdout) == rw.LEGACY_TOOLS_SHA256
+        old_copy = scratch / "archived_old_tools_d5ae.mjs"
+        old_copy.write_bytes(old_blob.stdout)
+        old_copy.chmod(0o644)
         for mode in ("f01", "d7"):
+            argv = [node, str(WT / "tools/parity_witnesses/runtime_witness_driver.mjs"), mode, str(scratch), str(WT)]
+            if mode == "f01":
+                argv.append(str(old_copy))
             proc = subprocess.run(
-                [node, str(WT / "tools/parity_witnesses/runtime_witness_driver.mjs"), mode, str(scratch), str(WT)],
-                cwd=str(WT), env=env, capture_output=True, text=True, timeout=180,
+                argv, cwd=str(WT), env=env, capture_output=True, text=True, timeout=180,
             )
             assert proc.returncode == 0, proc.stderr[-3000:]
             out[mode] = json.loads(proc.stdout)
@@ -80,27 +93,164 @@ def test_fingerprint_changes_reports_changed_added_and_removed_paths():
 def test_f01_fresh_real_bridge_arm_matrix_all_pass(traces):
     preds, observed = rw.evaluate_f01(traces["f01"])
     assert [k for k, v in preds.items() if not v] == []
-    assert len(preds) == 379
+    assert len(preds) == 596
     assert observed["allPredicatesPassed"] is True
     assert observed["failedPredicates"] == []
     assert [a["arm"] for a in observed["arms"]] == rw.ARM_ORDER
+    assert len(observed["arms"]) == 20
     by_name = {a["arm"]: a for a in observed["arms"]}
-    assert "base" not in by_name["native-success-retires"]["tokensByStage"]["afterPost"]
+    # F-RC-01: the successful native arm must carry the real installed foreground
+    # DTO shape in rawPostResult, while the normalized event payload is flat.
+    native = by_name["native-foreground-dto-success-retires"]
+    raw_dto = native["rawNativePostResult"]["value"]
+    assert native["rawNativePostResult"] == native["expectedRawNativePostResult"]
+    assert raw_dto == native["rawNativePostResult"]["value"]
+    assert set(raw_dto) == {"kind", "cwd", "exitCode", "signal", "timedOut", "aborted", "timeoutMs", "stdout", "stderr"}
+    assert raw_dto["kind"] == "foreground" and raw_dto["cwd"].endswith("/project")
+    assert raw_dto["exitCode"] == 0 and raw_dto["signal"] is None
+    assert raw_dto["timedOut"] is False and raw_dto["aborted"] is False
+    assert raw_dto["stdout"] == {"text": rw.OK_LINE, "truncated": False}
+    assert raw_dto["stderr"] == {"text": "", "truncated": False}
+    assert native["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+    assert "base" not in native["tokensByStage"]["afterPost"]
+    assert native["tokensByStage"]["afterPost"] == ["consumed", "use-1"]
+    ask_native = by_name["ask-user-question-positive-mint-control"]
+    assert ask_native["rawNativePostResult"] == ask_native["expectedRawNativePostResult"]
+    assert ask_native["rawNativePostResult"]["value"]["kind"] == "foreground"
+    assert ask_native["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+    # The ask fixture must use the authoritative rc.3 snake_case input field,
+    # not the earlier camelCase guess, and the snake_case field must survive
+    # normalization unchanged into the real worker input.
+    ask_arm = _arm(traces["f01"], "ask-user-question-positive-mint-control")
+    question = ask_arm["calls"][1]["events"][0]["tool"]["input"]["questions"][0]
+    assert question["multi_select"] is False and "multiSelect" not in question
+    # rc.3 installed terminal foreground DTO has five required fields; the raw
+    # fixture is exact, while the real normalizer emits only flat Bash shape.
+    terminal = by_name["foreground-terminal-send-retires"]
+    raw_terminal = terminal["rawNativePostResult"]["value"]
+    expected_terminal = rw.terminal_foreground_dto()
+    assert raw_terminal == expected_terminal
+    assert terminal["rawNativePostResult"] == terminal["expectedRawNativePostResult"]
+    assert set(expected_terminal) == {"kind", "viewport", "waitReason", "sessionStatus", "truncated"}
+    assert expected_terminal["waitReason"] == "inferred_idle" and expected_terminal["sessionStatus"] == {"kind": "running"}
+    assert terminal["calls"][3]["normalizedToolPayload"] == {"stdout": rw.OK_LINE + "\r\n[exit 0]", "stderr": "", "interrupted": False}
+    assert terminal["tokensByStage"]["afterPost"] == ["consumed", "use-1"]
+    # Installed rc.3 emits no promoted terminal result; this arm is explicitly
+    # an unknown-kind synthetic negative control, not a native-shape claim.
+    promoted = by_name["promoted-terminal-send-keeps-token"]
+    assert promoted["rawNativePostResult"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
+    assert promoted["calls"][3]["normalizedToolPayload"] == {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
     assert "base" not in by_name["compound-merge-success-notify-failure-retires"]["tokensByStage"]["afterPost"]
-    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token"):
-        assert "base" in by_name[name]["tokensByStage"]["afterPost"]
-        assert by_name[name]["tokensByStage"]["afterNextPre"] == ["consumed", "use-1", "use-2"]
+    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.NEGATIVE_DTO_ARMS):
+        assert "base" in by_name[name]["tokensByStage"]["afterPost"], name
+        assert by_name[name]["tokensByStage"]["afterNextPre"] == ["consumed", "use-1", "use-2"], name
+    unrelated = by_name["unrelated-failed-call-keeps-token"]
+    assert unrelated["tokensByStage"]["afterPost"] == ["base"]
+    assert unrelated["tokensByStage"]["afterNextPre"] == ["base", "use-1"]
+    assert unrelated["calls"][3]["normalizedToolPayload"]["is_interrupt"] is False
     assert all(v == [] for v in by_name["negative-ask-cancel-does-not-mint"]["tokensByStage"].values())
     assert rw.NORMALIZED_EXPECT["unknown-interruption-fails-closed-keeps-token"]["is_interrupt"] is None
     assert rw.NORMALIZED_EXPECT["compound-merge-success-notify-failure-retires"]["is_interrupt"] is False
+    # Each negative DTO arm must retain the real mutated native DTO wrapped as {value:...}.
+    for name in rw.NEGATIVE_DTO_ARMS:
+        arm = by_name[name]
+        raw = arm["rawNativePostResult"]["value"]
+        assert arm["calls"][3]["normalizedToolPayload"] == {"value": raw}, name
+        assert arm["calls"][3]["expectedNormalizedToolPayload"] == {"value": raw}, name
+        assert "base" in arm["tokensByStage"]["afterPost"], name
+    # The archived old normalizer control shows a real pinned downstream consequence.
+    legacy = observed["legacyNormalizerControl"]
+    assert legacy["oldNormalizerLoadedSha256"] == rw.LEGACY_TOOLS_SHA256
+    assert legacy["nativeResult"] == raw_dto | {"cwd": legacy["nativeResult"]["cwd"]}
+    assert legacy["currentNormalizerOnSameDto"] == {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+    assert legacy["oldNormalizedOutput"] == {"value": legacy["nativeResult"]}
+    assert legacy["eventSentToWorker"]["tool"]["result"] == legacy["oldNormalizedOutput"]
+    assert legacy["tokensByStage"]["afterLegacyPost"] == ["base", "use-1"]
+    assert legacy["tokensByStage"]["afterNextPre"] == ["consumed", "use-1", "use-2"]
 
 
 def test_f01_rejects_unnormalized_native_success_shape(traces):
+    # Simulate pre-FRC-01 behavior: the real foreground DTO leaks through wrapped
+    # as {value:DTO} instead of becoming the flat hook-facing result.
     bad = copy.deepcopy(traces["f01"])
-    call = _arm(bad, "native-success-retires")["calls"][3]
-    call["events"][0]["tool"]["result"] = {"value": {"stdout": rw.OK_LINE, "stderr": "", "exitCode": 0}}
+    arm = _arm(bad, "native-foreground-dto-success-retires")
+    dto = copy.deepcopy(arm["rawPostResult"]["value"])
+    arm["calls"][3]["events"][0]["tool"]["result"] = {"value": dto}
     preds, observed = rw.evaluate_f01(bad)
-    assert preds["f01.native-success-retires.normalized_event_payload_exact"] is False
+    assert preds["f01.native-foreground-dto-success-retires.normalized_event_payload_exact"] is False
+    assert observed["allPredicatesPassed"] is False
+
+
+def test_f01_rejects_wrong_or_stale_native_fixture(traces):
+    bad = copy.deepcopy(traces["f01"])
+    arm = _arm(bad, "native-foreground-dto-success-retires")
+    arm["rawPostResult"]["value"]["kind"] = "background"
+    arm["calls"][3]["events"][0]["tool"]["result"] = {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+    preds, _ = rw.evaluate_f01(bad)
+    assert preds["f01.native-foreground-dto-success-retires.raw_native_post_result_exact"] is False
+
+
+def test_f01_rejects_incomplete_stale_terminal_fixture(traces):
+    # An earlier fixture carried only {kind,viewport}; rc.3 requires all five
+    # fields. Even if the normalized payload were right, the receipt predicate
+    # must reject the stale raw fixture.
+    for missing in ("waitReason", "sessionStatus", "truncated"):
+        bad = copy.deepcopy(traces["f01"])
+        arm = _arm(bad, "foreground-terminal-send-retires")
+        del arm["rawPostResult"]["value"][missing]
+        preds, observed = rw.evaluate_f01(bad)
+        assert preds["f01.foreground-terminal-send-retires.raw_native_post_result_exact"] is False, missing
+        assert observed["allPredicatesPassed"] is False, missing
+
+
+def test_f01_rejects_any_negative_dto_mutated_into_flat_success(traces):
+    for name in rw.NEGATIVE_DTO_ARMS:
+        bad = copy.deepcopy(traces["f01"])
+        arm = _arm(bad, name)
+        arm["calls"][3]["events"][0]["tool"]["result"] = {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+        preds, observed = rw.evaluate_f01(bad)
+        assert preds[f"f01.{name}.normalized_event_payload_exact"] is False, name
+        assert observed["allPredicatesPassed"] is False, name
+
+
+def test_f01_archived_d5ae_control_discriminates_and_rejects_tampering(traces):
+    good = copy.deepcopy(traces["f01"])
+    preds, observed = rw.evaluate_f01(good)
+    assert observed["allPredicatesPassed"] is True
+    assert sum(k.startswith("f01.legacy_control.") for k in preds) == 25
+    # A witness that claimed the old module flattened the DTO must fail.
+    bad = copy.deepcopy(good)
+    legacy = bad["legacyNormalizerControl"]
+    legacy["oldNormalizedOutput"] = {"stdout": rw.OK_LINE, "stderr": "", "interrupted": False}
+    preds, _ = rw.evaluate_f01(bad)
+    assert preds["f01.legacy_control.old_normalizer_wraps_same_dto"] is False
+    assert preds["f01.legacy_control.old_vs_current_output_discriminates"] is False
+    assert preds["f01.legacy_control.worker_event_carries_old_wrapped_output"] is False
+    # A witness that claimed the old normalizer retired the token must fail.
+    bad2 = copy.deepcopy(good)
+    legacy2 = bad2["legacyNormalizerControl"]
+    paths = legacy2["tokens"]["afterLegacyPost"]
+    base = next(p for p in paths if not p.endswith(".use-1"))
+    legacy2["tokens"]["afterLegacyPost"] = [base + ".consumed", base + ".use-1"]
+    preds2, _ = rw.evaluate_f01(bad2)
+    assert preds2["f01.legacy_control.old_d5ae_normalizer_fails_to_retire_token"] is False
+    # Dropping the archived control altogether must also fail.
+    bad3 = copy.deepcopy(good)
+    del bad3["legacyNormalizerControl"]
+    preds3, observed3 = rw.evaluate_f01(bad3)
+    assert preds3["f01.legacy_control.present"] is False
+    assert observed3["allPredicatesPassed"] is False
+
+
+def test_f01_rejects_wrongful_retirement_after_unrelated_failed_call(traces):
+    bad = copy.deepcopy(traces["f01"])
+    arm = _arm(bad, rw.UNRELATED_ARM)
+    base = arm["tokens"]["afterPost"][0]
+    arm["tokens"]["afterPost"] = [base + ".consumed", base + ".use-1"]
+    preds, observed = rw.evaluate_f01(bad)
+    assert preds[f"f01.{rw.UNRELATED_ARM}.token_kept_unchanged_after_unrelated_failure"] is False
+    assert preds[f"f01.{rw.UNRELATED_ARM}.token_active_after_post"] is False
+    assert preds[f"f01.{rw.UNRELATED_ARM}.no_consumed_token_any_stage"] is False
     assert observed["allPredicatesPassed"] is False
 
 
@@ -118,7 +268,7 @@ def test_f01_rejects_wrong_failure_interrupt_classification(traces):
 
 
 def test_f01_rejects_wrongful_retirement_for_conflict_and_interruption(traces):
-    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token"):
+    for name in ("conflict-failed-call-keeps-token", "known-interruption-keeps-token", "unknown-interruption-fails-closed-keeps-token", "background-terminal-send-keeps-token", "promoted-terminal-send-keeps-token", *rw.NEGATIVE_DTO_ARMS):
         bad = copy.deepcopy(traces["f01"])
         arm = _arm(bad, name)
         base = next(p for p in arm["tokens"]["afterPost"] if not p.endswith(".use-1"))
@@ -130,7 +280,7 @@ def test_f01_rejects_wrongful_retirement_for_conflict_and_interruption(traces):
 
 def test_f01_rejects_missing_negative_control_arm(traces):
     bad = copy.deepcopy(traces["f01"])
-    bad["arms"] = [a for a in bad["arms"] if a["arm"] != "negative-unormalized-signal-present-keeps-token"]
+    bad["arms"] = [a for a in bad["arms"] if a["arm"] != "negative-dto-signal-keeps-token"]
     preds, observed = rw.evaluate_f01(bad)
     assert preds["f01.structure.arm_order"] is False
     assert observed["allPredicatesPassed"] is False
@@ -247,6 +397,14 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
             rec = json.loads(path.read_text())
             assert rec["receiptId"] == suffix
             assert rec["comparison"]["result"] == "match"
+            if suffix.startswith("EV-RUNTIME-F01"):
+                legacy_meta = rec["tool"]["legacyPreFixNormalizer"]
+                assert legacy_meta["sha256"] == rw.LEGACY_TOOLS_SHA256
+                legacy_archive = root / legacy_meta["archivePath"]
+                assert legacy_archive.exists() and (legacy_archive.stat().st_mode & 0o777) == 0o444
+                assert rw.sha_bytes(legacy_archive.read_bytes()) == rw.LEGACY_TOOLS_SHA256
+                assert rec["comparison"]["predicateResults"]["f01.legacy_control.old_d5ae_normalizer_fails_to_retire_token"] is True
+                assert rec["observed"]["legacyNormalizerControl"]["oldNormalizedOutput"]["value"]["kind"] == "foreground"
             script = root / rec["script"]["archivePath"]
             assert script.exists()
             assert (script.stat().st_mode & 0o777) == 0o444
@@ -254,5 +412,6 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
             for raw in rec["rawArtifacts"]:
                 p = root / raw["path"]
                 assert p.exists() and rw.sha_bytes(p.read_bytes()) == raw["sha256"] and p.stat().st_size == raw["bytes"]
+        assert audit["archiveVerification"]["objectCount"] == 3
     finally:
         shutil.rmtree(root, ignore_errors=True)

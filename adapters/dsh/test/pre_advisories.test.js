@@ -98,7 +98,7 @@ test('notify_logged_not_injected', async (t) => {
 test('absent_sink_warns_once', async (t) => {
   const h = makeHarness(t, { agentInject: false, envelope: v1([inject('one'), inject('two', { gate: 'task_claim_gate' })]) });
   const { result } = await h.pre('bash', { command: 'true' });
-  assert.deepEqual(result, ALLOW)
+  assert.deepEqual(result, ALLOW);
   const unavailable = h.warnings.filter((line) => line.includes('INJECT_SINK_UNAVAILABLE'));
   assert.equal(unavailable.length, 1, 'one structured warning for the call despite two injects');
   const payload = JSON.parse(unavailable[0].slice(unavailable[0].indexOf('{')));
@@ -134,7 +134,7 @@ test('refusal_suppresses_inject_and_keeps_deny', async (t) => {
   const enforced = makeHarness(t, {
     config: { mode: 'enforce' },
     envelope: v1([
-      { kind: 'deny', reason: 'merge blocked', gate: 'merge_guard_pre' },
+      { kind: 'deny', reason: 'merge blocked', rule: 'merge_guard_pre' },
       notify('should not render'),
       inject('should not inject', { gate: 'merge_guard_pre' }),
     ]),
@@ -149,7 +149,7 @@ test('refusal_suppresses_inject_and_keeps_deny', async (t) => {
   const shadowed = makeHarness(t, {
     config: { mode: 'shadow', gates: { merge_guard_pre: 'shadow' } },
     envelope: v1([
-      { kind: 'deny', reason: 'merge would block', gate: 'merge_guard_pre' },
+      { kind: 'deny', reason: 'merge would block', rule: 'merge_guard_pre' },
       inject('should not inject in shadow refusal', { gate: 'merge_guard_pre' }),
     ]),
   });
@@ -159,8 +159,8 @@ test('refusal_suppresses_inject_and_keeps_deny', async (t) => {
   assert.ok(shadowed.warnings.some((line) => line.includes('PACT would have denied (merge_guard_pre)')));
 
   for (const blocking of [
-    { kind: 'ask', reason: 'approve?', gate: 'merge_guard_pre' },
-    { kind: 'cancel', gate: 'merge_guard_pre' },
+    { kind: 'ask', reason: 'approve?' },
+    { kind: 'cancel' },
   ]) {
     const h = makeHarness(t, { config: { mode: 'enforce' }, envelope: v1([blocking, inject('suppressed', { gate: 'merge_guard_pre' })]) });
     const { result: decision } = await h.pre('bash', { command: 'true' });
@@ -172,7 +172,7 @@ test('refusal_suppresses_inject_and_keeps_deny', async (t) => {
   /* Native ask defer still calls next() without additive injects. */
   const nativeAsk = makeHarness(t, {
     config: { mode: 'enforce' },
-    envelope: v1([{ kind: 'ask', reason: 'plan approval', gate: 'merge_guard_pre' }, inject('suppressed on native ask')]),
+    envelope: v1([{ kind: 'ask', reason: 'plan approval' }, inject('suppressed on native ask')]),
   });
   const nativeResult = await nativeAsk.pre('exit_plan_mode', {});
   assert.deepEqual(nativeResult.result, ALLOW);
@@ -222,4 +222,139 @@ test('composite_warns_and_mutates_nothing', async (t) => {
   assert.deepEqual(ownerOnly.result, ALLOW);
   assert.equal(h.evaluated.length, 2);
   assert.equal(h.warnings.filter((line) => line.includes('COMPOSITE_TASK_WRITE_UNREPRESENTABLE')).length, variants.length);
+});
+test('policy_shadow_refusal_suppresses_additive_advisories', async (t) => {
+  for (const native of ['workflow', 'ralph']) {
+    const h = makeHarness(t, {
+      config: { mode: 'shadow', enforceGates: [], gates: { native_dispatch: 'shadow' } },
+      envelope: v1([
+        inject('dispatch_gate advisory ' + native, { gate: 'dispatch_gate' }),
+        notify('handoff advisory ' + native, { gate: 'handoff_ordering_gate' }),
+      ]),
+    });
+    const args = native === 'workflow' ? { script: 'return 1' } : { objective: 'ship it' };
+    const { result } = await h.pre(native, args);
+    assert.deepEqual(result, ALLOW, 'policy refusal is shadowed, not enforced');
+    assert.equal(h.nextCalls, 1);
+    assert.equal(h.evaluated.length, 1, 'hook is still evaluated; only additive delivery is suppressed');
+    assert.equal(h.injected.length, 0, 'shadow policy refusal must not inject additive advisories');
+    assert.ok(h.warnings.some((line) => line.includes('PACT would have denied (native_dispatch):')), 'the shadow refusal is logged');
+    assert.equal(h.warnings.some((line) => line.includes('PACT advisory') || line.includes('advisory ' + native)), false, 'neither notify nor inject is rendered after a shadow refusal');
+  }
+});
+
+function patchWarnings(warnings) {
+  return warnings
+    .filter((line) => line.startsWith('pact-dsh: PATCH_TRACKING_LIMITED '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))) );
+}
+
+test('limited_patch_enforced_denies_before_worker_with_repair_guidance', async (t) => {
+  const limited = [
+    {
+      reason: 'multiple_targets', targetCount: 2,
+      patch: ['*** Begin Patch', '*** Add File: one.txt', '+one', '*** Add File: two.txt', '+two', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'delete_not_supported', targetCount: 1,
+      patch: ['*** Begin Patch', '*** Delete File: gone.txt', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'move_rename_or_copy_not_supported', targetCount: 1,
+      patch: ['*** Begin Patch', '*** Update File: old.txt', '*** Move to: new.txt', '@@', '-old', '+new', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'multiple_targets', targetCount: 2,
+      patch: ['*** Begin Patch', '*** Add File: added.txt', '+new', '*** Update File: existing.txt', '@@', '-old', '+new', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'move_rename_or_copy_not_supported', targetCount: 1,
+      patch: ['*** Begin Patch', '*** Update File: source.txt', '*** Rename to: dest.txt', '@@', '-a', '+b', '*** End Patch'].join('\n'),
+    },
+    {
+      reason: 'content_outside_target', targetCount: 0,
+      patch: ['*** Begin Patch', 'not a diff and outside any target', '*** End Patch'].join('\n'),
+    },
+  ];
+  for (const variant of limited) {
+    const h = makeHarness(t, {
+      config: { mode: 'shadow', gates: { worktree_guard: 'enforce' } },
+      envelope: v1([inject('must not be delivered on refusal', { gate: 'worktree_guard' })]),
+    });
+    const args = { patch: variant.patch };
+    const { result, exec } = await h.pre('apply_patch', args);
+    assert.equal(result.kind, 'deny', variant.reason + ' must be refused under worktree_guard enforce');
+    assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason'], 'model-visible deny uses the strict PreToolDecision shape');
+    assert.equal(result.reason, 'PATCH_TRACKING_LIMITED (' + variant.reason + '): this apply_patch call cannot be '
+      + 'tracked as a single file target, so the worktree guard refused it before execution. '
+      + 'Split the edit into separate apply_patch calls, each with exactly one unambiguous '
+      + 'Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or '
+      + 'multiple files in one patch.');
+    assert.match(result.reason, /refused it before execution/);
+    assert.match(result.reason, /Split the edit into separate apply_patch calls/i);
+    assert.match(result.reason, /exactly one unambiguous Add File or Update File header/);
+    assert.equal(h.evaluated.length, 0, 'a limited patch never reaches the worker');
+    assert.equal(h.nextCalls, 0, 'a limited patch never reaches tool execution');
+    assert.equal(h.injected.length, 0);
+    assert.deepEqual(exec.arguments, args, 'native patch is untouched');
+    assert.equal(exec.arguments.file_path, undefined);
+    const warnings = patchWarnings(h.warnings);
+    assert.equal(warnings.length, 1, 'one structured warning per limited call');
+    assert.deepEqual(warnings[0], {
+      code: 'PATCH_TRACKING_LIMITED', boundary: 'tools/pre-execute', native: 'apply_patch',
+      reason: variant.reason, targetCount: variant.targetCount, worktreeGuardMode: 'enforce',
+    });
+  }
+});
+
+test('single_add_or_update_patch_allowed_and_tracked_under_enforce', async (t) => {
+  const singles = [
+    { target: 'src/new.js', patch: ['*** Begin Patch', '*** Add File: src/new.js', '+export const x = 1;', '*** End Patch'].join('\n') },
+    {
+      target: 'src/only.js',
+      patch: ['*** Begin Patch', '*** Update File: src/only.js', '@@', '-old', '+new', '*** End of File', '*** End Patch'].join('\n'),
+    },
+  ];
+  for (const variant of singles) {
+    const h = makeHarness(t, {
+      config: { mode: 'shadow', gates: { worktree_guard: 'enforce' } },
+      envelope: v1([]),
+    });
+    const args = { patch: variant.patch };
+    const { result, exec } = await h.pre('apply_patch', args);
+    assert.deepEqual(result, ALLOW, 'a single unambiguous Add/Update patch remains allowed');
+    assert.equal(h.nextCalls, 1);
+    assert.equal(h.evaluated.length, 1);
+    assert.equal(h.evaluated[0].kind, 'tool.pre');
+    assert.equal(h.evaluated[0].tool.canonical, 'Edit');
+    assert.equal(h.evaluated[0].tool.native, 'apply_patch');
+    assert.equal(h.evaluated[0].tool.input.file_path, variant.target, 'single target projected for pinned trackers');
+    assert.deepEqual(h.warnings, [], 'a trackable single-target patch emits no limited warning');
+    assert.deepEqual(exec.arguments, args, 'native arguments are not rewritten');
+    assert.equal(Object.prototype.hasOwnProperty.call(args, 'file_path'), false);
+  }
+});
+
+test('limited_patch_shadow_and_off_warn_honestly_without_enforcement', async (t) => {
+  const patch = ['*** Begin Patch', '*** Add File: one.txt', '+one', '*** Add File: two.txt', '+two', '*** End Patch'].join('\n');
+  for (const guardMode of ['shadow', 'off']) {
+    const h = makeHarness(t, {
+      config: { mode: 'shadow', enforceGates: [], gates: { worktree_guard: guardMode } },
+      envelope: v1([inject('advisory still allowed here', { gate: 'dispatch_gate' })]),
+    });
+    const args = { patch };
+    const { result, exec } = await h.pre('apply_patch', args);
+    assert.deepEqual(result, ALLOW, guardMode + ' must not refuse the call');
+    assert.equal(h.nextCalls, 1);
+    assert.equal(h.evaluated.length, 1);
+    assert.equal(h.evaluated[0].tool.input.file_path, undefined, 'no fabricated target is presented to hooks');
+    assert.deepEqual(exec.arguments, args);
+    const warnings = patchWarnings(h.warnings);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].code, 'PATCH_TRACKING_LIMITED');
+    assert.equal(warnings[0].reason, 'multiple_targets');
+    assert.equal(warnings[0].targetCount, 2);
+    assert.equal(warnings[0].worktreeGuardMode, guardMode);
+    assert.equal(h.warnings.some((line) => /refused it before execution/.test(line)), false, 'log never claims enforcement happened');
+  }
 });

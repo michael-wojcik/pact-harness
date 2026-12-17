@@ -123,7 +123,7 @@ function upstreamFor(fx, owner, options = {}) {
     if (options.afterWrite) await options.afterWrite({ updated, baseline, block, sessionDir });
     return options.envelope ?? {
       v: 1,
-      directives: [{ kind: 'inject', gate: 'bootstrap_gate', text: 'bootstrap context for ' + owner.team }],
+      directives: [{ kind: 'inject', gate: 'bootstrap_gate', text: 'bootstrap context for ' + owner.team, target: 'step', source: 'pact' }],
       meta: { hook: 'session_init', event: 'session.start', adapter: 'dsh' },
     };
   };
@@ -515,7 +515,7 @@ test('real_two_process_startups_one_coherent_owner', async (t) => {
     '    const baseline = guard.computeBaseline({ document: updated, base: rpc.target.base, path: rpc.target.path, prior: { count: null, state: "not_found" } });',
     '    fs.mkdirSync(path.dirname(rpc.baselinePath), { recursive: true, mode: 0o700 });',
     '    fs.writeFileSync(rpc.baselinePath, JSON.stringify(baseline) + NL, { mode: 0o600 });',
-    '    return { v: 1, directives: [{ kind: "inject", gate: "bootstrap_gate", text: "bootstrap context for " + cfg.owner.team }], meta: { hook: "session_init", event: "session.start", adapter: "dsh" } };',
+    '    return { v: 1, directives: [{ kind: "inject", gate: "bootstrap_gate", text: "bootstrap context for " + cfg.owner.team, target: "step", source: "pact" }], meta: { hook: "session_init", event: "session.start", adapter: "dsh" } };',
     '  };',
     '  wire(ctx, normalizeConfig({ mode: "shadow", enforceGates: [], stateRoot: cfg.stateRoot }), { logger, home: cfg.home, worker: { resolveProjectMemory: async () => rpc }, evaluate, makeMessage: (text) => ({ role: "user", content: [{ type: "text", text }] }) });',
     '  await ctx.emit("agent/created", { agent, source: "startup" });',

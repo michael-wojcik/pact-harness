@@ -10,11 +10,11 @@ from pact_harness.adapters.base import LegacyFrame
 from pact_harness.contract import Directive, EventV1, SessionRef, ToolRef
 from pact_harness.engine import EngineConfig, evaluate, fold
 from pact_harness.runtime.abi import HookRun
-from pact_harness.runtime.decode import DecodedHook
+from pact_harness.runtime.decode import TURN_STOP_MISSING_REASON, DecodedHook, decode_hook_output
 from pact_harness.runtime.env import HookEnv
 from pact_harness.runtime.launch import HookResult
 from pact_harness.runtime.registry import HookRegistration
-from pact_harness.contract import EnvelopeMeta, EnvelopeV1, EnvelopeV2, envelope_for
+from pact_harness.contract import EnvelopeMeta, EnvelopeV1, EnvelopeV2, envelope_for, dumps_envelope, loads_envelope
 
 
 def run_of(hook: str, *directives: Directive, problem: str | None = None) -> HookRun:
@@ -198,3 +198,155 @@ def test_turn_stop_is_additive_and_preserves_relative_order() -> None:
     meta = EnvelopeMeta(hook="a", event="tool.pre", adapter="dsh")
     assert isinstance(envelope_for(meta, folded), EnvelopeV2)
     assert isinstance(envelope_for(meta, (Directive.inject("one", target="step", source="a"),)), EnvelopeV1)
+
+
+def decoded_run_of(hook: str, payload: dict) -> HookRun:
+    """A HookRun whose directives came through the real payload decoder."""
+    import json
+    from pact_harness.runtime.decode import decode_hook_output
+
+    decoded = decode_hook_output(
+        hook=hook,
+        exit_code=0,
+        stdout=json.dumps(payload).encode("utf-8"),
+        stderr=b"",
+    )
+    registration = HookRegistration(
+        event="PreToolUse",
+        group_index=0,
+        command_index=0,
+        matcher=None,
+        script=Path("/tmp") / f"{hook}.py",
+        hook=hook,
+        timeout_s=None,
+        async_=False,
+    )
+    result = HookResult(
+        hook=hook,
+        script=registration.script,
+        exit=0,
+        stdout=json.dumps(payload).encode("utf-8"),
+        stderr=b"",
+        duration_ms=1,
+    )
+    return HookRun(registration=registration, result=result, decoded=decoded)
+
+
+def test_multiple_hook_turn_stops_coalesce_with_block_into_valid_v2(monkeypatch) -> None:
+    block = decoded_run_of("stop_block_gate", {"decision": "block", "reason": "acceptance is incomplete"})
+    first = decoded_run_of("first_stop_gate", {"continue": False, "stopReason": "first authored reason"})
+    second = decoded_run_of("second_stop_gate", {"continue": False, "stopReason": "second reason must lose"})
+    runs = (first, block, second)
+    folded = fold(runs, event_of())
+    assert kinds(folded) == ["block", "turn_stop"]
+    stop = folded[1]
+    assert isinstance(stop, Directive)
+    assert stop.continue_ is False
+    assert stop.stop_reason == "first authored reason"
+    assert folded[0].gate == "stop_block_gate"
+    assert folded[0].reason == "acceptance is incomplete"
+
+    envelope = evaluate_with(monkeypatch, runs)
+    assert isinstance(envelope, EnvelopeV2)
+    assert kinds(envelope.directives) == ["block", "turn_stop"]
+    assert sum(d.kind == "turn_stop" for d in envelope.directives) == 1
+    wire = envelope.to_dict()
+    assert wire["v"] == 2
+    encoded = dumps_envelope(envelope)
+    round_tripped = loads_envelope(encoded)
+    assert round_tripped == envelope
+    assert dumps_envelope(round_tripped) == encoded
+    assert [d["kind"] for d in wire["directives"]].count("turn_stop") == 1
+    assert wire["directives"][0] == {
+        "kind": "block",
+        "reason": "acceptance is incomplete",
+        "gate": "stop_block_gate",
+    }
+
+
+def test_turn_stop_coalescing_is_first_authored_reason_and_fallback_only_when_missing(monkeypatch) -> None:
+    missing = Directive.turn_stop(TURN_STOP_MISSING_REASON)
+    later = Directive.turn_stop("later authored reason")
+    earlier = Directive.turn_stop("earlier authored reason")
+    later_duplicate = Directive.turn_stop("second authored reason")
+
+    # First stop has no usable reason: the first later authored reason wins,
+    # while the single stop stays in the first stop's additive slot.
+    mixed = fold(
+        (
+            run_of("advice_a", Directive.inject("before", target="step", source="advice_a")),
+            run_of("missing_stop", missing),
+            run_of("advice_b", Directive.notify("between")),
+            run_of("later_stop", later),
+            run_of("last_stop", later_duplicate),
+        ),
+        event_of(),
+    )
+    assert kinds(mixed) == ["inject", "turn_stop", "notify"]
+    assert mixed[1].stop_reason == "later authored reason"
+    assert mixed[1].continue_ is False
+
+    # An earlier authored reason wins over every later one.
+    authored_first = fold(
+        (run_of("first_stop", earlier), run_of("second_stop", later_duplicate)),
+        event_of(),
+    )
+    assert kinds(authored_first) == ["turn_stop"]
+    assert authored_first[0].stop_reason == "earlier authored reason"
+
+    # Real decoder output distinguishes an authored reason equal to the
+    # adapter's fixed fallback text from the fallback generated for a missing
+    # reason. An authored literal is never replaced by a later hook's reason.
+    literal = decoded_run_of(
+        "literal_stop_gate", {"continue": False, "stopReason": TURN_STOP_MISSING_REASON}
+    )
+    later_real = decoded_run_of(
+        "later_stop_gate", {"continue": False, "stopReason": "later reason loses"}
+    )
+    literal_first = fold((literal, later_real), event_of())
+    assert kinds(literal_first) == ["turn_stop"]
+    assert literal_first[0].stop_reason == TURN_STOP_MISSING_REASON
+
+    # A genuinely missing decoded reason is replaced by the first later
+    # authored reason, still represented by a single stop.
+    real_missing = decoded_run_of("missing_stop_gate", {"continue": False})
+    missing_then_authored = fold((real_missing, later_real), event_of())
+    assert kinds(missing_then_authored) == ["turn_stop"]
+    assert missing_then_authored[0].stop_reason == "later reason loses"
+
+    # All missing reasons still produce exactly one stop with the fixed text.
+    all_missing = fold(
+        (run_of("missing_one", missing), run_of("missing_two", Directive.turn_stop(TURN_STOP_MISSING_REASON))),
+        event_of(),
+    )
+    assert kinds(all_missing) == ["turn_stop"]
+    assert all_missing[0].stop_reason == TURN_STOP_MISSING_REASON
+
+    # Refusal, advisories and stop survive together, still one stop, valid v2.
+    runs = (
+        run_of("deny_gate", Directive.deny("blocked", rule="deny_gate")),
+        run_of("a_stop", missing),
+        run_of("b_advisory", Directive.inject("keep me", target="step", source="b_advisory")),
+        run_of("c_stop", earlier),
+    )
+    envelope = evaluate_with(monkeypatch, runs)
+    assert isinstance(envelope, EnvelopeV2)
+    assert kinds(envelope.directives) == ["deny", "turn_stop", "inject"]
+    assert envelope.directives[0].reason == "blocked"
+    assert envelope.directives[1].stop_reason == "earlier authored reason"
+    assert envelope.directives[2].text == "keep me"
+    assert loads_envelope(dumps_envelope(envelope)) == envelope
+
+
+def test_coalesced_turn_stop_keeps_ordinary_v1_bytes_unchanged(monkeypatch) -> None:
+    runs = (
+        run_of("advice_gate", Directive.inject("advice", target="step", source="advice_gate", gate="advice_gate")),
+        run_of("deny_gate", Directive.deny("blocked", rule="deny_gate")),
+    )
+    envelope = evaluate_with(monkeypatch, runs)
+    assert isinstance(envelope, EnvelopeV1)
+    encoded = dumps_envelope(envelope)
+    assert encoded == dumps_envelope(envelope)
+    assert loads_envelope(encoded) == envelope
+    assert envelope.to_dict()["v"] == 1
+    assert "turn_stop" not in encoded

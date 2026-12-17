@@ -877,16 +877,17 @@ def test_alias_declaration_negative_controls() -> None:
             for failure in report.failures
         ), (field, value, report.failures)
 
-    # A live/witness claim is not provable from the dated snapshot.
-    payload = catalog_with_aliases()
-    payload["aliases"][0]["availability"] = "live"  # type: ignore[index]
-    payload["aliases"][0]["evidence"] = "witness"  # type: ignore[index]
-    report = evaluate(payload)
-    assert any(
-        failure.startswith("alias_evidence_not_packaged_source: pwsh")
-        for failure in report.failures
-    )
-    assert "alias_live_not_observed: pwsh" in report.failures
+    # A live/witness claim is not provable from the dated snapshot. The
+    # packaged/source classification already rejects it; there is no separate
+    # "live but unobserved" classification because no alias may be live here.
+    for evidence in ("witness", "source"):
+        payload = catalog_with_aliases()
+        payload["aliases"][0]["availability"] = "live"  # type: ignore[index]
+        payload["aliases"][0]["evidence"] = evidence  # type: ignore[index]
+        report = evaluate(payload)
+        assert report.failures == (
+            f"alias_evidence_not_packaged_source: pwsh (availability live, evidence {evidence})",
+        ), report.failures
 
     # Missing alias fields (here mutating/policy/gate/reason) fail closed.
     payload = catalog_with_aliases()

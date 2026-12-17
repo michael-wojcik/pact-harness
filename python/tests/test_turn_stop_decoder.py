@@ -52,6 +52,41 @@ def test_call5_combined_deny_turn_stop() -> None:
     assert turn_stop.stop_reason == "stop after refusal"
 
 
+def test_unicode_astral_reason_bound_is_code_points_and_never_split() -> None:
+    """Decoded stopReason bounds and truncates by code point, preserving whole astral characters."""
+    astral = "\U0001f680"  # rocket, one code point / two UTF-16 code units
+    # 1001 astral code points exceed 2000 UTF-16 code units. The decoder must
+    # still retain them unchanged: its bound is measured in code points.
+    astral_1001 = astral * 1001
+    decoded_1001 = run({"continue": False, "stopReason": astral_1001}).directives[0]
+    assert decoded_1001.stop_reason == astral_1001
+    assert len(decoded_1001.stop_reason) == 1001
+    assert decoded_1001.to_dict()["stop_reason"] == astral_1001
+    # The decoder reserves space for its truncation marker inside the 2000
+    # code point wire budget: 1952 code points fit without truncation, and
+    # the next code point triggers a marked head-bound of 1952 + newline + marker.
+    head = 1952
+    exact = run({"continue": False, "stopReason": astral * head}).directives[0]
+    assert exact.stop_reason == astral * head
+    assert len(exact.stop_reason) == head
+    truncated = run({"continue": False, "stopReason": astral * (head + 1)}).directives[0]
+    assert truncated.stop_reason == astral * head + "\n[text truncated; showing first 1952 characters]"
+    assert len(truncated.stop_reason) == TURN_STOP_REASON_MAX_CHARS
+    assert len(truncated.stop_reason) == 1952 + 1 + 47
+    # Not merely accepted: a 2001-code-point reason is head-bounded with a
+    # fit-in-bound marker, and every retained character is a whole rocket.
+    over = astral * (TURN_STOP_REASON_MAX_CHARS + 1)
+    bounded = run({"continue": False, "stopReason": over}).directives[0].stop_reason
+    assert len(bounded) <= TURN_STOP_REASON_MAX_CHARS
+    assert "\n[text truncated; showing" in bounded
+    prefix = bounded.split("\n[text truncated; showing", 1)[0]
+    assert prefix and set(prefix) == {astral}
+    assert prefix == astral * len(prefix)
+    assert bounded.startswith(prefix)
+    assert len(bounded) == TURN_STOP_REASON_MAX_CHARS
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in bounded)
+
+
 def test_stop_only_not_silent() -> None:
     decoded = run({"continue": False})
     assert kinds(decoded) == ["turn_stop"]

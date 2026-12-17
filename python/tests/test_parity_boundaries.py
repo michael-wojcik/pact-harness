@@ -20,9 +20,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tools.parity_evidence import archive, boundaries, probe_fork, receipts
+from tools.parity_evidence import archive, boundaries, frozen_fixture, probe_fork, receipts
 
-REAL_EVIDENCE = ROOT / "docs/review/dsh-parity-remediation-2026-12-17/evidence"
+REAL_FROZEN_ANALYSIS = Path("/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16")
 HOOKS = ROOT / "vendor/pact-plugin/pact-plugin/hooks"
 
 
@@ -34,33 +34,74 @@ def _json(path: Path):
 def test_forge_frozen_inputs_immutable_and_lineage_bug_retained():
     parsed = probe_fork.verify_frozen_inputs()
     assert set(parsed) == {"l1_core.py", "scenarios_a.py", "probe_l1.py"}
+    fixture = probe_fork.FIXTURE_ARCHIVE_PATH
+    assert fixture == ROOT / probe_fork.FIXTURE_ARCHIVE_REL
+    raw_archive = fixture.read_bytes()
+    assert len(raw_archive) == probe_fork.FIXTURE_ARCHIVE_BYTES == 1550908
+    assert hashlib.sha256(raw_archive).hexdigest() == probe_fork.FIXTURE_ARCHIVE_SHA256
     for name, data in parsed.items():
         assert hashlib.sha256(data).hexdigest() == probe_fork.FROZEN_HASHES[name]
-        frozen = probe_fork.FROZEN_BASELINE_WT / probe_fork.FROZEN_SCRIPTS_REL / name
-        assert frozen.read_bytes() == data
+    assert fixture.read_bytes() == raw_archive, "fixture must be immutable across verification"
     text = parsed["scenarios_a.py"].decode("utf-8")
     # The immutable original still dereferences forge independently of isinstance.
     assert "record_ok = (" in text and "isinstance(forge, dict)" in text
     assert "or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT))" in text
     assert "forge-service-absent" in text
-    assert probe_fork.FORK_VERSION == "af-01-probe-fork-v1"
+    assert probe_fork.FORK_VERSION == "af-01-probe-fork-v2"
+    assert "a.host_evidence(" not in probe_fork.ORIGINAL_DRIVER and "No host_evidence() or live install is run." in probe_fork.ORIGINAL_DRIVER
+    assert '\"forge\": None' in probe_fork.ORIGINAL_DRIVER
+    assert "liveHostTimingMeasured" in probe_fork.ORIGINAL_DRIVER and "liveHostTimingMeasured" in probe_fork.CORRECTED_DRIVER
     assert "forgeAbsent" in probe_fork.CORRECTED_DRIVER and "normalized_forge_state" in probe_fork.CORRECTED_DRIVER
     assert probe_fork.ORIGINAL_RECEIPT_ID == "EV-AF01-ORIGINAL"
     assert probe_fork.RETRY_RECEIPT_ID == "EV-AF01-RETRY"
 
 
 def test_forge_changed_frozen_script_fails_closed(tmp_path, monkeypatch):
-    frozen = probe_fork.FROZEN_BASELINE_WT / probe_fork.FROZEN_SCRIPTS_REL
-    for name in ("l1_core.py", "scenarios_a.py", "probe_l1.py"):
-        target = tmp_path / probe_fork.FROZEN_SCRIPTS_REL / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(frozen / name, target)
-    monkeypatch.setattr(probe_fork, "FROZEN_BASELINE_WT", tmp_path)
+    import io
+    import tarfile
+    members, _info = probe_fork.load_fixture()
+    assert len(members) == 211
     assert probe_fork.verify_frozen_inputs()
-    with open(tmp_path / probe_fork.FROZEN_SCRIPTS_REL / "scenarios_a.py", "ab") as handle:
-        handle.write(b"\n# mutation must not run\n")
-    with pytest.raises(RuntimeError, match="frozen input hash mismatch"):
-        probe_fork.verify_frozen_inputs()
+    missing = tmp_path / "absent.tar.gz"
+    with pytest.raises(RuntimeError, match="fixture archive missing"):
+        probe_fork.load_fixture(missing)
+    corrupt = tmp_path / "corrupt.tar.gz"
+    corrupt.write_bytes(probe_fork.FIXTURE_ARCHIVE_PATH.read_bytes() + b"x")
+    with pytest.raises(RuntimeError, match="fixture mismatch"):
+        probe_fork.load_fixture(corrupt)
+    # Build an archive that passes the outer archive pin but carries mutated frozen bytes.
+    changed = dict(members)
+    script = (probe_fork.FROZEN_SCRIPTS_REL / "scenarios_a.py").as_posix()
+    changed[script] += b"\n# mutation must not run\n"
+    mutated = tmp_path / "mutated-members.tar.gz"
+    with open(mutated, "wb") as raw:
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+            for name in sorted(changed):
+                payload = changed[name]
+                item = tarfile.TarInfo(name)
+                item.size = len(payload); item.mtime = 0; item.uid = 0; item.gid = 0; item.mode = 0o644
+                tf.addfile(item, io.BytesIO(payload))
+    mutated_bytes = mutated.read_bytes()
+    monkeypatch.setattr(probe_fork, "FIXTURE_ARCHIVE_SHA256", hashlib.sha256(mutated_bytes).hexdigest())
+    monkeypatch.setattr(probe_fork, "FIXTURE_ARCHIVE_BYTES", len(mutated_bytes))
+    with pytest.raises(RuntimeError, match="frozen input hash mismatch for scenarios_a.py"):
+        probe_fork.load_fixture(mutated)
+    # A missing frozen member is also rejected, never defaulted.
+    changed = dict(members); del changed[script]
+    pruned = tmp_path / "pruned-members.tar.gz"
+    with open(pruned, "wb") as raw:
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+            for name in sorted(changed):
+                payload = changed[name]
+                item = tarfile.TarInfo(name)
+                item.size = len(payload); item.mtime = 0; item.uid = 0; item.gid = 0; item.mode = 0o644
+                tf.addfile(item, io.BytesIO(payload))
+    pruned_bytes = pruned.read_bytes()
+    monkeypatch.setattr(probe_fork, "FIXTURE_ARCHIVE_SHA256", hashlib.sha256(pruned_bytes).hexdigest())
+    # Keep the pinned count: a pruned archive is rejected before any member is trusted.
+    monkeypatch.setattr(probe_fork, "FIXTURE_ARCHIVE_BYTES", len(pruned_bytes))
+    with pytest.raises(RuntimeError, match="member count mismatch"):
+        probe_fork.load_fixture(pruned)
 
 
 def test_forge_none_is_explicit_absent_typed_never_exception(tmp_path):
@@ -179,30 +220,60 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert original["receiptId"] == "EV-AF01-ORIGINAL" and retry["receiptId"] == "EV-AF01-RETRY"
     assert original["comparison"]["result"] == "match" and retry["comparison"]["result"] == "match"
     assert original["supersedes"] is None and retry["supersedes"] == "EV-AF01-ORIGINAL"
+    for controlled_receipt in (original, retry):
+        assert controlled_receipt["baseline"]["head"] == probe_fork.FIXTURE_BASELINE_HEAD
+        assert controlled_receipt["baseline"]["hostVersion"] == "0.3.0-rc.3"
+        assert controlled_receipt["inputs"]["controlledEvidence"]["liveHostTimingMeasured"] is False
+    assert original["baseline"]["worktree"].startswith("committed-fixture://")
     assert "AF-01" in original["rows"] and "ROADMAP-G58-forge-readiness" in original["rows"]
     err = original["observed"]["observed_error"]
     assert err["type"] == "AttributeError" and "'NoneType' object has no attribute 'get'" in err["message"]
     assert "probe_g58" in err["traceback"] and "scenarios_a.py" in err["traceback"]
     assert original["observed"]["forgePresent"] is False and original["observed"]["activationPresent"] is True
+    original_observed = original["observed"]
+    assert original_observed["forgeInputWasNone"] is True and original_observed["liveHostTimingMeasured"] is False
+    assert original_observed["controlledEvidence"]["controlledEvidence"] is True
+    assert "no live DSH host invocation" in original_observed["controlledEvidence"]["input"]
+    assert original_observed["controlledEvidence"]["fixture"]["archiveSha256"] == probe_fork.FIXTURE_ARCHIVE_SHA256
+    assert original_observed["lineage"] == {"role": "original", "predecessor": None, "successorReceiptId": "EV-AF01-RETRY"}
+    assert original_observed["environment"]["cwd"] == os.getcwd()
     raw_original = _json(root / "raw/EV-AF01-ORIGINAL/report.json")
     assert raw_original["observed_error"]["type"] == "AttributeError"
+    assert raw_original["forgeInputWasNone"] is True and raw_original["forgePathExists"] is False
+    assert raw_original["activationSource"] == "controlled-explicit-absent-input"
+    assert raw_original["controlledSessionId"] == "af01-controlled-explicit-absent-session"
+    assert raw_original["liveHostTimingMeasured"] is False and raw_original["driver"] == "original"
+    assert "snapshot" in raw_original
     fixed = retry["observed"]
     assert fixed["observed_error"] is None and fixed["forge_absent"] is True
-    assert fixed["recordOk"] is False and fixed["forge"] is None and fixed["forge_present"] is False
+    assert fixed["recordOk"] is False and fixed["forgePresent"] is False and "forge" not in fixed
+    assert fixed["corrected_record_ok_none"] is False and fixed["no_unhandled_rejection"] is True
+    assert fixed["mode"] == "corrected-fork" and fixed["liveHostTimingMeasured"] is False
+    assert fixed["controlledInput"]["forge"] == "explicit Python None"
+    assert fixed["controlledInput"]["forgePathExists"] is False
+    assert fixed["controlledEvidence"]["liveHostTimingMeasured"] is False
+    disclosure = fixed["controlledEvidence"]["input"].lower()
+    assert "no live" in disclosure and "no measurement" in disclosure
+    assert any("controlled" in item.lower() and "does not claim live" in item.lower() for item in retry["limitations"])
     assert fixed["typed_state"]["status"] == "not_applicable" and fixed["typed_state"]["reason"] == "forge-service-absent"
     assert fixed["typed_state"]["source"] == "explicit-absent-observation"
     assert fixed["readiness"]["status"] == "timeout" and fixed["readiness"]["timedOut"] is True
     assert fixed["readiness"]["reason"] == "forge-readiness-record-not-observed-within-bound"
+    assert fixed["readiness"]["timeoutMs"] == 1000 and fixed["readinessTimeoutSeconds"] == 1.0
+    assert fixed["readiness"]["attempts"] >= 2 and fixed["readiness"]["elapsedMs"] >= 1000
     lineage = fixed["lineage"]
     assert lineage["forkVersion"] == probe_fork.FORK_VERSION
     assert lineage["predecessorReceiptId"] == "EV-AF01-ORIGINAL" and lineage["successorReceiptId"] == "EV-AF01-RETRY"
     assert lineage["predecessorReceiptSha256"] == archive.sha256_file(root / "receipts/EV-AF01-ORIGINAL.json")
     assert lineage["originalErrorType"] == "AttributeError" and lineage["correctedExplicitAbsent"] is True
     assert lineage["frozenScenariosSha256"] == probe_fork.FROZEN_HASHES["scenarios_a.py"]
+    assert lineage["fixtureArchiveSha256"] == probe_fork.FIXTURE_ARCHIVE_SHA256 and lineage["controlledEvidence"] is True
     raw_retry = _json(root / "raw/EV-AF01-RETRY/report.json")
     assert fixed["observed_error"] is None and "observed_error" not in raw_retry["observed"]
-    assert raw_retry["observed"]["forge_absent"] is True and raw_retry["observed"]["forge"] is None
+    assert raw_retry["observed"]["forge_absent"] is True and "forge" not in raw_retry["observed"]
     assert raw_retry["observed"]["typed_state"]["status"] == "not_applicable"
+    assert raw_retry["driver"] == "corrected" and raw_retry["liveHostTimingMeasured"] is False
+    assert raw_retry["controlledEvidence"] is True and raw_retry["ok"] is True
     assert "unhandled" not in (raw_retry.get("driverStderr") or "").lower()
     archives = fixed["toolArchives"]
     for key in ("probe_fork.py", "frozen/l1_core.py", "frozen/scenarios_a.py", "frozen/probe_l1.py", "driver_original.py", "driver_corrected.py"):
@@ -215,20 +286,74 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert archives["frozen/l1_core.py"]["sha256"] == probe_fork.FROZEN_HASHES["l1_core.py"]
     assert archives["frozen/probe_l1.py"]["sha256"] == probe_fork.FROZEN_HASHES["probe_l1.py"]
     assert probe_fork.verify_frozen_inputs()
+    lineage_raw = _json(root / "raw/EV-AF01-RETRY/lineage.json")
+    assert lineage_raw["predecessorReceiptSha256"] == lineage["predecessorReceiptSha256"]
+    assert lineage_raw["predecessorReceiptId"] == "EV-AF01-ORIGINAL" and lineage_raw["successorReceiptId"] == "EV-AF01-RETRY"
+    assert original["inputs"]["controlledEvidence"]["liveHostTimingMeasured"] is False
+    assert original["comparison"]["predicateResults"] and all(original["comparison"]["predicateResults"].values())
+    assert retry["comparison"]["predicateResults"] and all(retry["comparison"]["predicateResults"].values())
     assert result["original"]["receiptId"] == "EV-AF01-ORIGINAL" and result["retry"]["receiptId"] == "EV-AF01-RETRY"
     assert archive.verify_archive(root)["archive_verify"] is True
 
 
 # ---------------------------------------------------------------- A28 real producer
-def _seed_a23_links(target: Path) -> None:
-    """Copy only the A23 provenance and fresh L8 evidence the A28 links consume."""
-    shutil.copytree(REAL_EVIDENCE / "provenance", target / "provenance")
-    shutil.copytree(REAL_EVIDENCE / "archive", target / "archive")
+def _seed_a23_links(target: Path, *, mode: str = "real_read_only_worktree") -> dict:
+    """Seed a hermetic root with synthetic L8 link receipts and real provenance.
+
+    The five EV-L8 receipts here are deliberately marked synthetic test fixtures:
+    they exercise only the A28 -> A23 provenance linkage. They are never official
+    evidence and the shared evidence root is never read or written by the tests.
+    Provenance is derived by the real evidence-core builder from the verified
+    audit fixture or from the genuine read-only frozen worktree (git inspected).
+    """
+    if mode not in ("verified_fixture_extraction", "real_read_only_worktree"):
+        raise ValueError(mode)
+    if mode == "verified_fixture_extraction":
+        frozen = frozen_fixture.materialized_fixture_root()
+    else:
+        frozen = REAL_FROZEN_ANALYSIS
+        assert frozen.is_dir(), "read-only frozen analysis worktree must be available for real-mode tests"
+    namespace = frozen / receipts.OLD_NAMESPACE / "probes/l8-tasks-handoff-wake"
+    recorder = namespace / "scripts/record.mjs"
+    archived = archive.archive_script(recorder.read_bytes(), target, source_path="frozen/scripts/record.mjs")
+    assert archived["sha256"] == receipts.FINAL_L8_RECORDER_SHA256
+    raw = target / "raw/EV-L8-TEST-LINK/marker.json"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_bytes(b"{\"syntheticTestFixture\": true}\n")
+    raw_artifacts = [{"path": "raw/EV-L8-TEST-LINK/marker.json", "bytes": raw.stat().st_size,
+                      "sha256": archive.sha256_file(raw)}]
+    # Synthetic link receipts live only in pytest tmp_path; ensure their declared
+    # forwarded key set is the complete 13-key contract even under a hermetic test
+    # runner. No official receipt is produced here.
+    env_keys = sorted(set(os.environ.keys()) | set(receipts.FORWARDED_ENV_KEYS))
+    environment = {"cwd": os.getcwd(), "envWhitelist": env_keys}
+    baseline = {"head": "0" * 40, "vendorCommit": "1" * 40, "pactVersion": "test-fixture",
+                "hooksManifestSha256": "2" * 64, "frameworkVersion": "test-fixture", "hostVersion": "test-fixture"}
+    fresh = []
     for number in range(15, 20):
         rid = f"EV-L8-{number:03d}"
-        (target / "receipts").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REAL_EVIDENCE / "receipts" / f"{rid}.json", target / "receipts" / f"{rid}.json")
-        shutil.copytree(REAL_EVIDENCE / "raw" / rid, target / "raw" / rid)
+        old_id = f"RCPT-L8-{number:03d}"
+        old = _json(namespace / "receipts" / f"{old_id}.json")
+        fresh.append(receipts.build_receipt(
+            target, receipt_id=rid, lane="L8", rows=list(old["rows"]),
+            scope_claims=[{"rowId": row, "aspect": "synthetic test link only",
+                           "statement": "Placeholder fixture receipt for boundary provenance-link tests; not execution evidence."} for row in old["rows"]],
+            started_at="2026-12-17T00:00:00Z", ended_at="2026-12-17T00:00:00Z", baseline=baseline,
+            environment=environment,
+            inputs={"syntheticTestFixture": True}, oracle={"fixture": "synthetic-link-only"},
+            commands=[{"argv": ["synthetic-fixture-not-executed"], "cwd": os.getcwd(), "exitCode": 0, "durationMs": 0}],
+            expected={"syntheticTestFixture": True},
+            observed={"environment": {"cwd": os.getcwd(), "envKeys": env_keys}, "syntheticTestFixture": True},
+            comparison={"result": "match", "summary": "Synthetic link fixture only; no L8 probe was executed.", "predicateResults": {"fixtureOnly": True}},
+            raw_artifacts=copy.deepcopy(raw_artifacts), controls={"negative": [], "positive": []}, state_diff={}, sanitization={},
+            script=archived, replay_command="synthetic-test-fixture-not-a-replay",
+            limitations=["Synthetic receipt created only to test A28 linkage to A23; it is not fresh L8 evidence."],
+            supersedes=old_id))
+    provenance = receipts.build_external_evidence_provenance(target, frozen, fresh, input_mode=mode)
+    dest = target / "provenance/ext-evidence.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    return provenance
 
 
 @pytest.fixture(scope="module")
@@ -272,6 +397,33 @@ def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_r
         assert isinstance(observed["externalLimit"], str) and observed["externalLimit"]
         assert observed["timestamp"].endswith("Z")
         assert all((root / a["path"]).is_file() for a in receipt["rawArtifacts"])
+        assert receipt["baseline"]["hostVersion"] == "0.3.0-rc.3"
+    # Host build pin is the current installed rc.3 artifact; receipts bind it.
+    assert boundaries.EXPECTED_ASAR_SHA256 == "caff416a44872491d48cc7262b440cf116c1dba18608e34d370f2e1472876988"
+    assert boundaries.EXPECTED_ASAR_BYTES == 246212513
+    f07_observed = _json(root / "receipts/EV-BOUND-F07.json")["observed"]
+    repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
+              "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
+    assert "strict host PreToolDecision" in f07_observed["observation"]["enforcement"]
+    assert repair in f07_observed["warningText"] and "worktree guard refused it before execution" in f07_observed["warningText"]
+    assert '"worktreeGuardMode":"enforce"' in f07_observed["warningText"]
+    assert f07_observed["observation"]["modelVisibleDenialText"] == _json(root / "boundaries/host-contract-report.json")["f07"]["modelVisibleDenialText"]
+    assert all(c["evaluatedKinds"] == [] for c in f07_observed["observation"]["adapterCases"] if c["purePlan"]["kind"] == "limited")
+    # The receipt carries both the enforced refusals and the separately controlled
+    # shadow/off warnings. It must not claim shadow/off enforced anything.
+    scope = f07_observed["observation"]["enforcementScope"]
+    assert "shadow" in scope.lower() and "off" in scope.lower() and "separately" in scope.lower()
+    shadow_off = f07_observed["observation"]["nonEnforcedControls"]
+    assert [c["name"] for c in shadow_off] == ["limited-shadow", "limited-off"]
+    for case, mode in zip(shadow_off, ("shadow", "off")):
+        assert case["hostDecision"] == {"kind": "allow"} and case["canonical"] == "Edit"
+        assert case["normalizedInput"] == {"patch": case["normalizedInput"]["patch"]}
+        assert case["evaluatedKinds"] == ["tool.pre"] and case["envelopeDirectiveKinds"] == ["silent"]
+        assert case["warnings"][0]["worktreeGuardMode"] == mode and len(case["warningLines"]) == 1
+        assert "refused it before execution" not in case["warningLines"][0]
+    assert f07_observed["observation"]["shadowOffWarningText"] in f07_observed["warningText"]
+    assert "separately controlled shadow and off modes" in f07_observed["externalLimit"]
+    assert "not refused" in f07_observed["externalLimit"] and "reaches the real worker boundary" in f07_observed["externalLimit"]
     ext = _json(root / "receipts/EV-BOUND-EVIDENCE.json")["observed"]
     assert ext["externalLimit"].startswith("closed_documented_external_limit:")
     assert "not" in ext["warningText"].lower() and "fabricat" in ext["warningText"].lower()
@@ -361,21 +513,63 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert controls["hanging"]["elapsedMs"] < 2500
     assert any("jobs-list-timeout" == d.get("reason") for d in controls["hanging"]["jobsDiagnostics"])
     assert "JOBS_SERVICE_UNAVAILABLE" in f04["warningText"]
-    # Real worker F07: single target normalized; multi/delete/move limited + warned.
+    # Real worker F07: single unambiguous targets normalize and reach the worker;
+    # limited multi/delete/move calls are refused by strict host deny under enforce
+    # before worker/ask, with model-visible repair guidance and structured warning.
     f07 = report["f07"]
     cases = {case["name"]: case for case in f07["cases"]}
-    assert f07["pass"] is True and cases["single-add"]["purePlan"] == {"kind": "single", "file_path": "src/only.txt", "targetCount": 1}
-    assert cases["single-update"]["normalizedInput"]["file_path"] == "src/existing.txt"
-    multi = cases["multi-add-two-targets"]
-    assert multi["purePlan"] == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2}
-    assert "file_path" not in multi["normalizedInput"] and multi["nativeArgsStillOnlyPatch"] is True
-    assert multi["patchDiagnostics"][0] == {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch", "reason": "multiple_targets", "targetCount": 2}
-    assert multi["nativeNameAfter"] == "apply_patch" and multi["nativeArgsUnchanged"] is True
-    for name, reason in (("single-delete", "delete_not_supported"), ("move-and-update", "move_rename_or_copy_not_supported")):
-        assert cases[name]["purePlan"]["kind"] == "limited" and cases[name]["purePlan"]["reason"] == reason
-        assert "file_path" not in cases[name]["normalizedInput"] and cases[name]["patchDiagnostics"]
-    assert all(c["evaluatedKinds"] == ["tool.pre"] for c in cases.values())
-    assert "PATCH_TRACKING_LIMITED" in f07["warningText"] and "multiple_targets" in f07["warningText"]
+    assert f07["pass"] is True and all(f07["checks"].values())
+    repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
+              "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
+    assert f07["limitedRepairGuidance"] == repair
+    assert "strict host PreToolDecision" in f07["enforcement"] and "worker is not called" in f07["enforcement"]
+    for name, path in (("single-add", "src/only.txt"), ("single-update", "src/existing.txt")):
+        single = cases[name]
+        assert single["purePlan"] == {"kind": "single", "file_path": path, "targetCount": 1}
+        assert single["normalizedInput"]["file_path"] == path and set(single["normalizedInput"]) == {"patch", "file_path"}
+        assert single["canonical"] == "Edit" and single["hostDecision"] == {"kind": "allow"} and single["hostDecisionKeys"] == ["kind"]
+        assert single["patchDiagnostics"] == [] and single["warningLines"] == []
+        assert single["evaluatedKinds"] == ["tool.pre"] and single["envelopeDirectiveKinds"] == ["silent"]
+    for name, reason, count in (("multi-add-two-targets", "multiple_targets", 2), ("single-delete", "delete_not_supported", 1), ("move-and-update", "move_rename_or_copy_not_supported", 1)):
+        limited = cases[name]
+        assert limited["purePlan"] == {"kind": "limited", "reason": reason, "targetCount": count}
+        assert limited["normalizedInput"] is None and limited["canonical"] is None
+        expected_reason = (f"PATCH_TRACKING_LIMITED ({reason}): this apply_patch call cannot be tracked as a single file target, "
+                           "so the worktree guard refused it before execution. " + repair)
+        assert limited["hostDecision"] == {"kind": "deny", "reason": expected_reason} and limited["hostDecisionKeys"] == ["kind", "reason"]
+        assert limited["patchDiagnostics"] == [{"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch", "reason": reason, "targetCount": count, "worktreeGuardMode": "enforce"}]
+        line = "pact-dsh: PATCH_TRACKING_LIMITED " + limited["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]
+        assert len(limited["warningLines"]) == 1 and limited["warningLines"][0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
+        assert '"code":"PATCH_TRACKING_LIMITED"' in line and '"worktreeGuardMode":"enforce"' in line and '"reason":"' + reason + '"' in line
+        assert json.loads(limited["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == limited["patchDiagnostics"][0]
+        assert limited["evaluatedKinds"] == [] and limited["envelopeDirectiveKinds"] == []
+        assert expected_reason in f07["warningText"] and repair in f07["modelVisibleDenialText"]
+    assert all(c["nativeNameAfter"] == "apply_patch" and c["nativeArgsUnchanged"] and c["nativeArgsStillOnlyPatch"] for c in cases.values())
+    assert f07["logWarningText"] == "\n".join(cases[name]["warningLines"][0] for name in ("multi-add-two-targets", "single-delete", "move-and-update"))
+    assert "PATCH_TRACKING_LIMITED" in f07["warningText"] and "multiple_targets" in f07["warningText"] and repair in f07["warningText"]
+    # Shadow/off are separate real-worker controls. They are never refused, still
+    # emit no fabricated tracked path, and carry an honest mode-labelled warning.
+    scope = f07["enforcementScope"]
+    assert "separately" in scope.lower() and "not refused" in scope.lower() and "shadow" in scope and "off" in scope
+    unenforced = f07["nonEnforcedControls"]
+    assert [case["name"] for case in unenforced] == ["limited-shadow", "limited-off"]
+    for case, mode in zip(unenforced, ("shadow", "off")):
+        assert case["guardMode"] == mode and case["purePlan"] == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2}
+        assert case["hostDecision"] == {"kind": "allow"} and case["hostDecisionKind"] == "allow" and case["hostDecisionKeys"] == ["kind"]
+        assert set(case["normalizedInput"]) == {"patch"} and "file_path" not in case["normalizedInput"] and case["canonical"] == "Edit"
+        expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
+                         "reason": "multiple_targets", "targetCount": 2, "worktreeGuardMode": mode}
+        assert case["warnings"] == [expected_diag] and len(case["warningLines"]) == 1
+        assert case["warningLines"][0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
+        assert json.loads(case["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == expected_diag
+        assert "refused it before execution" not in case["warningLines"][0] and "worktree guard refused" not in case["warningLines"][0]
+        assert case["evaluatedKinds"] == ["tool.pre"] and case["envelopeDirectiveKinds"] == ["silent"]
+        assert case["nativeNameAfter"] == "apply_patch" and case["nativeArgsUnchanged"] and case["nativeArgsStillOnlyPatch"]
+        assert case["warningLines"][0] in f07["warningText"]
+    assert f07["shadowOffWarningText"] == "\n".join(case["warningLines"][0] for case in unenforced)
+    assert f07["logWarningText"] not in f07["shadowOffWarningText"] and f07["modelVisibleDenialText"] not in f07["shadowOffWarningText"]
+    assert f07["warningText"].index("Model-visible host denial reasons:") < f07["warningText"].index("Non-enforced (shadow/off) structured warnings")
+    assert f07["workerWarnings"] == []
     # D08: declaration-only event, discarded inputs, docs-only product-scope warning.
     d08 = report["d08"]
     assert d08["pass"] is True and d08["forwardedPayloadKeys"] == ["provider", "stopReason"]
@@ -473,9 +667,57 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     with pytest.raises(boundaries.BoundaryContractError, match="earlier call 2 unexpectedly had turn_stop"):
         boundaries.validate_host_report(early, ROOT)
     partial = copy.deepcopy(report)
-    partial["f07"]["cases"][2]["normalizedInput"]["file_path"] = "src/a.txt"
+    partial["f07"]["cases"][2]["normalizedInput"] = {"file_path": "src/a.txt", "patch": "forged"}
     with pytest.raises(boundaries.BoundaryContractError, match="partial tracked path"):
         boundaries.validate_host_report(partial, ROOT)
+    hidden_worker = copy.deepcopy(report)
+    hidden_worker["f07"]["cases"][2]["evaluatedKinds"] = ["tool.pre"]
+    with pytest.raises(boundaries.BoundaryContractError, match="still invoked worker/ask|still invoked the worker"):
+        boundaries.validate_host_report(hidden_worker, ROOT)
+    extra_deny_field = copy.deepcopy(report)
+    extra_deny_field["f07"]["cases"][2]["hostDecision"]["concludeTurn"] = True
+    with pytest.raises(boundaries.BoundaryContractError, match="strict host deny|host denial"):
+        boundaries.validate_host_report(extra_deny_field, ROOT)
+    no_guidance = copy.deepcopy(report)
+    no_guidance["f07"]["cases"][2]["hostDecision"]["reason"] = "PATCH_TRACKING_LIMITED (multiple_targets)"
+    with pytest.raises(boundaries.BoundaryContractError, match="repair guidance|denial"):
+        boundaries.validate_host_report(no_guidance, ROOT)
+    single_denied = copy.deepcopy(report)
+    single_denied["f07"]["cases"][0]["hostDecision"] = {"kind": "deny", "reason": "forged deny"}
+    with pytest.raises(boundaries.BoundaryContractError, match="host did not allow"):
+        boundaries.validate_host_report(single_denied, ROOT)
+    # Shadow/off controls are honest warnings, not enforcement. Reject fabricated
+    # refusal, partial paths, mislabeled modes, enforcement wording or missing worker.
+    shadow_refused = copy.deepcopy(report)
+    shadow_refused["f07"]["nonEnforcedControls"][0]["hostDecision"] = {"kind": "deny", "reason": "forged refusal"}
+    with pytest.raises(boundaries.BoundaryContractError, match="falsely refused under non-enforced mode"):
+        boundaries.validate_host_report(shadow_refused, ROOT)
+    shadow_partial = copy.deepcopy(report)
+    shadow_partial["f07"]["nonEnforcedControls"][0]["normalizedInput"]["file_path"] = "src/a.txt"
+    with pytest.raises(boundaries.BoundaryContractError, match="fabricated a partial tracked path"):
+        boundaries.validate_host_report(shadow_partial, ROOT)
+    shadow_mislabeled = copy.deepcopy(report)
+    shadow_mislabeled["f07"]["nonEnforcedControls"][1]["warnings"][0]["worktreeGuardMode"] = "enforce"
+    with pytest.raises(boundaries.BoundaryContractError, match="warning lacks honest guard mode"):
+        boundaries.validate_host_report(shadow_mislabeled, ROOT)
+    shadow_fake_enforcement = copy.deepcopy(report)
+    shadow_fake_enforcement["f07"]["nonEnforcedControls"][0]["warningLines"][0] += " worktree guard refused it before execution"
+    with pytest.raises(boundaries.BoundaryContractError, match="warning log falsely claims enforcement"):
+        boundaries.validate_host_report(shadow_fake_enforcement, ROOT)
+    shadow_hidden_worker = copy.deepcopy(report)
+    shadow_hidden_worker["f07"]["nonEnforcedControls"][1]["evaluatedKinds"] = []
+    with pytest.raises(boundaries.BoundaryContractError, match="did not reach the real worker boundary"):
+        boundaries.validate_host_report(shadow_hidden_worker, ROOT)
+    shadow_missing_warning = copy.deepcopy(report)
+    shadow_missing_warning["f07"]["warningText"] = report["f07"]["warningText"].replace(report["f07"]["shadowOffWarningText"], "")
+    with pytest.raises(boundaries.BoundaryContractError, match="warningText omitted shadow/off honest warnings"):
+        boundaries.validate_host_report(shadow_missing_warning, ROOT)
+    with pytest.raises(boundaries.BoundaryContractError, match="installed ASAR hash differs"):
+        boundaries.validate_host_report(report, ROOT, expected_asar="0" * 64)
+    wrong_report_host = copy.deepcopy(report)
+    wrong_report_host["installedHost"]["asarSha256"] = "1" * 64
+    with pytest.raises(boundaries.BoundaryContractError, match="report hash differs from actual"):
+        boundaries.validate_host_report(wrong_report_host, ROOT)
     fake_warning = copy.deepcopy(report)
     fake_warning["d08"]["warnings"] = ["pact-dsh: claimed runtime warning"]
     with pytest.raises(boundaries.BoundaryContractError, match="runtime warning status changed"):
@@ -495,25 +737,24 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     assert report["installedHost"]["sources"][boundaries.INSTALLED_PREFIX + "dsh-jobs/src/index.ts"]["sha256"] != "f" * 64
 
 
-def test_boundary_ext_evidence_links_a23_absence_without_fabricating_bytes(boundary_run, tmp_path):
-    root, result = boundary_run
-    original = _json(REAL_EVIDENCE / "provenance/ext-evidence.json")
-    validated = boundaries.validate_ext_evidence(REAL_EVIDENCE)
+def _assert_a23_absence_contract(validated: dict, provenance: dict) -> None:
     assert validated["noFabricatedBytes"] is True and validated["archiveAbsent"] is True
     assert validated["oldReceiptCount"] == 9 and validated["declaredUniqueHashCount"] == 4
     assert validated["affectedOldRows"] == boundaries.A23_AFFECTED_ROWS and validated["affectedOldRowCount"] == 5
-    assert validated["frozen_unchanged"] is True and validated["oldVerdictsUpgraded"] == 0
+    assert validated["oldVerdictsUpgraded"] == 0
     assert validated["externalEvidenceClosure"] == "closed_documented_external_limit"
-    assert [r["receiptId"] for r in original["oldReceipts"]] == boundaries.A23_OLD_RECEIPTS
-    for entry in original["oldReceipts"]:
+    assert [r["receiptId"] for r in provenance["oldReceipts"]] == boundaries.A23_OLD_RECEIPTS
+    for entry in provenance["oldReceipts"]:
         assert entry["archivePresent"] is False and entry["archiveAbsent"] is True and entry["disposition"] == "closed_documented_external_limit"
         assert len(entry["declaredFixtureSha256"]) == 64
-        assert (Path(original["frozenEvidenceRoot"]) / entry["relativePath"]).is_file()
-    assert original["affectedOldRows"] == ["TASK-01-mirror-write-through", "TASK-02-metadata-merge", "LIF-01-stop-agent-taskstop", "LIF-02-wake-ledger", "LIF-03-adoption-reconcile"]
-    for declared in original["declaredHashes"]:
+        assert entry["declaredBytesRetainedInNewArchive"] is False
+        assert entry["declaredBytesRetainedInFrozen"] is (entry["receiptId"] in ("RCPT-L8-015", "RCPT-L8-016", "RCPT-L8-017", "RCPT-L8-018", "RCPT-L8-019", "RCPT-L8-020"))
+    assert provenance["affectedOldRows"] == ["TASK-01-mirror-write-through", "TASK-02-metadata-merge", "LIF-01-stop-agent-taskstop", "LIF-02-wake-ledger", "LIF-03-adoption-reconcile"]
+    for declared in provenance["declaredHashes"]:
         assert declared["archivePresent"] is False and declared["archiveAbsent"] is True
+        assert declared["declaredBytesRetainedInNewArchive"] is False
         assert declared["lookupPath"] == "archive/scripts/" + declared["sha256"]
-        assert not (REAL_EVIDENCE / declared["lookupPath"]).exists(), "absent declared hash materialized in new archive"
+        assert not (Path(validated["root"]) / declared["lookupPath"]).exists(), "absent declared hash materialized in new archive"
     # Nuance: six declared bytes survive only as a frozen historical reference outside the archive; three are unretained.
     note = validated["retainedReferenceComparison"]["retainedRev1Note"]
     assert "not counted as archive objects" in note and "do not prove pre-run retention" in note
@@ -521,25 +762,120 @@ def test_boundary_ext_evidence_links_a23_absence_without_fabricating_bytes(bound
     assert summary["receiptIdsWithDeclaredBytesRetained"] == ["RCPT-L8-015", "RCPT-L8-016", "RCPT-L8-017", "RCPT-L8-018", "RCPT-L8-019", "RCPT-L8-020"]
     assert summary["receiptIdsWhoseDeclaredBytesAreUnretained"] == ["RCPT-L8-025", "RCPT-L8-027", "RCPT-L8-029"]
     assert [r["receiptId"] for r in validated["freshL8Receipts"]] == ["EV-L8-015", "EV-L8-016", "EV-L8-017", "EV-L8-018", "EV-L8-019"]
+
+
+def test_boundary_ext_evidence_links_a23_absence_without_fabricating_bytes(boundary_run, tmp_path):
+    root, result = boundary_run
+    original = _json(root / "provenance/ext-evidence.json")
+    validated = boundaries.validate_ext_evidence(root)
+    _assert_a23_absence_contract(validated, original)
+    # Official emission uses the durable explicit real-worktree mode and actually
+    # observes git cleanliness/HEAD; a caller assertion alone is insufficient.
+    assert validated["root"] == str(root.resolve())
+    assert original["frozenEvidenceMode"] == "real_read_only_worktree"
+    assert original["frozenEvidenceRoot"] == str(REAL_FROZEN_ANALYSIS / receipts.OLD_NAMESPACE)
+    assert original["frozen_unchanged"] is True and validated["frozen_unchanged"] is True
+    assert validated["frozenEvidenceMode"] == "real_read_only_worktree" and validated["gitCleanlinessAssessed"] is True
+    assert validated["fixtureRootIndependentlyMaterialized"] is False and validated["declaredProvenanceFrozenEvidenceRoot"] == original["frozenEvidenceRoot"]
+    assert validated["realWorktreeVerification"]["observedByBoundaryValidator"] is True
+    assert validated["realWorktreeVerification"]["frozenHead"] == frozen_fixture.FROZEN_COMMIT
+    assert validated["realWorktreeVerification"]["frozenWorktreeStatusClean"] is True and validated["realWorktreeVerification"]["assessed"] is True
+    assert "fixtureArchiveSha256" not in original and "fixtureExtractionVerified" not in original
     receipt = _json(root / "receipts/EV-BOUND-EVIDENCE.json")["observed"]["observation"]
     assert receipt["noFabricatedOldBytes"] is True and receipt["linkedA23ExternalEvidence"] is True
     assert receipt["provenance"]["oldReceiptCount"] == 9 and receipt["provenance"]["declaredUniqueHashCount"] == 4
-    # In-memory overclaims are rejected; no frozen bytes are changed.
-    claimed_present = copy.deepcopy(original)
-    claimed_present["oldReceipts"][0]["archivePresent"] = True
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.validate_ext_evidence(REAL_EVIDENCE, claimed_present)
-    claimed_upgrade = copy.deepcopy(original)
-    claimed_upgrade["oldVerdictsUpgraded"] = 1
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.validate_ext_evidence(REAL_EVIDENCE, claimed_upgrade)
-    claimed_retained_archive = copy.deepcopy(original)
-    claimed_retained_archive["declaredHashes"][0]["archiveAbsent"] = False
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.validate_ext_evidence(REAL_EVIDENCE, claimed_retained_archive)
+    assert receipt["provenance"]["frozenEvidenceMode"] == "real_read_only_worktree"
+    assert receipt["provenance"]["gitCleanlinessAssessed"] is True
+    # In-memory overclaims and fabricated real-mode flags are rejected.
+    claimed_present = copy.deepcopy(original); claimed_present["oldReceipts"][0]["archivePresent"] = True
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, claimed_present)
+    claimed_upgrade = copy.deepcopy(original); claimed_upgrade["oldVerdictsUpgraded"] = 1
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, claimed_upgrade)
+    claimed_retained_archive = copy.deepcopy(original); claimed_retained_archive["declaredHashes"][0]["archiveAbsent"] = False
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, claimed_retained_archive)
+    uncleaned = copy.deepcopy(original); uncleaned["frozen_unchanged"] = False
+    with pytest.raises(boundaries.BoundaryContractError, match="real provenance must assert|real_read_only_worktree|frozen_unchanged"): boundaries.validate_ext_evidence(root, uncleaned)
+    unassessed = copy.deepcopy(original); unassessed["frozenUnchangedEvidence"]["assessed"] = False
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, unassessed)
+    fake_clean = copy.deepcopy(original); fake_clean["frozenUnchangedEvidence"]["frozenWorktreeStatusClean"] = "M file"
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, fake_clean)
+    wrong_head = copy.deepcopy(original); wrong_head["frozenCommit"] = "0" * 40
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, wrong_head)
+    unknown_mode = copy.deepcopy(original); unknown_mode["frozenEvidenceMode"] = "trust-me"
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, unknown_mode)
+    # Historical legacy shape (mode key absent) remains readable only through the
+    # narrower legacy branch; it never becomes a fixture-mode record.
+    legacy = copy.deepcopy(original); del legacy["frozenEvidenceMode"]
+    legacy_validated = boundaries.validate_ext_evidence(root, legacy)
+    assert legacy_validated["frozenEvidenceModeResolved"] == "legacy_absent_real_read_only_worktree" and legacy_validated["frozen_unchanged"] is True
+    # A fabricated declared old-hash object in a fresh archive is rejected.
     forged = tmp_path / "forged-archive"
     target = forged / "archive/scripts" / original["declaredHashes"][0]["sha256"]
     target.parent.mkdir(parents=True)
     target.write_bytes(b"fabricated script bytes posing as the missing declared hash")
     with pytest.raises(boundaries.BoundaryContractError, match="unexpectedly present|absent"):
         boundaries.validate_ext_evidence(forged, copy.deepcopy(original))
+
+
+def test_boundary_fixture_provenance_honest_nulls_and_independent_identity(tmp_path):
+    root = tmp_path / "fixture-evidence"
+    provenance = _seed_a23_links(root, mode="verified_fixture_extraction")
+    propagated = _json(root / "provenance/ext-evidence.json")
+    assert propagated == provenance
+    validated = boundaries.validate_ext_evidence(root)
+    _assert_a23_absence_contract(validated, propagated)
+    assert propagated["frozenEvidenceMode"] == "verified_fixture_extraction" and validated["frozenEvidenceMode"] == "verified_fixture_extraction"
+    assert propagated["frozen_unchanged"] is None and validated["frozen_unchanged"] is None and "frozen_unchanged" in propagated
+    assert propagated["frozenCommit"] == frozen_fixture.FROZEN_COMMIT and validated["gitCleanlinessAssessed"] is False
+    evidence = propagated["frozenUnchangedEvidence"]
+    assert evidence["assessed"] is False and evidence["frozenWorktreeStatusClean"] is None and evidence["frozenHead"] is None
+    assert evidence["fixtureArchiveSha256Verified"] is True and evidence["fixtureManifestVerified"] is True and evidence["fixtureExtractionVerified"] is True
+    assert propagated["fixtureExtractionVerified"] is True and validated["fixtureExtractionVerified"] is True
+    assert validated["fixtureRootIndependentlyMaterialized"] is True and validated["realWorktreeVerification"] is None
+    assert validated["declaredProvenanceFrozenEvidenceRoot"] == str(frozen_fixture.materialized_fixture_root() / receipts.OLD_NAMESPACE)
+    fixture_validation = validated["fixtureIdentityVerification"]
+    assert fixture_validation["verifiedByBoundaryValidator"] is True
+    assert fixture_validation["archiveSha256VerifiedFromBytes"] is True
+    assert fixture_validation["manifestSha256VerifiedFromBytes"] is True
+    assert fixture_validation["fixtureArchiveSha256"] == frozen_fixture.FIXTURE_ARCHIVE_SHA256
+    assert fixture_validation["fixtureManifestSha256"] == frozen_fixture.FIXTURE_MANIFEST_SHA256
+    assert fixture_validation["manifestVerified"] is True and fixture_validation["archiveMembersVerified"] == 771 and fixture_validation["extractedFilesVerified"] == 771
+    assert fixture_validation["gitCleanlinessAssessed"] is False and fixture_validation["frozenCommit"] == frozen_fixture.FROZEN_COMMIT
+    assert propagated["fixtureArchivePath"] == frozen_fixture.FIXTURE_ARCHIVE_REPO_PATH and propagated["fixtureManifestPath"] == frozen_fixture.FIXTURE_MANIFEST_REPO_PATH
+    assert propagated["fixtureArchiveBytes"] == 2764830 and propagated["fixtureArchiveMemberCount"] == 771 and propagated["fixtureManifestFileCount"] == 771
+    assert propagated["fixtureArchiveSha256"] == frozen_fixture.FIXTURE_ARCHIVE_SHA256 and propagated["fixtureManifestSha256"] == frozen_fixture.FIXTURE_MANIFEST_SHA256
+    # Fabricated fixture assertions are rejected even though the real committed files exist.
+    for key, bad, pattern in (("frozen_unchanged", True, "frozen_unchanged|null"), ("fixtureExtractionVerified", False, "fixtureExtractionVerified"),
+                              ("fixtureArchiveSha256", "0" * 64, "fixture"), ("fixtureManifestSha256", "1" * 64, "fixture"),
+                              ("fixtureArchiveBytes", 771, "fixture"), ("fixtureArchiveMemberCount", 211, "fixture"),
+                              ("fixtureArchivePath", "/tmp/forged.tar.gz", "fixture"), ("fixtureManifestFileCount", 770, "fixture")):
+        mutated = copy.deepcopy(propagated); mutated[key] = bad
+        with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, mutated)
+    for key, bad in (("assessed", True), ("frozenWorktreeStatusClean", True), ("frozenHead", frozen_fixture.FROZEN_COMMIT),
+                     ("fixtureArchiveSha256Verified", False), ("fixtureManifestVerified", False), ("fixtureExtractionVerified", False)):
+        mutated = copy.deepcopy(propagated); mutated["frozenUnchangedEvidence"][key] = bad
+        with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, mutated)
+    # A real-mode validation call with a fixture-shaped record is rejected.
+    mixed = copy.deepcopy(propagated); mixed["frozenEvidenceMode"] = "real_read_only_worktree"
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, mixed)
+    # The validator hashes the actual committed fixture; a byte-mismatched archive
+    # or manifest supplied as the fixture repo fails closed before trusting flags.
+    fake_repo = tmp_path / "fake-repo"
+    for rel in (boundaries.AUDIT_FIXTURE_ARCHIVE_REL, boundaries.AUDIT_FIXTURE_MANIFEST_REL):
+        dest = fake_repo / rel; dest.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(ROOT / rel, dest)
+    (fake_repo / boundaries.AUDIT_FIXTURE_ARCHIVE_REL).write_bytes((ROOT / boundaries.AUDIT_FIXTURE_ARCHIVE_REL).read_bytes() + b"x")
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, fixture_repo_root=fake_repo)
+    fake_repo2 = tmp_path / "fake-repo-manifest"
+    for rel in (boundaries.AUDIT_FIXTURE_ARCHIVE_REL, boundaries.AUDIT_FIXTURE_MANIFEST_REL):
+        dest = fake_repo2 / rel; dest.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(ROOT / rel, dest)
+    manifest = fake_repo2 / boundaries.AUDIT_FIXTURE_MANIFEST_REL
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    with pytest.raises(boundaries.BoundaryContractError): boundaries.validate_ext_evidence(root, fixture_repo_root=fake_repo2)
+    # Official emission refuses fixture/legacy mode: only the genuine real mode
+    # can back final EV-BOUND evidence in the shared evidence namespace.
+    official_root = tmp_path / "official-refuses-fixture"
+    _seed_a23_links(official_root, mode="verified_fixture_extraction")
+    # Missing forwarded env triggers the CLI hermetic broker, which surfaces the
+    # child failure (same fail-closed refusal) as RuntimeError; accept either carrier.
+    with pytest.raises((RuntimeError, boundaries.BoundaryContractError), match="real_read_only_worktree"):
+        boundaries.run_boundaries(official_root)

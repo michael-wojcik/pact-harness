@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1291  # re-measured on the final tree by fresh isolated hermetic collection on 2026-12-17: 1291 tests collected
+P8_COLLECTED = 1317  # re-measured on the final tree by fresh isolated hermetic collection on 2026-12-17: 1317 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -320,6 +320,9 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_warm.py::pytestmark[pytestmark#0]",
     "python/tests/test_warm.py::plugin_root[skip_call#0]",
     "python/tests/test_warm.py::plugin_root[skip_call#1]",
+    "python/tests/test_warm_request_bounds.py::pytestmark[pytestmark#0]",
+    "python/tests/test_warm_request_bounds.py::_plugin_root[skip_call#0]",
+    "python/tests/test_warm_request_bounds.py::_plugin_root[skip_call#1]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_a_stale_worker[skip_call#0]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_a_stale_worker[skip_call#1]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_an_unreadable_tree_instead_of_crashing[skip_call#0]",
@@ -1333,9 +1336,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 107, (
-        "the frozen inventory must hold the tree census: 106 skip calls + 1 "
-        "module-level pytestmark = 107 (architecture section 3.1 erratum)"
+    assert len(inventory) == 110, (
+        "the frozen inventory must hold the tree census: 108 skip calls + 2 "
+        "module-level pytestmarks = 110 (architecture section 3.1 erratum)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

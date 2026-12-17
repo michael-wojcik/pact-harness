@@ -472,7 +472,7 @@ test('an off gate drops its session.start directive at the agent/created sink (A
   const ctx = fakeCtx();
   const injected = [];
   wire(ctx, settings({ gates: { bootstrap_gate: 'off' } }), depsFor(async () => envelope([
-    { kind: 'inject', text: 'bootstrap first', gate: 'bootstrap_gate' },
+    { kind: 'inject', text: 'bootstrap first', target: 'user', source: 'pact', gate: 'bootstrap_gate' },
     { kind: 'notify', level: 'warning', text: 'pin is stale', gate: 'bootstrap_gate' },
   ]), ctx));
   const agent = {
@@ -1706,7 +1706,7 @@ test('an off gate drops its decoded inject at the post sink (A11 gate field)', a
   // Production shape: inject/notify/block carry `gate`, never `rule`.
   const ctx = fakeCtx();
   wire(ctx, settings({ gates: { dispatch_gate: 'off' } }), depsFor(async () => envelope([
-    { kind: 'inject', text: 'delegate to a specialist', gate: 'dispatch_gate' },
+    { kind: 'inject', text: 'delegate to a specialist', target: 'step', source: 'pact', gate: 'dispatch_gate' },
   ]), ctx));
   const [result] = await ctx.emit('tools/post-execute', execFor('edit', {}), { isError: false }, nextAllow);
   assert.deepEqual(result, { kind: 'allow-from-next' });
@@ -1721,7 +1721,7 @@ test('an off gate drops its prompt-time directive at the pre-step sink', async (
   const ctx = fakeCtx();
   wire(ctx, settings({ gates: { bootstrap_gate: 'off' } }), depsFor(async () => envelope([
     { kind: 'deny', reason: 'stop', rule: 'bootstrap_gate' },
-    { kind: 'inject', text: 'read the plan first', gate: 'bootstrap_gate' },
+    { kind: 'inject', text: 'read the plan first', target: 'step', source: 'pact', gate: 'bootstrap_gate' },
   ]), ctx));
   const payload = { agent: { session: { id: 's', header: { cwd: '/tmp' } } }, messages: [], turn: 1, step: 1 };
   const [result] = await ctx.emit('agent/pre-step', payload, nextAllow);
@@ -2235,7 +2235,7 @@ test('an empty agent-scope capture is not recorded as an empty record (P6-0)', a
 
 test('the pre-execute sink defers the PACT ask (next() runs); the host ask is the lane class-B evidence (W-APR-3, G-16)', async () => {
   const askEnvelope = envelope([
-    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+    { kind: 'ask', reason: 'approval needed' },
   ]);
   const infos = [];
   const ctx = fakeCtx();
@@ -2417,4 +2417,102 @@ test('a completion write reaches the post frame with its status alias (G-39)', a
   assert.equal(post.tool.canonical, 'TaskUpdate');
   assert.equal(post.tool.input.status, 'completed', 'the completion status alias must reach the post frame');
   assert.equal(post.tool.input.taskId, 'task-9');
+});
+
+test('installed foreground Bash DTO retires the real pinned merge token; malformed or non-success DTOs keep it', { skip: !engineAvailable() }, async (t) => {
+  // F-RC-01 end-to-end oracle: the real pinned merge_guard_post mints on the
+  // canonical AskUserQuestion approval, then consumes the token only when the
+  // normalized Bash post result is the flat successful completion shape the
+  // pinned hook reads. The input is the installed dsh-tool-bash foreground DTO.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-frc01-real-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-frc01-proj-'));
+  const tokenDir = path.join(root, 'config');
+  fs.mkdirSync(tokenDir, { recursive: true });
+  const worker = new HarnessWorker({
+    python: TEST_PYTHON,
+    pluginRoot,
+    stateRoot: path.join(root, 'state'),
+    env: { ...workerEnv(pythonRoot), CLAUDE_CONFIG_DIR: tokenDir },
+    timeoutMs: 60000,
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+  const agent = { session: { id: 'sess-frc01-real', header: { cwd: project } }, name: 'lead' };
+  const command = 'gh pr merge 42 --squash';
+  const askExec = {
+    callId: 'mint-frc01',
+    name: 'ask_user_question',
+    agent,
+    arguments: {
+      questions: [{
+        id: 'q1',
+        question: 'Merge the PR?',
+        options: [
+          { label: 'Yes, merge', description: 'Run `' + command + '`' },
+          { label: 'Cancel', description: 'Abort' },
+        ],
+      }],
+    },
+  };
+  const mint = async () => {
+    const mintEvent = events.toolEvent('tool.post', askExec, {}, {
+      isError: false,
+      value: { answers: [{ id: 'q1', selected: ['Yes, merge'] }] },
+    });
+    await worker.evaluate(mintEvent);
+    const active = fs.readdirSync(tokenDir).filter((name) => name.startsWith('merge-authorized-') && !name.endsWith('.consumed'));
+    assert.equal(active.length, 1, 'the real pinned hook must mint one token for the approval bundle');
+    return active[0];
+  };
+  const ctx = fakeCtx();
+  wire(ctx, settings({ mode: 'enforce', stateRoot: path.join(root, 'bridge-state') }), depsFor(
+    (event) => worker.evaluate(event),
+    ctx,
+  ));
+  const bashExec = { callId: 'run-frc01', name: 'bash', arguments: { command }, agent };
+  const post = (value) => ctx.emit('tools/post-execute', bashExec, { isError: false, value }, nextAllow);
+  const tokenExists = (name) => fs.existsSync(path.join(tokenDir, name));
+  const installedDto = {
+    kind: 'foreground', cwd: project, exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #42', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+
+  // Control: the pre-fix wrapped shape never retires a real token.
+  let token = await mint();
+  const wrappedResult = { value: installedDto };
+  const rawNormalized = events.toolEvent('tool.post', bashExec, {}, { isError: false, value: installedDto });
+  assert.deepEqual(rawNormalized.tool.result, { stdout: 'Merged pull request #42', stderr: '', interrupted: false });
+  // Reproduce the pre-fix adapter output to the pinned hook: wrapped value.
+  await worker.evaluate({ ...rawNormalized, tool: { ...rawNormalized.tool, result: wrappedResult } });
+  assert.equal(tokenExists(token), true, 'the wrapped DTO must keep the real token unconsumed');
+
+  // Malformed or unfinished DTOs also stay wrapped and keep the token.
+  const negatives = [
+    ['background', { kind: 'background', jobId: 'job-1' }],
+    ['promoted', { kind: 'promoted', cwd: project, jobId: 'job-2', timeoutMs: 3000, output: 'Merged pull request #42' }],
+    ['nonzero', { ...structuredClone(installedDto), exitCode: 1 }],
+    ['timed-out', { ...structuredClone(installedDto), exitCode: null, timedOut: true }],
+    ['aborted', { ...structuredClone(installedDto), exitCode: null, aborted: true, signal: 'SIGTERM', stdout: { text: '', truncated: false } }],
+    ['malformed-stream', { ...structuredClone(installedDto), stdout: 'Merged pull request #42' }],
+    ['unknown-extra-key', { ...structuredClone(installedDto), extra: true }],
+  ];
+  for (const [label, value] of negatives) {
+    token = await mint();
+    await post(value);
+    assert.equal(tokenExists(token), true, label + ' must keep the real token unconsumed');
+    assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), false, label + ' must not retire the token');
+  }
+
+  // Positive: verbatim installed foreground DTO -> flat success -> retired.
+  token = await mint();
+  const rawSnapshot = structuredClone(installedDto);
+  await post(installedDto);
+  assert.deepEqual(installedDto, rawSnapshot, 'native DTO is never mutated');
+  assert.equal(tokenExists(token), false, 'a completed foreground success retires the real token');
+  assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), true, 'retirement is the pinned hook\'s atomic .consumed rename');
 });

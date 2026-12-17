@@ -579,3 +579,117 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
     assert matrix_count_claim_matches(roadmap, len(matrix_rows))
     assert not matrix_count_claim_matches(roadmap.replace("15 rows", "16 rows"), len(matrix_rows))
+
+def test_round1_review_corrections_are_documented_truthfully() -> None:
+    """Round-1 truth: nested DTOs, fail-closed patches, strict/coalesced stops, guard limits."""
+    root = harness_root()
+    plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
+    readme = _page("README.md")
+    page = _page("docs/platforms/dsh.md")
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 3)")
+    plan_required = (
+        "Installed DSH is evidence only; its version and observed behavior are recorded by fresh receipts emitted on the frozen final tree, never assumed from an earlier run's pin.",
+        "strict verified installed foreground success DTO",
+        "decoder sanitization reserves its visible marker within that budget",
+        "leaving reasons up to 1952 code points unchanged",
+        "Authored provenance comes from the raw payload",
+        "construction and decode reject a second stop",
+        "An invalid response is discarded as a whole: no embedded deny, ask, block, steer, inject, notify, compact, hook_error or turn_stop acts.",
+        "ENVELOPE_REJECTED: the harness returned an invalid protocol",
+        "serviceOf(derivedCtx,'forge')",
+        "clear the cache only if it still holds that exact rejected promise",
+        "A resumed session that writes a later session_start after an earlier session_end is live and preserved while its PID is alive",
+        "it is not race-free recovery",
+        "baseline count/state are explicitly best-effort coherence metadata",
+        "`PYTHONPATH` must contain the worktree's absolute `python/src`",
+        "state.pact",
+        "env -u CLAUDE_CONFIG_DIR",
+        "short `/tmp/...` root avoids the macOS `AF_UNIX` socket path limit",
+        "not a live git worktree and not proof that any analysis checkout is clean",
+        "verified_fixture_extraction",
+        "real_read_only_worktree",
+        "only that explicit real mode can report a boolean `frozen_unchanged`",
+    )
+    assert _missing(plan, plan_required) == []
+    assert _missing(plan.replace("not a live git worktree", "the same as a live git worktree"), ["not a live git worktree and not proof that any analysis checkout is clean"]) != []
+    flat_readme, flat_page = _normalise(readme), _normalise(page)
+    assert _missing(readme, [
+        "nested DTO", "{text, truncated}", "interrupted: false",
+        "either boolean value", "not an interruption signal",
+        "earlier flat-only", "superseded", "cannot retain eligibility",
+        "Only a strict verified installed foreground success DTO",
+        "the native result stays untouched",
+        "eligibility is contingent on the issued final receipt meeting its schema and full corrected arm matrix",
+    ]) == []
+    dsh_required = (
+        "a later `session_start` after an older `session_end` means the resumed owner is live while its PID is alive",
+        "the historical end does not authorize takeover",
+        "A symlink or non-regular journal leaf",
+        "recovery is not race-free",
+        "its baseline count and state are best-effort coherence hints",
+        "not a claim of bit-for-bit parity with pinned `_pin_state` count classification",
+        "The adapter protocol boundary validates every harness response",
+        "An invalid envelope contributes no directive at all",
+        "bounded structured `ENVELOPE_REJECTED` warning",
+        "at most one `turn_stop`",
+        "up to 1952 code points pass unchanged",
+        "never splitting an astral character",
+        "Authored provenance comes from the raw payload",
+        "PATCH_TRACKING_LIMITED (`",
+        "adapter fail-closed boundary, not hook-side multi-file tracking",
+        "Under shadow or mode off the call may proceed with only that honest warning",
+    )
+    assert _missing(page, dsh_required) == []
+    # Bind the prose to the actual landed implementation/test owners, not to a label.
+    js = (root / "adapters/dsh/lib/decisions.js").read_text(encoding="utf-8")
+    assert "ENVELOPE_REJECTED" in (root / "adapters/dsh/index.js").read_text(encoding="utf-8")
+    assert "PATCH_TRACKING_LIMITED" in (root / "adapters/dsh/index.js").read_text(encoding="utf-8")
+    assert "Array.from" in js
+    py_decoder = (root / "python/src/pact_harness/runtime/decode.py").read_text(encoding="utf-8")
+    assert 'DIRECTIVE_TRUNCATION_MARKER = "[text truncated; showing first {bound} characters]"' in py_decoder
+    assert "def _turn_stop_reason(value: Any, *, bound: int)" in py_decoder
+    assert "head + 1 + len(DIRECTIVE_TRUNCATION_MARKER.format(bound=head)) > bound" in py_decoder
+    py_engine = (root / "python/src/pact_harness/engine.py").read_text(encoding="utf-8")
+    assert "_authored_stop_reason" in py_engine
+    directives = (root / "python/src/pact_harness/contract/directives.py").read_text(encoding="utf-8")
+    assert "TURN_STOP_REASON_MAX_CHARS: int = 2000" in directives
+    assert "if len(self.stop_reason) > TURN_STOP_REASON_MAX_CHARS:" in directives
+    # Negative controls: the superseded claims are not merely absent by accident.
+    wrong_readme = readme.replace("either boolean value", "`truncated: true` forces the wrapped result")
+    assert _missing(wrong_readme, ["either boolean value"]) != []
+    wrong_plan = plan.replace("Authored provenance comes from the raw payload", "Prefer the first authored non-placeholder reason")
+    assert _missing(wrong_plan, ["Authored provenance comes from the raw payload"]) != []
+    assert _missing(plan.replace("it is not race-free recovery", "recovery is race-free"), ["it is not race-free recovery"]) != []
+    assert _missing(page.replace("recovery is not race-free", "recovery is race-free"), ["recovery is not race-free"]) != []
+
+    gates = json.loads((root / "docs/conformance/gate-matrix.json").read_text(encoding="utf-8"))
+    by_gate = {row["gate"]: row for row in gates["rows"]}
+    merge = by_gate["merge_guard_pre"]
+    assert (merge["mode"], merge["parity"], merge["promotion"]["eligible"], merge["promotion"]["blockedBy"]) == ("enforce", "proven", True, [])
+    assert "truncation" not in json.dumps(merge, ensure_ascii=False).lower()
+    assert "timedOut/aborted true" in merge["sideEffects"][1]
+    assert "either boolean value" in " ".join(merge["witness"])
+    worktree = by_gate["worktree_guard"]
+    assert (worktree["mode"], worktree["parity"], worktree["promotion"]["eligible"]) == ("shadow", "blocked", False)
+    assert worktree["witness"][2].startswith("Round-1 F07 adapter fail-closed boundary")
+    assert "PATCH_TRACKING_LIMITED" in worktree["witness"][2] and "never pick the first target" in worktree["witness"][2]
+    assert "shadow or off" in worktree["sideEffects"][0] and "still shadow, parity blocked, promotion ineligible" in worktree["sideEffects"][0]
+    assert "separate boundary control" in worktree["promotion"]["blockedBy"][-1]
+    stall = by_gate["acceptance_stall_launcher"]
+    assert (stall["mode"], stall["parity"], stall["promotion"]["eligible"]) == ("shadow", "blocked", False)
+    assert "strictly valid envelope v2 with exactly one turn_stop" in stall["sideEffects"][1]
+    assert "strictly validated single v2 turn_stop" in stall["promotion"]["blockedBy"][1]
+    assert "does not witness an installed live host/model turn" in stall["promotion"]["blockedBy"][1]
+    claims = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
+    block = claims["capabilities"]["control.turn.block"]
+    assert "second stop is rejected at construction and decode" in block["honestLimit"]
+    assert "up to 1952 code points unchanged" in block["honestLimit"]
+    assert "Authored provenance comes from the raw payload" in block["honestLimit"]
+    assert "no hook authored any reason" in block["honestLimit"]
+    assert "EV-RUNTIME-D7-CALLS" in block["witnesses"][2] and "1952" in block["witnesses"][2]
+    veto = claims["capabilities"]["control.tool.veto"]
+    assert "truncation" not in veto["witnesses"][3].lower()
+    assert "boolean truncated flag is accepted stream metadata with either boolean value; it is not an interruption signal" in veto["witnesses"][3]
+    bindings = json.loads((root / "docs/conformance/witness-bindings.json").read_text(encoding="utf-8"))
+    for name, capability in claims["capabilities"].items():
+        assert bindings["capabilities"][name]["witnesses"] == capability["witnesses"], name

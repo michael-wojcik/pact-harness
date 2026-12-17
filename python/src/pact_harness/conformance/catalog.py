@@ -410,7 +410,7 @@ def evaluate_catalog(
         if row.evidence == "unverified":
             warnings.append(f"catalog_row_unverified: {row.native}")
 
-    alias_map = _validate_aliases(alias_rows, rows, snapshot, failures)
+    alias_map = _validate_aliases(alias_rows, rows, failures)
     _validate_runtime_aliases(alias_map, runtime_aliases, failures)
 
     covered = {
@@ -566,7 +566,6 @@ def _truthful_packaged_raw_tool(row: CatalogRow) -> bool:
 def _validate_aliases(
     alias_rows: list[CatalogRow],
     tool_rows: list[CatalogRow],
-    snapshot: tuple[str, ...],
     failures: list[str],
 ) -> dict[str, str | None]:
     """Validate alias declarations against the actual canonical tool routes."""
@@ -604,15 +603,14 @@ def _validate_aliases(
         if not alias.reason.strip():
             failures.append(f"alias_without_reason: {name}")
         # CURRENT runtime aliases are declared from source, not observed from a
-        # fresh host session.  A live/witness declaration needs a fresh host
-        # witness and a new observation; the dated snapshot cannot supply one.
+        # fresh host session. Classification is exact: only packaged/source is
+        # admissible today. A live/witness declaration is rejected here, before
+        # any snapshot question; the dated snapshot cannot establish live use.
         if alias.availability != "packaged" or alias.evidence != "source":
             failures.append(
                 f"alias_evidence_not_packaged_source: {name} "
                 f"(availability {alias.availability}, evidence {alias.evidence})"
             )
-        if alias.availability == "live" and name not in snapshot:
-            failures.append(f"alias_live_not_observed: {name}")
         # The alias must follow the route its canonical target actually takes:
         # mutating, channel, policy and gate all have to agree with a declared
         # tool row for the same canonical target and adapter.

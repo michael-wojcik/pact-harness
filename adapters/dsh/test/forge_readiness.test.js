@@ -583,7 +583,8 @@ test('not_applicable_within_500ms_returns_typed_absent with cleared timer', asyn
   // The timer is cleared on settlement: a late registration cannot trigger a second probe/write.
   let lateCalls = 0;
   fs.rmSync(recordPath(stateRoot), { force: true });
-  injected({ readiness: async () => { lateCalls += 1; return { state: 'ready' }; }, repositoryFromRemote: () => ({}) });
+  // Cordis passes a derived Context, never the ForgeService itself.
+  injected({ get: () => ({ readiness: async () => { lateCalls += 1; return { state: 'ready' }; }, repositoryFromRemote: () => ({}) }) });
   await Promise.resolve();
   assert.equal(lateCalls, 0);
   assert.equal(fs.existsSync(recordPath(stateRoot)), false);
@@ -697,4 +698,73 @@ test('rejection_caught_no_unhandled: provider rejection is logged, typed, never 
   assert.equal(errorResult.record, undefined, 'no fabricated record on write failure');
   assert.ok(warnings.some((w) => w.includes('forge readiness probe failed')));
   assert.equal(unhandled.length, 0);
+});
+
+test('late_forge_mount_through_derived_context_resolves_service_once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stateRoot = scratch('forge-late-context-state-');
+  const cwd = gitRoot({ name: 'late-context' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  const rootLookups = [];
+  let injectCallback = null;
+  const rootCtx = {
+    get(name) { rootLookups.push(name); return undefined; },
+    inject(names, callback) { assert.deepEqual(names, ['forge']); injectCallback = callback; },
+  };
+  const warnings = [];
+  const logger = { warn(message) { warnings.push(String(message)); } };
+  const pending = recordForgeReadinessWhenReady({ ctx: rootCtx, settings: { stateRoot }, cwd, sessionId: 'sess-late-context', env: {}, logger });
+  assert.equal(typeof injectCallback, 'function');
+  assert.deepEqual(rootLookups, ['forge'], 'initial mount lookup only');
+  t.mock.timers.tick(100);
+  await flushMockTimerContinuations();
+  assert.equal(fs.existsSync(recordPath(stateRoot)), false, 'no record before the late mount arrives');
+  const lateForge = fakeForge({ message: 'authenticated after late Cordis mount' });
+  const derivedLookups = [];
+  const derivedCtx = {
+    get(name) { derivedLookups.push(name); return name === 'forge' ? lateForge : undefined; },
+  };
+  assert.notEqual(derivedCtx, lateForge, 'a derived Context is not the ForgeService');
+  injectCallback(derivedCtx);
+  await flushMockTimerContinuations();
+  const result = await pending;
+  assert.equal(result.status, 'ready');
+  assert.equal(result.record.status, 'ready');
+  assert.equal(result.record.message, 'authenticated after late Cordis mount');
+  assert.ok(result.record.detail == null, 'no probe-error detail on a healthy mount');
+  assert.equal(lateForge.calls.length, 1, 'the mounted provider is probed exactly once');
+  assert.deepEqual(derivedLookups, ['forge'], 'service resolved from the derived Context accessor, never its first argument itself');
+  assert.deepEqual(rootLookups, ['forge'], 'root was looked up only for the initial absent-service observation');
+  assert.equal(warnings.some((w) => w.includes('probe-error') || w.includes('probe-timeout')), false, 'no fabricated probe error: ' + warnings.join(' | '));
+  const onDisk = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+  assert.equal(onDisk.status, 'ready');
+  assert.equal(onDisk.message, 'authenticated after late Cordis mount');
+  // Once settled the grace timer is cleared and a duplicate callback cannot probe/write again.
+  t.mock.timers.tick(NOT_APPLICABLE_DELAY_MS + 1000);
+  await flushMockTimerContinuations();
+  injectCallback({ get: () => lateForge });
+  await flushMockTimerContinuations();
+  assert.equal(lateForge.calls.length, 1);
+  assert.equal(warnings.length, 0);
+});
+
+test('late_inject_raw_service_argument_is_not_trusted_as_context', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stateRoot = scratch('forge-late-raw-state-');
+  const cwd = gitRoot({ name: 'late-raw' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  let injectCallback = null;
+  const rootCtx = { get: () => undefined, inject(names, callback) { injectCallback = callback; } };
+  const pending = recordForgeReadinessWhenReady({ ctx: rootCtx, settings: { stateRoot }, cwd, sessionId: 'sess-late-raw', env: {} });
+  const rawService = fakeForge({ message: 'must not be consulted' });
+  injectCallback(rawService);
+  await flushMockTimerContinuations();
+  assert.equal(rawService.calls.length, 0, 'the callback argument is not itself resolved as the service');
+  t.mock.timers.tick(NOT_APPLICABLE_DELAY_MS);
+  await flushMockTimerContinuations();
+  const result = await pending;
+  assert.equal(result.status, 'not_applicable');
+  assert.equal(result.reason, 'forge-service-absent');
+  assert.equal(rawService.calls.length, 0);
+  assert.equal(JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8')).status, 'not-applicable');
 });

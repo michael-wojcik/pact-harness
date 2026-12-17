@@ -481,9 +481,72 @@ test('test_malformed_banner_fails_explicitly', { skip: !pythonAvailable() }, asy
     () => worker.evaluate(capabilityEvent('ordinary')),
     (error) => {
       assert.ok(error instanceof WorkerCapabilityError);
-      assert.equal(error.code, WORKER_CAPABILITY_MALFORMED);
-      assert.match(error.message, /malformed|protocol/i);
-      return true;
+  assert.equal(error.code, WORKER_CAPABILITY_MALFORMED);
+  assert.match(error.message, /malformed|protocol/i);
+  return true;
     },
   );
+});
+
+test('worker_start_rejection_is_cleared_and_repaired_retry_spawns', { skip: !pythonAvailable() }, async (t) => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-retry-'));
+  const env = { ...process.env, PYTHONPATH: SRC };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PACT_')) delete env[key];
+  }
+  const worker = new HarnessWorker({
+    python: 'python3',
+    pluginRoot: PLUGIN,
+    stateRoot,
+    env,
+    timeoutMs: 60000,
+    // Shared temp root is refused synchronously inside the async start attempt.
+    socketPath: path.join(os.tmpdir(), 'pact-dsh-shared-retry-' + process.pid + '.sock'),
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  });
+  const failed = worker.start();
+  await assert.rejects(failed, /refusing a shared or root worker socket directory/);
+  await Promise.resolve();
+  assert.equal(worker.starting, null, 'the rejected attempt is not cached forever');
+  assert.equal(worker.child, null);
+  assert.equal(worker.generation, 1, 'the failed attempt consumed one generation');
+  worker.optionsSocketPath = path.join(stateRoot, 'worker.sock');
+  const retry = worker.start();
+  assert.notEqual(retry, failed, 'a repaired client gets a fresh attempt');
+  assert.equal(await retry, worker);
+  assert.equal(worker.generation, 2);
+  assert.ok(worker.child && worker.child.exitCode === null && worker.child.signalCode === null, 'the repaired retry spawned a live worker');
+  assert.equal(worker.socketPath, path.join(stateRoot, 'worker.sock'));
+  const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+  assert.equal(pong.status, 'ok');
+});
+
+test('worker_start_concurrent_callers_share_and_success_is_cached', { skip: !pythonAvailable() }, async (t) => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-cache-'));
+  const env = { ...process.env, PYTHONPATH: SRC };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PACT_')) delete env[key];
+  }
+  const worker = new HarnessWorker({ python: 'python3', pluginRoot: PLUGIN, stateRoot, env, timeoutMs: 60000 });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  });
+  const first = worker.start();
+  const second = worker.start();
+  assert.strictEqual(first, second, 'concurrent callers share the in-flight start promise');
+  assert.equal(await first, worker);
+  const generation = worker.generation;
+  const childPid = worker.child.pid;
+  assert.ok(Number.isInteger(childPid) && childPid > 0);
+  const third = worker.start();
+  assert.strictEqual(third, first, 'a successful start remains cached for later callers');
+  assert.equal(await third, worker);
+  assert.equal(worker.generation, generation, 'no second spawn');
+  assert.equal(worker.child.pid, childPid, 'the same child serves the cached start');
+  const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+  assert.equal(pong.status, 'ok');
 });

@@ -38,7 +38,7 @@ function envelope(directives, extra = {}) {
   return { v: 1, directives, meta: { hook: 'test', event: 'turn.stop', adapter: 'dsh' }, ...extra };
 }
 const block = (reason = 'Background work is still running') =>
-  envelope([{ kind: 'block', reason, gate: 'stop_background_gate', hook: 'stop_background_gate' }]);
+  envelope([{ kind: 'block', reason, gate: 'stop_background_gate' }]);
 const empty = () => envelope([]);
 
 function makeHarness(t, opts = {}) {

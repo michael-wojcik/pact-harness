@@ -203,12 +203,137 @@ def test_dsh_declares_the_enforced_tier(capsys: pytest.CaptureFixture[str]) -> N
     assert payload["tier"] == "T2"
 
 
-def test_paths_json_reports_separate_memory(capsys: pytest.CaptureFixture[str]) -> None:
+def _isolate_paths_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, Path]:
+    """Point every root the paths command consults at a deterministic tmp tree.
+
+    The roots deliberately do not exist yet: the command must report them without
+    creating state. Marker variables are cleared so adapter detection and plugin
+    lookup cannot read the caller's environment or live state.
+    """
+    home = tmp_path / "home"
+    pact_home = tmp_path / "pact-home"  # deliberately not named .pact
+    claude_config = tmp_path / "claude-config"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(pact_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_config))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh-home"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "CLAUDE_PLUGIN_ROOT",
+        "PACT_DEV_LINK",
+        "PACT_PLUGIN_ROOT",
+        "PACT_TEST_MEMORY_DIR",
+    ):
+        monkeypatch.delenv(marker, raising=False)
+    return home, pact_home, claude_config
+
+
+def _paths_written(tmp_path: Path) -> list[Path]:
+    return sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+
+
+def test_paths_json_reports_separate_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, pact_home, _ = _isolate_paths_environment(tmp_path, monkeypatch)
+    assert pact_home.name == "pact-home"
+    assert pact_home != home / ".pact"
+
     assert cli.main(["paths", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["state_root"].endswith(".pact") or "CLAUDE_CONFIG_DIR" in payload["state_root_source"]
-    assert payload["memory_dir"].startswith(str(paths.Path.home()))
-    assert "pact-memory" in payload["memory_dir"]
+
+    # An explicit PACT_HOME is authoritative for the state root even when its
+    # final component is not .pact. Memory is home-pinned and independent of it.
+    assert payload["adapter"] == "mcp"
+    assert payload["state_root"] == str(pact_home)
+    assert payload["state_root_source"] == "PACT_HOME"
+    assert payload["compat_root"] == str(pact_home / "claude-compat")
+    assert payload["memory_dir"] == str(home / ".claude" / "pact-memory")
+    assert payload["backlog_dir"] == str(home / ".claude" / "pact-backlog")
+    assert Path(payload["memory_dir"]).is_relative_to(home)
+    assert not Path(payload["memory_dir"]).is_relative_to(pact_home)
+    assert _paths_written(tmp_path) == []
+
+
+def test_paths_pact_home_precedes_claude_code_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, pact_home, claude_config = _isolate_paths_environment(tmp_path, monkeypatch)
+    assert pact_home != claude_config
+
+    assert cli.main(["paths", "--json", "--adapter", "claude-code"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    # CLAUDE_CONFIG_DIR is a fallback for claude-code only; PACT_HOME wins over it.
+    assert payload["adapter"] == "claude-code"
+    assert payload["state_root"] == str(pact_home)
+    assert payload["state_root_source"] == "PACT_HOME"
+    assert Path(payload["state_root"]) != claude_config
+    assert payload["memory_dir"] == str(home / ".claude" / "pact-memory")
+    assert not Path(payload["memory_dir"]).is_relative_to(pact_home)
+    assert _paths_written(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("adapter", "with_claude_config", "expected_root_parts", "expected_source"),
+    [
+        pytest.param(
+            "claude-code",
+            True,
+            ("claude-config",),
+            "CLAUDE_CONFIG_DIR",
+            id="claude-code-config-dir",
+        ),
+        pytest.param(
+            "claude-code",
+            False,
+            ("home", ".claude"),
+            "claude-code default",
+            id="claude-code-default",
+        ),
+        pytest.param(
+            "mcp", True, ("home", ".pact"), "adapter default", id="mcp-ignores-config-dir"
+        ),
+        pytest.param(
+            "dsh", True, ("home", ".pact"), "adapter default", id="dsh-ignores-config-dir"
+        ),
+    ],
+)
+def test_paths_state_root_fallbacks_without_pact_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    adapter: str,
+    with_claude_config: bool,
+    expected_root_parts: tuple[str, ...],
+    expected_source: str,
+) -> None:
+    home, pact_home, claude_config = _isolate_paths_environment(tmp_path, monkeypatch)
+    monkeypatch.delenv("PACT_HOME", raising=False)
+    if not with_claude_config:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    expected_root = tmp_path.joinpath(*expected_root_parts)
+
+    assert cli.main(["paths", "--json", "--adapter", adapter]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["adapter"] == adapter
+    assert payload["state_root"] == str(expected_root)
+    assert payload["state_root_source"] == expected_source
+    assert payload["compat_root"] == str(expected_root / "claude-compat")
+    # None of these fallbacks move the home-pinned memory root into the state root.
+    assert payload["memory_dir"] == str(home / ".claude" / "pact-memory")
+    assert payload["backlog_dir"] == str(home / ".claude" / "pact-backlog")
+    if adapter != "claude-code":
+        assert Path(payload["state_root"]) != claude_config
+        assert Path(payload["state_root"]) != pact_home
+    assert _paths_written(tmp_path) == []
 
 
 def test_doctor_exit_code_matches_its_own_errors(capsys: pytest.CaptureFixture[str]) -> None:

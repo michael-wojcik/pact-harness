@@ -32,6 +32,12 @@ from tools.parity_evidence import archive, receipts  # noqa: E402
 LANE = "runtime-witnesses"
 RUNNER_LOGICAL = "tools/parity_witnesses/runtime_witness_runner.py"
 DRIVER_LOGICAL = "tools/parity_witnesses/runtime_witness_driver.mjs"
+# F-RC-01 discriminating negative control: pre-fix tools.js bytes from the
+# pinned base commit, archived read-only and loaded only from a scratch .mjs copy.
+LEGACY_TOOLS_COMMIT = "d5ae1625196406b6b6e0369b15019ad5dfe30a95"
+LEGACY_TOOLS_PATH = "adapters/dsh/lib/tools.js"
+LEGACY_TOOLS_SHA256 = "3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e"
+LEGACY_TOOLS_LOGICAL = f"git:{LEGACY_TOOLS_COMMIT}:{LEGACY_TOOLS_PATH}"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 STALL_TEAM = "session-acceptance-stall"
 OK_LINE = "\u2713 Merged pull request #42 (Fix things)"
@@ -147,27 +153,38 @@ def next_result(call) -> bool:
 
 
 RETIRE_ARMS = [
-    "native-success-retires",
+    "native-foreground-dto-success-retires",
     "compound-merge-success-notify-failure-retires",
     "foreground-terminal-send-retires",
     "ask-user-question-positive-mint-control",
 ]
+UNRELATED_ARM = "unrelated-failed-call-keeps-token"
+NEGATIVE_DTO_ARMS = [
+    "negative-dto-nonzero-exitCode-keeps-token",
+    "negative-dto-timedOut-keeps-token",
+    "negative-dto-aborted-keeps-token",
+    "negative-dto-signal-keeps-token",
+    "negative-dto-wrong-stdout-shape-keeps-token",
+    "negative-dto-wrong-stderr-shape-keeps-token",
+    "negative-dto-missing-stderr-keeps-token",
+    "negative-dto-string-exitCode-keeps-token",
+    "negative-dto-background-kind-keeps-token",
+]
 KEEP_ARMS = [
     "conflict-failed-call-keeps-token",
+    UNRELATED_ARM,
     "known-interruption-keeps-token",
     "unknown-interruption-fails-closed-keeps-token",
     "background-terminal-send-keeps-token",
     "promoted-terminal-send-keeps-token",
-    "negative-unormalized-exitCode-1-keeps-token",
-    "negative-unormalized-string-exitCode-keeps-token",
-    "negative-unormalized-missing-stderr-keeps-token",
-    "negative-unormalized-signal-present-keeps-token",
+    *NEGATIVE_DTO_ARMS,
 ]
 CANCEL_ARM = "negative-ask-cancel-does-not-mint"
 ARM_ORDER = [
-    "native-success-retires",
+    "native-foreground-dto-success-retires",
     "compound-merge-success-notify-failure-retires",
     "conflict-failed-call-keeps-token",
+    UNRELATED_ARM,
     "known-interruption-keeps-token",
     "unknown-interruption-fails-closed-keeps-token",
     "foreground-terminal-send-retires",
@@ -175,20 +192,99 @@ ARM_ORDER = [
     "promoted-terminal-send-keeps-token",
     "ask-user-question-positive-mint-control",
     "negative-ask-cancel-does-not-mint",
-    "negative-unormalized-exitCode-1-keeps-token",
-    "negative-unormalized-string-exitCode-keeps-token",
-    "negative-unormalized-missing-stderr-keeps-token",
-    "negative-unormalized-signal-present-keeps-token",
+    *NEGATIVE_DTO_ARMS,
 ]
+
+# F-RC-01: installed DSH 0.3.0-rc.3 foreground Bash DTO shape (strict JSON
+# schema reviewed directly in the installed @deepseek-ai/dsh-tool-bash 0.3.0-rc.3
+# ASAR source). The real adapter must unwrap exactly this complete,
+# non-interrupted, non-timed-out success into the flat hook payload.
+def foreground_dto(cwd: str) -> dict:
+    return {
+        "kind": "foreground", "cwd": cwd, "exitCode": 0, "signal": None,
+        "timedOut": False, "aborted": False, "timeoutMs": 120000,
+        "stdout": {"text": OK_LINE, "truncated": False},
+        "stderr": {"text": "", "truncated": False},
+    }
+
+
+def terminal_foreground_dto() -> dict:
+    """Installed DSH 0.3.0-rc.3 foreground terminal_send result fixture.
+
+    Reviewed directly in @deepseek-ai/dsh-tool-terminal 0.3.0-rc.3: kind,
+    viewport, waitReason, sessionStatus, and truncated are all required; the
+    schema forbids additional properties and emits no 'promoted' result kind.
+    """
+    return {
+        "kind": "foreground", "viewport": OK_LINE + "\r\n[exit 0]",
+        "waitReason": "inferred_idle", "sessionStatus": {"kind": "running"},
+        "truncated": False,
+    }
+
+
+def mutated_dto_for_negative(name: str, cwd: str) -> dict:
+    dto = foreground_dto(cwd)
+    if name == "negative-dto-nonzero-exitCode-keeps-token":
+        dto["exitCode"] = 1
+    elif name == "negative-dto-timedOut-keeps-token":
+        dto["timedOut"] = True
+    elif name == "negative-dto-aborted-keeps-token":
+        dto["aborted"] = True
+    elif name == "negative-dto-signal-keeps-token":
+        dto["signal"] = "SIGTERM"
+    elif name == "negative-dto-wrong-stdout-shape-keeps-token":
+        dto["stdout"] = OK_LINE
+    elif name == "negative-dto-wrong-stderr-shape-keeps-token":
+        dto["stderr"] = ""
+    elif name == "negative-dto-missing-stderr-keeps-token":
+        del dto["stderr"]
+    elif name == "negative-dto-string-exitCode-keeps-token":
+        dto["exitCode"] = "0"
+    elif name == "negative-dto-background-kind-keeps-token":
+        dto["kind"] = "background"
+    else:
+        raise KeyError(name)
+    return dto
+
+
+def expected_raw_post_result(name: str, project_dir: str) -> dict:
+    """Exact native result object passed to the real adapter at the post call."""
+    if name in ("native-foreground-dto-success-retires", "ask-user-question-positive-mint-control"):
+        return {"value": foreground_dto(project_dir)}
+    if name in NEGATIVE_DTO_ARMS:
+        return {"value": mutated_dto_for_negative(name, project_dir)}
+    if name == "compound-merge-success-notify-failure-retires":
+        return {"isError": True, "error": {"message": "Exit code 1\n" + OK_LINE + "\nnotify: failed", "info": {"name": "CommandFailedError"}}}
+    if name == "conflict-failed-call-keeps-token":
+        return {"isError": True, "error": {"message": "Exit code 1\nX Pull request #42 is not mergeable: checks failing", "info": {"name": "CommandFailedError"}}}
+    if name == UNRELATED_ARM:
+        return {"isError": True, "error": {"message": "Exit code 1\n./unrelated.sh: command failed (not a merge operation)", "info": {"name": "CommandFailedError"}}}
+    if name == "known-interruption-keeps-token":
+        return {"isError": True, "error": {"message": "Aborted after command output:\n" + OK_LINE, "info": {"name": "AbortError"}}}
+    if name == "unknown-interruption-fails-closed-keeps-token":
+        return {"isError": True, "error": {"message": "Killed after command output:\n" + OK_LINE}}
+    if name == "foreground-terminal-send-retires":
+        return {"value": terminal_foreground_dto()}
+    if name == "background-terminal-send-keeps-token":
+        return {"value": {"kind": "background", "jobId": "job-42"}}
+    if name == "promoted-terminal-send-keeps-token":
+        return {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}}
+    raise KeyError(name)
+
+
 # Normalized EventV1 tool payload that the REAL adapter tools.js/events.js must
-# hand to worker.evaluate, and that the pinned hook must act upon.
+# hand to worker.evaluate, and that the pinned hook must act upon.  Negative DTO
+# arms expect {value: <mutated DTO>} computed from the exact fixture above.
 NORMALIZED_EXPECT = {
-    "native-success-retires": {"stdout": OK_LINE, "stderr": "", "interrupted": False},
+    "native-foreground-dto-success-retires": {"stdout": OK_LINE, "stderr": "", "interrupted": False},
     "compound-merge-success-notify-failure-retires": {
         "message": "Exit code 1\n" + OK_LINE + "\nnotify: failed", "is_interrupt": False,
     },
     "conflict-failed-call-keeps-token": {
         "message": "Exit code 1\nX Pull request #42 is not mergeable: checks failing", "is_interrupt": False,
+    },
+    UNRELATED_ARM: {
+        "message": "Exit code 1\n./unrelated.sh: command failed (not a merge operation)", "is_interrupt": False,
     },
     "known-interruption-keeps-token": {
         "message": "Aborted after command output:\n" + OK_LINE, "is_interrupt": True,
@@ -200,10 +296,6 @@ NORMALIZED_EXPECT = {
     "background-terminal-send-keeps-token": {"value": {"kind": "background", "jobId": "job-42"}},
     "promoted-terminal-send-keeps-token": {"value": {"kind": "promoted", "jobId": "job-42", "output": ""}},
     "ask-user-question-positive-mint-control": {"stdout": OK_LINE, "stderr": "", "interrupted": False},
-    "negative-unormalized-exitCode-1-keeps-token": {"value": {"stdout": OK_LINE, "stderr": "", "exitCode": 1}},
-    "negative-unormalized-string-exitCode-keeps-token": {"value": {"stdout": OK_LINE, "stderr": "", "exitCode": "0"}},
-    "negative-unormalized-missing-stderr-keeps-token": {"value": {"stdout": OK_LINE, "exitCode": 0}},
-    "negative-unormalized-signal-present-keeps-token": {"value": {"stdout": OK_LINE, "stderr": "", "exitCode": 0, "signal": "SIGTERM"}},
 }
 
 
@@ -226,15 +318,21 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
         calls = arm.get("calls", [])
         toks = arm.get("tokens", {})
         role_map = {stage: roles(paths) for stage, paths in toks.items()}
+        raw_post = arm.get("rawPostResult")
+        expected_project = os.path.join(str(trace.get("scratch", "")), str(arm.get("root", "")), "project")
+        expected_raw = None if name == CANCEL_ARM else expected_raw_post_result(name, expected_project)
         summary = {
             "arm": name,
             "description": arm.get("description"),
             "command": arm.get("command"),
             "expectation": "never-minted" if name == CANCEL_ARM else ("retire-after-post" if name in RETIRE_ARMS else "keep-active-after-post"),
+            "rawNativePostResult": raw_post,
+            "expectedRawNativePostResult": expected_raw,
             "tokensByStage": role_map,
             "calls": [],
         }
         summaries.append(summary)
+        check(f"f01.{name}.raw_native_post_result_exact", raw_post == expected_raw)
         check(f"f01.{name}.token_stages_present", all(k in role_map for k in ("initial", "afterBaselinePre", "afterAsk")))
         check(f"f01.{name}.no_token_initial", role_map.get("initial") == [])
         check(f"f01.{name}.no_token_before_approval", role_map.get("afterBaselinePre") == [])
@@ -273,6 +371,60 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
             check(f"f01.{name}.never_minted_after_final_pre", role_map.get("afterNegativeControlPre") == [])
             check(f"f01.{name}.no_token_any_stage", all(v == [] for v in role_map.values()))
             continue
+        if name == UNRELATED_ARM:
+            # Negative control: an unrelated failed Bash command must not retire a merge token.
+            # The extra pre call is ./unrelated.sh; the fifth call is the next identical merge pre.
+            check(f"f01.{name}.five_calls", len(calls) == 5)
+            if len(calls) != 5:
+                continue
+            expected_event_kinds = ["tool.pre", "tool.post", "tool.pre", "tool.fail", "tool.pre"]
+            check(f"f01.{name}.minted_once_by_positive_ask", role_map.get("afterAsk") == ["base"])
+            check(f"f01.{name}.token_visible_before_unrelated_call", role_map.get("afterUnrelatedPre") == ["base"])
+            for i, c in enumerate(calls):
+                evs = c.get("events", [])
+                envs = c.get("evaluations", [])
+                check(f"f01.{name}.call{i+1}.single_real_evaluation", len(evs) == 1 and len(envs) == 1)
+                if len(evs) != 1 or len(envs) != 1:
+                    continue
+                ev, event = envs[0], evs[0]
+                tool = event.get("tool", {})
+                normalized = tool.get("error") if expected_event_kinds[i] == "tool.fail" else tool.get("result")
+                summary["calls"].append({
+                    "position": i + 1, "eventKind": event.get("kind"), "canonicalTool": tool.get("canonical"), "nativeTool": tool.get("native"),
+                    "input": tool.get("input"), "normalizedToolPayload": normalized, "envelopeVersion": ev.get("v"),
+                    "directives": ev.get("directives"), "returned": c.get("result"), "logs": c.get("logs"),
+                })
+                check(f"f01.{name}.call{i+1}.event_shape", event.get("v") == 1 and event.get("adapter") == "dsh" and event.get("kind") == expected_event_kinds[i])
+                ds = directive_list(ev)
+                if i == 0:
+                    check(f"f01.{name}.baseline_pre_denied", negative_deny(c))
+                elif i == 1:
+                    msg = "PACT merge-guard: an approval was recorded for a merge on PR #42."
+                    inject_ok = (
+                        ev.get("v") == 1 and len(ds) == 1 and ds[0].get("kind") == "inject"
+                        and ds[0].get("source") == "merge_guard_post" and ds[0].get("gate") == "merge_guard_post"
+                        and isinstance(ds[0].get("text"), str) and ds[0]["text"].startswith(msg)
+                    )
+                    texts = accepted_texts(c.get("result"))
+                    check(f"f01.{name}.positive_ask_mints_guard_inject", inject_ok)
+                    check(f"f01.{name}.positive_ask_text_delivered", texts is not None and len(ds) == 1 and texts == [ds[0].get("text")])
+                    check(f"f01.{name}.ask_is_real_ask_tool", tool.get("canonical") == "AskUserQuestion" and tool.get("native") == "ask_user_question")
+                elif i == 2:
+                    check(f"f01.{name}.unrelated_pre_allowed_silent", ev.get("v") == 1 and ds == [{"kind": "silent"}] and next_result(c))
+                    check(f"f01.{name}.unrelated_call_is_real_bash", tool.get("canonical") == "Bash" and tool.get("native") == "bash" and tool.get("input", {}).get("command") == "./unrelated.sh")
+                elif i == 3:
+                    check(f"f01.{name}.normalized_event_payload_exact", normalized == NORMALIZED_EXPECT.get(name))
+                    check(f"f01.{name}.unrelated_failed_post_silent_next", ev.get("v") == 1 and ds == [{"kind": "silent"}] and next_result(c))
+                    check(f"f01.{name}.unrelated_failure_is_typed_bash", tool.get("canonical") == "Bash" and tool.get("native") == "bash" and tool.get("input", {}).get("command") == "./unrelated.sh")
+                else:
+                    check(f"f01.{name}.next_identical_pre_allowed_silent", ev.get("v") == 1 and ds == [{"kind": "silent"}] and next_result(c))
+                    check(f"f01.{name}.next_identical_pre_is_merge", tool.get("canonical") == "Bash" and tool.get("native") == "bash" and tool.get("input", {}).get("command") == arm.get("command"))
+            check(f"f01.{name}.token_kept_unchanged_after_unrelated_failure", role_map.get("afterPost") == ["base"])
+            check(f"f01.{name}.token_active_after_post", active_token(role_map.get("afterPost", [])))
+            check(f"f01.{name}.next_identical_pre_consumes_only_first_use", role_map.get("afterNextPre") == ["base", "use-1"])
+            check(f"f01.{name}.token_still_active_after_next_pre", active_token(role_map.get("afterNextPre", [])))
+            check(f"f01.{name}.no_consumed_token_any_stage", all("consumed" not in v for v in role_map.values()))
+            continue
         check(f"f01.{name}.five_calls", len(calls) == 5)
         if len(calls) != 5:
             continue
@@ -290,9 +442,11 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
             ev, event = envs[0], evs[0]
             tool = event.get("tool", {})
             normalized = tool.get("error") if expected_event_kinds[i] == "tool.fail" else tool.get("result")
+            expected_normalized = ({"value": expected_raw["value"]} if name in NEGATIVE_DTO_ARMS else NORMALIZED_EXPECT.get(name))
             summary["calls"].append({
                 "position": i + 1, "eventKind": event.get("kind"), "canonicalTool": tool.get("canonical"), "nativeTool": tool.get("native"),
-                "normalizedToolPayload": normalized, "envelopeVersion": ev.get("v"), "directives": ev.get("directives"),
+                "normalizedToolPayload": normalized, "expectedNormalizedToolPayload": expected_normalized,
+                "envelopeVersion": ev.get("v"), "directives": ev.get("directives"),
                 "returned": c.get("result"), "logs": c.get("logs"),
             })
             check(f"f01.{name}.call{i+1}.event_shape", event.get("v") == 1 and event.get("adapter") == "dsh" and event.get("kind") == expected_event_kinds[i])
@@ -314,7 +468,7 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
                 ds = directive_list(ev)
                 check(f"f01.{name}.approved_pre_allowed_silent", ev.get("v") == 1 and ds == [{"kind": "silent"}] and next_result(c))
             elif i == 3:
-                normalized_ok = normalized == NORMALIZED_EXPECT.get(name)
+                normalized_ok = normalized == expected_normalized
                 check(f"f01.{name}.normalized_event_payload_exact", normalized_ok)
                 ds = directive_list(ev)
                 if expected_event_kinds[i] == "tool.fail":
@@ -359,9 +513,62 @@ def evaluate_f01(trace: dict) -> tuple[dict, dict]:
         check(f"f01.{name}.active_after_post_matches_expectation", active_token(role_map.get("afterPost", [])) == (name not in RETIRE_ARMS))
         expected_next_tokens = ["consumed", "use-1"] if name in RETIRE_ARMS else ["consumed", "use-1", "use-2"]
         check(f"f01.{name}.terminal_token_history_exact", role_map.get("afterNextPre") == expected_next_tokens)
+    # F-RC-01 discriminating regression control: output of the archived pre-fix
+    # normalizer is fed to the otherwise-current real worker and pinned hook.
+    legacy = trace.get("legacyNormalizerControl")
+    legacy_summary = {}
+    check("f01.legacy_control.present", isinstance(legacy, dict))
+    if isinstance(legacy, dict):
+        legacy_cwd = os.path.join(str(trace.get("scratch", "")), "old", "project")
+        expected_legacy_dto = foreground_dto(legacy_cwd)
+        expected_flat = {"stdout": OK_LINE, "stderr": "", "interrupted": False}
+        expected_wrapped = {"value": expected_legacy_dto}
+        legacy_calls = legacy.get("calls", [])
+        legacy_tokens = legacy.get("tokens", {})
+        legacy_role_map = {stage: roles(paths) for stage, paths in legacy_tokens.items()}
+        sent_event = legacy.get("eventSentToWorker", {})
+        sent_tool = sent_event.get("tool", {}) if isinstance(sent_event, dict) else {}
+        legacy_post = legacy.get("legacyPost", {})
+        post_envelope = legacy_post.get("envelope") if isinstance(legacy_post, dict) else None
+        post_directives = directive_list(post_envelope)
+        check("f01.legacy_control.kind", legacy.get("kind") == "archived_pre_fix_normalizer_output_into_real_worker")
+        check("f01.legacy_control.old_module_sha256", legacy.get("oldNormalizerLoadedSha256") == LEGACY_TOOLS_SHA256)
+        check("f01.legacy_control.native_installed_dto_exact", legacy.get("nativeResult") == expected_legacy_dto)
+        check("f01.legacy_control.current_normalizer_flattens_same_dto", legacy.get("currentNormalizerOnSameDto") == expected_flat)
+        check("f01.legacy_control.old_normalizer_wraps_same_dto", legacy.get("oldNormalizedOutput") == expected_wrapped)
+        check("f01.legacy_control.old_vs_current_output_discriminates", legacy.get("oldNormalizedOutput") != legacy.get("currentNormalizerOnSameDto"))
+        check("f01.legacy_control.worker_event_real_post_shape", sent_event.get("v") == 1 and sent_event.get("adapter") == "dsh" and sent_event.get("kind") == "tool.post")
+        check("f01.legacy_control.worker_event_bash_merge", sent_tool.get("canonical") == "Bash" and sent_tool.get("native") == "bash" and sent_tool.get("input", {}).get("command") == "gh pr merge 42 --squash")
+        check("f01.legacy_control.worker_event_carries_old_wrapped_output", sent_tool.get("result") == expected_wrapped and sent_tool.get("result") == legacy.get("oldNormalizedOutput"))
+        check("f01.legacy_control.real_worker_no_error", isinstance(legacy_post, dict) and legacy_post.get("error") is None)
+        check("f01.legacy_control.real_worker_ran_post_hook", isinstance(post_envelope, dict) and post_envelope.get("v") == 1 and len(post_directives) == 1 and post_directives[0].get("kind") == "inject" and post_directives[0].get("source") == "track_files" and isinstance(post_directives[0].get("text"), str) and post_directives[0]["text"].startswith("If the merge succeeded:"))
+        check("f01.legacy_control.real_worker_no_retirement_directive", all(d.get("kind") != "deny" for d in post_directives))
+        check("f01.legacy_control.five_recorded_calls", len(legacy_calls) == 5)
+        if len(legacy_calls) == 5:
+            check("f01.legacy_control.baseline_pre_denied", negative_deny(legacy_calls[0]))
+            mint_texts = accepted_texts(legacy_calls[1].get("result"))
+            check("f01.legacy_control.positive_ask_mints_token", mint_texts is not None and len(mint_texts) == 1 and mint_texts[0].startswith("PACT merge-guard: an approval was recorded for a merge on PR #42."))
+            check("f01.legacy_control.approved_pre_allowed_silent", next_result(legacy_calls[2]) and directive_list(legacy_calls[2].get("evaluations", [{}])[0]) == [{"kind": "silent"}])
+            check("f01.legacy_control.old_normalizer_post_returned_same_envelope", legacy_calls[3].get("result") == post_envelope and legacy_calls[3].get("error") is None)
+            check("f01.legacy_control.next_identical_pre_allowed_silent", next_result(legacy_calls[4]) and directive_list(legacy_calls[4].get("evaluations", [{}])[0]) == [{"kind": "silent"}])
+        check("f01.legacy_control.token_stages_present", all(k in legacy_role_map for k in ("initial", "afterBaselinePre", "afterAsk", "afterApprovedPre", "afterLegacyPost", "afterNextPre")))
+        check("f01.legacy_control.no_token_before_approval", legacy_role_map.get("initial") == [] and legacy_role_map.get("afterBaselinePre") == [])
+        check("f01.legacy_control.token_minted", legacy_role_map.get("afterAsk") == ["base"])
+        check("f01.legacy_control.token_active_before_old_post", legacy_role_map.get("afterApprovedPre") == ["base", "use-1"])
+        check("f01.legacy_control.old_d5ae_normalizer_fails_to_retire_token", legacy_role_map.get("afterLegacyPost") == ["base", "use-1"] and active_token(legacy_role_map.get("afterLegacyPost", [])))
+        check("f01.legacy_control.consequence_next_merge_allowed_consumes_terminal_use", legacy_role_map.get("afterNextPre") == ["consumed", "use-1", "use-2"])
+        legacy_summary = {
+            "kind": legacy.get("kind"), "oldNormalizerLoadedSha256": legacy.get("oldNormalizerLoadedSha256"),
+            "nativeResult": legacy.get("nativeResult"), "currentNormalizerOnSameDto": legacy.get("currentNormalizerOnSameDto"),
+            "oldNormalizedOutput": legacy.get("oldNormalizedOutput"), "eventSentToWorker": sent_event,
+            "legacyPost": legacy_post, "tokensByStage": legacy_role_map,
+            "calls": [{"label": c.get("label"), "result": c.get("result"), "error": c.get("error"), "evaluations": c.get("evaluations")} for c in legacy_calls],
+            "logs": legacy.get("logs"),
+        }
     all_ok = bool(preds) and all(preds.values())
     observed = {
         "arms": summaries,
+        "legacyNormalizerControl": legacy_summary,
         "predicateCount": len(preds),
         "failedPredicates": [k for k, v in preds.items() if not v],
         "allPredicatesPassed": all_ok,
@@ -546,7 +753,7 @@ def make_archive_cmd(evidence_root: Path, worktree: Path, tag: str) -> str:
             f"--worktree {worktree} --evidence-root {replay_root}" + (f" --tag {tag}" if tag else ""))
 
 
-def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, root: Path) -> dict:
+def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, root: Path, legacy_tools_path: Path | None = None) -> dict:
     scratch_copy = scratch / "runtime_witness_driver.mjs"
     scratch_copy.write_bytes(driver_bytes)
     os.chmod(scratch_copy, 0o644)
@@ -555,6 +762,10 @@ def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, ro
     if not node:
         raise RuntimeError("node executable not found on probe PATH")
     argv = [node, str(scratch_copy), mode, str(scratch), str(worktree)]
+    if mode == "f01":
+        if legacy_tools_path is None:
+            raise RuntimeError("f01 requires the archived old normalizer scratch copy")
+        argv.append(str(legacy_tools_path))
     started = time.monotonic()
     proc = subprocess.run(argv, cwd=str(worktree), env=env, capture_output=True, timeout=240)
     duration_ms = int(round((time.monotonic() - started) * 1000))
@@ -606,13 +817,32 @@ def main(argv=None) -> int:
         driver_bytes = (root / driver_info["archivePath"]).read_bytes()
         if sha_bytes(driver_bytes) != driver_info["sha256"]:
             raise RuntimeError("archived driver bytes do not match archive name")
+        # Fetch the immutable pre-fix tools.js blob from git, verify its bytes
+        # against the reviewed digest, archive it read-only BEFORE execution,
+        # then import only the scratch copy in the f01 negative control.
+        old_blob = subprocess.run(
+            ["git", "show", f"{LEGACY_TOOLS_COMMIT}:{LEGACY_TOOLS_PATH}"],
+            cwd=str(worktree), capture_output=True, timeout=30,
+        )
+        if old_blob.returncode != 0:
+            raise RuntimeError("cannot read pinned pre-fix tools.js: " + old_blob.stderr.decode("utf-8", "replace")[-1000:])
+        if sha_bytes(old_blob.stdout) != LEGACY_TOOLS_SHA256:
+            raise RuntimeError(f"pre-fix tools.js blob digest mismatch: {sha_bytes(old_blob.stdout)}")
+        legacy_info = archive.archive_script(old_blob.stdout, root, source_path=LEGACY_TOOLS_LOGICAL)
+        legacy_info = {**legacy_info, "commit": LEGACY_TOOLS_COMMIT, "sourcePath": LEGACY_TOOLS_PATH, "expectedSha256": LEGACY_TOOLS_SHA256}
+        legacy_bytes = (root / legacy_info["archivePath"]).read_bytes()
+        if sha_bytes(legacy_bytes) != LEGACY_TOOLS_SHA256 or sha_bytes(legacy_bytes) != legacy_info["sha256"]:
+            raise RuntimeError("archived pre-fix tools.js bytes do not match reviewed digest")
+        legacy_copy = scratch / "archived_old_tools_d5ae.mjs"
+        legacy_copy.write_bytes(legacy_bytes)
+        os.chmod(legacy_copy, 0o644)
         fp_before = receipts.source_tree_fingerprint(worktree)
         baseline = receipts._baseline(worktree, fingerprint=fp_before)
         replay = make_archive_cmd(root, worktree, tag)
         results = []
         for mode in ("f01", "d7"):
             started_at = utc_now()
-            run = run_driver(worktree, scratch, driver_bytes, mode, root)
+            run = run_driver(worktree, scratch, driver_bytes, mode, root, legacy_copy if mode == "f01" else None)
             ended_at = utc_now()
             fp_after = receipts.source_tree_fingerprint(worktree)
             if fp_after["sha256"] != fp_before["sha256"]:
@@ -640,17 +870,21 @@ def main(argv=None) -> int:
                 preds, observed = evaluate_f01(trace)
                 rows = ["F-01", "A05", "A08", "A10", "D2"]
                 scopes = [
-                    {"rowId": "F-01", "aspect": "real_worker_pinned_hook_arm_matrix", "statement": "Real adapter wire/HarnessWorker/Python worker/pinned merge_guard_pre+post executed 14 fresh-state arms with synthetic DSH-shaped tool envelopes; predicates cover native success, typed non-interrupt post-success failure, conflict failure, known interruption, unknown interruption, foreground terminal_send, background/promoted terminal_send, AskUserQuestion mint/cancel, and four un-normalized negative controls."},
-                    {"rowId": "A05", "aspect": "normalized_event_result_shapes", "statement": "Normalized EventV1 tool.result observed exactly as {stdout,stderr,interrupted:false} only for canonical Bash native bash exitCode===0 without recognized interrupt and for foreground terminal_send; background, promoted, non-zero/string exitCode, missing stderr, and signal-present shapes passed through as {value:<native>} and did not retire."},
+                    {"rowId": "F-01", "aspect": "real_worker_pinned_hook_arm_matrix", "statement": "Real adapter wire/HarnessWorker/Python worker/pinned merge_guard_pre+post executed 20 fresh-state arms. Arms cover an installed-schema foreground Bash DTO success (raw {value:DTO} -> flat normalized -> immediate retirement), typed non-interrupt post-success failure, conflict and unrelated typed failures, known/unknown interruption, rc.3 installed foreground/background terminal_send plus a synthetic unknown non-foreground kind 'promoted' negative control, AskUserQuestion mint/cancel, nine malformed or unsafe installed-DTO negatives that stay wrapped and keep the token, and an archived pre-fix d5ae normalizer discriminator on the same real DTO that wraps it and leaves the token active in the real downstream worker/hook."},
+                    {"rowId": "A05", "aspect": "normalized_event_result_shapes", "statement": "Normalized EventV1 tool.result observed exactly as flat {stdout,stderr,interrupted:false} for canonical Bash native bash when given the complete, non-interrupted, non-timed-out installed foreground DTO with exitCode 0 and nested text streams (and a complete rc.3 installed foreground terminal_send result with viewport/waitReason/sessionStatus/truncated). Nonzero/string/missing exitCode, timedOut/aborted/signal, malformed/missing streams, background kind, background terminal_send and synthetic unknown non-foreground kind 'promoted' passed through as {value:<native>} and did not retire. Raw native DTO/result is recorded and predicated separately from normalized output."},
                     {"rowId": "A08", "aspect": "typed_tool_failure_interrupt_classification", "statement": "Normalized EventV1 tool.error observed with string message and typed is_interrupt: false for CommandFailedError non-interrupt failures, true for AbortError/aborted signal, and null for the unknown interruption shape (then fail-closed to legacy true by adapter)."},
                     {"rowId": "A10", "aspect": "legacy_hook_frame_failure_projection", "statement": "The real Python adapter/worker projected typed tool.error into pinned hook frames such that typed false non-interrupt post-success failure retired the token, while known/unknown interruption fail-closed kept it; no arbitrary object was stringified as error."},
-                    {"rowId": "D2", "aspect": "merge_guard_pre_fresh_runtime_eligibility_evidence", "statement": "Fresh final-code receipt evidence for D2 merge_guard_pre eligibility: native immediate success retire, post-success-failure retire, conflict keep, known/unknown interruption fail-closed keep, foreground terminal retire, background/promoted keep, AskUserQuestion positive mint and cancel negative control, plus discriminating un-normalized negative controls. This receipt records evidence only; it does not itself edit gate-matrix status."},
+                    {"rowId": "D2", "aspect": "merge_guard_pre_fresh_runtime_eligibility_evidence", "statement": "Fresh final-code receipt evidence for D2 merge_guard_pre eligibility includes installed foreground DTO immediate retirement, post-success-failure retirement, conflict and unrelated failed-call keep, known/unknown interruption fail-closed keep, rc.3 foreground terminal retire, background terminal and synthetic unknown-kind promoted keep, AskUserQuestion mint/cancel controls, nine malformed/unsafe DTO negatives, and the archived pre-fix d5ae normalizer discriminator that fails to retire the same real DTO. This receipt records evidence only; it does not itself edit gate-matrix status."},
                 ]
                 inputs = {
                     "mode": "f01", "driverScript": driver_info, "executedArgv": run["argv"], "scratchRoot": str(scratch),
-                    "workerEnvExport": {"CLAUDE_CONFIG_DIR": "stateRoot"}, "armCount": len(ARM_ORDER),
+                    "workerEnvExport": {"CLAUDE_CONFIG_DIR": "stateRoot"}, "armCount": len(ARM_ORDER), "archivedPreFixNormalizer": legacy_info,
+                    "installedForegroundDtoFixture": "Installed 0.3.0-rc.3 foreground Bash result field shape (kind,cwd,exitCode,signal,timedOut,aborted,timeoutMs,stdout:{text,truncated},stderr:{text,truncated}) reviewed directly in @deepseek-ai/dsh-tool-bash, passed as native value into real events.toolEvent/tools.normalizeToolResult -> real HarnessWorker/Python worker -> pinned hooks; cwd is the fresh scratch arm project path.",
+                    "installedTerminalForegroundDtoFixture": "Complete installed 0.3.0-rc.3 tool-terminal foreground output {kind,viewport,waitReason,sessionStatus,truncated} reviewed directly in @deepseek-ai/dsh-tool-terminal; terminal_send normalizes the foreground viewport/result to the flat Bash hook shape. Installed rc.3 has no promoted return kind; that arm is a synthetic unknown-kind negative control.",
+                    "nativeAskUserQuestionFixture": "Installed 0.3.0-rc.3 dsh-tool-ask-user uses questions[].multi_select (snake_case), not the earlier camelCase fixture; native result answers[].{id,selected} is mapped by tools.js to the pinned hook's answers map by question text.",
+                    "installedHostSchemaReview": {"hostVersion": baseline["hostVersion"], "hostArtifact": baseline.get("hostArtifact"), "packages": ["@deepseek-ai/dsh-tool-bash@0.3.0-rc.3", "@deepseek-ai/dsh-tool-terminal@0.3.0-rc.3", "@deepseek-ai/dsh-tool-ask-user@0.3.0-rc.3"]},
                     "arms": [{"index": i + 1, "name": nm, "expectedBucket": "ask-cancel-negative" if nm == CANCEL_ARM else ("retire" if nm in RETIRE_ARMS else "keep")} for i, nm in enumerate(ARM_ORDER)],
-                    "syntheticInputs": "DSH-shaped native tool results/errors and one pinned AskUserQuestion merge confirmation; no network gh execution",
+                    "syntheticInputs": "In-process native tool result/error objects built to installed host schemas (including the installed foreground Bash DTO fixture), plus an AskUserQuestion merge confirmation fixture; no live GitHub network merge or installed GUI host process execution",
                 }
                 oracle = {
                     "kind": "real pinned upstream merge_guard_pre and merge_guard_post hooks reached only through real DSH adapter worker", "vendorCommit": baseline["vendorCommit"],
@@ -659,12 +893,17 @@ def main(argv=None) -> int:
                 expected = {
                     "allArmsMustMatch": True,
                     "retireAfterPost": RETIRE_ARMS, "keepActiveAfterPostUntilNextAllowedCall": KEEP_ARMS, "neverMinted": CANCEL_ARM,
-                    "tokenLifecycle": {"retireAfterPostRoles": ["consumed", "use-1"], "keepAfterPostRoles": ["base", "use-1"], "keepAfterNextAllowedCallRoles": ["consumed", "use-1", "use-2"]},
+                    "installedForegroundDtoTemplate": foreground_dto("<scratch>/aNN/project"),
+                    "installedTerminalForegroundDtoTemplate": terminal_foreground_dto(),
+                    "syntheticUnknownKindControl": {"arm": "promoted-terminal-send-keeps-token", "value": {"kind": "promoted", "jobId": "job-42", "output": ""}, "note": "not an installed rc.3 return kind; unknown/non-foreground wrapper must not retire"},
+                    "tokenLifecycle": {"retireAfterPostRoles": ["consumed", "use-1"], "keepAfterPostRoles": ["base", "use-1"], "keepAfterNextAllowedCallRoles": ["consumed", "use-1", "use-2"], "unrelatedFailureControl": {"afterAsk": ["base"], "afterUnrelatedPre": ["base"], "afterPost": ["base"], "afterNextIdenticalMergePre": ["base", "use-1"], "note": "unrelated pre and failed call leave the full token active; next identical merge pre consumes one use and base remains active"}},
                     "normalizedToolPayloads": NORMALIZED_EXPECT,
-                    "decisions": {"retireArmsNextIdenticalPre": "deny with pinned merge_guard_pre reason", "keepArmsNextIdenticalPre": "allowed silent, consuming/retiring token", "askCancel": "no token ever minted; final pre denied"},
+                    "negativeDtoNormalizedShape": {"shape": "{value:<mutated native DTO>}", "arms": NEGATIVE_DTO_ARMS, "note": "each negative wrapper is compared exactly with {value: expected mutated raw DTO computed by foreground_dto + named mutation}"},
+                    "archivedOldNormalizerExpected": {"oldNormalizedOutput": "{value:<native installed DTO>}", "afterLegacyPost": ["base", "use-1"], "afterNextIdenticalPre": ["consumed", "use-1", "use-2"]},
+                    "decisions": {"retireArmsNextIdenticalPre": "deny with pinned merge_guard_pre reason", "keepArmsNextIdenticalPre": "allowed silent, consuming/retiring token", "unrelatedFailureArmNextIdenticalPre": "allowed silent, token stays active with one use consumed", "askCancel": "no token ever minted; final pre denied"},
                 }
-                positive = ["AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow", "native successful merge Bash success retires immediately; next identical pre denied", "foreground terminal_send success normalizes and retires; next identical pre denied", "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately"]
-                negative = ["conflict/failed merge keeps token active; next identical pre allowed", "known interruption (AbortError + aborted signal) keeps token despite success-looking text", "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text", "background terminal_send keeps token", "promoted terminal_send keeps token", "AskUserQuestion Cancel never mints token", "exitCode 1 native Bash result not normalized, keeps token", "string exitCode '0' not normalized, keeps token", "missing stderr not normalized, keeps token", "present signal key not normalized, keeps token"]
+                positive = ["AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow", "installed foreground Bash DTO {value:DTO} success is normalized to flat {stdout,stderr,interrupted:false} and retires immediately; next identical pre denied", "same installed DTO used in archived control is flattened by current landed normalizeToolResult, unlike old wrapper", "complete installed rc.3 foreground terminal_send result {kind,viewport,waitReason,sessionStatus,truncated} normalizes its viewport to flat Bash success and retires; next identical pre denied", "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately"]
+                negative = ["conflict/failed merge keeps token active; next identical pre allowed", "unrelated typed non-interrupt failed Bash call keeps full token active; next identical merge pre allowed while base remains", "known interruption (AbortError + aborted signal) keeps token despite success-looking text", "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text", "installed rc.3 background terminal_send keeps token", "synthetic unknown non-foreground kind promoted (not emitted by installed rc.3 terminal tool) stays wrapped and keeps token", "AskUserQuestion Cancel never mints token", "installed DTO mutated to exitCode 1 stays wrapped {value:DTO}, keeps token", "installed DTO mutated to string exitCode '0' stays wrapped, keeps token", "installed DTO with missing stderr stays wrapped, keeps token", "installed DTO with signal SIGTERM stays wrapped, keeps token", "installed DTO with timedOut true stays wrapped, keeps token", "installed DTO with aborted true stays wrapped, keeps token", "installed DTO with bare-string stdout stays wrapped, keeps token", "installed DTO with bare-string stderr stays wrapped, keeps token", "installed DTO with kind background stays wrapped, keeps token", "archived pre-fix d5ae normalizer on real installed DTO outputs {value:DTO}; real downstream pinned post leaves token active and next merge pre consumes terminal use (witness discriminates regression)"]
                 state_diff = {
                     "liveHostStateTouched": False, "scratchRoot": str(scratch), "scratchUnderTmpOnly": str(scratch).startswith("/tmp/"),
                     "tokenTransitionsScopedToPerArmStateRoot": [{ "arm": s["arm"], "rolesByStage": s["tokensByStage"]} for s in observed.get("arms", [])],
@@ -672,13 +911,15 @@ def main(argv=None) -> int:
                 }
                 limitations = [
                     "Harness calls the real exported adapter wire()/dependenciesFor() with a capturing Cordis-like ctx instead of booting the installed DSH GUI host; process/tool execution outside the adapter is not exercised.",
-                    "Native bash/terminal_send/AskUserQuestion results are synthetic DSH-shaped envelopes, intentionally not live GitHub network merges; pinned hooks and normalization act on those typed outputs.",
+                    "Native tool result/error objects are constructed in-process as fixtures following installed host schemas reviewed directly in the rc.3 ASAR: foreground Bash DTO with nested streams and strict fields; foreground terminal_send with full required viewport/waitReason/sessionStatus/truncated; background terminal_send {kind:'background',jobId}; AskUserQuestion questions use rc.3 snake_case multi_select:false and native answers[].{id,selected} output. These are intentionally not live GitHub network merges or a launched installed host tool; real normalization/worker/pinned hooks act on those typed outputs.",
+                    "Installed rc.3 dsh-tool-terminal emits only foreground or background results, not 'promoted'. The promoted arm is explicitly a synthetic unknown/non-foreground kind negative control; its wrapped passthrough/keep-token behavior is not claimed to be an installed rc.3 return shape.",
+                    "The F-RC-01 old-normalizer control is a discriminating negative control, not a full execution of the old adapter: pinned git blob d5ae tools.js is archived read-only, loaded from a scratch copy, and only its normalizeToolResult output is injected into an otherwise-current real worker/pinned-hook event. Old output wraps the real DTO, leaves the token active after post, and lets the next identical merge pre consume terminal use; the current landed arm retires immediately.",
                     "Each real HarnessWorker is launched with {...process.env, CLAUDE_CONFIG_DIR: stateRoot}. Production apply() exports stateRoot when the operator did not set CLAUDE_CONFIG_DIR; the evidence harness globally uses a scratch CLAUDE_CONFIG_DIR, so this per-arm export prevents cross-arm contamination. Operator-configured differing CLAUDE_CONFIG_DIR behavior is outside this receipt.",
                     "macOS Node adds __CF_USER_TEXT_ENCODING to process.env; the receipt whitelist is the actual observed sorted key set (all 13 forwarded keys plus that platform-added key), verified against the trace.",
                     "Only scratch directories under TMPDIR/scratch are mutated and the runner removes scratch after capture; no live PACT, Claude, or DSH profile/state is read or written. Raw trace retains all nondeterministic scratch paths, UUIDs, elapsed_ms, and token timestamps.",
-                    "This receipt supplies fresh runtime evidence for D2 eligibility; it does not itself change gate-matrix eligibility or claim coverage of F-01 aspects outside the listed scope statements.",
+                    "This receipt supplies fresh runtime evidence on installed rc.3 using the current landed normalizer; it does not itself change gate-matrix eligibility or claim coverage of F-01 aspects outside the listed scope statements.",
                 ]
-                observed_extra = {"normalizedToolPayloadExpectations": NORMALIZED_EXPECT}
+                observed_extra = {"normalizedToolPayloadExpectations": NORMALIZED_EXPECT, "installedForegroundDtoTemplate": foreground_dto("<scratch>/aNN/project"), "installedTerminalForegroundDtoTemplate": terminal_foreground_dto()}
             else:
                 preds, observed = evaluate_d7(trace)
                 rows = ["D7", "F-05", "A11", "A14", "EXT-F05"]
@@ -745,7 +986,7 @@ def main(argv=None) -> int:
                 state_diff=state_diff,
                 sanitization={"secretsPresent": False, "notes": "Fresh scratch only; synthetic PR #42 merge command, fixture team/tasks, scratch paths and pinned messages only. No credentials, tokens, user data, or live profile content. Raw trace retained verbatim; no redaction was needed."},
                 script=runner_info, replay_command=replay, limitations=limitations, supersedes=None,
-                tool={"driverScript": driver_info, "node": run["argv"][0], "python": sys.executable, "pythonVersion": platform.python_version(), "platform": platform.platform()},
+                tool={"driverScript": driver_info, **({"legacyPreFixNormalizer": legacy_info} if mode == "f01" else {}), "node": run["argv"][0], "python": sys.executable, "pythonVersion": platform.python_version(), "platform": platform.platform()},
             )
             results.append({"receiptId": rid, "path": str(root / "receipts" / (rid + ".json")), "predicates": len(preds), "failed": fails, "comparison": comparison["result"], "baselineSourceTreeSha256": baseline.get("sourceTreeSha256")})
             print(json.dumps({"event": "receipt-built", **results[-1]}, ensure_ascii=False), flush=True)

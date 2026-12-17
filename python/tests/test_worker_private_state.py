@@ -54,15 +54,46 @@ def short_root(prefix: str) -> Path:
 def spawn(socket_path: Path, mask: int | None = None) -> warm.WarmWorkerProcess:
     previous = os.umask(mask) if mask is not None else None
     try:
-        return warm.spawn_worker(
+        handle = warm.spawn_worker(
             python=sys.executable,
             plugin_root=plugin_root(),
             socket_path=socket_path,
             base_env=package_env(),
         )
+        try:
+            wait_until_ready(handle, socket_path)
+        except BaseException:
+            handle.stop()
+            raise
+        return handle
     finally:
         if previous is not None:
             os.umask(previous)
+
+
+def wait_until_ready(handle: warm.WarmWorkerProcess, socket_path: Path, timeout_s: float = 20.0) -> Path:
+    """Wait until this child has published its own identity record.
+
+    spawn_worker returns once the child is launched; binding the socket and
+    atomically publishing the identity record happen in the serving child.
+    Reading the record before the publish races startup and is not a mode
+    regression: the file simply does not exist yet.
+    """
+    record = identity_record_path(socket_path)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        returncode = handle.process.poll()
+        if returncode is not None:
+            raise AssertionError(f"worker exited with {returncode} before publishing its identity record")
+        if record.is_file():
+            try:
+                payload = json.loads(record.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                payload = {}
+            if payload.get("pid") == handle.process.pid and payload.get("socket") == str(socket_path):
+                return record
+        time.sleep(0.02)
+    raise AssertionError("worker did not publish its identity record before the startup deadline")
 
 
 def assert_worker_state(socket: Path, state: Path, pid: int) -> Path:

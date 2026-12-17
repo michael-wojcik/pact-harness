@@ -326,13 +326,43 @@ async function f07Control() {
       const rawArgs = { patch: c.patch }; const beforeArgs = JSON.stringify(rawArgs);
       const exec = { callId: `patch-${c.name}`, name: 'apply_patch', arguments: rawArgs, agent: { session: { id: SESSION, header: { cwd: project, origin: 'root' } }, name: 'lead' } };
       const planPure = toolsLib.inspectPatchTargets('apply_patch', rawArgs);
-      await ctx.emit('tools/pre-execute', exec, async () => ({ kind: 'allow' }));
+      const outcomes = await ctx.emit('tools/pre-execute', exec, async () => ({ kind: 'allow' }));
+      const hostDecision = outcomes.length ? outcomes[0] : null;
       const patchDiagnostics = logs.warn.map((line) => parseDiagnostic(line, 'pact-dsh: PATCH_TRACKING_LIMITED ')).filter(Boolean);
       const toolEvent = evaluations.find((e) => e.event?.kind === 'tool.pre')?.event || null;
-      cases.push({ name: c.name, purePlan: planPure, nativeNameAfter: exec.name, nativeArgsUnchanged: JSON.stringify(exec.arguments) === beforeArgs, nativeArgsStillOnlyPatch: JSON.stringify(Object.keys(exec.arguments)) === JSON.stringify(['patch']), normalizedInput: toolEvent?.tool?.input ?? null, canonical: toolEvent?.tool?.canonical ?? null, patchDiagnostics, warningLines: logs.warn.filter((l) => l.includes('PATCH_TRACKING_LIMITED')), evaluatedKinds: evaluations.map((e) => e.event?.kind), envelopeDirectiveKinds: (evaluations.find((e) => e.event?.kind === 'tool.pre')?.envelope?.directives || []).map((d) => d.kind) });
+      cases.push({ name: c.name, purePlan: planPure, nativeNameAfter: exec.name, nativeArgsUnchanged: JSON.stringify(exec.arguments) === beforeArgs, nativeArgsStillOnlyPatch: JSON.stringify(Object.keys(exec.arguments)) === JSON.stringify(['patch']), hostDecision: hostDecision ?? null, hostDecisionKeys: hostDecision && typeof hostDecision === 'object' ? Object.keys(hostDecision).sort() : [], hostDecisionKind: hostDecision && typeof hostDecision === 'object' ? hostDecision.kind ?? null : null, normalizedInput: toolEvent?.tool?.input ?? null, canonical: toolEvent?.tool?.canonical ?? null, patchDiagnostics, warningLines: logs.warn.filter((l) => l.includes('PATCH_TRACKING_LIMITED')), evaluatedKinds: evaluations.map((e) => e.event?.kind), envelopeDirectiveKinds: (evaluations.find((e) => e.event?.kind === 'tool.pre')?.envelope?.directives || []).map((d) => d.kind) });
     }
     const by = Object.fromEntries(cases.map((c) => [c.name, c]));
     const limited = cases.filter((c) => c.purePlan.kind === 'limited');
+    // Non-enforced controls: shadow and off must warn honestly and must NOT
+    // claim/return refusal. They reach the real worker boundary with no partial
+    // file_path; native args remain untouched. Only enforce refuses.
+    const nonEnforcedControls = [];
+    for (const guardMode of ['shadow', 'off']) {
+      const { ctx, logs } = makeCtx({});
+      const settings = adapter.normalizeConfig({ mode: 'shadow', enforceGates: [], gates: { worktree_guard: guardMode }, stateRoot });
+      const deps = adapter.dependenciesFor(ctx, worker); const evaluate = deps.evaluate; const evaluations = [];
+      deps.evaluate = async (event) => { const envelope = await evaluate(event); evaluations.push({ event, envelope }); return envelope; };
+      await adapter.wire(ctx, settings, deps);
+      const rawArgs = { patch: patchCases.find((c) => c.name === 'multi-add-two-targets').patch }; const beforeArgs = JSON.stringify(rawArgs);
+      const exec = { callId: `patch-limited-${guardMode}`, name: 'apply_patch', arguments: rawArgs, agent: { session: { id: SESSION, header: { cwd: project, origin: 'root' } }, name: 'lead' } };
+      const outcomes = await ctx.emit('tools/pre-execute', exec, async () => ({ kind: 'allow' }));
+      const hostDecision = outcomes.length ? outcomes[0] : null;
+      const diagnostics = logs.warn.map((line) => parseDiagnostic(line, 'pact-dsh: PATCH_TRACKING_LIMITED ')).filter(Boolean);
+      const toolEvent = evaluations.find((e) => e.event?.kind === 'tool.pre')?.event || null;
+      const warningLines = logs.warn.filter((l) => l.includes('PATCH_TRACKING_LIMITED'));
+      nonEnforcedControls.push({ name: `limited-${guardMode}`, guardMode, purePlan: toolsLib.inspectPatchTargets('apply_patch', rawArgs), hostDecision: hostDecision ?? null, hostDecisionKeys: hostDecision && typeof hostDecision === 'object' ? Object.keys(hostDecision).sort() : [], hostDecisionKind: hostDecision && typeof hostDecision === 'object' ? hostDecision.kind ?? null : null, nativeNameAfter: exec.name, nativeArgsUnchanged: JSON.stringify(exec.arguments) === beforeArgs, nativeArgsStillOnlyPatch: JSON.stringify(Object.keys(exec.arguments)) === JSON.stringify(['patch']), normalizedInput: toolEvent?.tool?.input ?? null, canonical: toolEvent?.tool?.canonical ?? null, warnings: diagnostics, warningLines, evaluatedKinds: evaluations.map((e) => e.event?.kind), envelopeDirectiveKinds: (evaluations.find((e) => e.event?.kind === 'tool.pre')?.envelope?.directives || []).map((d) => d.kind) });
+    }
+    const repairGuidance = 'Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.';
+    const strictLimitedDenial = (c) => !!c.hostDecision && c.hostDecisionKind === 'deny'
+      && JSON.stringify(c.hostDecisionKeys) === JSON.stringify(['kind', 'reason'])
+      && typeof c.hostDecision.reason === 'string'
+      && c.hostDecision.reason.includes('PATCH_TRACKING_LIMITED (' + c.purePlan.reason + ')')
+      && c.hostDecision.reason.includes('worktree guard refused it before execution')
+      && c.hostDecision.reason.includes(repairGuidance);
+    const shadowOffWarningsHonest = nonEnforcedControls.length === 2 && nonEnforcedControls.every((c) => c.guardMode === c.name.replace('limited-', '') && c.warnings.length === 1 && c.warnings[0].code === 'PATCH_TRACKING_LIMITED' && c.warnings[0].reason === 'multiple_targets' && c.warnings[0].targetCount === 2 && c.warnings[0].worktreeGuardMode === c.guardMode && c.warningLines.length === 1 && c.warningLines[0].includes('"worktreeGuardMode":"' + c.guardMode + '"') && !c.warningLines[0].includes('refused it before execution'));
+    const shadowOffNotRefusedReachesWorker = nonEnforcedControls.length === 2 && nonEnforcedControls.every((c) => c.hostDecisionKind !== 'deny' && !c.hostDecisionKeys.includes('reason') && c.purePlan.kind === 'limited' && c.evaluatedKinds.includes('tool.pre') && c.envelopeDirectiveKinds.length > 0);
+    const shadowOffNoPartialPathOrMutation = nonEnforcedControls.length === 2 && nonEnforcedControls.every((c) => !!c.normalizedInput && !('file_path' in c.normalizedInput) && JSON.stringify(Object.keys(c.normalizedInput)) === JSON.stringify(['patch']) && c.nativeNameAfter === 'apply_patch' && c.nativeArgsUnchanged && c.nativeArgsStillOnlyPatch);
     const checks = {
       singleAddTrackedForOneTarget: by['single-add'].purePlan.kind === 'single' && by['single-add'].purePlan.file_path === 'src/only.txt' && by['single-add'].normalizedInput?.file_path === 'src/only.txt' && by['single-add'].patchDiagnostics.length === 0,
       singleUpdateTrackedForOneTarget: by['single-update'].purePlan.kind === 'single' && by['single-update'].normalizedInput?.file_path === 'src/existing.txt' && by['single-update'].patchDiagnostics.length === 0,
@@ -340,10 +370,17 @@ async function f07Control() {
       multiTargetNoPartialFilePath: !('file_path' in (by['multi-add-two-targets'].normalizedInput || {})) && !('file_path' in (by['multi-add-two-targets'].purePlan || {})),
       deleteAndMoveLimitedNoPartialTracking: ['single-delete', 'move-and-update'].every((n) => by[n].purePlan.kind === 'limited' && by[n].patchDiagnostics.length === 1 && !('file_path' in (by[n].normalizedInput || {}))),
       nativeToolNameAndArgumentsUntouched: cases.every((c) => c.nativeNameAfter === 'apply_patch' && c.nativeArgsUnchanged && c.nativeArgsStillOnlyPatch),
-      everyLimitedCaseWarned: limited.length === 3 && limited.every((c) => c.patchDiagnostics[0]?.code === 'PATCH_TRACKING_LIMITED' && typeof c.patchDiagnostics[0]?.reason === 'string'),
-      realWorkerSawToolPreEvents: cases.every((c) => c.evaluatedKinds.includes('tool.pre')),
+      everyLimitedCaseWarned: limited.length === 3 && limited.every((c) => c.patchDiagnostics[0]?.code === 'PATCH_TRACKING_LIMITED' && typeof c.patchDiagnostics[0]?.reason === 'string' && c.patchDiagnostics[0]?.worktreeGuardMode === 'enforce' && c.warningLines.length === 1),
+      singleTargetWorkerSawToolPreEvents: ['single-add', 'single-update'].every((n) => by[n].evaluatedKinds.includes('tool.pre') && by[n].envelopeDirectiveKinds.length > 0),
+      limitedCasesRefusedBeforeWorkerOrAsk: limited.length === 3 && limited.every((c) => c.hostDecisionKind === 'deny' && c.evaluatedKinds.length === 0 && c.envelopeDirectiveKinds.length === 0 && c.normalizedInput === null && c.canonical === null),
+      limitedCasesStrictHostDenyWithRepairGuidance: limited.every(strictLimitedDenial),
+      limitedDiagnosticEnforcementVisible: limited.every((c) => c.patchDiagnostics[0]?.worktreeGuardMode === 'enforce') && ['single-add', 'single-update'].every((n) => by[n].hostDecisionKind !== 'deny'),
+      shadowOffWarningsHonest,
+      shadowOffNotRefusedReachesWorker,
+      shadowOffNoPartialPathOrMutation,
     };
-    return { boundary: 'pinned hook source contract + real adapter and worker controls', pinnedTrackerContract: { track_files: 'extract_file_path(tool_input) reads one file_path string; track_file(file_path, tool_name) records one path; main tracks only when that single extracted path is non-empty.', file_tracker: 'main reads input_data.tool_input.file_path as one path and track_edit records that one edit.', note: 'Pinned hooks accept one path per invocation; they cannot represent a multi-file apply_patch call.' }, cases, checks, pass: Object.values(checks).every(Boolean), warningText: limited.map((c) => c.warningLines[0] || '').join('\n'), visibleDiagnosticLiteral: 'PATCH_TRACKING_LIMITED', workerWarnings };
+    const resultF07 = { boundary: 'pinned hook source contract + real adapter and worker controls', enforcement: 'worktree_guard mode enforce: a limited native apply_patch receives a strict host PreToolDecision {kind:"deny",reason:<PATCH_TRACKING_LIMITED + repair guidance>} before the worker/ask path; the worker is not called for refused limited cases. Single unambiguous Add/Update targets still reach the real worker and pinned hook boundary.', limitedRepairGuidance: repairGuidance, nonEnforcedControls, shadowOffWarningText: nonEnforcedControls.map((c) => c.warningLines[0] || '').join('\n'), enforcementScope: 'Enforce controls (cases) use mode enforce. nonEnforcedControls separately use mode shadow with gates.worktree_guard shadow/off; they are not refused and are not claimed to prevent execution.', pinnedTrackerContract: { track_files: 'extract_file_path(tool_input) reads one file_path string; track_file(file_path, tool_name) records one path; main tracks only when that single extracted path is non-empty.', file_tracker: 'main reads input_data.tool_input.file_path as one path and track_edit records that one edit.', note: 'Pinned hooks accept one path per invocation; they cannot represent a multi-file apply_patch call.' }, cases, checks, pass: Object.values(checks).every(Boolean), warningText: limited.map((c) => c.warningLines[0] || '').join('\n') + '\n\nModel-visible host denial reasons:\n' + limited.map((c) => c.hostDecision?.reason || '').join('\n') + '\n\nNon-enforced (shadow/off) structured warnings (honest, no enforcement claimed):\n' + nonEnforcedControls.map((c) => c.warningLines[0] || '').join('\n'), logWarningText: limited.map((c) => c.warningLines[0] || '').join('\n'), modelVisibleDenialText: limited.map((c) => c.hostDecision?.reason || '').join('\n'), visibleDiagnosticLiteral: 'PATCH_TRACKING_LIMITED', workerWarnings };
+    return resultF07;
   } finally { await worker.stop(); }
 }
 

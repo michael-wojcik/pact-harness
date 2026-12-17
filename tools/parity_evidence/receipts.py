@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 
-from . import archive
+from . import archive, frozen_fixture
 from .dispositions import build_dispositions, default_frozen_report
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -798,6 +798,39 @@ RUNNER_SHA256 = hashlib.sha256(RUNNER_BYTES).hexdigest()
 def _sha_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
+
+def host_identity() -> dict:
+    """Measure the installed DSH host that actually backs the recorded version string.
+
+    Version strings alone cannot distinguish two rebuilt hosts reporting the same
+    number.  Capture the resolved dsh CLI digest and, when the CLI ships inside
+    the Electron bundle, the installed app.asar path/byte length/SHA-256.  The
+    optional asar fields are null on non-bundled hosts rather than guessed.
+    """
+    command = shutil.which("dsh")
+    info = {
+        "command": command, "executable": None, "version": "unknown",
+        "cliSha256": None, "cliBytes": None,
+        "asarPath": None, "asarSha256": None, "asarBytes": None,
+    }
+    if command:
+        host = subprocess.run([command, "--version"], text=True, capture_output=True)
+        info["version"] = (host.stdout or host.stderr).strip() or "unknown"
+        executable = Path(command).resolve()
+        if executable.is_file():
+            info["executable"] = str(executable)
+            info["cliSha256"] = _sha_file(executable)
+            info["cliBytes"] = executable.stat().st_size
+            for parent in (executable.parent, *executable.parents):
+                asar = parent / "app.asar"
+                if asar.is_file():
+                    info["asarPath"] = str(asar.resolve())
+                    info["asarSha256"] = _sha_file(asar)
+                    info["asarBytes"] = asar.stat().st_size
+                    break
+    return info
+
+
 def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
     def git(*args):
         return subprocess.run(["git", "-C", str(worktree)] + list(args), text=True, capture_output=True, check=True).stdout.strip()
@@ -811,7 +844,7 @@ def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
             version_data = json.loads(cli.stdout)
         except Exception:
             pass
-    host = subprocess.run(["dsh", "--version"], text=True, capture_output=True)
+    host_info = host_identity()
     manifest = worktree / "vendor/pact-plugin/pact-plugin/hooks/hooks.json"
     status = git("status", "--porcelain")
     if fingerprint is None:
@@ -821,7 +854,7 @@ def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
         "vendorCommit": git("-C", "vendor/pact-plugin", "rev-parse", "HEAD"),
         "pactVersion": "4.9.5", "hooksManifestSha256": _sha_file(manifest),
         "manifestSha256": _sha_file(manifest), "frameworkVersion": "%s %s" % ("pact_harness", pkg_version),
-        "hostVersion": (host.stdout or host.stderr).strip() or "unknown",
+        "hostVersion": host_info["version"], "hostArtifact": host_info,
         "versionCli": version_data, "sourceTreeDirtyAtRun": bool(status),
         "sourceTreeStatusEntryCount": len(status.splitlines()) if status else 0,
         "sourceTreeSha256": fingerprint["sha256"],
@@ -1152,16 +1185,57 @@ def _atomic_json(path: Path, data: dict) -> None:
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
-def build_external_evidence_provenance(root: Path, frozen: Path, l8_receipts: list[dict]) -> dict:
-    """Re-derive the external-limit record from the immutable old namespace."""
+def build_external_evidence_provenance(root: Path, frozen: Path, l8_receipts: list[dict],
+                                       *, input_mode: str | None = None) -> dict:
+    """Re-derive the external-limit record from the immutable old namespace.
+
+    Explicit real inputs retain live git worktree checks and are the only mode
+    that can set frozen_unchanged.  A verified fixture extraction reports null
+    for git-derived fields and its pinned archive/manifest identity instead.
+    """
     root = Path(root).resolve()
     analysis_root = Path(frozen).resolve()
     frozen = analysis_root / OLD_NAMESPACE
     if not (frozen / "probes/l8-tasks-handoff-wake/receipts").is_dir():
         raise ValueError("frozen evidence namespace absent: " + str(frozen))
     old_dir = frozen / "probes/l8-tasks-handoff-wake/receipts"
-    status = subprocess.run(["git", "-C", str(frozen), "status", "--porcelain"], text=True, capture_output=True, check=True).stdout.strip()
-    head = subprocess.run(["git", "-C", str(frozen), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+    if input_mode is None:
+        input_mode = ("verified_fixture_extraction" if frozen_fixture.is_cached_materialized_fixture_root(analysis_root)
+                      else "real_read_only_worktree")
+    if input_mode not in ("verified_fixture_extraction", "real_read_only_worktree"):
+        raise ValueError("unknown frozen evidence input mode: " + str(input_mode))
+    fixture_identity: dict = {}
+    if input_mode == "real_read_only_worktree":
+        status = subprocess.run(["git", "-C", str(frozen), "status", "--porcelain"], text=True, capture_output=True, check=True).stdout.strip()
+        head = subprocess.run(["git", "-C", str(frozen), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        if head != frozen_fixture.FROZEN_COMMIT:
+            raise ValueError("real frozen worktree HEAD %s differs from pinned frozen commit %s" % (head, frozen_fixture.FROZEN_COMMIT))
+        frozen_commit = head
+        frozen_unchanged = status == ""
+        unchanged_evidence = {"assessed": True, "frozenWorktreeStatusClean": status == "", "frozenHead": head,
+                              "receiptHashesRecomputedFromFrozenFiles": True}
+    else:
+        # Verify the actual extracted file bytes and modes, not a caller flag.
+        verified = frozen_fixture.verify_extracted_fixture(analysis_root)
+        manifest, _fixture_archive = frozen_fixture.load_verified_manifest()
+        head = None
+        status = None
+        frozen_commit = frozen_fixture.FROZEN_COMMIT
+        frozen_unchanged = None
+        unchanged_evidence = {"assessed": False, "frozenWorktreeStatusClean": None, "frozenHead": None,
+                              "receiptHashesRecomputedFromFrozenFiles": True,
+                              "fixtureArchiveSha256Verified": True, "fixtureManifestVerified": True,
+                              "fixtureExtractionVerified": True,
+                              "basis": "Verified fixture extraction is not a git worktree; live worktree cleanliness is neither observed nor asserted."}
+        fixture_identity = {
+            "fixtureArchivePath": frozen_fixture.FIXTURE_ARCHIVE_REPO_PATH,
+            "fixtureArchiveSha256": frozen_fixture.FIXTURE_ARCHIVE_SHA256,
+            "fixtureArchiveBytes": manifest["archive"]["bytes"],
+            "fixtureArchiveMemberCount": manifest["fileCount"],
+            "fixtureManifestPath": frozen_fixture.FIXTURE_MANIFEST_REPO_PATH,
+            "fixtureManifestSha256": frozen_fixture.FIXTURE_MANIFEST_SHA256,
+            "fixtureManifestFileCount": manifest["fileCount"],
+        }
     old_receipts = []
     grouped: dict[str, list[str]] = {}
     for old_id in OLD_UNRETAINED_L8_RECEIPTS:
@@ -1239,8 +1313,11 @@ def build_external_evidence_provenance(root: Path, frozen: Path, l8_receipts: li
     arch = archive.verify_archive(root)
     return {
         "schemaVersion": 1, "kind": "dsh-parity-external-evidence-provenance", "generatedAtUtc": _now(),
-        "frozenEvidenceRoot": str(frozen), "frozenAnalysisRoot": str(analysis_root), "frozenCommit": head,
+        "frozenEvidenceMode": input_mode,
+        "frozenEvidenceRoot": str(frozen), "frozenAnalysisRoot": str(analysis_root), "frozenCommit": frozen_commit,
         "frozenNamespace": OLD_NAMESPACE,
+        **fixture_identity,
+        **({"fixtureExtractionVerified": True} if input_mode == "verified_fixture_extraction" else {}),
         "oldReceipts": old_receipts,
         "oldReceiptCount": len(old_receipts),
         "declaredHashes": declared_hashes,
@@ -1249,8 +1326,8 @@ def build_external_evidence_provenance(root: Path, frozen: Path, l8_receipts: li
         "archiveAbsenceBasis": "No execution-time content-addressed archive existed: the frozen namespace contains no archive directory, all nine historical receipts lack a script.archivePath binding, and all nine declared historical hashes are absent from the new archive/scripts lookup. Six receipts (RCPT-L8-015..020) declare SHA dc5bb46a..., whose exact bytes ARE retained in frozen historical reference files scripts/record-rev1.mjs and verification/second/replay-l8/source-scripts/record-rev1.mjs (frozen README line 46 identifies record-rev1.mjs as the archived recorder used for RCPT-L8-015..020). The other three (RCPT-L8-025/027/029) declare intermediate revisions 5b408569..., 0178108b..., 422e8960... whose bytes are absent from the frozen namespace and unrecoverable. Historical rev1 reference bytes are outside any execution archive and are not substituted for archive proof; no bytes were synthesized and none of the nine old receipts is upgraded.",
         "retainedReferenceComparison": {"finalRecorderSha256": FINAL_L8_RECORDER_SHA256, "retainedRev1Sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a", "retainedRev1Files": retained_locations.get("dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a", []), "retainedRev1Note": "The six receipts RCPT-L8-015..020 declare rev1 SHA dc5bb46a..., and the retained historical record-rev1.mjs files hash to exactly those declared bytes. They are historical reference artifacts outside any execution-time archive; they are not counted as archive objects, do not prove pre-run retention, and do not upgrade old verdicts.", "byteRetentionSummary": {"receiptsWithDeclaredBytesRetainedAsHistoricalReference": 6, "receiptIdsWithDeclaredBytesRetained": [x["receiptId"] for x in old_receipts if x["declaredBytesRetainedInFrozen"]], "receiptIdsWhoseDeclaredBytesAreUnretained": [x["receiptId"] for x in old_receipts if not x["declaredBytesRetainedInFrozen"]], "retainedHistoricalReferenceHashCount": sum(1 for v in retained_locations.values() if v), "unretainedDeclaredHashCount": sum(1 for v in retained_locations.values() if not v)}},
         "affectedOldRows": affected, "affectedOldRowCount": len(affected),
-        "frozen_unchanged": status == "",
-        "frozenUnchangedEvidence": {"frozenWorktreeStatusClean": status == "", "frozenHead": head, "receiptHashesRecomputedFromFrozenFiles": True,
+        "frozen_unchanged": frozen_unchanged,
+        "frozenUnchangedEvidence": {**unchanged_evidence,
                                      "oldReceiptSha256ByName": {x["receiptId"]: x["sha256"] for x in old_receipts}},
         "oldVerdictsUpgraded": 0,
         "supersededByFreshReceipts": fresh,
@@ -1280,8 +1357,11 @@ def generate_evidence(out_dir: Path, *, worktree: Path = ROOT, frozen: Path | No
     else:
         out_dir = out_dir.resolve()
     if frozen is None:
-        frozen = worktree.parent / "dsh-behavioral-parity-analysis-2026-12-16"
-    analysis_root = Path(frozen).resolve()
+        # API: no explicit path uses the verified committed fixture unless the
+        # CLI/user explicitly selects a real frozen worktree via environment.
+        analysis_root, frozen_mode = frozen_fixture.resolve_frozen_analysis_root()
+    else:
+        analysis_root, frozen_mode = frozen_fixture.resolve_frozen_analysis_root(frozen)
     frozen_evidence = analysis_root / OLD_NAMESPACE
     _fresh_env_roots(worktree, frozen_evidence)
     own = _own_ids()
@@ -1309,9 +1389,11 @@ def generate_evidence(out_dir: Path, *, worktree: Path = ROOT, frozen: Path | No
     made += made_l8
     if len(made) != 68:
         raise AssertionError("expected exactly 68 fresh receipts (63 equivalents + 5 L8), got %d" % len(made))
-    ext = build_external_evidence_provenance(out_dir, analysis_root, made_l8)
-    if not ext["frozen_unchanged"]:
+    ext = build_external_evidence_provenance(out_dir, analysis_root, made_l8, input_mode=frozen_mode)
+    if frozen_mode == "real_read_only_worktree" and not ext["frozen_unchanged"]:
         raise ValueError("frozen namespace is not clean; refusing to assert frozen_unchanged:true")
+    if frozen_mode == "verified_fixture_extraction" and (ext["frozen_unchanged"] is not None or ext.get("fixtureExtractionVerified") is not True):
+        raise AssertionError("fixture provenance must report verified extraction and null live git cleanliness")
     _atomic_json(out_dir / "provenance/ext-evidence.json", ext)
     declared = {}
     lineage = []
@@ -1330,6 +1412,10 @@ def generate_evidence(out_dir: Path, *, worktree: Path = ROOT, frozen: Path | No
         "schemaVersion": 2, "kind": "dsh-parity-evidence-manifest", "generatedAtUtc": _now(),
         "namespace": NEW_NAMESPACE, "oldNamespaceReadOnly": OLD_NAMESPACE,
         "baseline": baseline,
+        "frozenEvidenceInput": {"mode": frozen_mode, **({"fixtureExtractionVerified": True,
+            **{k: ext[k] for k in ("fixtureArchivePath", "fixtureArchiveSha256", "fixtureArchiveBytes",
+                                   "fixtureArchiveMemberCount", "fixtureManifestPath", "fixtureManifestSha256",
+                                   "fixtureManifestFileCount")}} if frozen_mode == "verified_fixture_extraction" else {})},
         "sourceTreeFiles": source_fingerprint["files"],
         "generator": {"module": "tools.parity_evidence.receipts", "entry": "generate_evidence", "runnerSha256": RUNNER_SHA256,
                       "l8FinalRecorderSha256": FINAL_L8_RECORDER_SHA256},

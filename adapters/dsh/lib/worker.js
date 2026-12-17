@@ -274,8 +274,16 @@ export class HarnessWorker {
       this.child = null;
     }
     if (this.starting) return this.starting;
-    this.starting = this.#start();
-    return this.starting;
+    const attempt = this.#start();
+    this.starting = attempt;
+    // A rejected start attempt (socket path unavailable, spawn/handshake
+    // failure) must not poison the client forever. Clear ONLY this exact
+    // attempt after it rejects; concurrent callers share it, a successful
+    // start remains cached, and a later repaired options/state can retry.
+    attempt.catch(() => {
+      if (this.starting === attempt) this.starting = null;
+    });
+    return attempt;
   }
 
   async #start() {

@@ -584,7 +584,8 @@ export async function recordForgeReadinessWhenReady({
       return { status: 'error', reason };
     }
   };
-  if (serviceOf(ctx, 'forge')) return runProbe(serviceOf(ctx, 'forge'));
+  const mountedForge = serviceOf(ctx, 'forge');
+  if (mountedForge) return runProbe(mountedForge);
   // The service is absent now: wait at most delayMs for a late mount, then
   // record the honest absent state. Every timer is cleared on either outcome.
   return new Promise((resolve) => {
@@ -600,9 +601,14 @@ export async function recordForgeReadinessWhenReady({
       }
       resolve(result);
     };
-    const lateAttempt = (service) => {
+    // Cordis ctx.inject callback receives a DERIVED CONTEXT, never the
+    // resolved service itself. Resolve forge through that context's accessor /
+    // getter; fall back to the root context only if the derived one exposes no
+    // service, and never treat the first callback argument as a forge service
+    // (F-RC-02).
+    const lateAttempt = (derivedCtx) => {
       if (settled || probing) return;
-      let forge = service;
+      let forge = serviceOf(derivedCtx, 'forge');
       if (!forge) {
         try {
           forge = serviceOf(ctx, 'forge');
@@ -637,9 +643,9 @@ export async function recordForgeReadinessWhenReady({
     timer?.unref?.();
     try {
       if (typeof ctx?.inject === 'function') {
-        ctx.inject(['forge'], (service) => {
+        ctx.inject(['forge'], (derivedCtx) => {
           try {
-            lateAttempt(service);
+            lateAttempt(derivedCtx);
           } catch (error) {
             logger?.warn?.(
               'pact-dsh: forge readiness registration failed: ' + (error?.message ?? error),

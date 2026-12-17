@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   SESSION_START_MARKER, SESSION_END_MARKER, PINNED_START_MARKER, PINNED_END_MARKER,
   parseManagedOwnership, verifyLiveForeignOwner, ensureSafeTarget, acquireOwnershipLock,
-  mergeOwnership, computeBaseline, readBaseline, sha256Hex,
+  deriveTrustedProjectScope, mergeOwnership, computeBaseline, readBaseline, sha256Hex,
 } from '../lib/project-memory-guard.js';
 import { HarnessWorker } from '../lib/worker.js';
 
@@ -216,6 +216,77 @@ test('unknown_pid_or_unreadable_preserves: live and uncertain owners are never s
   assert.equal(missingRoot.preserve, true);
 });
 
+test('resumed_live_owner_counted_live_and_confined_or_unreadable_journal_preserves', (t) => {
+  const fx = verifyFixture(t, 'owner-resumed');
+  const { sessionsRoot, slug } = fx;
+  const ctx = { teamName: 'team-other', sessionId: 'session-other' };
+  const ownerBlock = (dirName) => makeBlock({ team: 'team-owner', sessionId: 'session-owner', sessionDir: path.join(sessionsRoot, dirName) });
+  const check = (dirName) => verifyLiveForeignOwner({ block: ownerBlock(dirName), sessionsRoot, projectSlug: slug, ctx });
+  // S1: a resumed session journal is [session_start, session_end, session_start].
+  // The final lifecycle event wins: the alive resumed owner is live, never 'ended'.
+  writeSession(sessionsRoot, 'owner-resumed', {
+    team: 'team-owner', sessionId: 'session-owner', processKey: process.pid + ':1',
+    journal: ['session_start', 'session_end', 'session_start'].map((type) => JSON.stringify({ type })).join('\n') + '\n',
+  });
+  const resumed = check('owner-resumed');
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  assert.equal(resumed.verdict, 'live');
+  assert.equal(resumed.preserve, true);
+  assert.equal(resumed.takeoverAllowed, false);
+  assert.equal(resumed.reason, 'identity_match_pid_alive_journal_open');
+  assert.equal(resumed.diagnostics.journal.ended, false);
+  assert.equal(resumed.diagnostics.journal.lastLifecycle, 'session_start');
+  assert.equal(resumed.diagnostics.journal.startCount, 2);
+  // Genuine final session_end for the still-existing pid remains an ended takeover.
+  writeSession(sessionsRoot, 'owner-resumed', {
+    team: 'team-owner', sessionId: 'session-owner', processKey: process.pid + ':1',
+    journal: ['session_start', 'session_end'].map((type) => JSON.stringify({ type })).join('\n') + '\n',
+  });
+  const ended = check('owner-resumed');
+  assert.equal(ended.verdict, 'ended');
+  assert.equal(ended.preserve, false);
+  assert.equal(ended.takeoverAllowed, true);
+  assert.equal(ended.diagnostics.journal.ended, true);
+  // S2: any confinement refusal on the journal is unknown/preserve even when
+  // the owner pid is provably dead (ESRCH). Never take over through a refusal.
+  const dead = deadPid();
+  const setupDead = (dirName, journal) => {
+    writeSession(sessionsRoot, dirName, { team: 'team-owner', sessionId: 'session-owner', processKey: dead + ':1', journal });
+    return path.join(sessionsRoot, dirName, 'session-journal.jsonl');
+  };
+  const cases = [];
+  // Leaf symlink pointing at a real outside journal with final session_end.
+  const symlinkPath = setupDead('owner-symlink', undefined);
+  const victim = path.join(fx.root, 'outside-journal.jsonl');
+  const victimBytes = JSON.stringify({ type: 'session_start' }) + '\n' + JSON.stringify({ type: 'session_end' }) + '\n';
+  fs.writeFileSync(victim, victimBytes);
+  fs.symlinkSync(victim, symlinkPath);
+  cases.push({ dirName: 'owner-symlink', reason: 'journal_confinement_refused', refused: true });
+  // Non-regular journal path (directory).
+  const directoryPath = setupDead('owner-directory', undefined);
+  fs.mkdirSync(directoryPath);
+  cases.push({ dirName: 'owner-directory', reason: 'journal_confinement_refused', refused: true });
+  // Bounded read: oversized regular journal is refused before parsing.
+  const oversizedPath = setupDead('owner-oversized', undefined);
+  fs.writeFileSync(oversizedPath, Buffer.alloc(4 * 1024 * 1024 + 1, 0x61), { mode: 0o600 });
+  cases.push({ dirName: 'owner-oversized', reason: 'journal_confinement_refused', refused: true });
+  // Malformed/unreadable regular journal is unknown/preserve as well (not a confinement refusal).
+  setupDead('owner-malformed', JSON.stringify({ type: 'session_start' }) + '\n{not-json\n');
+  cases.push({ dirName: 'owner-malformed', reason: 'journal_unreadable', refused: false });
+  for (const entry of cases) {
+    const result = check(entry.dirName);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.verdict, 'unknown', entry.dirName + ': ' + JSON.stringify(result));
+    assert.equal(result.preserve, true, entry.dirName);
+    assert.equal(result.takeoverAllowed, false, entry.dirName);
+    assert.equal(result.reason, entry.reason, entry.dirName);
+    assert.equal(result.diagnostics.pidAlive, false, entry.dirName + ' uses a provably dead pid');
+    assert.equal(result.diagnostics.journal.confinementRefused, entry.refused, entry.dirName);
+  }
+  assert.equal(fs.readFileSync(victim, 'utf8'), victimBytes, 'outside journal victim was never read or modified');
+  assert.equal(fs.lstatSync(symlinkPath).isSymbolicLink(), true);
+});
+
 function projectTarget(root, name, { createDoc = true, createClaudeDir = true } = {}) {
   const project = path.join(root, name);
   fs.mkdirSync(project, { recursive: true });
@@ -235,7 +306,7 @@ function projectTarget(root, name, { createDoc = true, createClaudeDir = true } 
 
 function safeInputs(fx, overrides = {}) {
   return {
-    target: fx.target, resolverSource: RESOLVER, projectDir: fx.realProject,
+    target: fx.target, resolverSource: RESOLVER, trustedCwd: fx.realProject, projectDir: fx.realProject,
     expectedProjectRoot: fx.realProject, stateRoot: fx.stateRoot, homeDir: path.join(fx.realProject, 'unused-home'),
     ...overrides,
   };
@@ -252,11 +323,13 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   assert.equal(ok.realpath, valid.target.realpath);
   assert.equal(ok.canonicalProjectRoot, valid.realProject);
   assert.deepEqual(fs.readFileSync(valid.docPath), before, 'validation must not write');
-  // Root-level CLAUDE.md is canonical too.
-  const rootDocPath = path.join(valid.realProject, 'CLAUDE.md');
+  // Root-level CLAUDE.md is canonical too when it is the first existing document.
+  const rootOnly = projectTarget(root, 'root-doc-only', { createDoc: false });
+  const rootDocPath = path.join(rootOnly.realProject, 'CLAUDE.md');
   fs.writeFileSync(rootDocPath, '# Root doc\n');
-  const rootDoc = ensureSafeTarget(safeInputs(valid, { target: { ...valid.target, path: rootDocPath, realpath: rootDocPath } }));
+  const rootDoc = ensureSafeTarget(safeInputs(rootOnly, { target: { ...rootOnly.target, path: rootDocPath, realpath: rootDocPath, exists: true } }));
   assert.equal(rootDoc.ok, true, JSON.stringify(rootDoc));
+  assert.equal(rootDoc.path, rootDocPath);
   // Fresh project with absent .claude dir and absent target is the upstream canonical absent path.
   const fresh = projectTarget(root, 'fresh', { createDoc: false, createClaudeDir: false });
   const freshOk = ensureSafeTarget(safeInputs(fresh));
@@ -271,7 +344,7 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
     fs.writeFileSync(p, 'private global instructions\n');
     const global = ensureSafeTarget({
       target: { path: p, base: realHome, realpath: p, exists: true, canonicalProjectRoot: realHome },
-      resolverSource: RESOLVER, projectDir: realHome, expectedProjectRoot: realHome,
+      resolverSource: RESOLVER, trustedCwd: realHome, projectDir: realHome, expectedProjectRoot: realHome,
       stateRoot: path.join(root, 'state-home'), homeDir: realHome,
     });
     assert.equal(global.ok, false);
@@ -306,6 +379,132 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   assert.equal(ensureSafeTarget(safeInputs(valid, { target: { ...valid.target, path: direct, realpath: direct, exists: true } })).ok, false);
 });
 
+test('independent_scope_derivation_validates_rpc_claims_for_normal_subdir_and_linked_worktree', (t) => {
+  const root = fs.realpathSync(scratch(t));
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, 'git ' + args.join(' ') + ': ' + result.stderr);
+    return result.stdout;
+  };
+  git(repo, 'init', '-q');
+  git(repo, 'config', 'user.name', 'Parity Test');
+  git(repo, 'config', 'user.email', 'parity@example.invalid');
+  fs.mkdirSync(path.join(repo, '.claude'));
+  const mainDoc = path.join(repo, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(mainDoc, '# Main checkout memory\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'initial memory');
+  const stateRoot = path.join(root, 'state');
+  fs.mkdirSync(stateRoot);
+  const homeDir = path.join(root, 'unused-home');
+  const rpcFor = (rootDir, baseDir, docPath, { exists = true, overrides = {} } = {}) => ({
+    path: docPath, base: baseDir, realpath: docPath, exists, canonicalProjectRoot: rootDir, ...overrides,
+  });
+  const invoke = ({ target, trustedCwd = repo, projectDir = repo, ...overrides }) => ensureSafeTarget({
+    target, resolverSource: RESOLVER, trustedCwd, projectDir, stateRoot, homeDir, ...overrides,
+  });
+  // Normal checkout: independently derived from trustedCwd/projectDir and real .git dir.
+  const normalScope = deriveTrustedProjectScope({ trustedCwd: repo, projectDir: repo });
+  assert.equal(normalScope.ok, true, JSON.stringify(normalScope));
+  assert.equal(normalScope.kind, 'normal-checkout');
+  assert.equal(normalScope.root, repo);
+  assert.equal(normalScope.base, repo);
+  assert.equal(normalScope.target, mainDoc);
+  const normalTarget = rpcFor(repo, repo, mainDoc);
+  const normal = invoke({ target: normalTarget });
+  assert.equal(normal.ok, true, JSON.stringify(normal));
+  assert.equal(normal.projectKind, 'normal-checkout');
+  // Normal checkout subdir with its own document: that subdir is the pinned memory root.
+  const ownSub = path.join(repo, 'packages', 'own');
+  fs.mkdirSync(path.join(ownSub, '.claude'), { recursive: true });
+  const ownDoc = path.join(ownSub, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(ownDoc, '# Subproject memory\n');
+  const ownScope = deriveTrustedProjectScope({ trustedCwd: ownSub, projectDir: ownSub });
+  assert.equal(ownScope.ok, true, JSON.stringify(ownScope));
+  assert.equal(ownScope.kind, 'normal-subdir');
+  assert.equal(ownScope.root, ownSub);
+  assert.equal(ownScope.base, ownSub);
+  assert.equal(ownScope.target, ownDoc);
+  const ownResult = invoke({ target: rpcFor(ownSub, ownSub, ownDoc), trustedCwd: ownSub, projectDir: ownSub });
+  assert.equal(ownResult.ok, true, JSON.stringify(ownResult));
+  assert.equal(ownResult.projectKind, 'normal-subdir');
+  // Normal checkout subdir without its own document falls back to the enclosing main document.
+  const plainSub = path.join(repo, 'packages', 'plain');
+  fs.mkdirSync(plainSub, { recursive: true });
+  const plainScope = deriveTrustedProjectScope({ trustedCwd: plainSub, projectDir: plainSub });
+  assert.equal(plainScope.ok, true, JSON.stringify(plainScope));
+  assert.equal(plainScope.kind, 'normal-subdir');
+  assert.equal(plainScope.root, plainSub);
+  assert.equal(plainScope.base, repo);
+  assert.equal(plainScope.target, mainDoc);
+  const plainResult = invoke({ target: rpcFor(plainSub, repo, mainDoc), trustedCwd: plainSub, projectDir: plainSub });
+  assert.equal(plainResult.ok, true, JSON.stringify(plainResult));
+  assert.equal(plainResult.projectKind, 'normal-subdir');
+  // Forged resolver claims are refused against the independently derived scope.
+  const forgedRoot = invoke({ target: rpcFor(ownSub, repo, mainDoc) });
+  assert.equal(forgedRoot.ok, false);
+  assert.equal(forgedRoot.reason, 'project_root_mismatch');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  const forgedBase = invoke({ target: rpcFor(repo, outside, mainDoc) });
+  assert.equal(forgedBase.ok, false);
+  assert.equal(forgedBase.reason, 'project_base_mismatch');
+  const fakeDoc = path.join(repo, 'CLAUDE.md');
+  const forgedTarget = invoke({ target: rpcFor(repo, repo, fakeDoc, { exists: false }) });
+  assert.equal(forgedTarget.ok, false);
+  assert.equal(forgedTarget.reason, 'project_target_mismatch');
+  const forgedProjectDir = invoke({ target: normalTarget, trustedCwd: repo, projectDir: ownSub });
+  assert.equal(forgedProjectDir.ok, false);
+  assert.equal(forgedProjectDir.reason, 'project_dir_untrusted');
+  const missingTrusted = invoke({ target: normalTarget, trustedCwd: null, projectDir: repo });
+  assert.equal(missingTrusted.ok, false);
+  assert.equal(missingTrusted.reason, 'trusted_cwd_unavailable');
+  // Optional expected root is checked against derived scope, never used as the anchor.
+  const wrongExpected = invoke({ target: normalTarget, expectedProjectRoot: ownSub });
+  assert.equal(wrongExpected.ok, false);
+  assert.equal(wrongExpected.reason, 'expected_project_root_mismatch');
+  // Linked worktree: .git gitfile -> admin gitdir/commondir/back-pointer resolves the main checkout.
+  const linked = path.join(root, 'linked-worktree');
+  git(repo, 'worktree', 'add', '-q', '-b', 'parity-linked', linked);
+  const linkedSub = path.join(linked, 'packages', 'app');
+  fs.mkdirSync(linkedSub, { recursive: true });
+  const linkedScope = deriveTrustedProjectScope({ trustedCwd: linkedSub, projectDir: linkedSub });
+  assert.equal(linkedScope.ok, true, JSON.stringify(linkedScope));
+  assert.equal(linkedScope.kind, 'linked-worktree');
+  assert.equal(linkedScope.root, repo);
+  assert.equal(linkedScope.base, repo);
+  assert.equal(linkedScope.target, mainDoc);
+  assert.equal(linkedScope.checkoutRoot, linked);
+  const linkedTarget = rpcFor(repo, repo, mainDoc);
+  const linkedResult = invoke({ target: linkedTarget, trustedCwd: linkedSub, projectDir: linkedSub });
+  assert.equal(linkedResult.ok, true, JSON.stringify(linkedResult));
+  assert.equal(linkedResult.projectKind, 'linked-worktree');
+  const forgedLinkedRoot = invoke({ target: rpcFor(linked, repo, mainDoc), trustedCwd: linkedSub, projectDir: linkedSub });
+  assert.equal(forgedLinkedRoot.ok, false);
+  assert.equal(forgedLinkedRoot.reason, 'project_root_mismatch');
+  const forgedLinkedBase = invoke({ target: rpcFor(repo, linkedSub, mainDoc), trustedCwd: linkedSub, projectDir: linkedSub });
+  assert.equal(forgedLinkedBase.ok, false);
+  assert.equal(forgedLinkedBase.reason, 'project_base_mismatch');
+  // Malformed or symlinked .git metadata fails closed as unresolved.
+  const malformed = path.join(root, 'malformed');
+  fs.mkdirSync(malformed);
+  fs.writeFileSync(path.join(malformed, '.git'), 'not-a-gitdir-pointer\n');
+  const malformedScope = deriveTrustedProjectScope({ trustedCwd: malformed, projectDir: malformed });
+  assert.equal(malformedScope.ok, false);
+  assert.equal(malformedScope.reason, 'project_root_unresolved');
+  fs.writeFileSync(path.join(malformed, '.git'), 'gitdir: ' + path.join(root, 'missing-admin-dir') + '\n');
+  assert.equal(deriveTrustedProjectScope({ trustedCwd: malformed, projectDir: malformed }).reason, 'project_root_unresolved');
+  const symlinkedGit = path.join(root, 'symlinked-git');
+  fs.mkdirSync(symlinkedGit);
+  fs.symlinkSync(path.join(repo, '.git'), path.join(symlinkedGit, '.git'));
+  assert.equal(deriveTrustedProjectScope({ trustedCwd: symlinkedGit, projectDir: symlinkedGit }).reason, 'project_root_unresolved');
+  const unresolved = invoke({ target: normalTarget, trustedCwd: malformed, projectDir: malformed });
+  assert.equal(unresolved.ok, false);
+  assert.equal(unresolved.reason, 'project_root_unresolved');
+});
+
 test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and unsafe paths', async (t) => {
   const root = scratch(t);
   const stateRoot = path.join(root, 'state');
@@ -324,12 +523,32 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   assert.equal(stored.pid, process.pid);
   assert.equal(stored.targetPath, path.resolve(targetPath));
   // Same-process contender times out while the holder is alive; it never steals.
-  const blocked = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 140, pollMs: 20 });
+  // Inject the clock and process lookup so a delayed ps liveness probe deterministically
+  // consumes timeout budget instead of racing the real wall clock in this assertion.
+  let virtualNow = 1000;
+  const virtualSleeps = [];
+  let startProbes = 0;
+  const delayedStartLookup = (pid) => {
+    startProbes += 1;
+    virtualNow += 35;
+    return pid === process.pid ? stored.start : null;
+  };
+  const blocked = acquireOwnershipLock({
+    stateRoot, targetPath, timeoutMs: 140, pollMs: 20,
+    now: () => virtualNow,
+    sleep: (ms) => { virtualSleeps.push(ms); virtualNow += ms; },
+    isPidAlive: (pid) => (pid === process.pid ? true : null),
+    startIdentityOf: delayedStartLookup,
+  });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'LOCK_TIMEOUT');
   assert.equal(blocked.reason, 'held_by_live_owner');
-  assert.ok(blocked.attempts >= 2);
+  assert.ok(blocked.attempts >= 2, 'live contention retried after delayed lookup');
+  assert.ok(virtualSleeps.length >= 1, 'contender yielded between probes');
+  assert.ok(startProbes >= blocked.attempts + 1, 'each contention round performed a delayed process-start lookup');
+  assert.ok(virtualNow - 1000 >= 140, 'virtual budget exhausted only after modeled probes and bounded sleeps');
   assert.equal(JSON.parse(fs.readFileSync(holder.lockPath, 'utf8')).token, holder.token);
+  assert.equal(fs.readFileSync(holder.lockPath, 'utf8'), JSON.stringify(stored) + '\n', 'live owner lock bytes untouched');
   // A real second process blocks until the holding process releases, then acquires.
   const childCode = [
     "import { acquireOwnershipLock } from " + JSON.stringify(pathToFileURL(guardPath).href) + ";",
@@ -514,7 +733,7 @@ test('stale_lock_only_dead_reclaimed and live, unknown or malformed locks preser
   const unknownPayload = entry({ pid: process.pid, start: 'wall:123', identityKind: 'wallclock-fallback' });
   const unknownBytes = JSON.stringify(unknownPayload) + '\n';
   fs.writeFileSync(liveFile, unknownBytes, { mode: 0o600 });
-  const waited = acquireOwnershipLock({ stateRoot: liveState, targetPath, timeoutMs: 130, pollMs: 20 });
+  const waited = acquireOwnershipLock({ stateRoot: liveState, targetPath, timeoutMs: 130, pollMs: 20, startIdentityOf: () => 'test-owner-start' });
   assert.equal(waited.ok, false);
   assert.equal(waited.code, 'LOCK_TIMEOUT');
   assert.ok(waited.attempts >= 2);
@@ -534,6 +753,34 @@ test('stale_lock_only_dead_reclaimed and live, unknown or malformed locks preser
   assert.equal(other.ok, false);
   assert.equal(other.code, 'LOCK_INVALID');
   fs.unlinkSync(badFile);
+});
+
+test('orphan_reclaim_guard_fails_closed_without_stealing_dead_lock', (t) => {
+  // Regression evidence for review O2: a crashed reclaimer's .reclaim sidecar is
+  // not provably owned by a dead pid under the current sidecar format, so it is
+  // preserved and blocks reclaim (bounded timeout) rather than being risked as ABA.
+  const root = scratch(t);
+  const stateRoot = path.join(root, 'state');
+  const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
+  const canonicalTarget = path.resolve(targetPath);
+  const lockDir = path.join(stateRoot, 'project-memory-locks');
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(lockDir, 0o700);
+  const lockFile = path.join(lockDir, crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock');
+  const deadBytes = JSON.stringify({
+    token: 'dead-owner', pid: deadPid(), start: 'old-start', identityKind: 'process-start',
+    targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z',
+  }) + '\n';
+  fs.writeFileSync(lockFile, deadBytes, { mode: 0o600 });
+  const orphanGuard = lockFile + '.reclaim';
+  fs.writeFileSync(orphanGuard, '', { mode: 0o600 });
+  const waited = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 120, pollMs: 20, startIdentityOf: () => 'orphan-test-owner-start' });
+  assert.equal(waited.ok, false, JSON.stringify(waited));
+  assert.equal(waited.code, 'LOCK_TIMEOUT');
+  assert.equal(waited.reason, 'stale_reclaim_in_progress');
+  assert.ok(waited.attempts >= 2);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), deadBytes, 'dead-owner bytes preserved while guard orphan is unknown');
+  assert.equal(fs.existsSync(orphanGuard), true, 'unknown reclaim guard is not deleted');
 });
 
 test('merge_preserves_latest_host_bytes_and_A_exact: narrow byte-exact block replacement', () => {
@@ -621,6 +868,54 @@ test('baseline_digest_matches_merged_document in pinned UTF-8 format', () => {
   assert.equal(noPins.state, 'not_found');
   assert.equal(noPins.count, null);
   assert.equal(noPins.hash, crypto.createHash('sha256').update('# no pins\n', 'utf8').digest('hex'));
+});
+
+test('baseline_recomputes_final_pin_state_and_never_carries_stale_prior_count', () => {
+  const host = '# Host notes\n\n';
+  const finalSection = PINNED_START_MARKER + '\n## Pinned Context\n- pin one\n- pin two\n' + PINNED_END_MARKER + '\n';
+  const currentDocument = host + makeBlock({ team: 'team-B-old', sessionId: 'session-B' }) + '\n' + finalSection;
+  const foreignBlock = makeBlock({ team: 'team-A', sessionId: 'session-A' });
+  const expectedDocument = host + foreignBlock + '\n' + finalSection;
+  const base = '/project';
+  const documentPath = '/project/.claude/CLAUDE.md';
+  const stalePrior = { customKey: 'keep-unrelated', base, path: documentPath, hash: 'f'.repeat(64), count: 7, state: 'found' };
+  const withStale = mergeOwnership({
+    currentDocument, foreignBlock, bBaseline: stalePrior,
+    snapshot: { base, path: documentPath, baseline: { ...stalePrior, count: 7, state: 'found' } },
+  });
+  const withFresh = mergeOwnership({
+    currentDocument, foreignBlock, bBaseline: { base, path: documentPath },
+    snapshot: { base, path: documentPath },
+  });
+  assert.equal(withStale.ok, true, JSON.stringify(withStale));
+  assert.equal(withFresh.ok, true, JSON.stringify(withFresh));
+  assert.equal(withStale.document, expectedDocument);
+  assert.equal(withStale.baseline.count, 2, 'count reflects the final merged document, not prior 7');
+  assert.equal(withStale.baseline.state, 'found');
+  assert.equal(withStale.baseline.hash, sha256Hex(expectedDocument));
+  assert.equal(withStale.baseline.customKey, 'keep-unrelated');
+  for (const key of ['base', 'path', 'hash', 'count', 'state']) {
+    assert.equal(withStale.baseline[key], withFresh.baseline[key], 'stale prior and no prior yield the same final ' + key);
+  }
+  const directStale = computeBaseline({ document: expectedDocument, base, path: documentPath, prior: { ...stalePrior, count: 7, state: 'found' } });
+  const directNull = computeBaseline({ document: expectedDocument, base, path: documentPath, prior: null });
+  assert.equal(directStale.count, 2);
+  assert.equal(directStale.state, 'found');
+  assert.equal(directStale.hash, crypto.createHash('sha256').update(expectedDocument, 'utf8').digest('hex'));
+  assert.deepEqual({ count: directStale.count, state: directStale.state, hash: directStale.hash }, { count: directNull.count, state: directNull.state, hash: directNull.hash });
+  // Conservative unknown: ambiguous pinned structure with a numeric prior count
+  // must not retain that stale count/state.
+  const ambiguous = [
+    host + PINNED_START_MARKER + '\n## Pinned Context\n- one\n' + PINNED_END_MARKER + '\n- two\n' + PINNED_END_MARKER,
+    host + PINNED_START_MARKER + '\n## Pinned Context\n- one\n' + T + T + T + '\nunclosed\n' + PINNED_END_MARKER,
+    host + PINNED_START_MARKER + '\n## Other Heading\n- one\n' + PINNED_END_MARKER,
+  ];
+  for (const document of ambiguous) {
+    const baseline = computeBaseline({ document, base, path: documentPath, prior: stalePrior });
+    assert.equal(baseline.state, 'not_found');
+    assert.equal(baseline.count, null, 'never retain stale numeric prior count: ' + JSON.stringify(document));
+    assert.equal(baseline.hash, sha256Hex(document));
+  }
 });
 
 // ── A16: the real JS client talks to the pinned Python resolver ────────────

@@ -384,28 +384,87 @@ export function normalizeToolResult(canonical, input, value, native) {
   ) {
     return { stdout: value.viewport, stderr: '', interrupted: false };
   }
-  // Native Bash completed-success shape (F-01/A05). Strictly limited to the
-  // native bash tool and a complete, successful, non-interrupted object with
-  // string stdout/stderr and literal exitCode 0. Anything else keeps the
-  // { value } wrapper so no uncertain shape is mistaken for completion.
-  if (
-    canonical === 'Bash' &&
-    native === 'bash' &&
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    typeof value.stdout === 'string' &&
-    typeof value.stderr === 'string' &&
-    value.exitCode === 0 &&
-    !hasRecognizedInterrupt(value)
-  ) {
-    return { stdout: value.stdout, stderr: value.stderr, interrupted: false };
+  // Native Bash completed-success shape (F-01/A05 + F-RC-01). Two strict
+  // forms are accepted for the native bash tool only:
+  //   1. the installed host's nested foreground DTO
+  //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
+  //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
+  //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
+  //   2. the original synthetic flat {stdout:string, stderr:string,
+  //      exitCode:0} fixture.
+  // Both require a genuinely completed, non-interrupted, non-timed-out,
+  // successful result. Background/promoted/pending/malformed/unknown fields
+  // keep the { value } wrapper so no uncertain shape is mistaken for
+  // completion and a merge token is never retired by a dispatched-not-finished
+  // or failed command.
+  if (canonical === 'Bash' && native === 'bash' && value !== null
+    && typeof value === 'object' && !Array.isArray(value)) {
+    if (isInstalledForegroundBashSuccess(value)) {
+      return { stdout: value.stdout.text, stderr: value.stderr.text, interrupted: false };
+    }
+    if (!Object.prototype.hasOwnProperty.call(value, 'kind')
+      && typeof value.stdout === 'string' && typeof value.stderr === 'string'
+      && value.exitCode === 0 && !hasRecognizedInterrupt(value)) {
+      return { stdout: value.stdout, stderr: value.stderr, interrupted: false };
+    }
   }
   return { value };
 }
 
+const INSTALLED_BASH_KEYS = new Set([
+  'kind', 'cwd', 'exitCode', 'signal', 'timedOut', 'aborted', 'timeoutMs',
+  'stdout', 'stderr', 'stopped', 'sandbox',
+]);
+const INSTALLED_STREAM_KEYS = new Set(['text', 'truncated', 'spillPath']);
+const INSTALLED_SANDBOX_KEYS = new Set([
+  'mode', 'denied', 'enforcement', 'runnerFailed', 'remote',
+]);
+
+function isPlainRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyKeys(value, allowed) {
+  return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function isInstalledOutputStream(value) {
+  return isPlainRecord(value)
+    && hasOnlyKeys(value, INSTALLED_STREAM_KEYS)
+    && typeof value.text === 'string'
+    && typeof value.truncated === 'boolean'
+    && (!Object.prototype.hasOwnProperty.call(value, 'spillPath')
+      || typeof value.spillPath === 'string');
+}
+
+function isInstalledSandbox(value) {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, INSTALLED_SANDBOX_KEYS)) return false;
+  if (typeof value.mode !== 'string' || typeof value.denied !== 'boolean') return false;
+  for (const key of ['enforcement']) {
+    if (Object.prototype.hasOwnProperty.call(value, key) && typeof value[key] !== 'string') return false;
+  }
+  for (const key of ['runnerFailed', 'remote']) {
+    if (Object.prototype.hasOwnProperty.call(value, key) && typeof value[key] !== 'boolean') return false;
+  }
+  return true;
+}
+
+function isInstalledForegroundBashSuccess(value) {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, INSTALLED_BASH_KEYS)) return false;
+  if (value.kind !== 'foreground') return false;
+  if (typeof value.cwd !== 'string') return false;
+  if (typeof value.exitCode !== 'number' || value.exitCode !== 0 || !Number.isFinite(value.exitCode)) return false;
+  if (value.signal !== null) return false;
+  if (value.timedOut !== false || value.aborted !== false) return false;
+  if (typeof value.timeoutMs !== 'number' || !Number.isFinite(value.timeoutMs) || value.timeoutMs < 0) return false;
+  if (!isInstalledOutputStream(value.stdout) || !isInstalledOutputStream(value.stderr)) return false;
+  if (Object.prototype.hasOwnProperty.call(value, 'stopped') && typeof value.stopped !== 'string') return false;
+  if (Object.prototype.hasOwnProperty.call(value, 'sandbox') && !isInstalledSandbox(value.sandbox)) return false;
+  return true;
+}
+
 function hasRecognizedInterrupt(value) {
-  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted']) {
+  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted', 'timedOut']) {
     if (Object.prototype.hasOwnProperty.call(value, key)
       && value[key] !== undefined && value[key] !== false) {
       return true;

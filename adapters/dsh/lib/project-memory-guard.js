@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { journalState, pidAlive, processKeyPid } from './reconcile.js';
+import { pidAlive, processKeyPid } from './reconcile.js';
 import {
   STATE_PATH_UNSAFE,
   ensurePrivateDir,
@@ -298,6 +298,51 @@ function readConfinedContext(sessionsRoot, dirName) {
   return { present: true, readable: true, context: parsed };
 }
 
+const MAX_JOURNAL_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Guard-local, confined final-lifecycle reader. Unlike reconcile.journalState's
+ * historical everEnded view (kept intact for its other consumers), a resumed
+ * session appends a later session_start after an earlier session_end: only a
+ * terminal session_end proves the owner ended. Any confinement refusal
+ * (symlink, non-regular, foreign, oversized, unreadable) is distinct evidence
+ * that must preserve, never a death inference even when the PID is ESRCH.
+ */
+function readConfinedFinalLifecycle(sessionsRoot, dirName) {
+  let raw;
+  try {
+    raw = readStateText(sessionsRoot, [dirName, 'session-journal.jsonl'], { maxBytes: MAX_JOURNAL_BYTES });
+  } catch (error) {
+    return {
+      present: true, readable: false, reason: 'journal-unreadable', confinementRefused: true,
+      error: String(error && error.message ? error.message : error),
+    };
+  }
+  if (raw === null) return { present: false, readable: false, reason: 'journal-missing', confinementRefused: false };
+  let lastLifecycle = null;
+  let startCount = 0;
+  try {
+    for (const line of raw.split(/\r\n|\n|\r/)) {
+      if (line.trim() === '') continue;
+      const row = JSON.parse(line);
+      if (!isPlainObject(row)) throw new Error('journal row is not an object');
+      if (row.type === 'session_start' || row.type === 'session_end') {
+        lastLifecycle = row.type;
+        if (row.type === 'session_start') startCount += 1;
+      }
+    }
+  } catch (error) {
+    return {
+      present: true, readable: false, reason: 'journal-unreadable', confinementRefused: false,
+      error: String(error && error.message ? error.message : error),
+    };
+  }
+  return {
+    present: true, readable: true, ended: lastLifecycle === 'session_end',
+    lastLifecycle, startCount, confinementRefused: false,
+  };
+}
+
 function contextOfRecord(record) {
   return {
     team: firstString(record.team_name, record.teamName),
@@ -376,16 +421,22 @@ export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx }
     }
     const pid = processKeyPid(record.processKey);
     const alive = pid === null ? null : pidAlive(pid);
-    const journal = journalState(candidateDir);
+    const journal = readConfinedFinalLifecycle(canonicalRoot, dirName);
     const diagnostics = { identityMatch: true, pid, pidAlive: alive, journal, dirName };
     base.sessionDir = candidateDir;
-    if (journal && journal.readable === true && journal.ended === true) {
+    if (journal.confinementRefused === true) {
+      return verdictResult(base, 'unknown', 'journal_confinement_refused', owner, diagnostics);
+    }
+    if (journal.present === true && journal.readable !== true) {
+      return verdictResult(base, 'unknown', 'journal_unreadable', owner, diagnostics);
+    }
+    if (journal.readable === true && journal.ended === true) {
       return verdictResult(base, 'ended', 'identity_match_journal_session_end', owner, diagnostics);
     }
     if (alive === false) {
       return verdictResult(base, 'dead', 'identity_match_pid_esrch', owner, diagnostics);
     }
-    if (alive === true && journal && journal.readable === true) {
+    if (alive === true && journal.readable === true && journal.lastLifecycle === 'session_start') {
       return verdictResult(base, 'live', 'identity_match_pid_alive_journal_open', owner, diagnostics);
     }
     return verdictResult(base, 'unknown', 'identity_match_insufficient_liveness_evidence', owner, diagnostics);
@@ -400,12 +451,172 @@ function safeFailure(reason, detail) {
   return { ok: false, safe: false, reason, detail };
 }
 
+const MAX_GIT_POINTER_BYTES = 16 * 1024;
+
+function realDirectory(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0') || !path.isAbsolute(value)) return null;
+  try {
+    if (!fs.statSync(value).isDirectory()) return null;
+    return fs.realpathSync(value);
+  } catch { return null; }
+}
+
+function readBoundedRegularText(filePath, maxBytes) {
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error('pointer file is not a bounded regular file');
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const count = fs.readSync(fd, buffer, total, buffer.length - total, null);
+      if (count === 0) break;
+      total += count;
+    }
+    if (total > maxBytes) throw new Error('pointer file exceeds bound');
+    return buffer.subarray(0, total).toString('utf8');
+  } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
+}
+
+function parseGitDirPointer(raw, checkoutRoot) {
+  const lines = raw.split(/\r\n|\n|\r/).filter((line) => line.trim() !== '');
+  if (lines.length !== 1) throw new Error('gitdir pointer must be exactly one line');
+  const match = /^gitdir:[ \t]*(.+?)[ \t]*$/.exec(lines[0]);
+  if (!match || !match[1] || match[1].includes('\0')) throw new Error('malformed gitdir pointer');
+  return path.resolve(checkoutRoot, match[1]);
+}
+
+/**
+ * Independently derive the project memory scope from trusted local startup
+ * directories and the on-disk checkout shape. The resolver RPC is never a
+ * trust source: normal checkouts and their subdirs use projectDir as the
+ * pinned memory root; a linked worktree resolves main-checkout documents via
+ * its .git gitfile, admin gitdir/commondir and back-pointer. Exotic or
+ * malformed checkout layouts fail closed with project_root_unresolved.
+ */
+export function deriveTrustedProjectScope({ trustedCwd, projectDir } = {}) {
+  const trustedReal = realDirectory(trustedCwd);
+  if (!trustedReal) return safeFailure('trusted_cwd_unavailable', 'trusted local startup cwd must be an existing absolute directory');
+  const projectReal = realDirectory(projectDir);
+  if (!projectReal) return safeFailure('project_dir_untrusted', 'projectDir must be an existing absolute directory');
+  if (trustedReal !== projectReal) return safeFailure('project_dir_untrusted', 'projectDir does not resolve to trustedCwd');
+  try {
+    let ancestor = projectReal;
+    let found = null;
+    while (true) {
+      const dotGit = path.join(ancestor, '.git');
+      const stat = lstatOrNull(dotGit);
+      if (stat !== null) { found = { dotGit, stat, checkoutRoot: ancestor }; break; }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) break;
+      ancestor = parent;
+    }
+    let kind;
+    let root;
+    let checkoutRoot = null;
+    if (found === null) {
+      kind = 'non-git';
+      root = projectReal;
+    } else if (found.stat.isSymbolicLink()) {
+      return safeFailure('project_root_unresolved', '.git is a symbolic link');
+    } else if (found.stat.isDirectory()) {
+      checkoutRoot = found.checkoutRoot;
+      root = projectReal;
+      kind = checkoutRoot === projectReal ? 'normal-checkout' : 'normal-subdir';
+    } else if (found.stat.isFile()) {
+      checkoutRoot = found.checkoutRoot;
+      let pointerTarget;
+      try { pointerTarget = parseGitDirPointer(readBoundedRegularText(found.dotGit, MAX_GIT_POINTER_BYTES), checkoutRoot); }
+      catch (error) { return safeFailure('project_root_unresolved', 'malformed .git gitfile: ' + String(error.message || error)); }
+      let adminDir;
+      try {
+        const adminStat = lstatOrNull(pointerTarget);
+        if (!adminStat || adminStat.isSymbolicLink() || !adminStat.isDirectory()) throw new Error('admin directory is not a real directory');
+        adminDir = fs.realpathSync(pointerTarget);
+      } catch (error) { return safeFailure('project_root_unresolved', 'git admin directory unresolved: ' + String(error.message || error)); }
+      let commonDir = adminDir;
+      const commonFile = path.join(adminDir, 'commondir');
+      const commonStat = lstatOrNull(commonFile);
+      if (commonStat !== null) {
+        if (commonStat.isSymbolicLink() || !commonStat.isFile()) return safeFailure('project_root_unresolved', 'commondir is not a regular file');
+        let commonRel;
+        try { commonRel = readBoundedRegularText(commonFile, 4096).trim(); }
+        catch (error) { return safeFailure('project_root_unresolved', 'commondir unreadable: ' + String(error.message || error)); }
+        if (!commonRel || /[\0\r\n]/.test(commonRel)) return safeFailure('project_root_unresolved', 'malformed commondir');
+        try {
+          const commonTarget = path.resolve(adminDir, commonRel);
+          const commonEntry = lstatOrNull(commonTarget);
+          if (!commonEntry || commonEntry.isSymbolicLink() || !commonEntry.isDirectory()) throw new Error('common directory is not a real directory');
+          commonDir = fs.realpathSync(commonTarget);
+        } catch (error) { return safeFailure('project_root_unresolved', 'common git directory unresolved: ' + String(error.message || error)); }
+      }
+      if (commonDir === adminDir) {
+        // Separate git-dir or submodule: no linked-worktree main checkout to map.
+        root = projectReal;
+        kind = checkoutRoot === projectReal ? 'gitfile-checkout' : 'gitfile-subdir';
+      } else {
+        if (path.basename(commonDir) !== '.git') return safeFailure('project_root_unresolved', 'linked worktree common directory is not a .git directory');
+        const worktreesDir = path.join(commonDir, 'worktrees');
+        if (adminDir === worktreesDir || !isWithin(adminDir, worktreesDir)) return safeFailure('project_root_unresolved', 'linked worktree admin directory is outside commondir/worktrees');
+        const backFile = path.join(adminDir, 'gitdir');
+        let backText;
+        try {
+          const backStat = lstatOrNull(backFile);
+          if (!backStat || backStat.isSymbolicLink() || !backStat.isFile()) throw new Error('gitdir back-pointer is not a regular file');
+          backText = readBoundedRegularText(backFile, MAX_GIT_POINTER_BYTES).trim();
+        } catch (error) { return safeFailure('project_root_unresolved', 'linked worktree gitdir back-pointer unavailable: ' + String(error.message || error)); }
+        if (!backText || /[\0\r\n]/.test(backText)) return safeFailure('project_root_unresolved', 'malformed linked worktree gitdir back-pointer');
+        let backReal;
+        try { backReal = fs.realpathSync(path.resolve(adminDir, backText)); }
+        catch (error) { return safeFailure('project_root_unresolved', 'linked worktree gitdir back-pointer unresolved: ' + String(error.message || error)); }
+        if (backReal !== path.join(checkoutRoot, '.git')) return safeFailure('project_root_unresolved', 'linked worktree gitdir back-pointer does not name this checkout');
+        const candidateRoot = path.dirname(commonDir);
+        try {
+          const candidateStat = lstatOrNull(candidateRoot);
+          if (!candidateStat || candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) throw new Error('main checkout is not a real directory');
+          if (fs.realpathSync(candidateRoot) !== candidateRoot) throw new Error('main checkout is not canonical');
+          const mainDotGit = path.join(candidateRoot, '.git');
+          const mainStat = lstatOrNull(mainDotGit);
+          if (!mainStat || mainStat.isSymbolicLink() || !mainStat.isDirectory()) throw new Error('main .git is not a real directory');
+          if (fs.realpathSync(mainDotGit) !== commonDir) throw new Error('main .git differs from commondir');
+        } catch (error) { return safeFailure('project_root_unresolved', 'linked worktree main checkout unresolved: ' + String(error.message || error)); }
+        root = candidateRoot;
+        kind = 'linked-worktree';
+      }
+    } else {
+      return safeFailure('project_root_unresolved', '.git is neither a directory nor a regular gitfile');
+    }
+
+    const existingDocument = (baseDir) => {
+      const nested = path.join(baseDir, '.claude', 'CLAUDE.md');
+      if (lstatOrNull(nested) !== null) return nested;
+      const direct = path.join(baseDir, 'CLAUDE.md');
+      if (lstatOrNull(direct) !== null) return direct;
+      return null;
+    };
+    let base = root;
+    let target = null;
+    let targetExists = false;
+    const rootDocument = existingDocument(root);
+    if (rootDocument !== null) { target = rootDocument; targetExists = true; }
+    else if (kind !== 'linked-worktree' && checkoutRoot !== null && checkoutRoot !== root) {
+      const enclosingDocument = existingDocument(checkoutRoot);
+      if (enclosingDocument !== null) { base = checkoutRoot; target = enclosingDocument; targetExists = true; }
+    }
+    if (target === null) { base = root; target = path.join(root, '.claude', 'CLAUDE.md'); targetExists = false; }
+    return { ok: true, safe: true, reason: 'ok', kind, root, base, target, targetExists, checkoutRoot, projectDir: projectReal, trustedCwd: trustedReal };
+  } catch (error) {
+    return safeFailure('project_root_unresolved', String(error && error.message ? error.message : error));
+  }
+}
+
 /**
  * Verify the resolver RPC target before any write. The target must be one of
  * the canonical project documents under its declared containment base.
  */
 export function ensureSafeTarget({
-  target, resolverSource, projectDir, expectedProjectRoot, stateRoot, homeDir,
+  target, resolverSource, trustedCwd, projectDir, expectedProjectRoot, stateRoot, homeDir,
   expectedBaselinePath, baselinePath,
 } = {}) {
   try {
@@ -423,64 +634,84 @@ export function ensureSafeTarget({
     const rawBase = absolutePath(target.base, 'target.base');
     const rawReal = absolutePath(target.realpath, 'target.realpath');
     const rawRoot = absolutePath(target.canonicalProjectRoot, 'target.canonicalProjectRoot');
-    const rawProjectDir = absolutePath(projectDir, 'projectDir');
-    const rawExpectedRoot = absolutePath(expectedProjectRoot, 'expectedProjectRoot');
     if (!stateRoot || typeof stateRoot !== 'string') return safeFailure('state_root_invalid', 'stateRoot missing');
     let canonicalStateRoot;
     try { canonicalStateRoot = resolveStateRoot(stateRoot); } catch (error) { return safeFailure('state_root_invalid', String(error.message || error)); }
 
+    // The RPC's root/base/target are claims, not trust anchors. Derive the
+    // memory root independently from trustedCwd/projectDir and on-disk checkout
+    // evidence; unresolved or exotic layouts fail closed.
+    const scope = deriveTrustedProjectScope({ trustedCwd, projectDir });
+    if (!scope.ok) return safeFailure(scope.reason || 'project_root_unresolved', scope.detail);
+    if (expectedProjectRoot !== undefined) {
+      let expectedRootReal;
+      try {
+        expectedRootReal = fs.realpathSync(absolutePath(expectedProjectRoot, 'expectedProjectRoot'));
+        if (!fs.statSync(expectedRootReal).isDirectory()) throw new Error('expected root is not a directory');
+      } catch (error) { return safeFailure('expected_project_root_mismatch', String(error.message || error)); }
+      if (expectedRootReal !== scope.root) return safeFailure('expected_project_root_mismatch', 'expected root differs from independently derived project root');
+    }
+
     let baseReal;
     let rootReal;
-    let projectDirReal;
-    let expectedRootReal;
     try {
       baseReal = fs.realpathSync(rawBase);
       rootReal = fs.realpathSync(rawRoot);
-      projectDirReal = fs.realpathSync(rawProjectDir);
-      expectedRootReal = fs.realpathSync(rawExpectedRoot);
-      if (!fs.statSync(baseReal).isDirectory() || !fs.statSync(rootReal).isDirectory() || !fs.statSync(projectDirReal).isDirectory() || !fs.statSync(expectedRootReal).isDirectory()) {
-        return safeFailure('target_parent_not_directory', 'project directories must be real directories');
+      if (!fs.statSync(baseReal).isDirectory() || !fs.statSync(rootReal).isDirectory()) {
+        return safeFailure('target_parent_not_directory', 'resolver base and root must be real directories');
       }
     } catch (error) { return safeFailure('target_parent_unresolvable', String(error.message || error)); }
-    if (rootReal !== expectedRootReal) return safeFailure('expected_project_root_mismatch', 'expected root differs from resolver root');
-    if (baseReal !== rootReal && !isWithin(rootReal, baseReal)) return safeFailure('project_root_base_mismatch', 'document base does not enclose resolver root');
-    if (!isWithin(projectDirReal, baseReal)) return safeFailure('project_dir_outside_base', 'projectDir lies outside document base');
+    if (rootReal !== scope.root) return safeFailure('project_root_mismatch', 'resolver canonicalProjectRoot differs from independently derived project root');
+    if (baseReal !== scope.base) return safeFailure('project_base_mismatch', 'resolver base differs from independently derived document base');
+    if (rawBase !== baseReal || rawRoot !== rootReal) return safeFailure('project_scope_not_canonical', 'resolver root and base must be canonical paths');
 
     // User-global refusal: never the home CLAUDE.md or ~/.claude/CLAUDE.md.
-    let homeReal = null;
     try {
       const rawHome = typeof homeDir === 'string' && path.isAbsolute(homeDir) ? homeDir : os.homedir();
-      homeReal = fs.realpathSync(rawHome);
+      const homeReal = fs.realpathSync(rawHome);
       const forbidden = [path.join(homeReal, 'CLAUDE.md'), path.join(homeReal, '.claude', 'CLAUDE.md')];
-      for (const candidate of [path.resolve(rawPath), path.resolve(rawReal), baseReal]) {
+      for (const candidate of [path.resolve(rawPath), path.resolve(rawReal), baseReal, path.resolve(scope.target)]) {
         if (forbidden.includes(candidate)) return safeFailure('user_global_document_refused', candidate);
       }
     } catch { /* home unavailable cannot be compared; project document checks still apply */ }
 
-    const allowedTargets = [path.join(baseReal, 'CLAUDE.md'), path.join(baseReal, '.claude', 'CLAUDE.md')];
     const resolvedRawTarget = path.resolve(rawPath);
     if (path.basename(resolvedRawTarget) !== 'CLAUDE.md') return safeFailure('target_not_canonical_document', rawPath);
+    const parentDir = path.dirname(resolvedRawTarget);
+    let parentEntry;
     let parentReal = null;
-    try { parentReal = fs.realpathSync(path.dirname(resolvedRawTarget)); } catch { parentReal = null; }
-    let canonicalTarget = parentReal ? path.join(parentReal, 'CLAUDE.md') : null;
-    if (canonicalTarget === null && resolvedRawTarget === path.join(baseReal, '.claude', 'CLAUDE.md')) {
-      canonicalTarget = path.join(baseReal, '.claude', 'CLAUDE.md');
-    }
-    if (!canonicalTarget || !allowedTargets.includes(canonicalTarget) || rawReal !== canonicalTarget) {
-      return safeFailure('target_outside_resolver_base', rawReal);
-    }
-    const parentEntry = lstatOrNull(path.dirname(resolvedRawTarget));
-    if (parentEntry === null) {
-      // A fresh project may not yet have its .claude directory. Allow that only
-      // for the resolver's canonical absent document path under the real base.
-      const absentNested = path.join(baseReal, '.claude', 'CLAUDE.md');
-      if (resolvedRawTarget !== absentNested || rawReal !== absentNested || target.exists === true) {
-        return safeFailure('target_parent_missing', path.dirname(resolvedRawTarget));
+    let canonicalParent;
+    try {
+      parentEntry = lstatOrNull(parentDir);
+      if (parentEntry !== null) {
+        if (parentEntry.isSymbolicLink() || !parentEntry.isDirectory()) return safeFailure('target_parent_unsafe', parentDir);
+        parentReal = fs.realpathSync(parentDir);
+        canonicalParent = parentReal;
+      } else {
+        let ancestor = parentDir;
+        const tail = [];
+        while (lstatOrNull(ancestor) === null) {
+          const parent = path.dirname(ancestor);
+          if (parent === ancestor) break;
+          tail.unshift(path.basename(ancestor));
+          ancestor = parent;
+        }
+        canonicalParent = path.join(fs.realpathSync(ancestor), ...tail);
       }
-    } else {
-      if (parentEntry.isSymbolicLink() || !parentEntry.isDirectory()) return safeFailure('target_parent_unsafe', path.dirname(resolvedRawTarget));
-      if (parentReal !== path.dirname(canonicalTarget)) return safeFailure('target_parent_symlink_escape', parentReal);
+    } catch (error) { return safeFailure('target_parent_unresolvable', String(error.message || error)); }
+    const canonicalTarget = path.join(canonicalParent, 'CLAUDE.md');
+    if (canonicalTarget !== scope.target || rawReal !== scope.target) {
+      return safeFailure('project_target_mismatch', 'resolver target differs from independently derived project document');
     }
+    if (parentEntry === null) {
+      // Only the derived canonical absent document under base/.claude may have a missing parent.
+      if (scope.target !== path.join(scope.base, '.claude', 'CLAUDE.md') || target.exists === true) {
+        return safeFailure('target_parent_missing', parentDir);
+      }
+    } else if (parentReal !== canonicalParent) {
+      return safeFailure('target_parent_symlink_escape', parentReal);
+    }
+
     let targetStat = null;
     try { targetStat = lstatOrNull(resolvedRawTarget); } catch (error) { return safeFailure('target_unreadable', String(error.message || error)); }
     if (targetStat !== null) {
@@ -512,7 +743,7 @@ export function ensureSafeTarget({
     }
     return {
       ok: true, safe: true, reason: 'ok', path: resolvedRawTarget, base: baseReal, realpath: canonicalTarget,
-      canonicalProjectRoot: rootReal, parentRealpath: parentReal, existed: targetStat !== null,
+      canonicalProjectRoot: rootReal, parentRealpath: parentReal, existed: targetStat !== null, projectKind: scope.kind,
     };
   } catch (error) {
     return safeFailure('target_validation_error', String(error && error.message ? error.message : error));
@@ -558,11 +789,11 @@ function validLockRecord(stored) {
 
 // Dead-owner proof only; an alive pid with a mismatched start token is PID reuse.
 // Unknown liveness or missing/ambiguous start identity is never stale.
-function storedLockStaleness(stored) {
-  const alive = pidAlive(stored.pid);
+function storedLockStaleness(stored, { isPidAlive = pidAlive, startIdentityOf = processStartIdentity } = {}) {
+  const alive = isPidAlive(stored.pid);
   if (alive === false) return { stale: true, reason: 'holder_dead' };
   if (alive === true && stored.identityKind === 'process-start') {
-    const liveStart = processStartIdentity(stored.pid);
+    const liveStart = startIdentityOf(stored.pid);
     if (liveStart && liveStart !== stored.start) return { stale: true, reason: 'holder_pid_reused' };
     return { stale: false, reason: 'held_by_live_owner' };
   }
@@ -574,7 +805,10 @@ function storedLockStaleness(stored) {
  * Bounded synchronous acquire. A lock held by a live/unknown/malformed owner is
  * never stolen; only a provably dead (ESRCH) or PID-reused owner is reclaimed.
  */
-export function acquireOwnershipLock({ stateRoot, targetPath, timeoutMs = 5000, pollMs = 50 } = {}) {
+export function acquireOwnershipLock({
+  stateRoot, targetPath, timeoutMs = 5000, pollMs = 50,
+  now = Date.now, sleep = sleepMs, isPidAlive = pidAlive, startIdentityOf = processStartIdentity,
+} = {}) {
   let lockDir;
   let lockFile;
   let canonicalTarget;
@@ -588,15 +822,20 @@ export function acquireOwnershipLock({ stateRoot, targetPath, timeoutMs = 5000, 
   }
   const timeout = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? Math.floor(timeoutMs) : 5000;
   const poll = Number.isFinite(pollMs) && pollMs > 0 ? Math.floor(pollMs) : 50;
-  const deadline = Date.now() + timeout;
+  if (typeof now !== 'function' || typeof sleep !== 'function' || typeof isPidAlive !== 'function' || typeof startIdentityOf !== 'function') {
+    return { ok: false, code: 'LOCK_UNSAFE', reason: 'lock clock and process lookup seams must be functions', attempts: 0 };
+  }
   const token = crypto.randomBytes(24).toString('hex');
-  const startIdentity = processStartIdentity(process.pid);
+  const startIdentity = startIdentityOf(process.pid);
+  // Waiting budget begins after this process's own identity lookup; a slow ps
+  // probe during setup must not consume the caller's contention timeout.
+  const deadline = now() + timeout;
   const payload = {
     token, pid: process.pid,
-    start: startIdentity || ('wall:' + Date.now()),
+    start: startIdentity || ('wall:' + now()),
     identityKind: startIdentity ? 'process-start' : 'wallclock-fallback',
     targetPath: canonicalTarget,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(now()).toISOString(),
   };
   const bytes = Buffer.from(JSON.stringify(payload) + '\n', 'utf8');
   const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
@@ -678,7 +917,7 @@ export function acquireOwnershipLock({ stateRoot, targetPath, timeoutMs = 5000, 
       if (path.resolve(stored.targetPath) !== canonicalTarget) {
         return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock targets a different path; refusing to reclaim', attempts };
       }
-      const staleness = storedLockStaleness(stored);
+      const staleness = storedLockStaleness(stored, { isPidAlive, startIdentityOf });
       if (!staleness.stale) lastReason = staleness.reason;
       if (staleness.stale) {
         // Reclaim under a separate O_EXCL guard. Without it two contenders that
@@ -720,7 +959,7 @@ export function acquireOwnershipLock({ stateRoot, targetPath, timeoutMs = 5000, 
               if (path.resolve(freshStored.targetPath) !== canonicalTarget) {
                 return { ok: false, code: 'LOCK_INVALID', reason: 'existing lock targets a different path; refusing to reclaim', attempts };
               }
-              const freshStaleness = storedLockStaleness(freshStored);
+              const freshStaleness = storedLockStaleness(freshStored, { isPidAlive, startIdentityOf });
               if (!freshStaleness.stale) {
                 lastReason = freshStaleness.reason;
               } else {
@@ -739,11 +978,11 @@ export function acquireOwnershipLock({ stateRoot, targetPath, timeoutMs = 5000, 
         }
         if (outcome === 'retry') continue;
       }
-      const remaining = deadline - Date.now();
+      const remaining = deadline - now();
       if (remaining <= 0) {
         return { ok: false, code: 'LOCK_TIMEOUT', reason: lastReason, attempts };
       }
-      sleepMs(Math.min(poll, remaining));
+      sleep(Math.min(poll, remaining));
     }
   }
 }
@@ -777,9 +1016,7 @@ export function sha256Hex(text) {
   return crypto.createHash('sha256').update(utf8SurrogatePass(String(text))).digest('hex');
 }
 
-function bestEffortPinState(document, prior) {
-  const priorState = prior && typeof prior.state === 'string' ? prior.state : null;
-  const priorCount = prior && Number.isInteger(prior.count) ? prior.count : null;
+function bestEffortPinState(document) {
   try {
     const rows = scanRows(document);
     const fences = classifyFences(rows);
@@ -795,7 +1032,8 @@ function bestEffortPinState(document, prior) {
         const inner = rows.slice(starts[0] + 1, ends[0]);
         const hasHeading = inner.some((row) => row.kind === 'prose' && row.content.trim() === '## Pinned Context');
         if (!hasHeading) return { state: 'not_found', count: null };
-        if (priorState === 'found' && priorCount !== null) return { state: 'found', count: priorCount };
+        // Count only rows in the final document; a prior baseline's count/state is
+        // never trusted as evidence about this document.
         let estimate = 0;
         for (const row of inner) {
           if (row.kind === 'prose' && /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+\S/.test(row.content)) estimate += 1;
@@ -804,8 +1042,8 @@ function bestEffortPinState(document, prior) {
       }
     }
   } catch { /* fall back below */ }
-  // A stale prior baseline does not prove pins exist in this document. Unknown
-  // fence structure falls back to the conservative not_found state (count None).
+  // Unknown/malformed fence or marker structure falls back to the conservative
+  // not_found state with count None; a stale prior count is never carried.
   return { state: 'not_found', count: null };
 }
 
@@ -819,7 +1057,7 @@ export function computeBaseline({ document, base, path: documentPath, prior } = 
   if (typeof base !== 'string' || !base) throw new TypeError('pact-dsh: computeBaseline base must be a non-empty string');
   if (typeof documentPath !== 'string' || !documentPath) throw new TypeError('pact-dsh: computeBaseline path must be a non-empty string');
   const previous = isPlainObject(prior) ? prior : {};
-  const pins = bestEffortPinState(document, previous);
+  const pins = bestEffortPinState(document);
   return {
     ...previous,
     base,

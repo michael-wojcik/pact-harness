@@ -523,8 +523,9 @@ class EnvelopeV2:
 
 
 def _validate_directives(version: int, directives: tuple[Directive, ...]) -> None:
-    """Every directive must be known to, and admitted by, this envelope version."""
+    """Every directive must be known to, admitted by, and valid in this envelope."""
     available = DIRECTIVE_CAPABILITIES[version]
+    turn_stops = 0
     for index, directive in enumerate(directives):
         if not isinstance(directive, Directive):
             raise fail(f"directives[{index}]", "expected a Directive")
@@ -536,6 +537,16 @@ def _validate_directives(version: int, directives: tuple[Directive, ...]) -> Non
                 f"kind {directive.kind!r} requires capability {missing!r}, "
                 f"which envelope v{version} does not provide",
             )
+        if directive.kind == "turn_stop":
+            # Cold#3: a turn stop is a single envelope-level signal. Coalescing
+            # belongs to the engine fold; a contract object carrying two stops
+            # is malformed and is rejected at construction and decode alike.
+            turn_stops += 1
+            if turn_stops > 1:
+                raise fail(
+                    f"directives[{index}]",
+                    "multiple turn_stop directives are not permitted in one envelope",
+                )
 
 
 def _envelope_from_dict(cls: type, value: Any, path: str) -> Any:

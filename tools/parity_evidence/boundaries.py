@@ -14,10 +14,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from pathlib import PurePosixPath
 import re
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
 from typing import Any
@@ -31,7 +33,12 @@ class BoundaryContractError(ValueError):
 
 
 ASAR_PATH = Path("/Applications/DeepSeek Harness.app/Contents/Resources/app.asar")
-EXPECTED_ASAR_SHA256 = "680295f6d60ac5a85f253ade83ba17d1b6620a803eca2a96dd7f69c495c81c54"
+# Installed host build observed read-only after the session host restart/update
+# (dsh --version 0.3.0-rc.3, app.asar 246212513 bytes, mtime 2026-12-16 16:42:14).
+# The previous rc.2 build was 680295f6... / 245909818 bytes.  The report must
+# match this pinned installed build byte-for-byte; a different build fails closed.
+EXPECTED_ASAR_SHA256 = "caff416a44872491d48cc7262b440cf116c1dba18608e34d370f2e1472876988"
+EXPECTED_ASAR_BYTES = 246212513
 NODE = "/Users/mj/n/bin/node"
 PINNED_PYTHON = "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
 HOST_PROBE = Path(__file__).resolve().with_name("host_contract_probe.mjs")
@@ -70,6 +77,21 @@ A23_AFFECTED_ROWS = [
 ]
 A23_CLOSURE = "closed_documented_external_limit"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FROZEN_COMMIT = "98959a6f2682f71ee35c705dddbdfed29d3964b3"
+AUDIT_FIXTURE_ARCHIVE_REL = "python/tests/fixtures/dsh-parity-frozen-audit-98959a6.tar.gz"
+AUDIT_FIXTURE_MANIFEST_REL = "python/tests/fixtures/dsh-parity-frozen-audit-98959a6.manifest.json"
+AUDIT_FIXTURE_ARCHIVE_SHA256 = "37236eecc60f1ae9d4c0e07bcf87ba126914f14e7610996dcac978b1d51ee212"
+AUDIT_FIXTURE_MANIFEST_SHA256 = "1aaffd9510af3edd6ce50ccef263e9f68bfd7b7c2551c6a8c74c93d6524f07c2"
+AUDIT_FIXTURE_BYTES = 2764830
+AUDIT_FIXTURE_MEMBERS = 771
+AUDIT_FIXTURE_TOTAL_BYTES = 20750937
+AUDIT_FIXTURE_KIND = "dsh-parity-verified-frozen-audit-fixture"
+AUDIT_FIXTURE_FIELDS = {"schemaVersion", "kind", "frozenCommit", "selection", "archive", "extraction", "fileCount", "totalBytes", "files"}
+AUDIT_FIXTURE_IDENTITY_KEYS = (
+    "fixtureArchivePath", "fixtureArchiveSha256", "fixtureArchiveBytes", "fixtureArchiveMemberCount",
+    "fixtureManifestPath", "fixtureManifestSha256", "fixtureManifestFileCount",
+)
 
 
 def _utc_now() -> str:
@@ -533,7 +555,139 @@ def line_is_print(line: str) -> bool:
     return line.strip().startswith("print(json.dumps(output))")
 
 
-def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None) -> dict[str, Any]:
+def _valid_fixture_rel_path(value: Any) -> bool:
+    if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
+        return False
+    parts = PurePosixPath(value).parts
+    return bool(parts) and not any(part in ("", ".", "..") for part in parts) and "/".join(parts) == value
+
+
+def verify_audit_fixture_identity(provenance: dict[str, Any], frozen_root: Path, *, repo_root: Path | None = None) -> dict[str, Any]:
+    """Independently hash the committed audit fixture and verify its manifest, members and extraction."""
+    repo_root = Path(repo_root).resolve() if repo_root is not None else REPO_ROOT
+    identity = {key: provenance.get(key) for key in AUDIT_FIXTURE_IDENTITY_KEYS}
+    _require(identity["fixtureArchivePath"] == AUDIT_FIXTURE_ARCHIVE_REL, "fixture provenance names an unexpected archive path")
+    _require(identity["fixtureManifestPath"] == AUDIT_FIXTURE_MANIFEST_REL, "fixture provenance names an unexpected manifest path")
+    _require(identity["fixtureArchiveSha256"] == AUDIT_FIXTURE_ARCHIVE_SHA256, "fixture provenance archive sha256 is not the pinned value")
+    _require(identity["fixtureManifestSha256"] == AUDIT_FIXTURE_MANIFEST_SHA256, "fixture provenance manifest sha256 is not the pinned value")
+    _require(type(identity["fixtureArchiveBytes"]) is int and identity["fixtureArchiveBytes"] == AUDIT_FIXTURE_BYTES, "fixture provenance archive byte count is wrong")
+    _require(type(identity["fixtureArchiveMemberCount"]) is int and identity["fixtureArchiveMemberCount"] == AUDIT_FIXTURE_MEMBERS, "fixture provenance archive member count is wrong")
+    _require(type(identity["fixtureManifestFileCount"]) is int and identity["fixtureManifestFileCount"] == AUDIT_FIXTURE_MEMBERS, "fixture provenance manifest file count is wrong")
+    archive_path = repo_root / AUDIT_FIXTURE_ARCHIVE_REL
+    manifest_path = repo_root / AUDIT_FIXTURE_MANIFEST_REL
+    _require(archive_path.is_file() and not archive_path.is_symlink(), f"committed audit fixture archive absent: {archive_path}")
+    _require(manifest_path.is_file() and not manifest_path.is_symlink(), f"committed audit fixture manifest absent: {manifest_path}")
+    archive_bytes = archive_path.read_bytes()
+    manifest_bytes = manifest_path.read_bytes()
+    actual_archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    actual_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    _require(actual_archive_sha == AUDIT_FIXTURE_ARCHIVE_SHA256 == identity["fixtureArchiveSha256"], "audit fixture archive bytes do not match the pinned hash")
+    _require(len(archive_bytes) == AUDIT_FIXTURE_BYTES, "audit fixture archive length differs from pin")
+    _require(actual_manifest_sha == AUDIT_FIXTURE_MANIFEST_SHA256 == identity["fixtureManifestSha256"], "audit fixture manifest bytes do not match the pinned hash")
+    try:
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BoundaryContractError("audit fixture manifest is not valid UTF-8 JSON") from exc
+    _require(isinstance(manifest, dict) and set(manifest) == AUDIT_FIXTURE_FIELDS, "audit fixture manifest fields drifted")
+    _require(manifest.get("schemaVersion") == 1 and manifest.get("kind") == AUDIT_FIXTURE_KIND, "audit fixture manifest schema/kind drifted")
+    _require(manifest.get("frozenCommit") == FROZEN_COMMIT, "audit fixture manifest frozen commit drifted")
+    selection = manifest.get("selection")
+    _require(isinstance(selection, dict) and selection.get("isGitWorktree") is False, "audit fixture manifest must declare it is not a git worktree")
+    declared_archive = manifest.get("archive")
+    _require(isinstance(declared_archive, dict) and declared_archive.get("filename") == archive_path.name
+             and declared_archive.get("sha256") == actual_archive_sha and declared_archive.get("bytes") == len(archive_bytes),
+             "audit fixture manifest archive declaration disagrees with actual bytes")
+    extraction = manifest.get("extraction")
+    _require(isinstance(extraction, dict) and extraction.get("regularFilesOnly") is True and extraction.get("symlinks") == 0,
+             "audit fixture manifest extraction declaration drifted")
+    files = manifest.get("files")
+    _require(isinstance(files, list) and len(files) == AUDIT_FIXTURE_MEMBERS and manifest.get("fileCount") == AUDIT_FIXTURE_MEMBERS,
+             "audit fixture manifest file inventory count drifted")
+    entries: dict[str, dict[str, Any]] = {}
+    total_bytes = 0
+    for entry in files:
+        _require(isinstance(entry, dict) and set(entry) == {"path", "bytes", "sha256", "mode"}, "audit fixture manifest file entry malformed")
+        rel = entry.get("path")
+        _require(_valid_fixture_rel_path(rel) and rel not in entries, f"audit fixture manifest path invalid or duplicated: {rel!r}")
+        size = entry.get("bytes")
+        _require(type(size) is int and size >= 0, f"audit fixture manifest byte count invalid: {rel}")
+        _require(isinstance(entry.get("sha256"), str) and HEX64.fullmatch(entry["sha256"]), f"audit fixture manifest sha256 invalid: {rel}")
+        mode = entry.get("mode")
+        _require(isinstance(mode, str) and re.fullmatch(r"0[0-7]{3}", mode) and (int(mode, 8) & 0o222) == 0, f"audit fixture manifest mode not read-only: {rel}")
+        entries[rel] = entry
+        total_bytes += size
+    _require([e["path"] for e in files] == sorted(entries), "audit fixture manifest paths are not strictly sorted unique")
+    _require(total_bytes == AUDIT_FIXTURE_TOTAL_BYTES and manifest.get("totalBytes") == total_bytes, "audit fixture manifest total bytes drifted")
+    # Verify actual archive members by streaming their payloads; never extract here.
+    seen_archive: set[str] = set()
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as tf:
+            members = tf.getmembers()
+            _require(len(members) == AUDIT_FIXTURE_MEMBERS, "audit fixture archive member count differs from pinned manifest")
+            for member in members:
+                name = member.name
+                entry = entries.get(name)
+                _require(entry is not None and name not in seen_archive and member.isreg() and member.type == tarfile.REGTYPE,
+                         f"audit fixture archive member unexpected/non-regular/duplicate: {name}")
+                _require(member.mode == int(entry["mode"], 8) and member.size == entry["bytes"] and member.mtime == 0
+                         and member.uid == 0 and member.gid == 0 and not member.uname and not member.gname and not member.linkname,
+                         f"audit fixture archive member metadata differs from manifest: {name}")
+                stream = tf.extractfile(member)
+                _require(stream is not None, f"audit fixture archive member has no payload: {name}")
+                payload = stream.read()
+                _require(len(payload) == entry["bytes"] and hashlib.sha256(payload).hexdigest() == entry["sha256"],
+                         f"audit fixture archive member bytes/hash differ from manifest: {name}")
+                seen_archive.add(name)
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise BoundaryContractError(f"audit fixture archive is unreadable: {exc}") from exc
+    _require(seen_archive == set(entries), "audit fixture archive members do not cover the manifest")
+    # The extraction itself must match all manifest bytes and read-only modes;
+    # git cleanliness is deliberately neither tested nor asserted in this mode.
+    _require(frozen_root.is_dir() and not frozen_root.is_symlink(), "fixture extraction root is unavailable")
+    seen_extracted: set[str] = set()
+    for p in sorted(frozen_root.rglob("*")):
+        rel = p.relative_to(frozen_root).as_posix()
+        if p.is_symlink():
+            raise BoundaryContractError(f"fixture extraction contains a symlink: {rel}")
+        if p.is_dir():
+            continue
+        entry = entries.get(rel)
+        _require(entry is not None and rel not in seen_extracted and p.is_file(), f"fixture extraction unexpected/non-regular entry: {rel}")
+        _require(stat.S_IMODE(p.stat().st_mode) == int(entry["mode"], 8), f"fixture extraction mode mismatch: {rel}")
+        data = p.read_bytes()
+        _require(len(data) == entry["bytes"] and hashlib.sha256(data).hexdigest() == entry["sha256"], f"fixture extraction bytes/hash mismatch: {rel}")
+        seen_extracted.add(rel)
+    _require(seen_extracted == set(entries), "fixture extraction is missing files required by the manifest")
+    return {
+        **identity,
+        "verifiedByBoundaryValidator": True,
+        "archiveSha256VerifiedFromBytes": True,
+        "manifestSha256VerifiedFromBytes": True,
+        "manifestVerified": True,
+        "archiveMembersVerified": AUDIT_FIXTURE_MEMBERS,
+        "extractedFilesVerified": len(seen_extracted),
+        "extractedTotalBytes": total_bytes,
+        "gitCleanlinessAssessed": False,
+        "frozenCommit": FROZEN_COMMIT,
+    }
+
+
+def _verify_real_frozen_provenance(provenance: dict[str, Any], frozen_root: Path, *, require_assessed: bool = True) -> dict[str, Any]:
+    """Require genuine clean-git evidence for explicit real-worktree provenance."""
+    evidence = provenance.get("frozenUnchangedEvidence")
+    _require(isinstance(evidence, dict), "A23 frozenUnchangedEvidence missing")
+    if require_assessed:
+        _require(evidence.get("assessed") is True, "real worktree cleanliness was not assessed")
+    _require(evidence.get("frozenWorktreeStatusClean") is True, "real frozen worktree was not clean")
+    _require(evidence.get("frozenHead") == FROZEN_COMMIT and provenance.get("frozenCommit") == FROZEN_COMMIT,
+             "real frozen worktree HEAD is not the pinned commit")
+    head = subprocess.run(["git", "-C", str(frozen_root), "rev-parse", "HEAD"], text=True, capture_output=True, check=False)
+    _require(head.returncode == 0 and head.stdout.strip() == FROZEN_COMMIT, "boundary validator could not confirm real frozen HEAD")
+    status = subprocess.run(["git", "-C", str(frozen_root), "status", "--porcelain", "--untracked-files=all"], text=True, capture_output=True, check=False)
+    _require(status.returncode == 0 and status.stdout.strip() == "", "boundary validator observed a dirty real frozen worktree")
+    return {"frozenWorktreeStatusClean": True, "frozenHead": FROZEN_COMMIT, "assessed": True, "observedByBoundaryValidator": True}
+
+def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None, *, fixture_repo_root: Path | None = None) -> dict[str, Any]:
     """Fail-closed link to evidence-core's A23 absence proof; never invents bytes."""
     root = Path(root).resolve()
     prov_path = root / "provenance" / "ext-evidence.json"
@@ -544,7 +698,6 @@ def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None) 
     _require(provenance.get("schemaVersion") == 1 and provenance.get("kind") == "dsh-parity-external-evidence-provenance",
              "A23 provenance schema/kind mismatch")
     _require(provenance.get("archiveAbsent") is True, "A23 provenance must assert declared historical archive objects absent")
-    _require(provenance.get("frozen_unchanged") is True, "A23 provenance must assert frozen evidence unchanged")
     _require(provenance.get("oldVerdictsUpgraded") == 0, "A23 provenance must not upgrade old verdicts")
     _require(provenance.get("externalEvidenceClosure") == A23_CLOSURE, "A23 closure vocabulary mismatch")
     _require(provenance.get("oldReceiptCount") == 9 and provenance.get("declaredUniqueHashCount") == 4,
@@ -553,8 +706,58 @@ def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None) 
              "A23 affected old row list drifted")
     _require(provenance.get("originalEbdmProvenanceCaveatRows") == A23_AFFECTED_ROWS,
              "A23 original EBDM caveat rows drifted")
-    frozen_root = Path(str(provenance.get("frozenEvidenceRoot", "")))
-    _require(frozen_root.is_absolute() and frozen_root.is_dir(), "frozen evidence root unavailable for hash proof")
+    declared_frozen_root = Path(str(provenance.get("frozenEvidenceRoot", "")))
+    _require(declared_frozen_root.is_absolute(), "frozen evidence root must be an absolute path")
+    mode = provenance.get("frozenEvidenceMode")
+    _require(mode in (None, "real_read_only_worktree", "verified_fixture_extraction"),
+             f"A23 provenance frozenEvidenceMode unrecognized: {mode!r}")
+    fixture_verified: dict[str, Any] | None = None
+    real_verified: dict[str, Any] | None = None
+    if mode == "verified_fixture_extraction":
+        _require("frozen_unchanged" in provenance and provenance.get("frozen_unchanged") is None,
+                 "fixture provenance must report frozen_unchanged:null, never assert git cleanliness")
+        evidence = provenance.get("frozenUnchangedEvidence")
+        _require(isinstance(evidence, dict) and evidence.get("assessed") is False,
+                 "fixture provenance must state git cleanliness was not assessed")
+        _require("frozenWorktreeStatusClean" in evidence and evidence.get("frozenWorktreeStatusClean") is None
+                 and "frozenHead" in evidence and evidence.get("frozenHead") is None,
+                 "fixture provenance git-derived fields must be null, not inherited from a real worktree")
+        _require(evidence.get("fixtureArchiveSha256Verified") is True and evidence.get("fixtureManifestVerified") is True
+                 and evidence.get("fixtureExtractionVerified") is True,
+                 "fixture provenance lacks its verified archive/manifest/extraction flags")
+        _require(provenance.get("fixtureExtractionVerified") is True, "fixture provenance lacks top-level fixtureExtractionVerified")
+        _require(provenance.get("frozenCommit") == FROZEN_COMMIT, "fixture provenance frozenCommit drifted")
+        # A fixture-mode provenance record may have been produced by another
+        # process whose private extraction has since exited. Never trust or
+        # reopen that declared temp path: materialize our own verified
+        # extraction from the committed, pinned archive and inspect those
+        # bytes. The declared producer path is retained for audit only.
+        from . import frozen_fixture, receipts as receipt_mod
+        materialized_root = frozen_fixture.materialized_fixture_root()
+        fixture_verified = verify_audit_fixture_identity(provenance, materialized_root, repo_root=fixture_repo_root)
+        # Manifest-relative paths include the old namespace directory; receipt
+        # and retained-reference reads below use that namespace under the
+        # independently verified extraction root.
+        frozen_root = materialized_root / receipt_mod.OLD_NAMESPACE
+        _require(frozen_root.is_dir() and not frozen_root.is_symlink(), "fixture namespace root unavailable after verified extraction")
+    elif mode == "real_read_only_worktree":
+        frozen_root = declared_frozen_root
+        _require(frozen_root.is_dir() and not frozen_root.is_symlink(), "real frozen evidence root unavailable for hash proof")
+        _require(provenance.get("frozen_unchanged") is True, "real provenance must assert frozen evidence unchanged")
+        _require(not any(k == "fixtureExtractionVerified" or k in AUDIT_FIXTURE_IDENTITY_KEYS for k in provenance),
+                 "real provenance must not carry fixture-mode identity fields")
+        real_verified = _verify_real_frozen_provenance(provenance, frozen_root)
+    else:
+        # Historical artifacts written before the mode literal existed are
+        # accepted only with genuine real-worktree assertions; this path never
+        # qualifies an official new emission (run_boundaries requires the literal).
+        frozen_root = declared_frozen_root
+        _require(frozen_root.is_dir() and not frozen_root.is_symlink(), "legacy frozen evidence root unavailable for hash proof")
+        _require(provenance.get("frozen_unchanged") is True, "legacy provenance must assert frozen evidence unchanged")
+        _require(not any(k == "fixtureExtractionVerified" or k in AUDIT_FIXTURE_IDENTITY_KEYS for k in provenance),
+                 "legacy real provenance must not carry fixture-mode identity fields")
+        real_verified = _verify_real_frozen_provenance(provenance, frozen_root, require_assessed=False)
+        real_verified["legacyAbsentMode"] = True
 
     old_entries = provenance.get("oldReceipts")
     _require(isinstance(old_entries, list) and len(old_entries) == 9, "A23 oldReceipts must list nine receipts")
@@ -667,8 +870,11 @@ def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None) 
     av = archive.verify_archive(root)
     _require(av.get("archive_verify") is True, f"evidence archive verification failed: {av.get('errors')}")
     return {
+        "root": str(root),
         "provenancePath": str(prov_path), "provenanceSha256": hashlib.sha256(prov_path.read_bytes()).hexdigest() if prov_path.is_file() else None,
         "generatedAtUtc": provenance.get("generatedAtUtc"), "frozenEvidenceRoot": str(frozen_root),
+        "declaredProvenanceFrozenEvidenceRoot": str(declared_frozen_root),
+        "fixtureRootIndependentlyMaterialized": mode == "verified_fixture_extraction",
         "frozenCommit": provenance.get("frozenCommit"), "oldReceipts": old_verified, "oldReceiptCount": 9,
         "declaredHashes": [{"sha256": d, "receiptIds": declared_by_hash[d]["receiptIds"],
                             "lookupPath": declared_by_hash[d]["lookupPath"], "archivePresent": False, "archiveAbsent": True,
@@ -676,7 +882,12 @@ def validate_ext_evidence(root: Path, provenance: dict[str, Any] | None = None) 
                             "byteRetentionStatus": next(e.get("byteRetentionStatus") for e in old_entries if e.get("declaredFixtureSha256") == d)} for d in declared_by_hash],
         "declaredUniqueHashCount": 4, "archiveAbsent": True, "archiveAbsenceBasis": provenance.get("archiveAbsenceBasis"),
         "retainedReferenceComparison": retained, "affectedOldRows": list(A23_AFFECTED_ROWS), "affectedOldRowCount": 5,
-        "frozen_unchanged": True, "oldVerdictsUpgraded": 0,
+        "frozenEvidenceMode": mode, "frozenEvidenceModeResolved": mode or "legacy_absent_real_read_only_worktree",
+        "frozen_unchanged": provenance.get("frozen_unchanged"), "oldVerdictsUpgraded": 0,
+        "fixtureExtractionVerified": fixture_verified is not None,
+        "fixtureIdentityVerification": fixture_verified,
+        "realWorktreeVerification": real_verified,
+        "gitCleanlinessAssessed": fixture_verified is None,
         "externalEvidenceClosure": A23_CLOSURE, "freshL8Receipts": fresh_verified,
         "archiveVerification": {"archive_verify": av["archive_verify"], "objectCount": av["objectCount"],
                                 "receiptReferenceCount": av["receiptReferenceCount"],
@@ -796,7 +1007,10 @@ def _validate_f07(f07: Any) -> dict[str, bool]:
     checks = _require_true_checks(f07.get("checks"), "EXT-F07", [
         "singleAddTrackedForOneTarget", "singleUpdateTrackedForOneTarget", "multiTargetLimitedWithWarning",
         "multiTargetNoPartialFilePath", "deleteAndMoveLimitedNoPartialTracking",
-        "nativeToolNameAndArgumentsUntouched", "everyLimitedCaseWarned", "realWorkerSawToolPreEvents",
+        "nativeToolNameAndArgumentsUntouched", "everyLimitedCaseWarned",
+        "singleTargetWorkerSawToolPreEvents", "limitedCasesRefusedBeforeWorkerOrAsk",
+        "limitedCasesStrictHostDenyWithRepairGuidance", "limitedDiagnosticEnforcementVisible",
+        "shadowOffWarningsHonest", "shadowOffNotRefusedReachesWorker", "shadowOffNoPartialPathOrMutation",
     ])
     cases = {c.get("name"): c for c in f07.get("cases", []) if isinstance(c, dict)}
     _require(set(cases) == {"single-add", "single-update", "multi-add-two-targets", "single-delete", "move-and-update"},
@@ -804,28 +1018,97 @@ def _validate_f07(f07: Any) -> dict[str, bool]:
     for name, path in (("single-add", "src/only.txt"), ("single-update", "src/existing.txt")):
         c = cases[name]
         _require(c.get("purePlan") == {"kind": "single", "file_path": path, "targetCount": 1}, f"EXT-F07 {name} not single-target")
-        _require(c.get("normalizedInput", {}).get("file_path") == path, f"EXT-F07 {name} hook-facing file_path missing")
+        normalized = c.get("normalizedInput")
+        _require(isinstance(normalized, dict) and normalized.get("file_path") == path and set(normalized) == {"patch", "file_path"},
+                 f"EXT-F07 {name} hook-facing file_path missing or extra normalized keys")
+        _require(c.get("canonical") == "Edit", f"EXT-F07 {name} did not normalize to canonical Edit")
         _require(c.get("patchDiagnostics") == [] and c.get("warningLines") == [], f"EXT-F07 {name} unexpectedly warned")
-    multi = cases["multi-add-two-targets"]
-    _require(multi.get("purePlan") == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2},
-             "EXT-F07 multi-target plan not limited")
-    _require("file_path" not in multi.get("normalizedInput", {}), "EXT-F07 multi-target exposed a partial tracked path")
-    _require(len(multi.get("patchDiagnostics", [])) == 1 and multi["patchDiagnostics"][0].get("code") == "PATCH_TRACKING_LIMITED"
-             and multi["patchDiagnostics"][0].get("targetCount") == 2 and multi["patchDiagnostics"][0].get("reason") == "multiple_targets",
-             "EXT-F07 multi-target warning diagnostic malformed")
-    for name, reason in (("single-delete", "delete_not_supported"), ("move-and-update", "move_rename_or_copy_not_supported")):
+        _require(c.get("hostDecision") == {"kind": "allow"} and c.get("hostDecisionKind") == "allow"
+                 and c.get("hostDecisionKeys") == ["kind"], f"EXT-F07 {name} host did not allow unambiguous single target")
+        _require(c.get("evaluatedKinds") == ["tool.pre"] and isinstance(c.get("envelopeDirectiveKinds"), list)
+                 and len(c["envelopeDirectiveKinds"]) > 0, f"EXT-F07 {name} real worker did not observe the single-target tool.pre event")
+    repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
+              "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
+    _require(repair in str(f07.get("limitedRepairGuidance", "")), "EXT-F07 repair guidance missing from probe report")
+    limited_expect = {
+        "multi-add-two-targets": ("multiple_targets", 2),
+        "single-delete": ("delete_not_supported", 1),
+        "move-and-update": ("move_rename_or_copy_not_supported", 1),
+    }
+    for name, (reason, count) in limited_expect.items():
         c = cases[name]
-        _require(c.get("purePlan", {}).get("kind") == "limited" and c["purePlan"].get("reason") == reason,
-                 f"EXT-F07 {name} not limited with {reason}")
-        _require("file_path" not in c.get("normalizedInput", {}), f"EXT-F07 {name} leaked partial file_path")
-        _require(any(d.get("code") == "PATCH_TRACKING_LIMITED" for d in c.get("patchDiagnostics", [])),
-                 f"EXT-F07 {name} warning missing")
+        _require(c.get("purePlan") == {"kind": "limited", "reason": reason, "targetCount": count},
+                 f"EXT-F07 {name} limited plan drifted")
+        _require(c.get("normalizedInput") is None and c.get("canonical") is None,
+                 f"EXT-F07 {name} exposed a partial tracked path or normalized limited patch")
+        _require(c.get("hostDecisionKeys") == ["kind", "reason"] and c.get("hostDecisionKind") == "deny", f"EXT-F07 {name} not refused by strict host deny")
+        expected_reason = (f"PATCH_TRACKING_LIMITED ({reason}): this apply_patch call cannot be tracked as a single file target, "
+                           "so the worktree guard refused it before execution. " + repair)
+        _require(c.get("hostDecision") == {"kind": "deny", "reason": expected_reason},
+                 f"EXT-F07 {name} host denial lacks exact model-visible PATCH_TRACKING_LIMITED repair guidance")
+        _require(c.get("evaluatedKinds") == [] and c.get("envelopeDirectiveKinds") == [],
+                 f"EXT-F07 {name} enforced refusal still invoked worker/ask or pinned hooks")
+        expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
+                         "reason": reason, "targetCount": count, "worktreeGuardMode": "enforce"}
+        _require(c.get("patchDiagnostics") == [expected_diag], f"EXT-F07 {name} structured warning diagnostic drifted")
+        lines = c.get("warningLines")
+        _require(isinstance(lines, list) and len(lines) == 1 and lines[0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
+                 and '"code":"PATCH_TRACKING_LIMITED"' in lines[0] and '"worktreeGuardMode":"enforce"' in lines[0]
+                 and '"reason":"' + reason + '"' in lines[0], f"EXT-F07 {name} visible structured warning log missing")
     for name, c in cases.items():
         _require(c.get("nativeNameAfter") == "apply_patch" and c.get("nativeArgsUnchanged") is True and c.get("nativeArgsStillOnlyPatch") is True,
                  f"EXT-F07 {name} mutated native tool input")
-        _require(c.get("evaluatedKinds") == ["tool.pre"], f"EXT-F07 {name} real worker did not observe tool.pre")
-    _require(isinstance(f07.get("warningText"), str) and "PATCH_TRACKING_LIMITED" in f07["warningText"]
-             and "multiple_targets" in f07["warningText"], "EXT-F07 visible warning text missing")
+    limited = [cases[n] for n in limited_expect]
+    combined_warning = f07.get("warningText")
+    _require(isinstance(combined_warning, str) and "PATCH_TRACKING_LIMITED" in combined_warning and "multiple_targets" in combined_warning
+             and '"worktreeGuardMode":"enforce"' in combined_warning and repair in combined_warning
+             and "worktree guard refused it before execution" in combined_warning, "EXT-F07 visible warning/model denial text missing")
+    log_text = "\n".join(c["warningLines"][0] for c in limited)
+    denial_text = "\n".join(c["hostDecision"]["reason"] for c in limited)
+    _require(f07.get("logWarningText") == log_text, "EXT-F07 aggregate warning log drifted from per-case logs")
+    _require(f07.get("modelVisibleDenialText") == denial_text, "EXT-F07 aggregate model-visible denial text drifted")
+    _require(all(c["hostDecision"]["reason"] in combined_warning for c in limited), "EXT-F07 warningText omitted a model-visible denial reason")
+    enforcement = f07.get("enforcement")
+    _require(isinstance(enforcement, str) and "strict host PreToolDecision" in enforcement and "worker is not called" in enforcement,
+             "EXT-F07 enforcement boundary disclosure missing")
+    _require("shadow" in str(f07.get("enforcementScope", "")).lower() and "off" in str(f07.get("enforcementScope", "")).lower(),
+             "EXT-F07 non-enforced shadow/off scope disclosure missing")
+    # Shadow/off controls must be honest: NOT refused, still reach the real worker
+    # boundary, emit exactly one warning labelled with their own guard mode, and
+    # never leak a fabricated file_path or claim enforcement occurred.
+    unenforced = f07.get("nonEnforcedControls")
+    _require(isinstance(unenforced, list) and len(unenforced) == 2, "EXT-F07 shadow/off controls missing")
+    unenforced_by_name = {c.get("name"): c for c in unenforced if isinstance(c, dict)}
+    _require(set(unenforced_by_name) == {"limited-shadow", "limited-off"}, "EXT-F07 shadow/off case names drifted")
+    shadow_off_lines = []
+    for name, guard_mode in (("limited-shadow", "shadow"), ("limited-off", "off")):
+        c = unenforced_by_name[name]
+        _require(c.get("guardMode") == guard_mode and c.get("purePlan") == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2},
+                 f"EXT-F07 {name} guard mode or limited plan drifted")
+        _require(c.get("hostDecision") == {"kind": "allow"} and c.get("hostDecisionKind") == "allow" and c.get("hostDecisionKeys") == ["kind"],
+                 f"EXT-F07 {name} falsely refused under non-enforced mode")
+        normalized = c.get("normalizedInput")
+        _require(isinstance(normalized, dict) and set(normalized) == {"patch"} and "file_path" not in normalized and c.get("canonical") == "Edit",
+                 f"EXT-F07 {name} fabricated a partial tracked path or discarded worker normalization")
+        expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
+                         "reason": "multiple_targets", "targetCount": 2, "worktreeGuardMode": guard_mode}
+        _require(c.get("warnings") == [expected_diag], f"EXT-F07 {name} structured warning lacks honest guard mode")
+        lines = c.get("warningLines")
+        _require(isinstance(lines, list) and len(lines) == 1 and lines[0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
+                 and '"worktreeGuardMode":"' + guard_mode + '"' in lines[0] and '"code":"PATCH_TRACKING_LIMITED"' in lines[0],
+                 f"EXT-F07 {name} warning log missing or mislabeled")
+        _require("refused it before execution" not in lines[0] and "worktree guard refused" not in lines[0],
+                 f"EXT-F07 {name} warning log falsely claims enforcement")
+        _require(json.loads(lines[0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == expected_diag,
+                 f"EXT-F07 {name} warning line/object mismatch")
+        _require(c.get("nativeNameAfter") == "apply_patch" and c.get("nativeArgsUnchanged") is True and c.get("nativeArgsStillOnlyPatch") is True,
+                 f"EXT-F07 {name} mutated native patch call")
+        _require(c.get("evaluatedKinds") == ["tool.pre"] and isinstance(c.get("envelopeDirectiveKinds"), list) and len(c["envelopeDirectiveKinds"]) > 0,
+                 f"EXT-F07 {name} did not reach the real worker boundary")
+        shadow_off_lines.append(lines[0])
+    _require(f07.get("shadowOffWarningText") == "\n".join(shadow_off_lines), "EXT-F07 shadow/off warning text aggregate drifted")
+    _require(all(line in combined_warning for line in shadow_off_lines), "EXT-F07 warningText omitted shadow/off honest warnings")
+    _require("does not inherit that refusal" in str(f07.get("enforcementScope", "")) or "not refused" in str(f07.get("enforcementScope", "")).lower() or "separately" in str(f07.get("enforcementScope", "")).lower(), "EXT-F07 enforcementScope lacks non-enforcement disclosure")
     _require("single file_path" in f07.get("pinnedTrackerContract", {}).get("track_files", "") or
              "one file_path string" in f07.get("pinnedTrackerContract", {}).get("track_files", ""),
              "EXT-F07 pinned tracker single-path contract missing")
@@ -888,7 +1171,7 @@ def validate_host_report(report: Any, worktree: Path, *, asar_path: Path = ASAR_
     actual_asar = archive.sha256_file(asar_path)
     _require(installed.get("asarSha256") == actual_asar, "installed ASAR report hash differs from actual read-only file")
     _require(actual_asar == expected_asar, f"installed ASAR hash differs from bound host build: {actual_asar}")
-    _require(installed.get("asarBytes") == asar_path.stat().st_size, "installed ASAR byte size mismatch")
+    _require(installed.get("asarBytes") == asar_path.stat().st_size == EXPECTED_ASAR_BYTES, "installed ASAR byte size mismatch")
     contracts = extract_installed_contracts(installed)
     token_scan = validate_token_scan(report.get("tokenScan"))
     hooks_root = wt / "vendor" / "pact-plugin" / "pact-plugin" / "hooks"
@@ -1041,6 +1324,10 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
     report_art = {"path": "boundaries/" + raw_report["path"], "bytes": raw_report["bytes"], "sha256": raw_report["sha256"]}
     _require(report_art["sha256"] == arc.sha256_file(root / "boundaries" / "host-contract-report.json"), "archived host report hash mismatch")
     provenance_checked = validate_ext_evidence(root)
+    _require(provenance_checked.get("frozenEvidenceMode") == "real_read_only_worktree",
+             "official boundary evidence requires explicit real_read_only_worktree provenance; fixture or legacy mode is not accepted")
+    _require(provenance_checked.get("frozen_unchanged") is True and provenance_checked.get("gitCleanlinessAssessed") is True,
+             "official boundary evidence requires a clean, genuinely assessed real frozen worktree")
     provenance_source = root / "provenance" / "ext-evidence.json"
     provenance_bytes = provenance_source.read_bytes()
     raw_prov_path = root / "raw" / "EV-BOUND-EVIDENCE" / "provenance.ext-evidence.json"
@@ -1162,22 +1449,33 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "pinnedTrackerSinglePathContract": pinned_contracts["trackFiles"],
         "pinnedFileTrackerSinglePathContract": pinned_contracts["fileTracker"],
         "pinnedTrackers": {"track_files": validated["pinned"], "file_tracker": validated["pinned"]},
-        "adapterCases": f07["cases"], "visibleDiagnosticLiteral": f07.get("visibleDiagnosticLiteral"), "controls": f07["checks"],
+        "adapterCases": f07["cases"], "visibleDiagnosticLiteral": f07.get("visibleDiagnosticLiteral"),
+        "enforcement": f07.get("enforcement"), "limitedRepairGuidance": f07.get("limitedRepairGuidance"),
+        "enforcementScope": f07.get("enforcementScope"),
+        "nonEnforcedControls": f07.get("nonEnforcedControls"), "shadowOffWarningText": f07.get("shadowOffWarningText"),
+        "logWarningText": f07.get("logWarningText"), "modelVisibleDenialText": f07.get("modelVisibleDenialText"), "controls": f07["checks"],
     }
+    f07_external_limit = ("Pinned PostToolUse trackers accept one file_path per call. Host adapter normalizes single unambiguous canonical Edit targets. "
+                          "Under worktree_guard enforce, limited multi/delete/move native apply_patch calls are refused before execution with model-visible PATCH_TRACKING_LIMITED repair guidance. "
+                          "Under separately controlled shadow and off modes, the same limited patch is not refused: it reaches the real worker boundary and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. "
+                          "This is not an automatic multi-file tracker implementation.")
     emit("f07", "EV-BOUND-F07", ["EXT-F07"], [{"rowId": "EXT-F07", "aspect": "pinned-tracker-single-path-multi-target-boundary",
-          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Real worker adapter apply_patch controls normalize a single Add/Update target for tracking; multiple/delete/move targets yield PATCH_TRACKING_LIMITED warning, no partial file_path and untouched native args. Native patch is not executed by this evidence."}],
-         oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json", "realWorker": "HarnessWorker tool.pre + adapter wire tools/pre-execute controls", "checks": f07["checks"]},
-         expected={"single-add": "src/only.txt tracked as canonical Edit args.file_path", "single-update": "src/existing.txt tracked as canonical Edit args.file_path", "multiTargets": "limited multiple_targets count 2 PATCH_TRACKING_LIMITED no partial path",
-                   "deleteAndMove": "limited with PATCH_TRACKING_LIMITED and no partial tracking"},
+          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Real worker adapter apply_patch controls normalize a single unambiguous Add/Update target for tracking. Under worktree_guard enforce, multi/delete/move limited targets are refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited patches reach the real worker boundary with only an honest mode-labelled warning and still no partial tracked path. Native patch is not executed by this evidence."}],
+         oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json", "realWorker": "HarnessWorker tool.pre + adapter wire tools/pre-execute controls in enforce, shadow and off modes", "checks": f07["checks"]},
+         expected={"single-add": "src/only.txt normalized to canonical Edit args.file_path; host allow; real worker observes tool.pre", "single-update": "src/existing.txt normalized to canonical Edit args.file_path; host allow; real worker observes tool.pre",
+                   "multiTargets": "limited multiple_targets count 2 under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracked path",
+                   "deleteAndMove": "limited delete/move under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracking",
+                   "shadowAndOff": "separately wired worktree_guard shadow/off -> host allow, real worker tool.pre observed, normalized input only patch, one honest warning labelled with that guard mode and no enforcement wording"},
          observed={**host_expected_obs, "kind": "dsh-parity-pinned-tracker-single-path-boundary-f07", "sourceHashes": source_hashes,
                    "command": " ".join(commands[0]["argv"][:3]) + " <fresh-scratch> " + PINNED_PYTHON, "timestamp": ts, "observation": f07_observation,
-                   "discardedInputs": ["Native apply_patch call is only normalized/observed in adapter; no filesystem patch executed", "Limited multi/delete/move targets are not partially tracked"],
-                   "warningText": f07["warningText"], "externalLimit": "Pinned PostToolUse trackers accept one file_path per call. Host adapter normalizes single canonical Edit targets; native multi-file patch shapes remain untouched and emit a visible PATCH_TRACKING_LIMITED diagnostic instead of partial tracking."},
+                   "discardedInputs": ["Native apply_patch call is only normalized/observed in adapter; no filesystem patch executed", "Limited multi/delete/move targets are refused under enforce before worker/ask and are not partially tracked", "Shadow/off limited controls are not refused and are not tracked; only their honest mode-labelled warning is evidence"],
+                   "warningText": f07["warningText"], "externalLimit": f07_external_limit},
          predicate_results={**f07["checks"], "pinnedManifestHashVerified": True, "adapterFilesHashesVerified": True, "installedHostHashesVerified": True},
-         raw_artifacts=[report_art], negative=["multi target yields PATCH_TRACKING_LIMITED warning and no partial file_path", "delete and move limited warnings", "wrong pinned source hash rejected", "native tool name/args mutation rejected"],
-         positive=["real worker saw tool.pre for every patch case", "single Add/Update normalized to single tracked path without warning"],
-         limitations=["Adapter normalization and real worker hook dispatch were observed; no patch was applied to a project tree.",
-                      "PATCH_TRACKING_LIMITED is visible in adapter diagnostics/warning logs and docs, not an automatic multi-file tracker implementation."],
+         raw_artifacts=[report_art], negative=["multi target yields strict host deny PATCH_TRACKING_LIMITED + repair guidance, structured warning, no worker/ask call and no partial file_path", "delete and move limited targets likewise refused with warning and guidance", "shadow/off controls are not refused but still emit no partial file_path and only honest mode-labelled warnings", "wrong pinned source hash rejected", "native tool name/args mutation rejected"],
+         positive=["single Add/Update allowed and normalized to single tracked path without warning; real worker saw tool.pre for both single cases", "real worker was not invoked for any enforced limited case", "separately controlled shadow/off limited calls reached the real worker, were allowed without enforcement claims, and warned with their own guard mode"],
+         limitations=["Adapter normalization, host denial or allow return and real worker hook dispatch were observed in scratch; no patch was applied to a project tree.",
+                      "Enforce is the only mode that refused limited patches in these controls. Separate shadow/off controls demonstrate honest warning-only behavior without enforcement or partial tracking; they are not counted as enforcement.",
+                      "PATCH_TRACKING_LIMITED + repair guidance is visible to the model in the enforced deny reason and to operators in structured mode-labelled warning logs/docs; it is not an automatic multi-file tracker implementation."],
          script=script_host, cmds=commands, tool=tool_meta)
 
     d08_observation = {
