@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,38 @@ def test_frame_bytes_match_the_dsh_adapter(kind, event) -> None:
     decoded = json.loads(spec_frame.data.decode("utf-8"))
     assert decoded["hook_event_name"]
     assert all(value is not None for value in decoded.values())
+
+
+@pytest.mark.parametrize(
+    "error,expected_interrupt",
+    [
+        ({"message": "command failed"}, True),
+        ({"message": "command failed", "is_interrupt": "yes"}, True),
+        ({"message": "command failed", "is_interrupt": 1}, True),
+        ({"message": "command failed", "is_interrupt": None}, True),
+        ({"message": "command failed", "is_interrupt": True}, True),
+        ({"message": "command failed", "is_interrupt": False}, False),
+    ],
+    ids=["missing", "string", "integer", "null", "known-true", "known-false"],
+)
+def test_failure_interrupt_flag_is_fail_closed_and_matches_the_spec_host(
+    error, expected_interrupt
+) -> None:
+    base = dict(NEUTRAL_EVENTS)["tool.fail"]
+    assert base.tool is not None
+    event = replace(base, tool=replace(base.tool, error=error))
+
+    spec_frame = SpecOnlyAdapter().legacy_stdin(event)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+
+    assert spec_frame.data == dsh_frame.data
+    decoded = json.loads(spec_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"] == "PostToolUseFailure"
+    assert decoded["error"] == "command failed"
+    assert type(decoded["error"]) is str
+    assert decoded["is_interrupt"] is expected_interrupt
+    # Only the boundary serialisation narrows the neutral mapping.
+    assert event.tool.error == error
 
 
 @pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])

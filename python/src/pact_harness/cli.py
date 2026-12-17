@@ -1810,6 +1810,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"{catalog_summary['gated']} gated / {catalog_summary['exempt']} exempt, "
                     f"{catalog_summary['unverified']} unverified"
                 )
+                alias_payload = tool_catalog_payload.get("aliases")
+                alias_rows = alias_payload if isinstance(alias_payload, list) else []
+                alias_names = ", ".join(
+                    f"{row.get('native')} -> {row.get('canonical')}"
+                    for row in alias_rows
+                    if isinstance(row, dict)
+                )
+                print(
+                    "tool aliases : "
+                    f"{len(alias_rows)} declared ({alias_names or 'none'}); "
+                    "static export agreement only, live validation unavailable"
+                )
         if gates_payload:
             gate_rows = gates_payload["rows"]
             enforced_rows = gates_payload["enforced"]

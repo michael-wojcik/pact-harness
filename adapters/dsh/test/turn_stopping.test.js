@@ -1,0 +1,399 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { normalizeConfig, wire } from '../index.js';
+import { HarnessWorker } from '../lib/worker.js';
+
+const RAW_SID = 'session-stop-test-0001';
+const SID = 'stop-test-0001';
+const PROJECT = path.resolve(import.meta.dirname, '..', '..', '..');
+const PY_SRC = path.join(PROJECT, 'python', 'src');
+const PLUGIN = path.join(PROJECT, 'vendor', 'pact-plugin', 'pact-plugin');
+
+function fakeCtx(services = {}) {
+  const listeners = new Map();
+  const warnings = [];
+  return {
+    warnings, listeners, services,
+    logger: { info() {}, warn(m) { warnings.push(String(m)); }, error() {} },
+    get(name) { return services[name]; },
+    on(event, listener) {
+      if (!listeners.has(event)) listeners.set(event, []);
+      listeners.get(event).push(listener);
+      return () => {};
+    },
+    async emit(event, ...args) {
+      const out = [];
+      for (const l of (listeners.get(event) ?? [])) out.push(await l(...args));
+      return out;
+    },
+  };
+}
+
+function envelope(directives, extra = {}) {
+  return { v: 1, directives, meta: { hook: 'test', event: 'turn.stop', adapter: 'dsh' }, ...extra };
+}
+const block = (reason = 'Background work is still running') =>
+  envelope([{ kind: 'block', reason, gate: 'stop_background_gate', hook: 'stop_background_gate' }]);
+const empty = () => envelope([]);
+
+function makeHarness(t, opts = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-turn-stopping-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = opts.cwd ?? root;
+  const services = opts.services ?? {};
+  const ctx = fakeCtx(services);
+  const seen = [];
+  const steered = [];
+  const listCalls = [];
+  const warnings = [];
+  const logger = { warn(m) { warnings.push(String(m)); }, info() {}, error() {} };
+  const agent = opts.agent ?? {
+    session: { id: RAW_SID, header: { cwd } },
+    name: 'lead',
+    steer: opts.steer ?? (async (message) => { steered.push(message); }),
+  };
+  const config = normalizeConfig({ mode: 'enforce', stateRoot: root, ...(opts.config ?? {}) });
+  const deps = {
+    logger,
+    makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], fixture: true }),
+    evaluate: async (event) => {
+      seen.push(event);
+      return typeof opts.envelope === 'function' ? opts.envelope(event, seen.length - 1) : (opts.envelope ?? empty());
+    },
+  };
+  wire(ctx, config, deps);
+  return {
+    root, ctx, agent, seen, steered, listCalls, warnings, deps,
+    async stop(payload = {}) {
+      return ctx.emit('agent/turn-stopping', { agent, turn: 11, ...payload });
+    },
+    async preStep() {
+      return ctx.emit('agent/pre-step', { agent, turn: 12, step: 1, messages: [] }, async () => ({ kind: 'from-next' }));
+    },
+  };
+}
+
+test('safe_service_cordis_proxy_get_only', async (t) => {
+  const calls = [];
+  const jobs = {
+    async list(sessionId) {
+      calls.push(sessionId);
+      return [{ id: 'job-1', kind: 'shell', label: 'long build', owner: RAW_SID, status: 'running', output: 'MUST NOT BE READ' }];
+    },
+  };
+  const h = makeHarness(t, { services: { jobs } });
+  // A raw ctx.jobs property read on a Cordis-style context would throw or be
+  // illegal; the adapter must reach the service only through ctx.get().
+  Object.defineProperty(h.ctx, 'jobs', { get() { throw new Error('raw ctx.jobs read'); } });
+  await h.stop();
+  assert.deepEqual(calls, [RAW_SID]);
+  assert.equal(h.seen.length, 1);
+  assert.deepEqual(h.seen[0].payload.background_tasks, [
+    { id: 'job-1', type: 'shell', status: 'running', command: 'long build' },
+  ]);
+  assert.equal(h.warnings.some((w) => w.includes('JOBS_SERVICE_UNAVAILABLE')), false);
+});
+
+test('plain_ctx_fallback_and_throwing_get_are_diagnosed', async (t) => {
+  // No get(): the plain-object fallback reads own 'jobs' inside the guarded accessor.
+  const h = makeHarness(t);
+  delete h.ctx.get;
+  h.ctx.jobs = { list: async () => [{ id: 'p', kind: 'shell', label: 'x', owner: RAW_SID, status: 'running' }] };
+  await h.stop();
+  assert.equal(h.seen[0].payload.background_tasks[0].id, 'p');
+  // A throwing get is a diagnosed absence, never an invented empty list.
+  const h2 = makeHarness(t);
+  let getCalls = 0;
+  h2.ctx.get = (name) => { if (name === 'jobs') getCalls += 1; throw new Error('cordis exploded'); };
+  await h2.stop();
+  assert.equal(getCalls, 1);
+  assert.equal('background_tasks' in h2.seen[0].payload, false);
+  assert.ok(h2.warnings.some((w) => w.includes('JOBS_SERVICE_UNAVAILABLE') && w.includes('jobs-service-threw: cordis exploded')));
+});
+
+test('absent_service_visible_not_fake_pass', async (t) => {
+  const cases = [
+    ['absent', {}, 'jobs-service-unavailable'],
+    ['wrong-shape', { jobs: {} }, 'jobs-service-unavailable'],
+    ['non-object', { jobs: 'nope' }, 'jobs-service-unavailable'],
+  ];
+  for (const [label, services, reason] of cases) {
+    const h = makeHarness(t, { services, envelope: block() });
+    await h.stop();
+    const event = h.seen[0];
+    assert.equal('background_tasks' in event.payload, false, label);
+    assert.equal(event.payload.stop_hook_active, false, label);
+    const warning = h.warnings.find((w) => w.startsWith('pact-dsh: JOBS_SERVICE_UNAVAILABLE '));
+    assert.ok(warning, label + ' must warn; got ' + JSON.stringify(h.warnings));
+    const detail = JSON.parse(warning.slice('pact-dsh: JOBS_SERVICE_UNAVAILABLE '.length));
+    assert.equal(detail.code, 'JOBS_SERVICE_UNAVAILABLE');
+    assert.equal(detail.boundary, 'agent/turn-stopping');
+    assert.equal(detail.reason, reason);
+    // Absence never becomes a fake, healthy empty result.
+    assert.equal(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED')), false);
+  }
+});
+
+test('list_rejection_throw_nonarray_and_timeout_are_diagnosed', async (t) => {
+  const cases = [
+    ['reject', () => Promise.reject(new Error('list rejected')), 'jobs-list-threw: list rejected'],
+    ['throw', () => { throw new Error('list sync throw'); }, 'jobs-list-threw: list sync throw'],
+    ['nonarray', async () => ({ 0: 'fake' }), 'jobs-list-invalid-shape'],
+    ['hang', () => new Promise(() => {}), 'jobs-list-timeout'],
+  ];
+  for (const [label, list, expected] of cases) {
+    const h = makeHarness(t, { services: { jobs: { list } } });
+    const started = Date.now();
+    await h.stop();
+    if (label === 'hang') assert.ok(Date.now() - started < 4000, 'jobs list wait is bounded');
+    assert.equal('background_tasks' in h.seen[0].payload, false, label);
+    assert.ok(h.warnings.some((w) => w.includes('JOBS_SERVICE_UNAVAILABLE') && w.includes(expected)), label + ': ' + h.warnings.join(' | '));
+    // The hook is still asked, with the failure visible and no fake task data.
+    assert.equal(h.seen.length, 1, label);
+  }
+});
+
+test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', async (t) => {
+  const jobs = {
+    async list(sessionId) {
+      assert.equal(sessionId, RAW_SID);
+      return [
+        { id: 'run', kind: 'shell', label: 'run build\nwith controls\u0007', owner: RAW_SID, status: 'running', output: 'SECRET OUTPUT' },
+        { id: 'stop', kind: 'monitor', label: 'stopping', owner: RAW_SID, status: 'stopping' },
+        { id: 'weird', kind: 'workflow', label: 'odd', owner: RAW_SID, status: 'mystery-state' },
+        { id: 'blank', kind: 'shell', label: 'blank', owner: RAW_SID, status: '' },
+        { id: 'done', kind: 'shell', label: 'done', owner: RAW_SID, status: 'completed' },
+        { id: 'killed', kind: 'shell', label: 'killed', owner: RAW_SID, status: 'killed' },
+        { id: 'failed', kind: 'shell', label: 'failed', owner: RAW_SID, status: 'failed' },
+        { id: 'foreign', kind: 'shell', label: 'foreign', owner: 'session-other', status: 'running' },
+        { id: 'long', kind: 'shell', label: 'x'.repeat(800), owner: RAW_SID, status: 'running' },
+        null, 'not-a-job', ['array'],
+      ];
+    },
+  };
+  const h = makeHarness(t, { services: { jobs }, envelope: empty() });
+  await h.stop();
+  const payload = h.seen[0].payload;
+  assert.equal(h.seen[0].kind, 'turn.stop');
+  assert.equal(payload.stop_hook_active, false);
+  assert.deepEqual(payload.background_tasks.map((j) => [j.id, j.status, j.type]), [
+    ['run', 'running', 'shell'],
+    ['stop', 'stopping', 'monitor'],
+    ['weird', 'mystery-state', 'workflow'],
+    ['blank', 'unknown', 'shell'],
+    ['long', 'running', 'shell'],
+  ]);
+  assert.deepEqual(Object.keys(payload.background_tasks[0]).sort(), ['command', 'id', 'status', 'type']);
+  assert.equal(payload.background_tasks[0].command, 'run build with controls');
+  assert.equal(JSON.stringify(payload).includes('SECRET OUTPUT'), false);
+  assert.equal(payload.background_tasks.at(-1).command.length, 512);
+  assert.ok(payload.background_tasks.at(-1).command.endsWith('…'));
+  // No synthesized schedule data, and the cron coverage limit is visible once.
+  assert.equal(Object.prototype.hasOwnProperty.call(payload, 'session_crons'), false);
+  assert.equal(h.warnings.filter((w) => w.includes('CRON_COVERAGE_UNSUPPORTED')).length, 1);
+  assert.ok(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED') && w.includes('"activeJobs":5')));
+});
+
+test('host_session_crons_preserved_and_payload_not_mutated', async (t) => {
+  const crons = [{ id: 'cron-1', schedule: '* * * * *' }];
+  const jobs = { list: async () => [{ id: 'j', kind: 'shell', label: 'l', owner: RAW_SID, status: 'running' }] };
+  const h = makeHarness(t, { services: { jobs }, envelope: empty() });
+  const hostPayload = { agent: h.agent, turn: 3, session_crons: crons, signal: { aborted: false } };
+  const before = { keys: Object.keys(hostPayload), crons: JSON.stringify(hostPayload.session_crons), agentKeys: Object.keys(h.agent) };
+  await h.ctx.emit('agent/turn-stopping', hostPayload);
+  assert.deepEqual(h.seen[0].payload.session_crons, crons);
+  assert.equal(h.seen[0].payload.background_tasks.length, 1);
+  assert.equal(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED')), false);
+  assert.deepEqual(Object.keys(hostPayload), before.keys);
+  assert.equal('background_tasks' in hostPayload, false);
+  assert.equal('stop_hook_active' in hostPayload, false);
+  assert.equal(JSON.stringify(hostPayload.session_crons), before.crons);
+  assert.deepEqual(Object.keys(h.agent), before.agentKeys);
+});
+
+test('enforced_steer_once_and_loop_guard', async (t) => {
+  const jobs = { list: async () => [] };
+  const reason = 'Background work is still running in this session and nothing is scheduled';
+  const h = makeHarness(t, { services: { jobs }, envelope: block(reason) });
+  await h.stop({ turn: 7 });
+  assert.equal(h.steered.length, 1);
+  assert.deepEqual(h.steered[0], { role: 'user', content: [{ type: 'text', text: reason }], fixture: true });
+  assert.equal(h.seen[0].payload.stop_hook_active, false);
+  assert.deepEqual(h.seen[0].payload.background_tasks, []);
+  // Same turn again: stop_hook_active is true and the bounded guard prevents a second steer.
+  await h.stop({ turn: 7 });
+  assert.equal(h.seen[1].payload.stop_hook_active, true);
+  assert.equal(h.steered.length, 1);
+  assert.ok(h.warnings.some((w) => w.includes('TURN_STEER_LOOP_GUARD')));
+  // A new turn resets the guard: the hook sees false and steer is allowed again.
+  await h.stop({ turn: 8 });
+  assert.equal(h.seen[2].payload.stop_hook_active, false);
+  assert.equal(h.steered.length, 2);
+});
+
+test('shadow_logs_no_steer', async (t) => {
+  const jobs = { list: async () => [] };
+  const h = makeHarness(t, { services: { jobs }, envelope: block('shadow reason'), config: { mode: 'shadow', enforceGates: [], gates: { stop_background_gate: 'shadow' } } });
+  await h.stop({ turn: 1 });
+  await h.stop({ turn: 1 });
+  assert.equal(h.steered.length, 0);
+  assert.equal(h.seen[1].payload.stop_hook_active, false);
+  assert.ok(h.warnings.some((w) => w.includes('PACT would have refused the turn end: shadow reason')));
+});
+
+test('turn_stopping_with_stop_intent_no_steer', async (t) => {
+  const jobs = { list: async () => [] };
+  const env = {
+    v: 2,
+    directives: [
+      { kind: 'block', reason: 'job still running', gate: 'stop_background_gate' },
+      { kind: 'turn_stop', continue: false, stop_reason: 'Stop the turn now; the job will wake you.' },
+    ],
+    meta: { hook: 'stop_background_gate', event: 'turn.stop', adapter: 'dsh' },
+  };
+  const h = makeHarness(t, { services: { jobs }, envelope: env });
+  await h.stop({ turn: 2 });
+  assert.equal(h.steered.length, 0, 'a turn_stop intent at the stopping boundary must not steer');
+  const warning = h.warnings.find((w) => w.includes('turn_stop_requested'));
+  assert.ok(warning);
+  const detail = JSON.parse(warning.slice('pact-dsh: turn_stop_requested '.length));
+  assert.equal(detail.code, 'turn_stop_requested');
+  assert.equal(detail.boundary, 'agent/turn-stopping');
+  assert.equal(detail.hostAlreadyStopping, true);
+  assert.equal(detail.reason, 'Stop the turn now; the job will wake you.');
+  assert.equal(h.warnings.some((w) => w.includes('TURN_STEER_LOOP_GUARD')), false);
+});
+
+test('steer_failure_is_awaited_logged_and_does_not_mark_guard', async (t) => {
+  const jobs = { list: async () => [] };
+  let attempts = 0;
+  const h = makeHarness(t, {
+    services: { jobs }, envelope: block('retry me'),
+    steer: async () => { attempts += 1; if (attempts === 1) throw new Error('steer transport failed'); },
+  });
+  await h.stop({ turn: 3 });
+  assert.equal(attempts, 1);
+  assert.ok(h.warnings.some((w) => w.includes('STEER_SINK_FAILED') && w.includes('steer transport failed')));
+  // No guard was recorded for an undelivered steer: the next boundary may retry.
+  await h.stop({ turn: 3 });
+  assert.equal(attempts, 2);
+  assert.equal(h.seen[1].payload.stop_hook_active, false);
+});
+
+test('missing_steer_sink_is_visible_not_delivered', async (t) => {
+  const jobs = { list: async () => [] };
+  const h = makeHarness(t, { services: { jobs }, envelope: block('needs delivery') });
+  delete h.agent.steer;
+  await h.stop({ turn: 4 });
+  assert.ok(h.warnings.some((w) => w.includes('STEER_SINK_UNAVAILABLE') && w.includes('not_delivered')));
+  h.agent.steer = async () => {};
+  await h.stop({ turn: 4 });
+  const detail = h.warnings.filter((w) => w.includes('STEER_SINK_UNAVAILABLE')).at(-1);
+  assert.ok(detail);
+});
+
+test('missing_or_unverified_session_id_warns_explicitly_no_jobs_lookup', async (t) => {
+  let lookups = 0;
+  const services = { jobs: { list: async () => { lookups += 1; return []; } } };
+  const h = makeHarness(t, { services, envelope: empty() });
+  h.agent.session.id = '';
+  await h.stop({ turn: 1 });
+  assert.equal(lookups, 0);
+  assert.equal('background_tasks' in h.seen[0].payload, false);
+  const w = h.warnings.find((x) => x.startsWith('pact-dsh: JOBS_SERVICE_UNAVAILABLE '));
+  assert.ok(w);
+  const detail = JSON.parse(w.slice('pact-dsh: JOBS_SERVICE_UNAVAILABLE '.length));
+  assert.equal(detail.reason, 'caller-session-id-unverified');
+  assert.equal(h.seen[0].payload.stop_hook_active, false);
+});
+
+test('turnless_guard_resets_on_pre_step', async (t) => {
+  const jobs = { list: async () => [] };
+  const h = makeHarness(t, {
+    services: { jobs },
+    envelope: (event) => (event.kind === 'turn.stop' ? block('continue the turn') : empty()),
+  });
+  await h.stop({ turn: undefined });
+  assert.equal(h.steered.length, 1);
+  assert.equal(h.seen[0].payload.stop_hook_active, false);
+  await h.stop({ turn: undefined });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, true);
+  assert.equal(h.steered.length, 1);
+  const pre = await h.preStep();
+  assert.deepEqual(pre[0], { kind: 'from-next' });
+  await h.stop({ turn: undefined });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false);
+  assert.equal(h.steered.length, 2);
+});
+
+function realEngineAvailable() {
+  if (!fs.existsSync(PLUGIN)) return false;
+  const probe = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', 'import pact_harness'], {
+    encoding: 'utf8', env: { ...process.env, PYTHONPATH: PY_SRC },
+  });
+  return probe.status === 0;
+}
+
+test('test_turn_stopping_real_worker_pinned_hook', { skip: !realEngineAvailable() }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-real-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-stop-proj-'));
+  const stateRoot = path.join(root, 'state');
+  const worker = new HarnessWorker({
+    python: process.env.PACT_TEST_PYTHON ?? 'python3',
+    pluginRoot: PLUGIN,
+    stateRoot,
+    env: { ...process.env, PYTHONPATH: PY_SRC, PACT_PLUGIN_ROOT: PLUGIN },
+    timeoutMs: 60000,
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+  const teamName = 'session-' + SID.replace(/[^a-f0-9-]/g, '').slice(0, 8);
+  const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), SID);
+  fs.mkdirSync(contextDir, { recursive: true });
+  fs.writeFileSync(path.join(contextDir, 'pact-session-context.json'), JSON.stringify({
+    team_name: teamName, session_id: SID, project_dir: project,
+  }));
+  fs.mkdirSync(path.join(stateRoot, 'teams', teamName), { recursive: true });
+  fs.writeFileSync(path.join(stateRoot, 'teams', teamName, 'config.json'), JSON.stringify({
+    name: teamName, leadSessionId: SID, members: [{ name: 'lead', agentType: 'pact-orchestrator' }],
+  }));
+
+  const ctx = fakeCtx({
+    jobs: { list: async (sessionId) => sessionId === RAW_SID ? [{
+      id: 'real-shell-job', kind: 'shell', label: 'long running build', owner: RAW_SID, status: 'running', output: 'private log',
+    }] : [] },
+  });
+  const warnings = [];
+  const steered = [];
+  const seen = [];
+  const agent = {
+    session: { id: RAW_SID, header: { cwd: project } }, name: 'lead',
+    steer: async (message) => { steered.push(message); },
+  };
+  const config = normalizeConfig({ mode: 'enforce', stateRoot });
+  wire(ctx, config, {
+    logger: { warn(m) { warnings.push(String(m)); }, info() {}, error() {} },
+    makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], fixture: true }),
+    evaluate: async (event) => { seen.push(event); return worker.evaluate(event); },
+  });
+  await ctx.emit('agent/turn-stopping', { agent, turn: 'real-turn-1' });
+  assert.equal(seen[0].kind, 'turn.stop');
+  assert.deepEqual(seen[0].payload.background_tasks, [{
+    id: 'real-shell-job', type: 'shell', status: 'running', command: 'long running build',
+  }]);
+  assert.equal(steered.length, 1, 'real pinned stop_background_gate refusal should steer once; warnings: ' + warnings.join(' | '));
+  assert.match(steered[0].content[0].text, /Background work|still running/i);
+  // Second boundary in the same turn: the adapter sends stop_hook_active=true; the
+  // pinned gate's once-per-job guard allows it and the adapter steers no further.
+  await ctx.emit('agent/turn-stopping', { agent, turn: 'real-turn-1' });
+  assert.equal(seen[1].payload.stop_hook_active, true);
+  assert.equal(steered.length, 1);
+});

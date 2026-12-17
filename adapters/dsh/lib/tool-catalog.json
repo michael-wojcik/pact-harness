@@ -73,6 +73,50 @@
       "reason": "no DSH native tool"
     }
   ],
+  "aliases": [
+    {
+      "native": "pwsh",
+      "canonical": "Bash",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "merge_guard_pre",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "declared runtime alias: not in observed SDK snapshot; canonicalizes to Bash and shares the Bash merge_guard_pre route"
+    },
+    {
+      "native": "str_replace_editor",
+      "canonical": "Edit",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "worktree_guard",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "declared runtime alias: not in observed SDK snapshot; path is copied to file_path and shares the Edit worktree_guard route"
+    },
+    {
+      "native": "apply_patch",
+      "canonical": "Edit",
+      "mutating": true,
+      "channel": "tool",
+      "policy": "gated",
+      "gate": "worktree_guard",
+      "appliesTo": [
+        "dsh"
+      ],
+      "availability": "packaged",
+      "evidence": "source",
+      "reason": "declared runtime alias: not in observed SDK snapshot; only an unambiguous single Add/Update File target is projected as file_path for pinned single-path trackers, while multi-target/move/rename/delete patches are explicitly limited and never choose a first path"
+    }
+  ],
   "tools": [
     {
       "native": "ask_user_question",
@@ -325,16 +369,17 @@
     },
     {
       "native": "ralph",
-      "canonical": "Agent",
+      "canonical": "ralph",
       "mutating": true,
-      "channel": "dispatch",
+      "channel": "tool",
       "policy": "gated",
       "gate": "native_dispatch",
       "appliesTo": [
         "dsh"
       ],
-      "availability": "live",
-      "evidence": "witness"
+      "availability": "packaged",
+      "evidence": "witness",
+      "reason": "runtime keeps raw ralph tool events; synthetic worker witness only, no claim that the DSH host exposes ralph natively; native_dispatch gates the raw tool channel"
     },
     {
       "native": "run_code",
@@ -823,16 +868,17 @@
     },
     {
       "native": "workflow",
-      "canonical": "Agent",
+      "canonical": "workflow",
       "mutating": true,
-      "channel": "dispatch",
+      "channel": "tool",
       "policy": "gated",
       "gate": "native_dispatch",
       "appliesTo": [
         "dsh"
       ],
       "availability": "packaged",
-      "evidence": "source"
+      "evidence": "source",
+      "reason": "runtime keeps raw workflow tool events and does not claim native host exposure or Agent dispatch identity; native_dispatch gates the raw tool channel"
     },
     {
       "native": "spawn_teammate",

@@ -32,9 +32,15 @@ export const DISPATCH_CHANNELS = Object.freeze([
   'subagent',
   'subagent_fork',
   'spawn_teammate',
-  'workflow',
-  'ralph',
 ]);
+
+/**
+ * Raw tool-channel names governed by the native_dispatch policy (A08).
+ *
+ * They are deliberately NOT Agent dispatch channels: ralph/workflow stay raw
+ * canonical tool events, and the policy keys on the raw tool name/channel.
+ */
+export const RAW_DISPATCH_TOOLS = Object.freeze(['workflow', 'ralph']);
 
 /**
  * Native tools whose approval ask the host owns (G-16).
@@ -198,6 +204,181 @@ export function noticesOf(directives) {
   return directives.filter((directive) => directive.kind === 'notify');
 }
 
+// ─── Envelope validation and additive renderings (A11, A14) ─────────────────
+
+/** Envelope versions this bridge can consume; v2 adds capability-gated kinds. */
+export const SUPPORTED_ENVELOPE_VERSIONS = Object.freeze([1, 2]);
+
+/** Every directive kind known to the wire contract. */
+export const DIRECTIVE_KINDS = Object.freeze([
+  'deny',
+  'ask',
+  'cancel',
+  'allow',
+  'inject',
+  'notify',
+  'block',
+  'compact_instructions',
+  'silent',
+  'hook_error',
+  'turn_stop',
+]);
+
+/** Policy bound for turn_stop.stop_reason (mirrors the Python contract). */
+export const TURN_STOP_REASON_MAX_CHARS = 2000;
+
+/** Policy bound for one additive advisory rendering. */
+export const ADVISORY_TEXT_MAX_CHARS = 4000;
+
+/** Capability carried by envelope v2. */
+const TURN_STOP_CAPABILITY = 'turn_stop';
+const ENVELOPE_VERSIONS = Object.freeze({
+  1: Object.freeze({ directives: Object.freeze([]) }),
+  2: Object.freeze({ directives: Object.freeze([TURN_STOP_CAPABILITY]) }),
+});
+const ENVELOPE_KEYS = new Set(['v', 'directives', 'meta']);
+const TURN_STOP_KEYS = new Set(['kind', 'continue', 'stop_reason']);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Strip control characters and bound text for visible diagnostics/advisories. */
+export function boundAdvisoryText(value, max = ADVISORY_TEXT_MAX_CHARS) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  const limit = Number.isInteger(max) && max > 0 ? max : ADVISORY_TEXT_MAX_CHARS;
+  if (text.length <= limit) return text;
+  const marker = '… [truncated]';
+  return text.slice(0, Math.max(0, limit - marker.length)) + marker;
+}
+
+/**
+ * Validate one decoded envelope before any directive is trusted.
+ *
+ * Strict on version, directive array, directive object/kind, and the v2-only
+ * turn_stop capability. Returns {ok:true, v, directives} on success and
+ * {ok:false, reason} on rejection; never mutates the input.
+ */
+export function validateEnvelope(envelope) {
+  if (!isPlainObject(envelope)) return { ok: false, reason: 'envelope must be an object' };
+  for (const key of Object.keys(envelope)) {
+    if (!ENVELOPE_KEYS.has(key)) return { ok: false, reason: `unknown envelope field: ${key}` };
+  }
+  const { v, directives, meta } = envelope;
+  if (!Number.isInteger(v) || !SUPPORTED_ENVELOPE_VERSIONS.includes(v)) {
+    return { ok: false, reason: `unsupported envelope version: ${String(v)}` };
+  }
+  if (!Array.isArray(directives)) return { ok: false, reason: 'directives must be an array' };
+  if (meta !== undefined && !isPlainObject(meta)) {
+    return { ok: false, reason: 'meta must be an object when supplied' };
+  }
+  const available = ENVELOPE_VERSIONS[v].directives;
+  let turnStops = 0;
+  for (let index = 0; index < directives.length; index += 1) {
+    const directive = directives[index];
+    const label = `directives[${index}]`;
+    if (!isPlainObject(directive)) return { ok: false, reason: `${label} must be an object` };
+    if (typeof directive.kind !== 'string' || !DIRECTIVE_KINDS.includes(directive.kind)) {
+      return { ok: false, reason: `${label}.kind is unknown: ${String(directive.kind)}` };
+    }
+    if (directive.kind === 'turn_stop') {
+      if (!available.includes(TURN_STOP_CAPABILITY)) {
+        return { ok: false, reason: `${label}: turn_stop requires envelope v2` };
+      }
+      turnStops += 1;
+      if (turnStops > 1) return { ok: false, reason: 'multiple turn_stop directives' };
+      for (const key of Object.keys(directive)) {
+        if (!TURN_STOP_KEYS.has(key)) {
+          return { ok: false, reason: `${label}: unknown turn_stop field ${key}` };
+        }
+      }
+      if (directive.continue !== false) {
+        return { ok: false, reason: `${label}.continue must be exactly false` };
+      }
+      if (
+        typeof directive.stop_reason !== 'string' ||
+        directive.stop_reason.length === 0 ||
+        directive.stop_reason.length > TURN_STOP_REASON_MAX_CHARS
+      ) {
+        return {
+          ok: false,
+          reason: `${label}.stop_reason must be a non-empty string of at most ${TURN_STOP_REASON_MAX_CHARS} characters`,
+        };
+      }
+    }
+  }
+  return { ok: true, v, directives };
+}
+
+/**
+ * Typed turn-stop intent for a validated v2 envelope, else null.
+ * Exposes only {continue:false, stopReason}; callers never trust raw input.
+ */
+export function turnStopOf(envelope) {
+  const checked = validateEnvelope(envelope);
+  if (!checked.ok || checked.v !== 2) return null;
+  const directive = checked.directives.find((item) => item.kind === 'turn_stop');
+  if (!directive) return null;
+  return { continue: false, stopReason: directive.stop_reason };
+}
+
+/** Stable, sanitized hook/gate attribution for turn-stop diagnostics. */
+export function turnStopAttribution(envelope, fallback = {}) {
+  const meta = isPlainObject(envelope?.meta) ? envelope.meta : {};
+  const hook = boundAdvisoryText(meta.hook ?? fallback.hook ?? 'unknown', 200);
+  const directives = Array.isArray(envelope?.directives) ? envelope.directives : [];
+  const refusal = directives.find((item) => item?.kind === 'deny' || item?.kind === 'block');
+  const gate = boundAdvisoryText(
+    fallback.gate ?? refusal?.gate ?? refusal?.rule ?? directiveGate(refusal) ?? hook,
+    200,
+  );
+  return { hook, gate };
+}
+
+/**
+ * Explicit non-host-terminating guidance appended to a deny reason when the
+ * hook also requested a turn stop (A14). The host has no end-turn primitive,
+ * so the operator/model is told to stop instead of retrying or using tools.
+ */
+export function turnStopGuidance(stopReason, { gate } = {}) {
+  const reason = boundAdvisoryText(stopReason ?? '', TURN_STOP_REASON_MAX_CHARS);
+  const gateText = gate ? ` (gate: ${boundAdvisoryText(gate, 200)})` : '';
+  return (
+    `PACT_TURN_STOP_GUIDANCE${gateText}: the hook requested a turn stop, and the host cannot end the turn automatically. ` +
+    `Stop now instead of retrying or calling more tools. Stop reason: ${reason}`
+  );
+}
+
+/** Append turn-stop guidance to a hook deny reason without mutating inputs. */
+export function withTurnStopGuidance(reason, stopReason, attribution = {}) {
+  return `${String(reason ?? '')}\n\n${turnStopGuidance(stopReason, attribution)}`;
+}
+
+/**
+ * Visible additive directives for pre-execute rendering (A11/A12).
+ *
+ * Returns visible inject and notify directives in emitted order with bounded,
+ * sanitized text: `{kind:'inject'|'notify', text, gate, warning}`. Notify is
+ * always rendered as warning text; refusals/asks/cancels are never additive.
+ * Mode/off filtering is exactly visibleDirectives (shadow stays visible).
+ */
+export function additivePre(directives, settings) {
+  const out = [];
+  for (const directive of visibleDirectives(directives, settings)) {
+    if (directive?.kind !== 'inject' && directive?.kind !== 'notify') continue;
+    const gate = directiveGate(directive);
+    out.push({
+      kind: directive.kind,
+      text: boundAdvisoryText(directive.text ?? ''),
+      gate: gate ?? null,
+      warning: directive.kind === 'notify',
+    });
+  }
+  return out;
+}
+
 /**
  * Decide a pre-dispatch outcome.
  *
@@ -293,7 +474,7 @@ function nativeDispatchRefusal(event, context) {
   const native = spawn ? event?.payload?.native : event?.tool?.native;
   if (typeof native !== 'string' || native === '') return null;
   if (native === 'pact_agent') return null;
-  if (!DISPATCH_CHANNELS.includes(native)) return null;
+  if (!DISPATCH_CHANNELS.includes(native) && !RAW_DISPATCH_TOOLS.includes(native)) return null;
   const input = event?.tool?.input ?? {};
   if (native === 'subagent') {
     const name = spawn ? event?.payload?.name : input.name;

@@ -37,7 +37,8 @@
       "witnesses": [
         "adapters/dsh/test/worker.test.js (real force-push denied through the DSH frame)",
         "adapters/dsh/test/approval.test.js (enforce-mode veto)",
-        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)"
+        "docs/conformance/gate-matrix.json (merge_guard_pre and git_commit_check parity proven)",
+        "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json (fresh final-code real worker + pinned merge_guard_pre/post: 14-arm retirement/interrupt/terminal_send matrix, 379/379 predicates; supplies fresh F-01 eligibility evidence for merge_guard_pre while the veto capability remains independent of per-gate parity)"
       ]
     },
     "control.turn.block": {
@@ -46,7 +47,9 @@
       "status": "claimed",
       "witnesses": [
         "adapters/dsh/test/approval.test.js (stop_background_gate block; validate_handoff block)",
-        "docs/conformance/gate-matrix.json (control parity rows)"
+        "docs/conformance/gate-matrix.json (control parity rows: acceptance_stall_launcher shadow / parity blocked / ineligible; validate_handoff shadow / parity blocked / ineligible)",
+        "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json (fresh final-code real bridge + real pinned acceptance_stall_launcher: enforce path calls 1–2 allowed, calls 3–4 pinned deny without turn_stop, calls 5–6 deny plus validated v2 turn_stop intent rendered as strict deny shape with bounded PACT_TURN_STOP_GUIDANCE and structured warning; shadow path calls 1–6 all next with intent shadowed and no enforcement or steering; 209/209 predicates)",
+        "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json (fresh EXT-F05 boundary proof: installed DSH PreToolDecision admits only allow/deny/cancel/ask, deny materializes a failed result, concludeTurn only on ToolExecutionSuccess, so no graceful forced turn-end channel exists from denied pre-execute; guidance can tell the model/user to stop but cannot itself end the turn)"
       ]
     },
     "control.turn.steer": {
@@ -92,7 +95,8 @@
         "adapters/dsh/test/event_coverage.test.js (subagent/end emitted)",
         "adapters/dsh/test/lifecycle.test.js (stop checks)",
         "tools/lifecycle-lane.sh (stop phase)",
-        "docs/conformance/gate-matrix.json (validate_handoff parity blocked: no control channel at subagent/end)"
+        "docs/conformance/gate-matrix.json (validate_handoff parity blocked: no control channel at subagent/end)",
+        "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json (fresh final boundary proof, schemaVersion 2: installed DSH observe-only subagent/end has no Claude-Code SubagentStop hook-control channel and supplies none of transcript, last_assistant_message, background_tasks, stop_hook_active, hook_event_name, agent_type or transcript_path; real worker adapter forwards only provider and stopReason, discards the rest including optional camelCase lastAssistantMessage; no adapter runtime warning — documentation-level product scope only, not semantic HANDOFF validation parity)"
       ]
     },
     "event.compact.post": {

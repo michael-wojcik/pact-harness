@@ -16,6 +16,8 @@ unexecutable probe path (sanitized reason) and the production default path.
 from __future__ import annotations
 
 import json
+import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -114,14 +116,68 @@ AUTH_PASS_MINIMAL = """#!/bin/sh
 exit 0
 """
 
-#: Auth passes, then the reachability call hangs.
-POST_AUTH_SLOW = """#!/bin/sh
-case "$1" in
-  auth) exit 0 ;;
-  api) sleep 30; exit 0 ;;
-esac
-exit 0
-"""
+#: The argv the readiness probes issue, pinned so the fake boundary also
+#: catches an endpoint/flag drift.
+EXPECTED_GH_PROBE_ARGV = [
+    ["auth", "status"],
+    ["api", "--method", "GET", "/rate_limit", "--jq", ".rate.limit"],
+]
+
+
+class FakeGhRunner:
+    """Deterministic gh subprocess boundary for the post-auth timeout witness.
+
+    F1: a cold gh exec can take ~0.28 s, longer than the patched 0.2 s timeout,
+    so a real subprocess can time out in the auth probe before the post-auth
+    wait is reached. This runner models process start separately from that
+    wait: the auth probe returns as an already-started successful process, and
+    only the reachability call either overruns the timeout budget
+    (_ScriptedTimeout) or answers promptly. No wall clock is consulted, so the
+    witness cannot flake under load.
+    """
+
+    def __init__(self, reachability: str, *, startup_seconds: float = 0.28) -> None:
+        assert reachability in {"timeout", "ready"}
+        self.reachability = reachability
+        self.startup_seconds = startup_seconds
+        self.calls: list[tuple[list[str], float | None]] = []
+        self.timed_out_calls: list[list[str]] = []
+
+    def run(
+        self, argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        args = list(argv)
+        timeout = kwargs.get("timeout")
+        assert isinstance(timeout, (int, float)) or timeout is None
+        self.calls.append((args, timeout))
+        if args[1:] == EXPECTED_GH_PROBE_ARGV[0]:
+            # Process start is modeled outside the post-auth wait budget and
+            # deliberately takes longer than the patched 0.2 s threshold.
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if args[1:] == EXPECTED_GH_PROBE_ARGV[1]:
+            if self.reachability == "timeout":
+                self.timed_out_calls.append(args)
+                raise subprocess.TimeoutExpired(args, timeout)
+            return subprocess.CompletedProcess(args, 0, stdout="5000\n", stderr="")
+        raise AssertionError(f"unexpected gh argv: {args!r}")
+
+
+def inject_gh_runner(
+    monkeypatch: pytest.MonkeyPatch, runner: FakeGhRunner
+) -> None:
+    """Replace only cli's subprocess view with the scripted boundary.
+
+    The real _github_probe -> _github_reachability -> _github_readiness path,
+    including its subprocess.TimeoutExpired handling and message formatting,
+    stays under test; the rest of the process keeps the stdlib module.
+    """
+    monkeypatch.setattr(
+        cli,
+        "subprocess",
+        types.SimpleNamespace(
+            run=runner.run, TimeoutExpired=subprocess.TimeoutExpired
+        ),
+    )
 
 #: Auth passes, then the reachability call fails ambiguously (proxy 502).
 POST_AUTH_AMBIGUOUS = """#!/bin/sh
@@ -474,20 +530,65 @@ def test_a_github_401_with_only_an_auth_phrase_is_unauthenticated(
 def test_a_post_auth_timeout_is_unreachable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # S2: the post-auth timeout branch had no witness; auth passed, then the
-    # reachability call hung.
+    # S2 + F1: auth passes and only the post-auth reachability call overruns
+    # the patched 0.2 s budget. The scripted boundary models cold process start
+    # separately, so the result no longer depends on whether a real cold gh
+    # exec finishes before the 0.2 s wall-clock threshold.
     isolate(tmp_path, monkeypatch)
-    script = write_gh(tmp_path, "gh-post-auth-slow", POST_AUTH_SLOW)
+    script = write_gh(tmp_path, "gh-post-auth-boundary", "#!/bin/sh\nexit 1\n")
     monkeypatch.setenv("PACT_GH", str(script))
     monkeypatch.setattr(cli, "GITHUB_READINESS_TIMEOUT_SECONDS", 0.2)
+    runner = FakeGhRunner("timeout")
+    assert runner.startup_seconds > 0.2
+    inject_gh_runner(monkeypatch, runner)
 
     code, payload = run_doctor(capsys)
     assert code == 0, payload["errors"]
     readiness = payload["github_readiness"]
     assert readiness["state"] == "unreachable"
+    assert readiness["reason"] == (
+        "gh api failed after a successful auth check: "
+        "gh api timed out after 0.2s"
+    )
     assert "after a successful auth check" in readiness["reason"]
     assert "timed out after 0.2s" in readiness["reason"]
-    assert len(github_warnings(payload)) == 1
+    assert github_warnings(payload) == [
+        f"github readiness: unreachable -- {readiness['reason']}"
+    ]
+    # Timeout is reached only in the post-auth wait; the real probes ran both
+    # calls with the patched production timeout and the pinned argv.
+    assert [args[0] for args, _ in runner.calls] == [str(script), str(script)]
+    assert [args[1:] for args, _ in runner.calls] == EXPECTED_GH_PROBE_ARGV
+    assert [timeout for _, timeout in runner.calls] == [0.2, 0.2]
+    assert runner.timed_out_calls == [runner.calls[1][0]]
+
+
+def test_a_post_auth_success_is_ready_without_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fast-success control for the same scripted boundary: when the post-auth
+    # reachability call answers within the budget, the timeout branch is not
+    # taken and the warning-class row stays silent.
+    isolate(tmp_path, monkeypatch)
+    script = write_gh(tmp_path, "gh-post-auth-success", "#!/bin/sh\nexit 1\n")
+    monkeypatch.setenv("PACT_GH", str(script))
+    monkeypatch.setattr(cli, "GITHUB_READINESS_TIMEOUT_SECONDS", 0.2)
+    runner = FakeGhRunner("ready")
+    inject_gh_runner(monkeypatch, runner)
+
+    code, payload = run_doctor(capsys)
+    assert code == 0, payload["errors"]
+    assert payload["errors"] == []
+    readiness = payload["github_readiness"]
+    assert readiness["state"] == "ready"
+    assert readiness["reason"] == (
+        "gh is authenticated and GitHub answered (rate limit 5000)"
+    )
+    assert github_warnings(payload) == []
+    assert [args[0] for args, _ in runner.calls] == [str(script), str(script)]
+    assert [args[1:] for args, _ in runner.calls] == EXPECTED_GH_PROBE_ARGV
+    assert [timeout for _, timeout in runner.calls] == [0.2, 0.2]
+    assert runner.timed_out_calls == []
 
 
 def test_a_post_auth_ambiguous_failure_is_unreachable(

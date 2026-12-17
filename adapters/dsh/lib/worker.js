@@ -18,14 +18,29 @@
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { ensurePrivateDir } from './state_paths.js';
 
 const START_TIMEOUT_MS = 20000;
 const DEFAULT_TIMEOUT_MS = 60000;
 //: How long a respawn waits for the old child to leave before SIGKILL.
 const CHILD_EXIT_TIMEOUT_MS = 5000;
+//: Capabilities this client advertises and requires from the Python worker.
+export const SUPPORTED_ENVELOPE_VERSIONS = Object.freeze([1, 2]);
+export const REQUIRED_DIRECTIVES = Object.freeze(['turn_stop']);
+export const WORKER_CAPABILITY_MISSING = 'worker_capability_missing';
+export const WORKER_CAPABILITY_MALFORMED = 'worker_capability_malformed';
+
+/** A structured failure of worker capability negotiation (never silent success). */
+export class WorkerCapabilityError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'WorkerCapabilityError';
+    this.code = code;
+  }
+}
 
 //: How many tree moves one evaluation may absorb. The worker refuses a stale
 //: request BEFORE it dispatches any hook, so a retry cannot double-apply a
@@ -40,6 +55,90 @@ export function socketPathFor(stateRoot, pid = process.pid) {
   const stem = `dsh-${pid}-${socketCounter}.sock`;
   if (stateRoot) return path.join(String(stateRoot), 'pact-harness', stem);
   return path.join(os.tmpdir(), 'pact-harness', stem);
+}
+
+/**
+ * Validate/create the adapter-owned socket parent as a real 0700 directory.
+ * The operator-owned state root (and the platform temp directory) may be
+ * aliases; everything below them is validated without following symlinks.
+ * Returns the validated absolute socket path in the caller's spelling (keeping
+ * macOS /var aliases short enough for AF_UNIX's sun_path limit).
+ */
+export function preparePrivateSocketPath(socketPath, stateRoot) {
+  const absoluteSocket = path.resolve(String(socketPath));
+  const parent = path.dirname(absoluteSocket);
+  let canonicalDir;
+  if (stateRoot) {
+    const root = path.resolve(String(stateRoot));
+    const relative = path.relative(root, parent);
+    if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+      const segments = relative === '' ? [] : relative.split(path.sep);
+      canonicalDir = ensurePrivateDir(root, segments, { mode: 0o700 });
+    }
+  }
+  if (!canonicalDir && !stateRoot) {
+    const tempRoot = path.resolve(os.tmpdir());
+    const relative = path.relative(tempRoot, parent);
+    const parts = relative.split(path.sep);
+    if (relative === '' || parts[0] !== 'pact-harness') {
+      throw new Error('pact-dsh: refusing an unconfined default worker socket directory');
+    }
+    canonicalDir = ensurePrivateDir(tempRoot, parts, { mode: 0o700 });
+  }
+  if (!canonicalDir) {
+    // A custom absolute socket path outside stateRoot: validate/create its
+    // parent itself. Never chmod the shared temp root or a filesystem root.
+    const canonicalTemp = (() => { try { return realpathSync(os.tmpdir()); } catch { return path.resolve(os.tmpdir()); } })();
+    let canonicalParent;
+    try { canonicalParent = realpathSync(parent); } catch { canonicalParent = null; }
+    if (parent === path.resolve(os.tmpdir()) || canonicalParent === canonicalTemp || parent === path.parse(parent).root) {
+      throw new Error(`pact-dsh: refusing a shared or root worker socket directory: ${parent}`);
+    }
+    canonicalDir = ensurePrivateDir(parent, [], { mode: 0o700 });
+  }
+  // Keep the caller's validated spelling: canonicalising a platform alias
+  // such as macOS /var -> /private/var can push a socket past AF_UNIX's
+  // sun_path limit. ensurePrivateDir proved canonicalDir is the same real
+  // owned 0700 directory; the leaf is bound inside it.
+  return absoluteSocket;
+}
+
+function validateWorkerProtocol(response) {
+  const protocol = response?.protocol;
+  if (protocol === undefined || protocol === null) {
+    throw new WorkerCapabilityError(
+      WORKER_CAPABILITY_MISSING,
+      'worker did not advertise its protocol capabilities; the worker is older than this client requires',
+    );
+  }
+  if (typeof protocol !== 'object' || Array.isArray(protocol)) {
+    throw new WorkerCapabilityError(
+      WORKER_CAPABILITY_MALFORMED,
+      'worker protocol banner is malformed: expected an object with envelopeVersions and directives arrays',
+    );
+  }
+  const versions = protocol.envelopeVersions;
+  const directives = protocol.directives;
+  if (
+    !Array.isArray(versions) ||
+    !versions.every((value) => Number.isInteger(value)) ||
+    !Array.isArray(directives) ||
+    !directives.every((value) => typeof value === 'string')
+  ) {
+    throw new WorkerCapabilityError(
+      WORKER_CAPABILITY_MALFORMED,
+      'worker protocol banner is malformed: envelopeVersions must be integers and directives must be strings',
+    );
+  }
+  const missingVersions = SUPPORTED_ENVELOPE_VERSIONS.filter((value) => !versions.includes(value));
+  const missingDirectives = REQUIRED_DIRECTIVES.filter((value) => !directives.includes(value));
+  if (missingVersions.length > 0 || missingDirectives.length > 0) {
+    const missing = [...missingVersions.map((v) => `envelope v${v}`), ...missingDirectives].join(', ');
+    throw new WorkerCapabilityError(
+      WORKER_CAPABILITY_MISSING,
+      `worker does not provide required capabilities: ${missing}`,
+    );
+  }
 }
 
 /** Send one JSON request over a unix socket and read one JSON response. */
@@ -183,7 +282,7 @@ export class HarnessWorker {
     this.generation += 1;
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
-    mkdirSync(path.dirname(this.socketPath), { recursive: true });
+    this.socketPath = preparePrivateSocketPath(this.socketPath, this.stateRoot);
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {
@@ -302,6 +401,8 @@ export class HarnessWorker {
               event,
               state_root: this.stateRoot,
               timeout_s: Math.max(1, Math.floor(this.timeoutMs / 1000)),
+              supported_envelope_versions: [...SUPPORTED_ENVELOPE_VERSIONS],
+              required_capabilities: [...REQUIRED_DIRECTIVES],
             },
             this.timeoutMs,
           );
@@ -327,8 +428,14 @@ export class HarnessWorker {
           );
         }
         if (response?.status === 'error') {
+          if (response.code) {
+            throw new WorkerCapabilityError(response.code, response.error ?? 'worker reported an evaluation error');
+          }
           throw new Error(response.error ?? 'worker reported an evaluation error');
         }
+        // A successful evaluation must carry the capability banner. A legacy
+        // worker that omits it cannot enforce v2/turn_stop, so fail explicitly.
+        validateWorkerProtocol(response);
         if (!response?.envelope) throw new Error('worker returned no envelope');
         return response.envelope;
       },
@@ -336,6 +443,91 @@ export class HarnessWorker {
         onRetry: async () => {
           if (this.stopped) {
             throw new Error('worker stopped during evaluation; refusing to retry');
+          }
+          await this.#respawn();
+        },
+      },
+    );
+  }
+
+  /**
+   * Resolve the project-memory target through the pinned Python resolver.
+   *
+   * No path is guessed in JavaScript: the worker loads the pinned plugin's
+   * own resolver and drift helpers. Typed resolver errors are returned as
+   * {status: 'error', ok: false, code, message}; infrastructure failures
+   * throw and stale workers respawn under the same discipline as evaluate.
+   */
+  resolveProjectMemory(input, projectDir, sessionId, stateRoot, teamName) {
+    const options = input && typeof input === 'object' && !Array.isArray(input)
+      ? input
+      : { cwd: input, projectDir, sessionId, stateRoot, teamName };
+    const run = () => this.#resolveProjectMemoryOnce(options);
+    const next = this.queue.then(run, run);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async #resolveProjectMemoryOnce(options) {
+    return retryStale(
+      async () => {
+        if (this.stopped) {
+          throw new Error('worker was stopped before dispatch; refusing to resolve project memory');
+        }
+        try {
+          await this.start();
+        } catch (error) {
+          throw staleTreeError(`worker failed to start: ${error?.message ?? error}`);
+        }
+        let response;
+        try {
+          response = await requestOverSocket(
+            this.socketPath,
+            {
+              type: 'resolve_project_memory',
+              cwd: options.cwd,
+              projectDir: options.projectDir,
+              sessionId: options.sessionId,
+              stateRoot: options.stateRoot ?? this.stateRoot,
+              teamName: options.teamName ?? null,
+              timeout_s: Math.max(1, Math.floor(this.timeoutMs / 1000)),
+            },
+            this.timeoutMs,
+          );
+        } catch (error) {
+          if (error?.preDispatch === true && !this.stopped) {
+            throw staleTreeError(
+              `worker unreachable before dispatch: ${error?.message ?? error}`,
+            );
+          }
+          throw error;
+        }
+        if (response?.status === 'stale-tree') {
+          if (this.stopped) {
+            throw new Error('worker was stopped during project-memory resolution; not retrying');
+          }
+          throw staleTreeError(
+            'worker tree identity changed while running; refusing to answer from stale gates',
+          );
+        }
+        if (response?.status === 'error') {
+          if (typeof response.code !== 'string' || !response.code) {
+            throw new Error('worker returned a project-memory error without a typed code');
+          }
+          return response;
+        }
+        if (response?.status !== 'ok' || response?.ok !== true || !response?.target) {
+          throw new Error('worker returned an unreadable project-memory resolution');
+        }
+        return response;
+      },
+      {
+        onRetry: async () => {
+          if (this.stopped) {
+            throw new Error('worker stopped during project-memory resolution; refusing to retry');
           }
           await this.#respawn();
         },

@@ -32,7 +32,11 @@ What that does, in order:
 
 ### From the registry
 
-The bridge package is published as `@pact-harness/dsh`. A profile can install it directly:
+The bridge package is published as `@pact-harness/dsh` for earlier releases. For
+**v0.11.1**, the npm publish job succeeded but registry propagation was pending at
+close-out, so v0.11.1 npm availability is not claimed verified
+(see [CHANGELOG.md](../../CHANGELOG.md)); the registry command below is not a
+v0.11.1 availability claim. A profile can install the package directly:
 
 ```
 dsh plugin --profile pact add @pact-harness/dsh
@@ -231,9 +235,33 @@ nothing acts. `off` means the bridge drops that gate's directives at every rende
 sink (the hook still runs — the contract cannot skip one registration), so such a
 gate's non-directive side effects still happen; the matrix records them. Vendor
 `PACT_*` mode knobs compose as an AND constraint with the table and are recorded
-in the activation record. The two defaults read `tool_input.command`, which DSH
-supplies under the identical key, so no mapping sits between the gate and its
-input.
+in the activation record.
+
+Both default enforced gates have `parity: proven` in the
+[gate matrix](conformance/gate-matrix.json). `git_commit_check` reads
+`tool_input.command`, which DSH supplies under the identical key; no mapping sits
+between that gate and its input. `merge_guard_pre` reads the same key but its
+proven parity also rests on a one-use approval lifecycle that ends in
+`merge_guard_post`, not on key identity alone. A fresh final-code runtime
+receipt, `EV-RUNTIME-F01-ARMS` under
+`docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/`,
+drives the real adapter wire through the real `HarnessWorker` and Python worker
+into the pinned pre/post hooks over 14 fresh-state arms with synthetic DSH-shaped
+tool envelopes and a scratch approval (producer-confirmed 379/379 predicates,
+`comparison.result: match`). A native successful guarded merge retires the token
+immediately — a next identical pre-call is denied. A compound command whose
+guarded merge succeeded but whose later leg failed is normalized to a string
+`error` with typed `is_interrupt: false` and still retires; conflict or another
+non-merge failure keeps the token active. Known interruption and unknown
+interruption (typed `null` mapping fail-closed to `is_interrupt: true`) keep it;
+DSH native Bash foreground success is normalized at the adapter boundary to the
+flat result the pinned post-hook reads; foreground `terminal_send` canonicalized
+to Bash follows the same retirement path. Background and promoted terminal calls
+keep the token. `AskUserQuestion` approval mints it and cancellation never does,
+and four un-normalized negative result shapes keep it. This is deterministic
+evidence from the real pinned bridge, worker and hooks — not a live GitHub merge,
+installed-host policy enforcement or model-facing receipt. Every other refusing
+gate remains `shadow` and ineligible until its mapping is proven.
 
 `pact mode` prints the effective table (`gate | event | control | mode | source |
 parity | eligible`), `pact mode --json` the machine form, and edits are written
@@ -252,23 +280,24 @@ rendered from that file; a stale block fails `test_gate_matrix.py`.
 <!-- gate-matrix:begin -->
 | gate | kind | event | matcher | control | mode | parity | witness / blockedBy |
 |---|---|---|---|---|---|---|---|
-| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, real force-push denied through the DSH frame); adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced) |
+| `merge_guard_pre` | hook | PreToolUse | `Bash` | deny | enforce | proven | docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json (fresh final-code real runtime receipt, schemaVersion 2: real adapter wire → real HarnessWorker → real Python worker → pinned merge_guard_pre and merge_guard_post executed 14 fresh-state arms with synthetic DSH-shaped tool envelopes and a scratch merge approval; producer-confirmed 379/379 predicates, comparison.result match). Native successful approved merge retires immediately and the next identical pre is denied; a compound command whose guarded merge succeeded then notify failed carries string error + is_interrupt:false and retires; conflict/non-merge failure keeps the token active; known interruption and unknown typed-null interruption fail closed to is_interrupt:true and keep it active; foreground terminal_send still retires; background/promoted terminal_send keep it; AskUserQuestion approval mints and Cancel never mints; four un-normalized negative controls (nonzero, string exitCode, missing stderr, present signal) keep it. Evidence is deterministic real pinned hooks through the real worker, not a live GitHub merge or an installed-host/model run); adapters/dsh/test/worker.test.js (real vendored hook, real force-push denied through the DSH frame); adapters/dsh/test/approval.test.js (W-APR-1 merge_guard_pre: deny rendered only when enforced) |
 | `git_commit_check` | hook | PreToolUse | `Bash` | deny | enforce | proven | adapters/dsh/test/worker.test.js (real vendored hook, staged secret denied through the DSH frame; P2 case); adapters/dsh/test/approval.test.js (W-APR-1 git_commit_check: deny rendered only when enforced) |
 | `bootstrap_gate` | hook | PreToolUse | — | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 bootstrap_gate: deny rendered only when enforced); adapters/dsh/test/approval.test.js (W-APR-2 bootstrap_gate: ask round-trip; never downgraded to allow/deny); blocked: P2 input parity: unproven; P3 verdict parity: no witness; false-positive risk; promote last |
-| `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 wait_filler_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; low value |
-| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 dispatch_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness |
-| `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 worktree_guard: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; UNVERIFIED-1: PACT_WORKTREE_PATH reaching hook children |
+| `wait_filler_gate` | hook | PreToolUse | `Bash` | deny | shadow | blocked | docs/review/dsh-behavioral-parity-2026-12-16/probes/l3-gates-file-shell/lane-findings.json (GATE-wait_filler_gate, RCPT-L3-006: historical frozen deterministic probe, not a fresh final-code receipt; scoped deterministic core parity only for probed commands — native bash tool_input.command and native terminal_send canonicalized to Bash command matched direct-oracle filler denies, tier-3 FILLER-LOCK wording and safe controls; shadow/enforce/off decisions matched decisions.js); adapters/dsh/test/approval.test.js (W-APR-1 wait_filler_gate: deny rendered only when enforced); blocked: scoped deterministic core parity covers probed commands only; no blanket P2/P3 parity claim; P1 emitter/host policy evidence: genuine DSH host tool-call emission not captured — events.toolEvent supplied synthetic tool.pre only (UNKNOWN); P4 host rendering/policy evidence: genuine host enforcement and model-visible denial not witnessed — deterministic decisions.js only (UNKNOWN); P5 fail-direction evidence: not exercised by a fresh witness (UNKNOWN); P6 doctor-visibility evidence: not exercised by a fresh witness (UNKNOWN); independent verification of the scoped probe as a promotion witness is outstanding; low value: prioritization only, not parity evidence |
+| `dispatch_gate` | hook | PreToolUse | `Agent` | deny | shadow | absent | docs/review/dsh-behavioral-parity-2026-12-16/probes/l4-gates-coordination/receipts/RCPT-L4-002.json (historical frozen deterministic bridge probe, not a fresh final-code receipt: the observed agent.spawn.pre payload carried native, subagent_type, name, prompt and description — no team_name; core deny legality matched the direct hook for probed frames; the long-inline-mission WARN was an upstream inject advisory lost by the baseline renderer, reconciled under F-02/A11-A12); vendor/pact-plugin/pact-plugin/hooks/dispatch_gate.py:365-371,483-519 (pinned v4.9.5 actual reads: subagent_type and name drive deny legality; prompt drives only the advisory inline-mission heuristic; no team_name local exists — session team is resolved from pact-session-context.json via get_team_name(), then registered member names and assigned tasks are checked against that resolved team); adapters/dsh/test/approval.test.js (W-APR-1 dispatch_gate: deny rendered only when enforced); blocked: P2 input parity beyond the probed frames: unproven; P3 verdict parity beyond the probed frames: no complete DSH-frame witness; P4-P6 host rendering, fail direction and doctor visibility: not established as a promotion witness |
+| `worktree_guard` | hook | PreToolUse | `Edit\|Write` | deny | shadow | blocked | docs/review/dsh-behavioral-parity-2026-12-16/probes/l3-gates-file-shell/lane-findings.json (GATE-worktree_guard, RCPT-L3-007: historical frozen deterministic probe, not a fresh final-code receipt; conditional deterministic hook parity only when the probe harness injects PACT_WORKTREE_PATH into the worker environment — probed native edit/write and str_replace_editor alias canonicalized to file_path matched the oracle allow/deny actions and reasons, raw and enforce; without the injected env both are a silent no-op); adapters/dsh/test/approval.test.js (W-APR-1 worktree_guard: deny rendered only when enforced); blocked: UNVERIFIED-1: actual DSH host activation supplying and propagating PACT_WORKTREE_PATH to hook children is UNKNOWN — conditional probe parity used harness-injected env only; P1 emitter/host environment: genuine host tool.pre emission and host activation env not captured (UNKNOWN); P4 host rendering/policy evidence: genuine host enforcement of worktree_guard not witnessed — decisions.js only (UNKNOWN); P5 fail-direction evidence: not exercised by a fresh witness (UNKNOWN); P6 doctor-visibility evidence: not exercised by a fresh witness (UNKNOWN); independent verification of the conditional deterministic probe as a promotion witness is outstanding |
 | `pin_staleness_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 pin_staleness_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; inert: the marker writer is never reached (#1651) |
 | `pin_caps_gate` | hook | PreToolUse | `Edit\|Write` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 pin_caps_gate: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness; promote after worktree_guard |
 | `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 task_claim_gate: no-deny row; additive directives render nothing); blocked: never denies (control: none); not promotable |
-| `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate: deny rendered only when enforced); blocked: G-39; G-40; G-41; P2 input parity; P3 verdict parity |
+| `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | docs/review/dsh-behavioral-parity-2026-12-16/probes/l4-gates-coordination/receipts/RCPT-L4-004.json (historical frozen deterministic coordination probe, not a fresh final-code receipt: normalized DSH team_task_update cannot express the composite owner-plus-dependency write, so the shipped variety-deny branch is unreachable from normalized frames; a raw direct composite still reaches the hook and is denied, while the normalized real-worker path is silent); adapters/dsh/index.js:1499-1512,2400,2436-2518 (bridge refuses a native composite ownership-plus-dependency team_task_update before evaluation, mode-independent; admitted pre-execute inject directives render once in order through exec.agent.inject, notify only logs a warning, and an absent or failing sink emits structured INJECT_SINK_UNAVAILABLE or INJECT_SINK_FAILED with delivery:not_delivered); adapters/dsh/test/pre_advisories.test.js (A12 composite_warns_and_mutates_nothing: four composite spellings are refused COMPOSITE_TASK_WRITE_UNREPRESENTABLE with next() never invoked and no mutation, while owner-only and dependency-only writes proceed; inject_once_on_allowed, notify_logged_not_injected, absent_sink_warns_once, failed_sink_warns_not_delivered_and_keeps_allow, refusal_suppresses_inject_and_keeps_deny and off_emits_nothing: admitted injects render once in emitted order, notify is never injected, an absent sink warns once structured not_delivered, a throwing sink warns per failed attempt structured not_delivered while keeping the allow decision, refusals suppress advisories, off renders nothing); adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate: deny rendered only when enforced); blocked: normalized team_task_update frames cannot express the composite owner-plus-dependency write; the bridge refuses it before evaluation so the raw variety-deny branch cannot fire from normalized frames — in docs/roadmap.md G-39 and G-40 are DONE and G-41 is DECLARED + WITNESSED; those historical tracker states are not parity proof; P4 inject/notify rendering gap from the frozen baseline is reconciled under F-02: admitted injects render once in order, notify only warns, and absent/failing sinks emit structured warnings; that reconciliation is not a complete verdict-parity witness; P2 input parity beyond the probed normalized frames: unproven; P3 complete verdict parity: no DSH-frame promotion witness for the shipped normalized surface; P5 fail-direction and P6 doctor-visibility promotion evidence: outstanding; independent verification of a promotion witness is outstanding |
 | `stop_background_gate` | hook | Stop | — | block | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 stop_background_gate: block rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no witness |
-| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | adapters/dsh/test/approval.test.js (W-APR-1 validate_handoff: block rendered only when enforced); blocked: P4: no DSH SubagentStop control channel; subagent/end discards directives |
-| `acceptance_stall_launcher` | hook | PreToolUse | `^(Agent\|Bash\|CronCreate\|CronDelete\|Edit\|EnterWorktree\|ExitWorktree\|KillShell\|MultiEdit\|NotebookEdit\|Poll\|PushNotification\|REPL\|RemoteTrigger\|SendMessage\|Task\|TaskCreate\|TaskStop\|TaskUpdate\|Workflow\|Write)$` | deny | shadow | absent | python/tests/test_matcher_bridge_witness.py (W-B2: the real v4.9.4 launcher runs for Agent and Write through the Claude Code adapter frame on the harness ABI path; launch_error None, no timeout, exit 0, no traceback. W-B2 does not exercise the DSH bridge, so P3 verdict parity stays absent); adapters/dsh/test/approval.test.js (W-APR-1 acceptance_stall_launcher: deny rendered only when enforced); blocked: P2 input parity: unproven; P3 verdict parity: no DSH-frame parity witness; the gate's origin/host assumptions are Claude-Code-shaped; shadow only until a DSH-frame parity witness exists |
+| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json (fresh boundary receipt, schemaVersion 2, comparison.result match, every predicate true: installed DSH provides no Claude-Code SubagentStop hook-control channel and its observe-only subagent/end supplies no transcript, last_assistant_message, background_tasks, stop_hook_active or hook_event_name; the real worker adapter forwards only provider and stopReason and discards transcript, last message, background jobs and loop-guard inputs before validate_handoff; installed optional camelCase lastAssistantMessage is not forwarded either; no adapter runtime warning is emitted — the product-scope limit is documentation-level only; this proves the external host boundary, not semantic HANDOFF validation parity); adapters/dsh/test/approval.test.js (W-APR-1 validate_handoff: block rendered only when enforced); blocked: P4 product-scope external limit proven by fresh EV-BOUND-D08: no DSH SubagentStop hook-control channel; observe-only subagent/end discards transcript, last_assistant_message, background_tasks, stop_hook_active (and hook_event_name/agent_type/session_crons) before validate_handoff; upstream v4.9.5 SubagentStop inputs never reach the hook; adapter emits no runtime warning and docs-only visibility is deliberate; semantic HANDOFF validation parity is not achievable on this host: the inputs validate_handoff reads are never supplied, so it stays shadow / parity blocked and is not promotable; frozen verdict remains the scoped UNSUPPORTED_VERIFIED (external host limit, not a fabricated capability) |
+| `acceptance_stall_launcher` | hook | PreToolUse | `^(Agent\|Bash\|CronCreate\|CronDelete\|Edit\|EnterWorktree\|ExitWorktree\|KillShell\|MultiEdit\|NotebookEdit\|Poll\|PushNotification\|REPL\|RemoteTrigger\|SendMessage\|Task\|TaskCreate\|TaskStop\|TaskUpdate\|Workflow\|Write)$` | deny | shadow | blocked | docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json (fresh final-code real runtime receipt, schemaVersion 2: real adapter wire → real HarnessWorker → real Python worker → pinned acceptance_stall_launcher executed in fresh state for calls 1–6 under both enforce and shadow paths; producer-confirmed 209/209 predicates, comparison.result match). Enforce path: calls 1–2 return next (allowed warm-up), calls 3–4 pinned launcher denies without turn_stop in envelope v1, calls 5–6 pinned deny plus validated envelope v2 turn_stop {continue:false, stop_reason} from the hook; bridge returns the strict PreToolDecision deny shape {kind, reason} only, appends bounded PACT_TURN_STOP_GUIDANCE at calls 5–6 and logs one structured turn_stop_requested warning, with no early stop guidance or turn_stop on calls 1–4. Shadow control: all calls 1–6 return next and never enforce or steer despite identical counts/stopped latch and the same v2 intent shadowed at calls 5–6. This is deterministic real bridge + pinned launcher evidence, not a live installed-host/model turn); docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json (fresh boundary receipt for EXT-F05, schemaVersion 2, comparison.result match, every predicate true: installed DSH PreToolDecision accepts only allow/deny/cancel/ask; deny materializes a failed canonical result; concludeTurn is available only on ToolExecutionSuccess; there is no graceful forced turn-end channel from a denied pre-execute. The real pinned worker call 5 preserves deny + v2 turn_stop, and the adapter's enforce wire emits the strict deny reason containing the explicit bounded PACT_TURN_STOP_GUIDANCE telling the model/user to stop; this is an honest diagnostic, not host-managed graceful turn end. The earlier calls 1–4 in this boundary fixture had incidental bootstrap_gate co-denial and are not claimed allowed there; the fresh-state runtime receipt above separately proves calls 1–2 allowed and calls 3–4 pinned deny only); adapters/dsh/test/approval.test.js (W-APR-1 acceptance_stall_launcher: deny rendered only when enforced); blocked: P4 / EXT-F05 external host limit proven by fresh EV-BOUND-F05: installed DSH admits only allow/deny/cancel/ask PreToolDecision, deny materializes a failed result and concludeTurn exists only on ToolExecutionSuccess; no graceful turn-end control channel exists, so the adapter diagnostic guidance cannot itself end the turn (closed_documented_external_limit, not parity promotion); fresh EV-RUNTIME-D7-CALLS proves the deterministic threshold/reason, v2 turn_stop intent and strict deny+guidance diagnostic paths plus shadow never steering; it does not witness an installed live host/model turn actually ending after guidance; P1 genuine installed-host tool.pre emission, P4 live host policy/rendering, P5 fail-direction and P6 doctor-visibility promotion evidence remain unwitnessed; independent verification of a promotion witness is outstanding; stays shadow, parity blocked and ineligible: the final turn stop is only explicit truthful guidance to the model/user, never a claim of host-managed graceful termination |
 | `run_code_capability` | policy | tool.pre | `run_code` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 run_code_capability: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js policy cases are the witness |
 | `native_dispatch` | policy | agent.spawn.pre / tool.pre | `dispatch channels` | deny | shadow | absent | adapters/dsh/test/approval.test.js (W-APR-1 native_dispatch: policyRefusal + per-gate mode; sink evidence: wire.test.js); blocked: P2 input parity: unproven; P3 verdict parity: wire.test.js allow/deny matrix is the witness |
 <!-- gate-matrix:end -->
 
+**Product-scope limit: SubagentStop validation on DSH.** DSH has no SubagentStop control channel; subagent/end discards transcript, last_assistant_message, background_tasks and stop_hook_active before validate_handoff. The fresh boundary proof `EV-BOUND-D08` under `docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/` confirms the installed host API is not the Claude Code SubagentStop hook-control channel: its observe-only `subagent/end` supplies none of the transcript, last assistant message, background tasks, stop-hook or hook-event inputs (including `hook_event_name`, `agent_type` and `transcript_path`). The real worker adapter forwards only `provider` and `stopReason`; it discards transcript, last message, background jobs and loop-guard inputs before `validate_handoff`, and does not forward the installed optional camelCase `lastAssistantMessage` either. The pinned upstream v4.9.5 SubagentStop hook inputs therefore never reach validate_handoff on DSH, so `validate_handoff` stays shadow and parity blocked and cannot be promoted on this host. PACT declares this surface as **product scope**, not as a fabricated capability: it is listed in [`docs/platforms/unsupported.md`](unsupported.md) and in the `event.agent.stop` row's honest limit in `docs/conformance/claim-matrix.json`, with literal citations bound by `test_docs_unsupported.py`. This is a documentation declaration only: the adapter deliberately emits no runtime warning for this boundary, and the installed optional camelCase `lastAssistantMessage` on the Cordis `subagent/end` event payload is not forwarded either (its absence is not overclaimed as meaningful). The frozen audit verdict for this boundary stays the scoped `UNSUPPORTED_VERIFIED`; this declaration documents the external host limit rather than claiming parity.
 
 **Promotion policy (all must hold).**
 
@@ -284,8 +313,9 @@ with `parity: absent` must fail `test_gate_matrix.py`. A **runtime** profile or
 activation entry may opt in to enforcing a gate the matrix has not promoted: the
 gate then acts, `pact doctor` exits 0, and it reports
 `gate_enforced_without_parity_runtime: <gate> (source: profile|activation|enforceGates|global)`
-as a warning — runtime truth is the deployment's, while the matrix stays honest. `handoff_ordering_gate`
-stays ineligible until G-39, G-40 and G-41 close.
+as a warning — runtime truth is the deployment's, while the matrix stays honest.
+
+`handoff_ordering_gate` remains shadow, parity blocked and ineligible. In [`docs/roadmap.md`](../roadmap.md) the tracker rows G-39 and G-40 are DONE and G-41 is DECLARED + WITNESSED; those historical tracker states are not parity proof. DSH's normalized `team_task_update` cannot express the composite owner-plus-dependency write that the raw hook's variety branch treats as dispatch wiring. The bridge refuses that composite before evaluation (`COMPOSITE_TASK_WRITE_UNREPRESENTABLE`, independent of mode) and ordinary single-field writes proceed, so the raw variety-deny branch cannot fire from normalized frames. The F-02 advisory rendering gap is reconciled at the pre-execute sink: admitted `inject` directives render once in order through the bridge's message sink, `notify` directives only warn, and an absent or failing sink emits structured `INJECT_SINK_UNAVAILABLE` or `INJECT_SINK_FAILED` records instead of failing silently. The landed A12 tests in `adapters/dsh/test/pre_advisories.test.js` cover both the absent sink and a throwing sink: a throwing sink falls back to structured `INJECT_SINK_FAILED` records and keeps the allow decision (`adapters/dsh/index.js:1499-1512,2400,2436-2518`). That reconciliation does not establish full verdict parity: P2 input parity beyond the probed frames and P3 complete DSH-frame verdict parity remain unproven, and fail-direction and doctor-visibility promotion evidence is still outstanding.
 
 ### Declared enforcement residuals
 
@@ -334,7 +364,7 @@ and policy rows know about and declare rather than hide:
 ## Tool catalog
 
 `adapters/dsh/lib/tool-catalog.json` declares every host tool the bridge sees:
-64 rows (51 live, 9 packaged, 4 bridge) over the 52-name PTC bindings snapshot plus packaged,
+64 tool rows (50 live, 10 packaged, 4 bridge) over the 52-name PTC bindings snapshot plus packaged,
 bridge and unsupported entries. Each row records `native`, the canonical Claude tool it
 maps to (or null), whether it mutates, its channel (`tool`, `dispatch`,
 `ptc-transport`, `bridge`), and its policy: **gated** (some named gate's matcher
@@ -356,12 +386,35 @@ runtime config — the bridge never reads the catalog. The runtime source of tru
 is `NATIVE_ASK_TOOLS` in `adapters/dsh/lib/decisions.js`, bound to these rows in
 both directions by `adapters/dsh/test/tool_catalog.test.js`.
 
-The `observed` block records the composition the snapshot came from, not the
-last time the doctor ran: `dshVersion`, `profile`, `agentPreset` (null means
-deployment-scoped mounting) and `captureScope` (`sdk-bindings`, `global` or
-`agent`). `at` is the date the committed snapshot was observed
-(2026-12-02); P6 recorded no post-repair agent-scope capture, so the block is
-not re-stamped. The bridge pairs it with the activation record's `tools.scope`: the
+The catalog also carries `aliases[]`, three rows with the same fields as a tool
+row plus their canonical target: `pwsh` → `Bash` (gated by
+`merge_guard_pre`), `str_replace_editor` → `Edit` and `apply_patch` → `Edit`
+(both gated by `worktree_guard`). Each is `mutating: true`, channel `tool`,
+`policy: gated`, `availability: packaged` and `evidence: source`; the route
+matches the canonical row, and no alias is claimed as a live observation.
+`apply_patch` is projected onto `Edit` only for the unambiguous single Add or
+Update File target (its `file_path`); multi-target patches and
+Move/Rename/Delete are explicitly limited and never projected onto the first
+path. The runtime table `TOOL_ALIASES` exported by `adapters/dsh/lib/tools.js`
+and the catalog `aliases` set must be identical: the validator rejects an
+undeclared runtime alias, a catalog-only alias and a target mismatch. `pact
+doctor` prints the static declaration (`tool aliases : 3 declared (...) ;
+static export agreement only, live validation unavailable`) and still reports
+that no fresh activation record exists, so live validation is unavailable for
+that run. `ralph` and `workflow` stay their own raw `tool`-channel rows
+(canonical equal to native), mutating and gated by `native_dispatch`, with
+`availability: packaged` and `evidence: witness` (synthetic worker only) or
+`source` respectively; neither claims native host exposure.
+
+The `observed` block is the composition the dated snapshot came from — not the
+last time the doctor ran and not a current behaviour claim: `dshVersion`
+`0.2.2-rc.5`, `profile` `pact`, `agentPreset` null (deployment-scoped
+mounting), `captureScope` `sdk-bindings` and `at` `2026-12-02`.
+**Dated snapshot and scope warning.** The committed observation is older than
+the current runtime and is **UNASSESSED** against it; it supports no current
+behaviour claim and was not recaptured or re-stamped by this remediation. P6
+recorded no post-repair agent-scope capture. The bridge pairs the observation
+with the activation record's `tools.scope`: the
 lead's `agent/created` capture reads the agent-scoped definitions view, the
 `apply()` write falls back to the deployment-global view, and a later record
 write never downgrades a richer capture. The scope is what lets the doctor
@@ -369,10 +422,11 @@ qualify drift — an `agent` capture makes per-row `catalog_tool_not_live`
 findings meaningful, a `global` capture is reported as one structural
 `catalog_capture_global_scope` warning rather than N row findings, and a legacy
 record without a scope keeps the old per-row behaviour with a
-`catalog_capture_scope_unknown` note. P7 records a real desktop agent-scope
+`catalog_capture_scope_unknown` note. P7 recorded a real desktop agent-scope
 capture (60 names incl. `exit_plan_mode`) in `docs/review/p7-catalog-capture.md`;
-`exit_plan_mode` stays `packaged` by decision, so the committed observed block is
-unchanged.
+that P7 capture is likewise an **older catalog observation and UNASSESSED**
+against the current runtime, with no current behaviour claim. `exit_plan_mode`
+stays `packaged` by decision, so the committed observed block is unchanged.
 
 ## Claim matrix
 
@@ -392,11 +446,16 @@ CP6 is reserved for the first *new* claim, so the doctor render is that rung's
 mechanism while no backfilled row is stamped CP6.
 
 `pact doctor` prints a `claim matrix` header — row counts, the rung spread, and
-the evidence-profile condition the claims hold in (`pact @ 0.2.2-rc.5,
-sdk-bindings capture`) — followed by one line per row, and `--json` carries the
-full `claim_matrix` payload with its `rows`, `failures`, `warnings` and
-`summary`. Evaluator failures are doctor errors and evaluator warnings stay
-warnings; an unreadable matrix is a warning, never a crash.
+the **dated evidence-profile label** from the committed matrix (`pact @
+0.2.2-rc.5, sdk-bindings capture`, observed 2026-12-02) — followed by one line
+per row, and `--json` carries the full `claim_matrix` payload with its
+`rows`, `failures`, `warnings` and `summary`. The label is the static
+backfill's recorded profile (`dshVersion` 0.2.2-rc.5, `profile` pact,
+`agentPreset` null, `captureScope` sdk-bindings, `at` 2026-12-02), retained
+exactly and not re-stamped; it is not a fresh observation of the current host
+and does not turn the dated catalog snapshot into current behaviour evidence.
+Evaluator failures are doctor errors and evaluator warnings stay warnings; an
+unreadable matrix is a warning, never a crash.
 
 Since P7, `docs/conformance/witness-bindings.json` (committed, never auto-derived)
 binds each capability's witness entries to their exact text: the evaluator fails
@@ -545,11 +604,14 @@ append-only so a foreign entry is never truncated, and needs no shell or sandbox
 path — the CI-safe route the lifecycle lane uses instead of a scripted bash append.
 `pact doctor` reports `agent_memory_root` and counts.
 
-The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`):
-35 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
-host transitions (G-41: release/reassign and the declared frame omission),
-worktrees, agent memory, doctor and live isolation, with a completeness guard and
-an abort seam. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
+The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle-lane.yml`).
+Its recorded v0.10.0 close-out result was **36 checks, 0 failed / 0 not run** over a
+throwaway DSH install (G-61 historical evidence), covering stop/wake,
+pause/resume/refresh, host transitions (G-41: release/reassign and the declared
+frame omission), worktrees, agent memory, doctor and live isolation, with a
+completeness guard and an abort seam. That recorded result is historical: it is
+not a fresh lane run on the current pinned v4.9.5 tree, and this document makes
+no current green-run claim. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
 
 ## Warm worker and plugin-tree identity
 
@@ -629,7 +691,6 @@ send `update:` and `question:` messages, and wait on `awaiting_peer_response`,
 whose missed-wake alarm is the vendored `missed_wake_scan` hook. On DSH these
 are the adapter's declared limits, with an interim mitigation in the generated
 DSH platform note, not bridge enforcement.
-
 - **Team config path.** Compiled v4.9.5 prose keeps the `{team_config_path}`
   placeholder literal because DSH has no template engine. The lead substitutes
   `<state-root>/teams/<team_name>/config.json` manually when a team config

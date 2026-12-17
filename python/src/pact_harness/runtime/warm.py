@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import select
 import signal
@@ -47,11 +48,13 @@ from typing import Any, Mapping
 
 from ..errors import PactHarnessError
 from .launch import HookResult
-import signal
 
 from .transport import warm_supported
+from ..contract import DIRECTIVE_CAPABILITIES, ENVELOPE_VERSIONS, TURN_STOP_CAPABILITY
 from .worker_identity import (
+    PrivateDirError,
     TreeUnstableError,
+    ensure_private_dir,
     identity_payload,
     pin_identity,
     remove_identity_record,
@@ -68,6 +71,35 @@ WORKER_START_TIMEOUT_S = 15.0
 
 #: How long a client waits for one hook response beyond the hook's own timeout.
 RESPONSE_GRACE_S = 5.0
+
+#: The capability banner every successful evaluation response carries.
+WORKER_DIRECTIVES = (TURN_STOP_CAPABILITY,)
+_DIRECTIVE_CAPABILITY = {"turn_stop": TURN_STOP_CAPABILITY}
+
+
+def worker_protocol() -> dict[str, list[Any]]:
+    """The capabilities this worker advertises on every successful evaluation."""
+    return {"envelopeVersions": list(ENVELOPE_VERSIONS), "directives": list(WORKER_DIRECTIVES)}
+
+
+def _capability_error(message: str) -> dict[str, Any]:
+    return {
+        "type": "evaluate",
+        "status": "error",
+        "code": "envelope_capability_required",
+        "error": message,
+    }
+
+
+def _client_capabilities(request: Mapping[str, Any]) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """Read the opt-in capability advertisement; absence is the legacy client."""
+    supported: Any = request.get("supported_envelope_versions", [1])
+    required: Any = request.get("required_capabilities", [])
+    if not isinstance(supported, list) or any(type(item) is not int for item in supported):
+        raise ValueError("supported_envelope_versions must be a list of integers")
+    if not isinstance(required, list) or any(not isinstance(item, str) for item in required):
+        raise ValueError("required_capabilities must be a list of strings")
+    return tuple(supported), tuple(required)
 
 
 class WarmTransportError(PactHarnessError):
@@ -306,18 +338,22 @@ class WarmTransport:
         adapter: str = "dsh",
         state_root: str | None = None,
         timeout_s: float | None = None,
+        supported_envelope_versions: list[int] | None = None,
+        required_capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
         """Evaluate one normalised event inside the worker."""
         try:
-            response = self._roundtrip(
-                {
-                    "type": "evaluate",
-                    "adapter": adapter,
-                    "event": dict(event),
-                    "state_root": state_root,
-                },
-                timeout_s,
-            )
+            payload: dict[str, Any] = {
+                "type": "evaluate",
+                "adapter": adapter,
+                "event": dict(event),
+                "state_root": state_root,
+            }
+            if supported_envelope_versions is not None:
+                payload["supported_envelope_versions"] = list(supported_envelope_versions)
+            if required_capabilities is not None:
+                payload["required_capabilities"] = list(required_capabilities)
+            response = self._roundtrip(payload, timeout_s)
         except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
         if response.get("status") == "stale-tree":
@@ -410,6 +446,12 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
 
+    # The socket directory is adapter-owned private state: validate it before
+    # importing hooks or binding anything. The validated spelling is kept for
+    # bind() so a platform alias such as macOS /var does not lengthen the
+    # path past the AF_UNIX sun_path limit; the helper already proved the
+    # final component is a real owned 0700 directory, never a symlink.
+    ensure_private_dir(socket_path.parent)
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
@@ -428,7 +470,6 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     except TreeUnstableError as exc:
         raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         socket_path.unlink()
     except FileNotFoundError:
@@ -552,6 +593,8 @@ def _handle(
         }
     if request.get("type") == "evaluate":
         return _evaluate(request, plugin_root)
+    if request.get("type") == "resolve_project_memory":
+        return _resolve_project_memory(request, plugin_root)
     script = Path(str(request.get("script", "")))
     if not _inside(script, plugin_root):
         return {
@@ -581,6 +624,8 @@ def _handle(
 
 #: How long one evaluation may take before the worker kills it.
 DEFAULT_EVALUATE_TIMEOUT_S = 120.0
+DEFAULT_RESOLVER_TIMEOUT_S = 15.0
+MAX_RESOLVER_TIMEOUT_S = 120.0
 
 
 def _debug(message: str) -> None:
@@ -595,7 +640,13 @@ def _debug(message: str) -> None:
         pass
 
 
-def _fork_call(func, timeout_s: float | None) -> dict[str, Any]:
+def _fork_call(
+    func,
+    timeout_s: float | None,
+    *,
+    response_type: str = "evaluate",
+    error_code: str | None = None,
+) -> dict[str, Any]:
     """Run a callable in a forked child and read back its JSON result.
 
     The evaluation gets its own child so a hung hook cannot wedge the worker;
@@ -621,9 +672,14 @@ def _fork_call(func, timeout_s: float | None) -> dict[str, Any]:
             try:
                 payload = json.dumps(func())
             except BaseException as exc:  # noqa: BLE001 -- reported to the parent
-                payload = json.dumps(
-                    {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
-                )
+                failure: dict[str, Any] = {
+                    "type": response_type,
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                if error_code is not None:
+                    failure.update(ok=False, code=error_code, message=failure["error"])
+                payload = json.dumps(failure)
             with open(path, "w", encoding="utf-8") as out:
                 out.write(payload)
         finally:
@@ -653,15 +709,27 @@ def _fork_call(func, timeout_s: float | None) -> dict[str, Any]:
 
     try:
         if timed_out:
-            return {
-                "type": "evaluate",
-                "status": "error",
-                "error": f"evaluation exceeded {timeout_s:g}s and was killed",
-            }
+            message = (
+                f"evaluation exceeded {timeout_s:g}s and was killed"
+                if response_type == "evaluate"
+                else f"project-memory resolution exceeded {timeout_s:g}s and was killed"
+            )
+            failure = {"type": response_type, "status": "error", "error": message}
+            if error_code is not None:
+                failure.update(ok=False, code=error_code, message=message)
+            return failure
         with open(path, "r", encoding="utf-8") as result_file:
             parsed = json.loads(result_file.read())
     except (OSError, json.JSONDecodeError, ValueError):
-        return {"type": "evaluate", "status": "error", "error": "unreadable evaluation result"}
+        message = (
+            "unreadable evaluation result"
+            if response_type == "evaluate"
+            else "unreadable project-memory resolution result"
+        )
+        failure = {"type": response_type, "status": "error", "error": message}
+        if error_code is not None:
+            failure.update(ok=False, code=error_code, message=message)
+        return failure
     finally:
         try:
             os.unlink(path)
@@ -669,7 +737,21 @@ def _fork_call(func, timeout_s: float | None) -> dict[str, Any]:
             pass
 
     if not isinstance(parsed, dict):
-        return {"type": "evaluate", "status": "error", "error": "evaluation returned a non-object"}
+        message = (
+            "evaluation returned a non-object"
+            if response_type == "evaluate"
+            else "project-memory resolution returned a non-object"
+        )
+        failure = {"type": response_type, "status": "error", "error": message}
+        if error_code is not None:
+            failure.update(ok=False, code=error_code, message=message)
+        return failure
+    if error_code is not None:
+        parsed.setdefault("type", response_type)
+        if parsed.get("status") != "ok":
+            parsed.setdefault("ok", False)
+            parsed.setdefault("code", error_code)
+            parsed.setdefault("message", str(parsed.get("error") or "project-memory resolver failed"))
     return parsed
 
 
@@ -683,16 +765,63 @@ def _evaluate(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
     """
     timeout = request.get("timeout_s")
     timeout_s = float(timeout) if timeout else DEFAULT_EVALUATE_TIMEOUT_S
-    return _fork_call(lambda: _evaluate_now(request, plugin_root), timeout_s)
+    try:
+        supported, required = _client_capabilities(request)
+    except ValueError as exc:
+        return {
+            "type": "evaluate",
+            "status": "error",
+            "code": "invalid_worker_capabilities",
+            "error": f"WorkerCapabilityRequestError: {exc}",
+        }
+    return _fork_call(
+        lambda: _evaluate_now(
+            request,
+            plugin_root,
+            supported_envelope_versions=supported,
+            required_capabilities=required,
+        ),
+        timeout_s,
+    )
 
 
-def _evaluate_now(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
+def _evaluate_now(
+    request: Mapping[str, Any],
+    plugin_root: Path,
+    *,
+    supported_envelope_versions: tuple[int, ...] | None = None,
+    required_capabilities: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     """The evaluation body, run inside the watchdog child."""
     try:
         from ..adapters.registry import get_adapter
         from ..contract import EventV1
         from ..engine import EngineConfig, evaluate
 
+        # Missing advertisement fields mean a legacy client: envelope v1 only,
+        # no optional directive capabilities. New JS explicitly advertises
+        # [1, 2] and ["turn_stop"].
+        supported = tuple(supported_envelope_versions) if supported_envelope_versions is not None else (1,)
+        required = tuple(required_capabilities) if required_capabilities is not None else ()
+        # A required capability must both exist here and be deliverable by an
+        # envelope version the client advertises; otherwise the negotiation is
+        # unsatisfiable and must fail explicitly before any evaluation runs.
+        advertisable: set[str] = set()
+        for candidate in supported:
+            advertisable.update(DIRECTIVE_CAPABILITIES.get(candidate, frozenset()))
+        if required:
+            unavailable = [
+                name for name in required
+                if name not in WORKER_DIRECTIVES or name not in advertisable
+            ]
+            if unavailable:
+                return _capability_error(
+                    "client requires capabilities that are unavailable in the advertised "
+                    "envelope versions: "
+                    + ", ".join(repr(name) for name in unavailable)
+                    + f"; this worker provides: {list(WORKER_DIRECTIVES)!r}; "
+                    + f"supported_envelope_versions={sorted(set(supported))!r}"
+                )
         adapter_id = str(request.get("adapter") or "dsh")
         adapter = get_adapter(adapter_id)
         event = EventV1.from_dict(request.get("event"))
@@ -706,7 +835,31 @@ def _evaluate_now(request: Mapping[str, Any], plugin_root: Path) -> dict[str, An
             base_env=dict(os.environ),
         )
         envelope = evaluate(event, config, adapter=adapter)
-        return {"type": "evaluate", "status": "ok", "envelope": envelope.to_dict()}
+        payload = envelope.to_dict()
+        version = payload["v"]
+        advertised_caps: set[str] = set()
+        for candidate in supported:
+            advertised_caps.update(DIRECTIVE_CAPABILITIES.get(candidate, frozenset()))
+        needed_caps = sorted(
+            {
+                _DIRECTIVE_CAPABILITY[d["kind"]]
+                for d in payload["directives"]
+                if d["kind"] in _DIRECTIVE_CAPABILITY
+            }
+        )
+        missing_caps = [cap for cap in needed_caps if cap not in advertised_caps]
+        if version not in supported or missing_caps:
+            missing_text = ", ".join(repr(cap) for cap in missing_caps) or repr(TURN_STOP_CAPABILITY)
+            return _capability_error(
+                f"envelope v{version} requires capability {missing_text}, which the client did not advertise "
+                f"(supported_envelope_versions={sorted(set(supported))!r})"
+            )
+        return {
+            "type": "evaluate",
+            "status": "ok",
+            "protocol": worker_protocol(),
+            "envelope": payload,
+        }
     except BaseException as exc:  # noqa: BLE001 -- report, never kill the worker
         return {
             "type": "evaluate",
@@ -716,6 +869,25 @@ def _evaluate_now(request: Mapping[str, Any], plugin_root: Path) -> dict[str, An
 
 
 _FORK_TRANSPORT = ForkTransport()
+
+
+def _resolve_project_memory(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
+    """Resolve one pinned project-memory target inside a bounded fork."""
+    from .project_memory import error_response, resolve_project_memory
+
+    raw_timeout = request.get("timeout_s", DEFAULT_RESOLVER_TIMEOUT_S)
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+        return error_response("invalid_resolver_request", "timeout_s must be a positive number")
+    timeout_s = float(raw_timeout)
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        return error_response("invalid_resolver_request", "timeout_s must be a positive number")
+    timeout_s = min(timeout_s, MAX_RESOLVER_TIMEOUT_S)
+    return _fork_call(
+        lambda: resolve_project_memory(plugin_root, request),
+        timeout_s,
+        response_type="resolve_project_memory",
+        error_code="resolver_unavailable",
+    )
 
 
 def _default_state_root() -> Path:
@@ -753,7 +925,9 @@ def spawn_worker(
     start_timeout_s: float = WORKER_START_TIMEOUT_S,
 ) -> WarmWorkerProcess:
     """Start a warm worker and wait until it accepts a connection."""
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    # Validate/repair the private parent before spawning so both the socket
+    # and the identity record live in a real, owned 0700 directory.
+    ensure_private_dir(socket_path.parent)
     env = dict(os.environ if base_env is None else base_env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     # A worker started from a checkout must find the package it is asked to

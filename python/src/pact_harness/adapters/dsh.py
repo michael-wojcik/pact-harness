@@ -122,7 +122,19 @@ class DshAdapter:
             if event.tool.result is not None:
                 frame["tool_response"] = dict(event.tool.result)
             if event.tool.error is not None:
-                frame["error"] = dict(event.tool.error)
+                # A10 / F-01: the pinned PostToolUseFailure branch retires a
+                # merge token from a failed call only when `error` is a string
+                # and `is_interrupt` is not literally True. Emit the typed
+                # message string, never stringify an arbitrary object; an
+                # unknown or missing interrupt flag fails closed as True so a
+                # possibly-interrupted call keeps its token. No message string
+                # means no error key at all, so the hook cannot retire on it.
+                error = event.tool.error
+                message = error.get("message") if isinstance(error, Mapping) else None
+                if isinstance(message, str):
+                    frame["error"] = message
+                    interrupt = error.get("is_interrupt")
+                    frame["is_interrupt"] = interrupt if isinstance(interrupt, bool) else True
             frame["tool_use_id"] = event.tool.call_id
 
         if event.task is not None:

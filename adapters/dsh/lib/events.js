@@ -209,7 +209,12 @@ export function toolEvent(kind, exec, ctx, result) {
       is_sub_dispatch: Boolean(exec?.parent),
     };
     if (result) {
-      if (result.isError) tool.error = { message: String(result.error?.message ?? result.error ?? '') };
+      if (result.isError) {
+        tool.error = {
+          message: String(result.error?.message ?? result.error ?? ''),
+          is_interrupt: classifyToolFailureInterrupt(exec, result),
+        };
+      }
       else if (result.value !== undefined) {
         tool.result = normalizeToolResult(canonical, args, result.value, native);
       }
@@ -218,6 +223,33 @@ export function toolEvent(kind, exec, ctx, result) {
     event.tool = tool;
   }
   return event;
+}
+
+/**
+ * Typed interruption classification for a failed tool call (A08/F-01).
+ *
+ * Only host truth counts: the execution signal and the structured error.info
+ * name/code. Error prose is never inspected. Unknown stays null so the Python
+ * legacy frame can fail closed to is_interrupt:true rather than retire a
+ * merge token on an unproven non-interrupt failure.
+ */
+export function classifyToolFailureInterrupt(exec, result) {
+  const info = result?.error?.info ?? result?.info;
+  if (exec?.signal?.aborted === true) return true;
+  if (info && typeof info === 'object') {
+    if (info.name === 'AbortError') return true;
+    if (info.code === 'TOOL_ABORTED_BEFORE_DISPATCH') return true;
+  }
+  if (exec && exec.signal !== undefined && exec.signal !== null
+    && exec.signal.aborted === false) {
+    return false;
+  }
+  if (info && typeof info === 'object') {
+    const hasName = typeof info.name === 'string' && info.name.length > 0;
+    const hasCode = typeof info.code === 'string' && info.code.length > 0;
+    if (hasName || hasCode) return false;
+  }
+  return null;
 }
 
 /** Build a prompt event from an agent/pre-step payload. */

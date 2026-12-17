@@ -17,8 +17,11 @@ import { buildForgeReadinessRecord } from '../lib/forge_readiness.js';
 import { normalizeConfig } from '../index.js';
 import {
   MESSAGE_BOUND,
+  NOT_APPLICABLE_DELAY_MS,
+  PROBE_TIMEOUT_MS,
   parseRemoteUrl,
   probeAndRecordForgeReadiness,
+  probeReadiness,
   recordForgeReadinessWhenReady,
   repositoryFromCwd,
   resolveStateRoot,
@@ -531,4 +534,167 @@ test('W6: the record is written for the doctor and read by nothing else', () => 
   const bounded = sanitizeMessage('x'.repeat(400));
   assert.ok(bounded.length <= MESSAGE_BOUND);
   assert.ok(bounded.endsWith(' [truncated]'));
+});
+
+test('awaited_ready_observed: caller awaits the typed ready result and record', async (t) => {
+  const stateRoot = scratch('forge-awaited-state-');
+  const cwd = gitRoot({ name: 'awaited' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  const forge = fakeForge({ message: 'authenticated via awaited path' });
+  const result = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(forge), settings: { stateRoot }, cwd, sessionId: 'sess-awaited', env: {}, delayMs: 0,
+  });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.record.status, 'ready');
+  assert.equal(result.record.message, 'authenticated via awaited path');
+  assert.equal(forge.calls.length, 1);
+  const onDisk = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+  assert.deepEqual(onDisk, result.record, 'the awaited result carries the actually written record');
+  assert.equal(fs.statSync(recordPath(stateRoot)).mode & 0o777, 0o600);
+});
+
+async function flushMockTimerContinuations() {
+  // Node's mock timers expose synchronous tick(); await the promise continuations it queued.
+  for (let i = 0; i < 16; i += 1) await Promise.resolve();
+}
+
+test('not_applicable_within_500ms_returns_typed_absent with cleared timer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stateRoot = scratch('forge-na-state-');
+  const cwd = gitRoot({ name: 'na' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  let injected = null;
+  const ctx = { get: () => undefined, inject(names, callback) { injected = callback; } };
+  const promise = recordForgeReadinessWhenReady({ ctx, settings: { stateRoot }, cwd, sessionId: 'sess-na', env: {} });
+  assert.equal(typeof injected, 'function', 'waits for a late forge mount through ctx.inject');
+  // The full 500ms grace advances on mocked time; no real sleep and no probe ran early.
+  t.mock.timers.tick(NOT_APPLICABLE_DELAY_MS - 1);
+  await flushMockTimerContinuations();
+  assert.equal(fs.existsSync(recordPath(stateRoot)), false);
+  t.mock.timers.tick(1);
+  await flushMockTimerContinuations();
+  const result = await promise;
+  assert.equal(result.status, 'not_applicable');
+  assert.equal(result.reason, 'forge-service-absent');
+  assert.equal(result.record.status, 'not-applicable', 'not ready and not fabricated as ready');
+  assert.equal(result.record.service.mounted, false);
+  const onDisk = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+  assert.equal(onDisk.status, 'not-applicable');
+  // The timer is cleared on settlement: a late registration cannot trigger a second probe/write.
+  let lateCalls = 0;
+  fs.rmSync(recordPath(stateRoot), { force: true });
+  injected({ readiness: async () => { lateCalls += 1; return { state: 'ready' }; }, repositoryFromRemote: () => ({}) });
+  await Promise.resolve();
+  assert.equal(lateCalls, 0);
+  assert.equal(fs.existsSync(recordPath(stateRoot)), false);
+});
+
+test('non_repo_is_not_applicable_and_unavailable_state_is_typed_unavailable', async (t) => {
+  const stateRoot = scratch('forge-neg-state-');
+  const plain = scratch('forge-not-git-');
+  const repo = gitRoot({ name: 'unavailable' });
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(plain, { recursive: true, force: true });
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true });
+  });
+  const nonRepoForge = fakeForge({ state: 'ready' });
+  const nonRepo = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(nonRepoForge), settings: { stateRoot }, cwd: plain, sessionId: 'sess-plain', env: {}, delayMs: 0,
+  });
+  assert.equal(nonRepo.status, 'not_applicable');
+  assert.equal(nonRepo.reason, 'repository-unknown');
+  assert.notEqual(nonRepo.record.status, 'ready');
+  assert.equal(nonRepoForge.calls.length, 0, 'no provider probe without a repository');
+  const unavailableForge = fakeForge({ state: 'unavailable', message: 'gh missing' });
+  const unavailable = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(unavailableForge), settings: { stateRoot }, cwd: repo, sessionId: 'sess-unavailable', env: {}, delayMs: 0,
+  });
+  assert.equal(unavailable.status, 'unavailable');
+  assert.equal(unavailable.record.status, 'unavailable');
+  assert.equal(unavailable.record.message, 'gh missing');
+});
+
+test('probe_timeout_bounded: hanging provider settles at the budget with typed timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stateRoot = scratch('forge-timeout-state-');
+  const cwd = gitRoot({ name: 'timeout' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  let aborted = false;
+  const forge = {
+    pluginVersion: '1.2.3',
+    repositoryFromRemote() { return { forge: 'github', owner: 'o', name: 'r' }; },
+    readiness(repository, signal) {
+      signal.addEventListener('abort', () => { aborted = true; });
+      return new Promise(() => {}); // ignores completion forever; respects neither signal nor deadline on its own
+    },
+  };
+  const warnings = [];
+  const logger = { warn(message) { warnings.push(String(message)); } };
+  assert.equal(PROBE_TIMEOUT_MS, 5000);
+  const pending = recordForgeReadinessWhenReady({
+    ctx: ctxFor(forge), settings: { stateRoot }, cwd, sessionId: 'sess-timeout', env: {}, delayMs: 0, logger,
+  });
+  // Not settled early: advance mocked time to the existing probe budget only.
+  t.mock.timers.tick(PROBE_TIMEOUT_MS - 1);
+  await flushMockTimerContinuations();
+  let settledEarly = false;
+  pending.then(() => { settledEarly = true; });
+  await Promise.resolve();
+  assert.equal(settledEarly, false);
+  t.mock.timers.tick(1);
+  await flushMockTimerContinuations();
+  const result = await pending;
+  assert.equal(result.status, 'timeout');
+  assert.equal(result.reason, 'probe-timeout');
+  assert.equal(result.record.status, 'unknown');
+  assert.equal(result.record.detail, 'probe-timeout');
+  assert.equal(aborted, true, 'the probe signal is aborted at the bound');
+  assert.ok(warnings.some((w) => w.includes('probe-timeout')));
+  const onDisk = JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8'));
+  assert.equal(onDisk.status, 'unknown');
+  assert.equal(onDisk.detail, 'probe-timeout');
+  // Direct probeReadiness keeps the same bounded contract with a custom budget.
+  const direct = probeReadiness({ readiness: () => new Promise(() => {}) }, {}, { timeoutMs: 17 });
+  t.mock.timers.tick(17);
+  await flushMockTimerContinuations();
+  const directResult = await direct;
+  assert.equal(directResult.status, 'unknown');
+  assert.equal(directResult.detail, 'probe-timeout');
+});
+
+test('rejection_caught_no_unhandled: provider rejection is logged, typed, never unhandled', async (t) => {
+  const stateRoot = scratch('forge-reject-state-');
+  const cwd = gitRoot({ name: 'reject' });
+  t.after(() => { fs.rmSync(stateRoot, { recursive: true, force: true }); fs.rmSync(path.dirname(cwd), { recursive: true, force: true }); });
+  const unhandled = [];
+  const listener = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', listener);
+  t.after(() => process.off('unhandledRejection', listener));
+  const warnings = [];
+  const logger = { warn(message) { warnings.push(String(message)); } };
+  const forge = fakeForge({ throwError: new Error('provider exploded') });
+  const result = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(forge), settings: { stateRoot }, cwd, sessionId: 'sess-reject', env: {}, delayMs: 0, logger,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(unhandled.length, 0, 'no rejection escaped the awaited path');
+  assert.equal(result.status, 'unavailable');
+  assert.equal(result.reason, 'probe-error');
+  assert.equal(result.record.status, 'unknown');
+  assert.equal(result.record.detail, 'probe-error');
+  assert.equal(result.record.message, 'provider exploded');
+  assert.ok(warnings.some((w) => w.includes('probe-error')), 'rejection is explicitly logged: ' + warnings.join(' | '));
+  // A write failure is also caught and returned as a typed error, never thrown unhandled.
+  const fileStateRoot = path.join(path.dirname(stateRoot), 'forge-state-not-a-dir-' + process.pid);
+  fs.writeFileSync(fileStateRoot, 'not a directory');
+  t.after(() => fs.rmSync(fileStateRoot, { force: true }));
+  const errorResult = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(fakeForge()), settings: { stateRoot: fileStateRoot }, cwd, sessionId: 'sess-write-error', env: {}, delayMs: 0, logger,
+  });
+  assert.equal(errorResult.status, 'error');
+  assert.ok(typeof errorResult.reason === 'string' && errorResult.reason.length > 0);
+  assert.equal(errorResult.record, undefined, 'no fabricated record on write failure');
+  assert.ok(warnings.some((w) => w.includes('forge readiness probe failed')));
+  assert.equal(unhandled.length, 0);
 });

@@ -74,8 +74,32 @@ const settings = (overrides = {}) =>
   normalizeConfig({ mode: 'shadow', enforceGates: ['merge_guard_pre', 'git_commit_check'], ...overrides });
 
 function depsFor(evaluate, ctx, extra = {}) {
+  // Pass-through A18 ownership fixture for legacy wire tests: a resolved
+  // target with no managed block reaches the upstream hook unchanged. The
+  // real resolver/guard/lock integration lives in project_memory_integration.
+  const worker = {
+    resolveProjectMemory: async ({ stateRoot: root }) => {
+      const base = path.join(root ?? '/tmp/pact-wire-fixture-state', 'resolved-project');
+      return {
+        type: 'resolve_project_memory', status: 'ok', ok: true,
+        target: { path: path.join(base, 'CLAUDE.md'), base, realpath: base, exists: false, canonicalProjectRoot: base },
+        baselinePath: path.join(base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+        resolverSource: {},
+      };
+    },
+  };
+  const projectMemoryGuard = {
+    ensureSafeTarget: ({ target }) => ({ ok: true, safe: true, path: target.path, base: target.base }),
+    acquireOwnershipLock: () => ({ ok: true, release() {} }),
+    parseManagedOwnership: () => ({ ok: false, state: 'absent' }),
+    verifyLiveForeignOwner: () => ({ ok: false, reason: 'no managed block in this fixture' }),
+    mergeOwnership: () => ({ ok: false, reason: 'not expected' }),
+    readBaseline: () => null,
+  };
   return {
     logger: ctx.logger,
+    worker,
+    projectMemoryGuard,
     evaluate,
     makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }),
     ...extra,
@@ -750,7 +774,8 @@ test('AskUserQuestion results carry the canonical answers dict for the hooks', (
     error: { message: 'cancelled' },
   });
   assert.equal(failed.tool.result, undefined);
-  assert.deepEqual(failed.tool.error, { message: 'cancelled' });
+  // A08: an absent interrupt signal is typed unknown (null), never inferred.
+  assert.deepEqual(failed.tool.error, { message: 'cancelled', is_interrupt: null });
   const bash = events.toolEvent('tool.post', {
     callId: 'c5',
     name: 'bash',
@@ -876,7 +901,7 @@ test('a failed terminal command keeps the error shape', () => {
     agent,
   }, {}, { isError: true, error: { message: 'terminal session exited' } });
   assert.equal(failed.tool.result, undefined);
-  assert.deepEqual(failed.tool.error, { message: 'terminal session exited' });
+  assert.deepEqual(failed.tool.error, { message: 'terminal session exited', is_interrupt: null });
 });
 
 test('role is derived structurally', () => {
@@ -1733,7 +1758,8 @@ test('an off gate cannot block a tool result', async () => {
 });
 
 test('turn-stop honours the per-gate table', async () => {
-  const shadowCtx = fakeCtx();
+  const jobs = { list: () => [] };
+  const shadowCtx = fakeCtx({ jobs });
   const shadowSteers = [];
   wire(shadowCtx, settings(), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -1743,7 +1769,7 @@ test('turn-stop honours the per-gate table', async () => {
   assert.equal(shadowSteers.length, 0);
   assert.match(shadowCtx.warnings.join('\n'), /would have refused the turn end/);
 
-  const enforceCtx = fakeCtx();
+  const enforceCtx = fakeCtx({ jobs });
   const steers = [];
   wire(enforceCtx, settings({ gates: { stop_background_gate: 'enforce' } }), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -1753,7 +1779,7 @@ test('turn-stop honours the per-gate table', async () => {
   assert.equal(steers.length, 1);
   assert.equal(steers[0].content[0].text, 'jobs running');
 
-  const offCtx = fakeCtx();
+  const offCtx = fakeCtx({ jobs });
   const offSteers = [];
   wire(offCtx, settings({ gates: { stop_background_gate: 'off' } }), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -2282,7 +2308,6 @@ test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-
       task_id: 'task-g39',
       expected_revision: 1,
       action: 'set_dependencies',
-      owner: 'coder-x',
       blocked_by: ['task-1'],
     },
     { agent: { session: { id: 'sess-g39', header: { cwd: project } }, name: 'lead' } },

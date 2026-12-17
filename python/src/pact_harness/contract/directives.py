@@ -58,6 +58,7 @@ DIRECTIVE_KINDS: frozenset[str] = frozenset(
         "compact_instructions",
         "silent",
         "hook_error",
+        "turn_stop",
     }
 )
 
@@ -69,6 +70,28 @@ NOTIFY_LEVELS: frozenset[str] = frozenset({"info", "warning"})
 
 #: How far the runtime got before the hook failed.
 HOOK_ERROR_STAGES: frozenset[str] = frozenset({"launch", "exit", "decode"})
+
+#: Envelope versions this runtime understands. EventV1 stays at version 1;
+#: an envelope version gates which directive kinds may appear inside it (A01).
+ENVELOPE_VERSIONS: tuple[int, ...] = (1, 2)
+
+#: The capability that admits the `turn_stop` directive kind (A01).
+TURN_STOP_CAPABILITY: str = "turn_stop"
+
+#: Capabilities each envelope version provides. Version 1 is frozen: every
+#: kind it knows is always available, and `turn_stop` is not one of them.
+DIRECTIVE_CAPABILITIES: Mapping[int, frozenset[str]] = {
+    1: frozenset(),
+    2: frozenset({TURN_STOP_CAPABILITY}),
+}
+
+#: Policy bound for a turn-stop reason, shared with the decoder sanitizer.
+TURN_STOP_REASON_MAX_CHARS: int = 2000
+
+#: Capabilities a directive kind requires of its envelope version.
+_KIND_CAPABILITIES: dict[str, frozenset[str]] = {
+    "turn_stop": frozenset({TURN_STOP_CAPABILITY}),
+}
 
 #: Fields each kind may populate.
 _KIND_FIELDS: dict[str, frozenset[str]] = {
@@ -82,6 +105,7 @@ _KIND_FIELDS: dict[str, frozenset[str]] = {
     "compact_instructions": frozenset({"text"}),
     "silent": frozenset(),
     "hook_error": frozenset({"hook", "stage", "message", "fatal"}),
+    "turn_stop": frozenset({"continue", "stop_reason"}),
 }
 
 #: Fields each kind must populate.
@@ -96,6 +120,7 @@ _KIND_REQUIRED: dict[str, frozenset[str]] = {
     "compact_instructions": frozenset({"text"}),
     "silent": frozenset(),
     "hook_error": frozenset({"hook", "stage", "message"}),
+    "turn_stop": frozenset({"continue", "stop_reason"}),
 }
 
 
@@ -117,6 +142,9 @@ class Directive:
     fatal: bool = False
     #: The emitting hook's id on inject/notify/block (A11); deny uses `rule`.
     gate: str | None = None
+    #: `continue` is a Python keyword, so the wire field `continue` lives here.
+    continue_: bool | None = None
+    stop_reason: str | None = None
 
     def __post_init__(self) -> None:
         require_enum(self.kind, DIRECTIVE_KINDS, "kind")
@@ -146,6 +174,16 @@ class Directive:
             require_enum(self.stage, HOOK_ERROR_STAGES, "directive.stage")
             require_str(self.message, "directive.message")
             require_bool(self.fatal, "directive.fatal")
+        if self.kind == "turn_stop":
+            require_bool(self.continue_, "directive.continue")
+            if self.continue_ is not False:
+                raise fail("directive.continue", "turn_stop permits only continue=false")
+            require_str(self.stop_reason, "directive.stop_reason")
+            if len(self.stop_reason) > TURN_STOP_REASON_MAX_CHARS:
+                raise fail(
+                    "directive.stop_reason",
+                    f"exceeds {TURN_STOP_REASON_MAX_CHARS} characters",
+                )
         if self.info is not None:
             object.__setattr__(self, "info", require_object(self.info, "directive.info"))
 
@@ -162,10 +200,13 @@ class Directive:
             "stage",
             "message",
             "gate",
+            "stop_reason",
         }
         supplied = {name for name in names if getattr(self, name) is not None}
         if self.fatal:
             supplied.add("fatal")
+        if self.continue_ is not None:
+            supplied.add("continue")
         return supplied
 
     def to_dict(self) -> dict[str, Any]:
@@ -183,12 +224,15 @@ class Directive:
             "stage",
             "message",
             "gate",
+            "stop_reason",
         ):
             value = getattr(self, name)
             if value is not None:
                 out[name] = dict(value) if isinstance(value, Mapping) else value
         if self.kind == "hook_error" and self.fatal:
             out["fatal"] = True
+        if self.continue_ is not None:
+            out["continue"] = self.continue_
         return out
 
     @classmethod
@@ -210,6 +254,8 @@ class Directive:
                 "message",
                 "fatal",
                 "gate",
+                "continue",
+                "stop_reason",
             },
             path,
         )
@@ -229,6 +275,8 @@ class Directive:
             message=optional_str(obj.get("message"), f"{path}.message"),
             fatal=obj.get("fatal", False),
             gate=optional_str(obj.get("gate"), f"{path}.gate"),
+            continue_=obj.get("continue") if "continue" in obj else None,
+            stop_reason=optional_str(obj.get("stop_reason"), f"{path}.stop_reason"),
         )
 
     # -- constructors -----------------------------------------------------
@@ -298,6 +346,11 @@ class Directive:
     ) -> "Directive":
         """Report that a hook could not run or could not be decoded."""
         return cls(kind="hook_error", hook=hook, stage=stage, message=message, fatal=fatal)
+
+    @classmethod
+    def turn_stop(cls, stop_reason: str, *, continue_: bool = False) -> "Directive":
+        """The hook asked the platform to stop the turn (envelope v2 only)."""
+        return cls(kind="turn_stop", continue_=continue_, stop_reason=stop_reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,13 +475,11 @@ class EnvelopeV1:
     v: int = CONTRACT_VERSION
 
     def __post_init__(self) -> None:
-        if self.v != CONTRACT_VERSION:
+        if isinstance(self.v, bool) or not isinstance(self.v, int) or self.v != CONTRACT_VERSION:
             raise fail("v", f"expected {CONTRACT_VERSION}, got {self.v!r}")
         if not isinstance(self.meta, EnvelopeMeta):
             raise fail("meta", "expected an EnvelopeMeta")
-        for index, directive in enumerate(self.directives):
-            if not isinstance(directive, Directive):
-                raise fail(f"directives[{index}]", "expected a Directive")
+        _validate_directives(self.v, self.directives)
 
     def to_dict(self) -> dict[str, Any]:
         """The wire form."""
@@ -440,6 +491,54 @@ class EnvelopeV1:
 
     @classmethod
     def from_dict(cls, value: Any, path: str = "envelope") -> "EnvelopeV1":
+        return _envelope_from_dict(cls, value, path)
+
+
+@dataclass(frozen=True, slots=True)
+class EnvelopeV2:
+    """Envelope version 2: version 1 plus capability-gated directives."""
+
+    meta: EnvelopeMeta
+    directives: tuple[Directive, ...] = ()
+    v: int = 2
+
+    def __post_init__(self) -> None:
+        if isinstance(self.v, bool) or not isinstance(self.v, int) or self.v != 2:
+            raise fail("v", f"expected 2, got {self.v!r}")
+        if not isinstance(self.meta, EnvelopeMeta):
+            raise fail("meta", "expected an EnvelopeMeta")
+        _validate_directives(self.v, self.directives)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The wire form."""
+        return {
+            "v": self.v,
+            "directives": [directive.to_dict() for directive in self.directives],
+            "meta": self.meta.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any, path: str = "envelope") -> "EnvelopeV2":
+        return _envelope_from_dict(cls, value, path)
+
+
+def _validate_directives(version: int, directives: tuple[Directive, ...]) -> None:
+    """Every directive must be known to, and admitted by, this envelope version."""
+    available = DIRECTIVE_CAPABILITIES[version]
+    for index, directive in enumerate(directives):
+        if not isinstance(directive, Directive):
+            raise fail(f"directives[{index}]", "expected a Directive")
+        required = _KIND_CAPABILITIES.get(directive.kind, frozenset())
+        missing = sorted(required - available)
+        if missing:
+            raise fail(
+                f"directives[{index}]",
+                f"kind {directive.kind!r} requires capability {missing!r}, "
+                f"which envelope v{version} does not provide",
+            )
+
+
+def _envelope_from_dict(cls: type, value: Any, path: str) -> Any:
         obj = require_object(value, path)
         reject_unknown(obj, {"v", "directives", "meta"}, path)
         for required in ("v", "meta"):
@@ -456,3 +555,13 @@ class EnvelopeV1:
             ),
             v=obj["v"],
         )
+
+
+def envelope_for(
+    meta: EnvelopeMeta, directives: "tuple[Directive, ...] | list[Directive]" = ()
+) -> EnvelopeV1 | EnvelopeV2:
+    """Pick the lowest envelope version that can carry these directives."""
+    resolved = tuple(directives)
+    if any(isinstance(directive, Directive) and directive.kind == "turn_stop" for directive in resolved):
+        return EnvelopeV2(meta=meta, directives=resolved)
+    return EnvelopeV1(meta=meta, directives=resolved)

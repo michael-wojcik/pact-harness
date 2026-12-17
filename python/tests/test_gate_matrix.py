@@ -9,7 +9,9 @@ docs block drifts from the file the lead commits.
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -118,13 +120,80 @@ def test_the_mutation_that_promotes_worktree_guard_without_parity_fails() -> Non
     assert "gate_promoted_without_parity: worktree_guard" in report.failures
 
 
-def test_handoff_ordering_gate_names_its_open_gaps() -> None:
+def test_handoff_ordering_gate_records_the_normalized_limit_and_reconciled_advisories() -> None:
+    """D6: the old G-39/G-40/G-41 "open gap" story is replaced by measured truth.
+
+    G-39/G-40 are DONE and G-41 is DECLARED + WITNESSED; those tracker states
+    are historical tracking labels, not parity proof. The normalized composite is unrepresentable and refused before
+    evaluation, the advisory inject gap is reconciled, and the row stays shadow,
+    blocked and ineligible on the remaining P2/P3/P5/P6 promotion evidence.
+    """
+    root = harness_root()
     row = matrix().by_id["handoff_ordering_gate"]
-    assert row.promotion.eligible is False
-    blockers = " ".join(row.promotion.blocked_by)
-    for gap in ("G-39", "G-40", "G-41"):
-        assert gap in blockers
+    assert row.mode == "shadow"
     assert row.parity == "blocked"
+    assert row.promotion.eligible is False
+
+    roadmap = (root / "docs" / "roadmap.md").read_text(encoding="utf-8")
+    for gap, state in (("G-39", "DONE"), ("G-40", "DONE"), ("G-41", "DECLARED + WITNESSED")):
+        assert re.search(rf"^\| {gap} \|.*\| {re.escape(state)} \|$", roadmap, re.MULTILINE), gap
+
+    assert row.promotion.blocked_by
+    for gap in ("G-39", "G-40", "G-41"):
+        assert gap not in row.promotion.blocked_by, "closed tracker ids are not blockers"
+    blockers = " ".join(row.promotion.blocked_by)
+    assert "in docs/roadmap.md G-39 and G-40 are DONE and G-41 is DECLARED + WITNESSED" in blockers
+    assert "those historical tracker states are not parity proof" in blockers
+    assert "normalized team_task_update frames cannot express the composite" in blockers
+    assert "raw variety-deny branch cannot fire from normalized frames" in blockers
+    assert "P4 inject/notify rendering gap from the frozen baseline is reconciled under F-02" in blockers
+    assert "not a complete verdict-parity witness" in blockers
+    assert "P2 input parity beyond the probed normalized frames: unproven" in blockers
+    assert "P3 complete verdict parity: no DSH-frame promotion witness" in blockers
+    assert "P5 fail-direction and P6 doctor-visibility promotion evidence: outstanding" in blockers
+
+    witnesses = " ".join(row.witness)
+    assert "probes/l4-gates-coordination/receipts/RCPT-L4-004.json" in witnesses
+    assert "historical frozen deterministic coordination probe, not a fresh final-code receipt" in witnesses
+    assert "adapters/dsh/test/pre_advisories.test.js" in witnesses
+    assert "adapters/dsh/test/approval.test.js (W-APR-1 handoff_ordering_gate" in witnesses
+    assert "adapters/dsh/index.js:1499-1512,2400,2436-2518" in witnesses
+    assert "INJECT_SINK_UNAVAILABLE or INJECT_SINK_FAILED" in witnesses
+    assert "a throwing sink warns per failed attempt structured not_delivered while keeping the allow decision" in witnesses
+    for named in (
+        "composite_warns_and_mutates_nothing",
+        "inject_once_on_allowed",
+        "notify_logged_not_injected",
+        "absent_sink_warns_once",
+        "failed_sink_warns_not_delivered_and_keeps_allow",
+        "refusal_suppresses_inject_and_keeps_deny",
+        "off_emits_nothing",
+    ):
+        assert named in witnesses, named
+    landing = (root / "adapters" / "dsh" / "test" / "pre_advisories.test.js").read_text(encoding="utf-8")
+    for named in (
+        "composite_warns_and_mutates_nothing",
+        "inject_once_on_allowed",
+        "notify_logged_not_injected",
+        "absent_sink_warns_once",
+        "failed_sink_warns_not_delivered_and_keeps_allow",
+        "refusal_suppresses_inject_and_keeps_deny",
+        "off_emits_nothing",
+    ):
+        assert f"test('{named}'" in landing, named
+
+    docs = (root / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")
+    normalized = " ".join(docs.split())
+    assert "stays ineligible until G-39, G-40 and G-41 close" not in normalized
+    assert "tracker rows G-39 and G-40 are DONE and G-41 is DECLARED + WITNESSED" in normalized
+    assert "raw variety-deny branch cannot fire from normalized frames" in normalized
+    assert "admitted `inject` directives render once in order" in normalized
+    assert "reconciliation does not establish full verdict parity" in normalized
+    assert "falls back to structured `INJECT_SINK_FAILED` records and keeps the allow" in normalized
+    index_source = (root / "adapters" / "dsh" / "index.js").read_text(encoding="utf-8")
+    assert "function compositeTaskWriteRefusal(native, rawArgs)" in index_source
+    assert "code: 'INJECT_SINK_UNAVAILABLE'" in index_source
+    assert "code: 'INJECT_SINK_FAILED'" in index_source
 
 
 def test_the_rendered_table_shows_the_witness_and_the_blockers() -> None:
@@ -173,6 +242,33 @@ def test_the_docs_block_equals_the_rendered_matrix() -> None:
     block = gates.extract_docs_block(docs)
     assert block is not None, "docs/platforms/dsh.md has no gate-matrix block"
     assert block == gates.render_markdown(matrix()).rstrip("\n")
+
+
+def test_gate_markdown_is_generated_and_a_hand_edit_is_rejected() -> None:
+    """A29 negative control: the table is a rendered projection, not a source."""
+    root = harness_root()
+    docs = (root / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")
+    assert docs.count(gates.BEGIN_MARKER) == 1
+    assert docs.count(gates.END_MARKER) == 1
+    block = gates.extract_docs_block(docs)
+    assert block is not None
+    rendered = gates.render_markdown(matrix()).rstrip("\n")
+    assert block == rendered
+
+    # Flip a real cell in the generated block: a reviewer must not be able to
+    # hand-promote a gate. The drift check is the renderer equality itself.
+    table = block.splitlines()
+    target = next(i for i, line in enumerate(table) if line.startswith("| `acceptance_stall_launcher`"))
+    assert "| shadow |" in table[target]
+    table[target] = table[target].replace("| shadow |", "| enforce |", 1)
+    tampered = docs.replace(block, "\n".join(table), 1)
+    assert gates.extract_docs_block(tampered) != rendered
+    assert "| enforce |" in gates.extract_docs_block(tampered)
+
+    # A missing marker is rejected, and a trailing duplicate marker does not
+    # smuggle in a second table: extraction still returns only the first block.
+    assert gates.extract_docs_block(tampered.replace(gates.END_MARKER, "", 1)) is None
+    assert gates.extract_docs_block(tampered + "\n" + gates.BEGIN_MARKER) == gates.extract_docs_block(tampered)
 
 
 def test_an_unknown_gate_id_in_the_profile_is_an_error() -> None:
@@ -486,3 +582,293 @@ def test_a_policy_rows_descriptive_matcher_is_not_parsed() -> None:
     assert policy["matcher"] == "dispatch channels"
     gates.matrix_from_dict(document)
 
+
+def test_d3_wait_filler_gate_scopes_deterministic_parity_to_probed_commands() -> None:
+    row = matrix().by_id["wait_filler_gate"]
+    assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
+    witness = " ".join(row.witness)
+    assert "RCPT-L3-006" in witness and "historical frozen deterministic probe" in witness
+    assert "scoped deterministic core parity only for probed commands" in witness
+    assert "FILLER-LOCK wording and safe controls" in witness
+    assert "shadow/enforce/off decisions matched decisions.js" in witness
+    blockers = " ".join(row.promotion.blocked_by)
+    for phrase in (
+        "scoped deterministic core parity covers probed commands only; no blanket P2/P3 parity claim",
+        "P1 emitter/host policy evidence: genuine DSH host tool-call emission not captured",
+        "events.toolEvent supplied synthetic tool.pre only (UNKNOWN)",
+        "P4 host rendering/policy evidence: genuine host enforcement and model-visible denial not witnessed",
+        "deterministic decisions.js only (UNKNOWN)",
+        "P5 fail-direction evidence: not exercised by a fresh witness (UNKNOWN)",
+        "P6 doctor-visibility evidence: not exercised by a fresh witness (UNKNOWN)",
+        "independent verification of the scoped probe as a promotion witness is outstanding",
+        "low value: prioritization only, not parity evidence",
+    ):
+        assert phrase in blockers, phrase
+
+
+def test_d4_worktree_guard_separates_conditional_hook_parity_from_host_activation() -> None:
+    row = matrix().by_id["worktree_guard"]
+    assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
+    witness = " ".join(row.witness)
+    assert "RCPT-L3-007" in witness and "historical frozen deterministic probe" in witness
+    assert "conditional deterministic hook parity only when the probe harness injects PACT_WORKTREE_PATH" in witness
+    assert "probed native edit/write and str_replace_editor alias canonicalized to file_path" in witness
+    assert "matched the oracle allow/deny actions and reasons, raw and enforce" in witness
+    assert "without the injected env both are a silent no-op" in witness
+    blockers = " ".join(row.promotion.blocked_by)
+    for phrase in (
+        "UNVERIFIED-1: actual DSH host activation supplying and propagating PACT_WORKTREE_PATH to hook children is UNKNOWN",
+        "conditional probe parity used harness-injected env only",
+        "P1 emitter/host environment: genuine host tool.pre emission and host activation env not captured (UNKNOWN)",
+        "P4 host rendering/policy evidence: genuine host enforcement of worktree_guard not witnessed",
+        "decisions.js only (UNKNOWN)",
+        "P5 fail-direction evidence: not exercised by a fresh witness (UNKNOWN)",
+        "P6 doctor-visibility evidence: not exercised by a fresh witness (UNKNOWN)",
+        "independent verification of the conditional deterministic probe as a promotion witness is outstanding",
+    ):
+        assert phrase in blockers, phrase
+
+
+def test_d5_dispatch_gate_lists_actual_payload_reads_and_pinned_resolution() -> None:
+    row = matrix().by_id["dispatch_gate"]
+    assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "absent", False)
+    assert row.reads == ("subagent_type", "name", "prompt")
+    assert "team_name" not in row.reads
+    witness = " ".join(row.witness)
+    assert "RCPT-L4-002" in witness and "no team_name" in witness
+    assert "dispatch_gate.py:365-371,483-519" in witness
+    assert "subagent_type and name drive deny legality; prompt drives only the advisory inline-mission heuristic" in witness
+    assert "no team_name local exists" in witness
+    assert "session team is resolved from pact-session-context.json via get_team_name()" in witness
+    assert "registered member names and assigned tasks are checked against that resolved team" in witness
+    blockers = " ".join(row.promotion.blocked_by)
+    assert "P2 input parity beyond the probed frames: unproven" in blockers
+    assert "P3 verdict parity beyond the probed frames: no complete DSH-frame witness" in blockers
+    assert "P4-P6 host rendering, fail direction and doctor visibility: not established as a promotion witness" in blockers
+
+REM = "docs/review/dsh-parity-remediation-2026-12-17/evidence"
+
+
+def _fresh_receipt(relative: str) -> dict:
+    path = harness_root() / relative
+    assert path.is_file(), f"fresh final receipt has not been emitted: {relative}"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _final_fingerprint(root: Path) -> dict:
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from tools.parity_evidence.receipts import source_tree_fingerprint
+
+    return source_tree_fingerprint(root)
+
+
+def _assert_receipt_identity(receipt: dict, receipt_id: str, lane: str, rows: list[str]) -> dict:
+    assert receipt["schemaVersion"] == 2
+    assert receipt["receiptId"] == receipt_id
+    assert receipt["lane"] == lane
+    assert receipt["rows"] == rows
+    assert receipt["comparison"]["result"] == "match"
+    predicates = receipt["comparison"]["predicateResults"]
+    assert predicates and all(value is True for value in predicates.values()), receipt_id
+    assert receipt["controls"]["positive"] and receipt["controls"]["negative"]
+    assert receipt["scopeClaimsCovered"]
+    return predicates
+
+
+def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
+    root = harness_root()
+    row = matrix().by_id["merge_guard_pre"]
+    assert (row.mode, row.parity, row.promotion.eligible, row.promotion.blocked_by) == (
+        "enforce", "proven", True, ()
+    )
+    receipt_rel = f"{REM}/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
+    assert any(receipt_rel in witness for witness in row.witness), row.witness
+    assert any("worker.test.js" in witness for witness in row.witness)
+    assert any("approval.test.js" in witness for witness in row.witness)
+    side_effects = "\n".join(row.side_effects)
+    for phrase in (
+        "retire-after-merge lifecycle",
+        ".consumed",
+        "immediately after a confirmed successful guarded merge",
+        "native Bash",
+        "is_interrupt:false",
+        "foreground terminal_send retires",
+        "conflict/interruption/background/promoted controls keep the token active",
+    ):
+        assert phrase in side_effects, phrase
+
+    receipt = _fresh_receipt(receipt_rel)
+    predicates = _assert_receipt_identity(
+        receipt, "EV-RUNTIME-F01-ARMS", "runtime-witnesses", ["F-01", "A05", "A08", "A10", "D2"]
+    )
+    assert len(predicates) == 379
+    assert receipt["inputs"]["armCount"] == 14 and len(receipt["inputs"]["arms"]) == 14
+    assert receipt["expected"]["allArmsMustMatch"] is True
+    positive = "\n".join(receipt["controls"]["positive"])
+    negative = "\n".join(receipt["controls"]["negative"])
+    for phrase in (
+        "native successful merge Bash success retires immediately; next identical pre denied",
+        "foreground terminal_send success normalizes and retires; next identical pre denied",
+        "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately",
+    ):
+        assert phrase in positive, phrase
+    for phrase in (
+        "conflict/failed merge keeps token active",
+        "known interruption (AbortError + aborted signal) keeps token",
+        "unknown interruption (typed null -> legacy fail-closed true) keeps token",
+        "background terminal_send keeps token",
+        "promoted terminal_send keeps token",
+        "AskUserQuestion Cancel never mints token",
+        "exitCode 1 native Bash result not normalized, keeps token",
+        "string exitCode '0' not normalized, keeps token",
+        "missing stderr not normalized, keeps token",
+        "present signal key not normalized, keeps token",
+    ):
+        assert phrase in negative, phrase
+    current = _final_fingerprint(root)
+    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"], "stale runtime receipt/code hash"
+    assert receipt["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    stale = json.loads(json.dumps(receipt))
+    stale["baseline"]["sourceTreeSha256"] = "0" * 64
+    assert stale["baseline"]["sourceTreeSha256"] != current["sha256"]
+
+
+def test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully() -> None:
+    root = harness_root()
+    tick = chr(96)
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
+    flat_page = re.sub(r"\s+", " ", page)
+    stale_identity = "both read " + tick + "tool_input.command" + tick
+    for text in (readme, flat_page):
+        assert "EV-RUNTIME-F01-ARMS" in text
+        assert "retires the token immediately" in text
+        assert "is_interrupt: false" in text or "is_interrupt:false" in text
+        assert "installed-host" in text
+        assert stale_identity not in text
+        assert "so no mapping sits between the gate and its input" not in text
+    assert "one-use approval lifecycle" in flat_page
+    assert "merge_guard_post" in flat_page and "merge_guard_post" in readme
+    assert "14 fresh-state arms" in flat_page and "14-arm matrix" in readme
+
+
+def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts() -> None:
+    root = harness_root()
+    row = matrix().by_id["acceptance_stall_launcher"]
+    assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
+    runtime_rel = f"{REM}/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json"
+    boundary_rel = f"{REM}/receipts/EV-BOUND-F05.json"
+    assert any(runtime_rel in witness for witness in row.witness)
+    assert any(boundary_rel in witness for witness in row.witness)
+    assert any("W-APR-1" in witness for witness in row.witness)
+    blockers = "\n".join(row.promotion.blocked_by)
+    for phrase in (
+        "P4 / EXT-F05 external host limit",
+        "no graceful turn-end control channel",
+        "closed_documented_external_limit",
+        "stays shadow, parity blocked and ineligible",
+        "never a claim of host-managed graceful termination",
+    ):
+        assert phrase in blockers, phrase
+    side_effects = "\n".join(row.side_effects)
+    assert "DSH cannot actually end the turn gracefully" in side_effects
+    assert "shadow logs intent without enforcing, steering or ending anything" in side_effects
+
+    receipt = _fresh_receipt(runtime_rel)
+    predicates = _assert_receipt_identity(
+        receipt, "EV-RUNTIME-D7-CALLS", "runtime-witnesses", ["D7", "F-05", "A11", "A14", "EXT-F05"]
+    )
+    assert len(predicates) == 209
+    expected = receipt["expected"]
+    assert expected["thresholds"] == {
+        "allowCalls": [1, 2],
+        "denyWithoutTurnStopCalls": [3, 4],
+        "denyWithTurnStopCalls": [5, 6],
+        "pinnedStopMinimumCount": 5,
+    }
+    assert expected["strictHostDecision"]["enforceDenyKeysExactly"] == ["kind", "reason"]
+    assert set(expected["strictHostDecision"]["forbiddenKeys"]) >= {
+        "continue", "stopReason", "stop_reason", "concludeTurn"
+    }
+    enforce = {call["index"]: call for call in expected["enforce"]["calls"]}
+    shadow = {call["index"]: call for call in expected["shadow"]["calls"]}
+    assert [enforce[i]["returned"] for i in sorted(enforce)] == ["next", "next", "deny", "deny", "deny", "deny"]
+    assert [enforce[i]["turnStopIntent"] for i in sorted(enforce)] == [False, False, False, False, True, True]
+    assert [enforce[i]["explicitGuidance"] for i in sorted(enforce)] == [False, False, False, False, True, True]
+    assert all(shadow[i]["returned"] == "next" and shadow[i]["explicitGuidance"] is False for i in shadow)
+    assert [shadow[i]["turnStopIntent"] for i in sorted(shadow)] == [False, False, False, False, True, True]
+    limitations = "\n".join(receipt["limitations"])
+    assert "cannot gracefully end an installed host turn" in limitations
+    assert "EXT-F05 is a separate installed-host API proof" in limitations
+    assert "D7 is not upgraded to host graceful-end enforcement" in limitations
+
+    boundary = _fresh_receipt(boundary_rel)
+    boundary_preds = _assert_receipt_identity(boundary, "EV-BOUND-F05", "BOUNDARIES", ["EXT-F05"])
+    assert len(boundary_preds) > 0
+    for phrase in ("host", "graceful"):
+        assert phrase in json.dumps(boundary, ensure_ascii=False).lower(), phrase
+
+    page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
+    block = gates.extract_docs_block(page)
+    assert block is not None and "EV-RUNTIME-D7-CALLS.json" in block and "EV-BOUND-F05.json" in block
+    claim_matrix = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
+    limit = claim_matrix["capabilities"]["control.turn.block"]["honestLimit"]
+    for phrase in (
+        "EV-RUNTIME-D7-CALLS",
+        "EV-BOUND-F05",
+        "not a host-managed graceful ending",
+        "shadow never enforces, steers or ends the turn",
+        "stays shadow, parity blocked and ineligible",
+    ):
+        assert phrase in limit, phrase
+
+
+def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scope() -> None:
+    root = harness_root()
+    tick = chr(96)
+    row = matrix().by_id["validate_handoff"]
+    assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
+    receipt_rel = f"{REM}/receipts/EV-BOUND-D08.json"
+    assert any(receipt_rel in witness for witness in row.witness)
+    assert any("W-APR-1" in witness for witness in row.witness)
+    blockers = "\n".join(row.promotion.blocked_by)
+    for phrase in (
+        "product-scope external limit",
+        "no DSH SubagentStop hook-control channel",
+        "never supplied",
+        "not promotable",
+        "scoped UNSUPPORTED_VERIFIED",
+    ):
+        assert phrase in blockers, phrase
+    receipt = _fresh_receipt(receipt_rel)
+    predicates = _assert_receipt_identity(receipt, "EV-BOUND-D08", "BOUNDARIES", ["EXT-D08"])
+    assert len(predicates) >= 4
+    expected = receipt["expected"]
+    assert expected["forwardedPayloadKeys"] == ["provider", "stopReason"]
+    assert expected["adapterRuntimeWarnings"] == []
+    assert "docs product-scope warning only" in expected["visibility"]
+    observed = receipt["observed"]
+    # Final EV-BOUND-D08 places the worker observation under observed.observation.
+    observation = observed["observation"]
+    assert observation["runtimeWarnings"] == []
+    assert observation["adapterRuntimeWarningEmitted"] is False
+    assert observation["forwardedPayloadKeys"] == ["provider", "stopReason"]
+    assert "No adapter runtime warning emitted" in observed["externalLimit"]
+    flat = re.sub(r"\s+", " ", json.dumps(receipt["scopeClaimsCovered"], ensure_ascii=False))
+    for phrase in ("no Claude-Code SubagentStop hook-control channel", "observe-only", "documentation"):
+        assert phrase in flat, phrase
+
+    page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
+    flat_page = re.sub(r"\s+", " ", page)
+    assert "EV-BOUND-D08" in flat_page and receipt_rel in flat_page
+    assert "forwards only " + tick + "provider" + tick + " and " + tick + "stopReason" + tick in flat_page
+    assert "emits no runtime warning" in flat_page
+    unsupported = (root / "docs/platforms/unsupported.md").read_text(encoding="utf-8")
+    flat_unsupported = re.sub(r"\s+", " ", unsupported)
+    assert "forwards only provider and stopReason" in flat_unsupported
+    assert "deliberately emits no runtime warning" in flat_unsupported
+    claim_matrix = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
+    stop_limit = claim_matrix["capabilities"]["event.agent.stop"]["honestLimit"]
+    assert "EV-BOUND-D08" in stop_limit and "no runtime warning" in stop_limit
+    assert "scoped UNSUPPORTED_VERIFIED" in stop_limit

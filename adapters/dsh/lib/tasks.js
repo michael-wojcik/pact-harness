@@ -14,16 +14,18 @@
  * of replacing it.
  */
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
+import {
+  NAME_PATTERN,
+  readStateDirectory,
+  readStateText,
+  removeStateFile,
+  writeStateFileAtomic,
+} from './state_paths.js';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
-
-// Both path segments this module builds are host-owned names, but they still
-// reach the filesystem, so they are validated by allowlist rather than by a
-// denylist: a denylist is always one character behind (`\n` slipped through).
-const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // Keys that must never be assigned through a computed property: a plain
 // `target['__proto__'] = value` swaps the object's prototype instead of adding
@@ -89,74 +91,32 @@ export function taskFilePath(stateRoot, teamName, taskId) {
 }
 
 /**
- * Refuse a symlinked component of the team-directory path.
+ * Read one mirrored task through the confined state primitives.
  *
- * Only the task file itself used to be lstat'ed; the two bridge-created
- * components above it (`tasks` and `tasks/<team>`) were still followed, so a
- * planted link made mkdir/chmod/write land inside an attacker-chosen victim
- * directory (and the 0700 chmod retightened it). Refuse before any mutation.
- * The state root is deliberately NOT checked: it is operator-owned and may
- * legitimately be a symlink (PACT_HOME can be), and the vendored hooks read
- * through it too.
- *
- * lstat, not stat: the link itself is visible without following it. The window
- * between this check and the write is the path-based API's usual TOCTOU limit;
- * the bridge trusts its own state root, and this refusal removes the
- * pre-planted-link attack the P1 probe describes.
+ * The operator-owned state root may be a symlink alias, but every component
+ * below it (tasks, tasks/<team>, the leaf) must be a real adapter-owned entry.
+ * The empty read keeps this module's contract (absent/corrupt/unsafe reads as
+ * {}) and never throws into the hook callers that consume it.
  */
-function refuseSymlinkedComponents(stateRoot, teamName) {
-  const root = String(stateRoot);
-  const components = [path.join(root, 'tasks'), tasksDirectory(stateRoot, teamName)];
-  for (const component of components) {
-    let stat;
-    try {
-      stat = lstatSync(component);
-    } catch (error) {
-      if (error?.code === 'ENOENT') continue;
-      // A link cycle in the chain is the same class of failure.
-      if (error?.code === 'ELOOP') {
-        throw mirrorError(
-          SYMLINKED_COMPONENT,
-          'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
-        );
-      }
-      throw error;
-    }
-    if (stat.isSymbolicLink()) {
-      throw mirrorError(
-        SYMLINKED_COMPONENT,
-        'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
-      );
-    }
-  }
-}
-
-/** Read one mirrored task; absent, corrupt or unsafe reads as {} (logged once). */
 export function readTaskFile(stateRoot, teamName, taskId, logger) {
   let file;
   try {
     file = taskFilePath(stateRoot, teamName, taskId);
-    // G-49: the write and remove paths have refused a symlinked tasks or
-    // tasks/<team> component since P3; the read path must not follow one
-    // either, or a planted link could feed the bridge a victim's task data.
-    // The empty read keeps this module's contract (absent/corrupt/unsafe reads
-    // as {}) and never throws into the hook callers that consume it.
-    refuseSymlinkedComponents(stateRoot, teamName);
-  } catch (error) {
-    if (error?.code === SYMLINKED_COMPONENT && file && !warned.has(file)) {
-      warned.add(file);
-      logger?.warn?.(
-        'pact-dsh: refusing to read the task mirror through a symlinked path component (MIRROR_SYMLINKED_COMPONENT): ' +
-          file,
-      );
-    }
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const text = readStateText(stateRoot, ['tasks', teamName, taskId + '.json']);
+    if (text === null) return {};
+    const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch (error) {
-    if (error?.code !== 'ENOENT' && !warned.has(file)) {
+    if (!file) return {};
+    if (error?.code === SYMLINKED_COMPONENT || error?.code === 'ELOOP') {
+      if (!warned.has(file)) {
+        warned.add(file);
+        logger?.warn?.(
+          'pact-dsh: refusing to read the task mirror through a symlinked path component (MIRROR_SYMLINKED_COMPONENT): ' +
+            file,
+        );
+      }
+    } else if (!warned.has(file)) {
       warned.add(file);
       logger?.warn?.('pact-dsh: unreadable task mirror ' + file + ': ' + (error?.message ?? error));
     }
@@ -179,8 +139,12 @@ function derivedBlocks(stateRoot, teamName, taskId, logger) {
   const id = String(taskId ?? '');
   let names;
   try {
-    names = readdirSync(tasksDirectory(stateRoot, teamName));
+    const listed = readStateDirectory(stateRoot, ['tasks', teamName]);
+    if (listed === null) return [];
+    names = listed;
   } catch {
+    // Refused symlinked/non-directory parents or unsafe leaves contribute no
+    // dependency edges; each sibling read below is confined on its own.
     return [];
   }
   const blocks = [];
@@ -284,7 +248,9 @@ function mergeOnWrite(current, task, options) {
  */
 export function writeTaskFile(stateRoot, teamName, task, options = {}) {
   const file = taskFilePath(stateRoot, teamName, task?.id);
-  refuseSymlinkedComponents(stateRoot, teamName);
+  // Refuse a symlinked leaf before any read/mutation; the confined atomic
+  // writer repeats the no-follow validation below this check too.
+  refuseSymlinkedTaskFile(file);
   // G-33 board-SSOT merge-on-write (ruling A): re-read immediately before
   // composing, so a vendored hook back-write that landed after the caller's
   // read is merged rather than overwritten. The board revision wins every
@@ -305,27 +271,15 @@ export function writeTaskFile(stateRoot, teamName, task, options = {}) {
         file,
     );
   }
-  const directory = path.dirname(file);
-  mkdirSync(directory, { recursive: true, mode: DIR_MODE });
-  // mkdir's mode is filtered by umask and does nothing to an existing directory,
-  // so tighten a pre-existing tasks/{team} directory on every write.
-  chmodSync(directory, DIR_MODE);
   temporaryCounter += 1;
-  const temporary = file + '.tmp-' + process.pid + '-' + temporaryCounter;
-  let created = false;
-  try {
-    // 'wx' is O_CREAT|O_EXCL: it never follows a path that already exists
-    // (including an attacker-planted symlink), and fails instead of truncating
-    // whatever the path points at.
-    writeFileSync(temporary, JSON.stringify(payload, null, 2) + '\n', { mode: FILE_MODE, flag: 'wx' });
-    created = true;
-    refuseSymlinkedTaskFile(file);
-    renameSync(temporary, file);
-    created = false;
-  } finally {
-    // A failed write or rename must not leave the temp payload behind.
-    if (created) rmSync(temporary, { force: true });
-  }
+  // The confined writer validates/creates tasks and tasks/<team> as real 0700
+  // owned directories (repairing a pre-existing group-readable mode), writes a
+  // unique same-directory O_EXCL|O_NOFOLLOW 0600 temp, fsyncs, rechecks the leaf
+  // and atomically renames. A refused write creates/tightens nothing unsafe.
+  writeStateFileAtomic(stateRoot, ['tasks', teamName, task?.id + '.json'], JSON.stringify(payload, null, 2) + '\n', {
+    mode: FILE_MODE,
+    temporarySuffix: '.tmp-' + process.pid + '-' + temporaryCounter,
+  });
   return file;
 }
 
@@ -347,12 +301,12 @@ function refuseSymlinkedTaskFile(file) {
 /** Remove one mirrored task (a deleted board revision has no file). */
 export function removeTaskFile(stateRoot, teamName, taskId) {
   try {
-    // Removing through a symlinked component would unlink a victim's file, so
-    // the write path's refusal applies here too — as a quiet no-op: cleanup
-    // must never throw and never touch the victim (the board is the source of
-    // truth; a refused removal leaves the stale mirror for a later repair).
-    refuseSymlinkedComponents(stateRoot, teamName);
-    rmSync(taskFilePath(stateRoot, teamName, taskId), { force: true });
+    const id = String(taskId ?? '').trim();
+    if (!NAME_PATTERN.test(id)) return;
+    // The confined remover refuses symlinked components/leaf without following
+    // or unlinking the victim; cleanup is a quiet no-op on any refusal. The
+    // board is the source of truth, so a stale mirror waits for a later repair.
+    removeStateFile(stateRoot, ['tasks', teamName, id + '.json']);
   } catch {
     // An unsafe id never produced a file, so there is nothing to remove.
   }

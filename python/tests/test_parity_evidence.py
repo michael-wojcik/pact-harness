@@ -1,0 +1,1168 @@
+"""Acceptance tests for fresh parity evidence, A22/A23/A27 and shared CLI.
+
+Generation is module-scoped: one real archived probe execution supplies every
+schema, provenance and CLI assertion. Negative controls mutate temporary
+copies only; neither the generated archive nor frozen analysis is written.
+"""
+from __future__ import annotations
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.parity_evidence import archive, cli, dispositions, receipts, verify_closure
+
+
+def _read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _run_cli(*args: str, timeout: int = 600) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "tools.parity_evidence.cli", *args], cwd=ROOT, text=True, errors="replace", capture_output=True, timeout=timeout)
+
+
+def _frozen_evidence() -> Path:
+    return dispositions.default_frozen_report().parent.parent
+
+
+def _receipt(root: Path, receipt_id: str) -> dict:
+    return _read_json(root / "receipts" / (receipt_id + ".json"))
+
+
+def _codes(items: list[dict]) -> set[str]:
+    return {x.get("code") for x in items}
+
+@pytest.fixture(scope="module")
+def fresh_root(tmp_path_factory) -> Path:
+    """Run the real producer once in an isolated new evidence root."""
+    out = tmp_path_factory.mktemp("parity-evidence-fresh") / "evidence"
+    proc = _run_cli("generate", "--out", str(out), "--worktree", str(ROOT))
+    assert proc.returncode == 0, "generate failed\nSTDOUT:\n%s\nSTDERR:\n%s" % (proc.stdout[-4000:], proc.stderr[-4000:])
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["summary"]["audit_pass"] is True
+    assert payload["summary"]["errorCount"] == 0
+    return out
+
+# A22 / FCA-SCHEMA-01: complete schema, actual environment and negative controls
+def test_fca_manifest_and_independent_audit_cover_all_68_fresh_runs(fresh_root):
+    manifest = _read_json(fresh_root / "manifest.json")
+    assert manifest["kind"] == "dsh-parity-evidence-manifest"
+    assert manifest["schemaVersion"] == 2
+    assert manifest["receiptCount"] == len(manifest["receipts"]) == 68
+    assert manifest["freshEquivalentCount"] == 63
+    assert manifest["freshL8Count"] == 5
+    assert manifest["freshDeterministicProbeCount"] == 68
+    assert manifest["omittedReceipts"] == []
+    assert manifest["oldNamespaceArtifacts"]["oldAuditPass"] is False
+    assert manifest["oldNamespaceArtifacts"]["oldRawEvidenceFrozen"] is True
+    assert manifest["generator"]["l8FinalRecorderSha256"] == receipts.FINAL_L8_RECORDER_SHA256
+    receipt_files = sorted((fresh_root / "receipts").glob("EV-*.json"))
+    assert len(receipt_files) == 68
+    assert set(manifest["receipts"]) == {p.stem for p in receipt_files}
+    lanes: dict[str, int] = {}
+    for rid, meta in manifest["receipts"].items():
+        path = fresh_root / meta["path"]
+        raw = path.read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == meta["sha256"]
+        assert len(raw) == meta["bytes"]
+        rec = json.loads(raw)
+        assert rid == rec["receiptId"]
+        assert rec["schemaVersion"] == 2
+        assert rec["evidenceClass"] == "fresh_deterministic_probe"
+        assert all(k in rec for k in receipts.REQUIRED_KEYS)
+        assert receipts.validate_receipt(rec, fresh_root) == []
+        assert rec["supersedes"] is not None
+        expected_predecessor = ("RCPT-L8-" + rid.rsplit("-", 1)[1]) if rec["lane"] == "L8" else rid.replace("EV-", "IVR-", 1)
+        assert rec["supersedes"] == expected_predecessor
+        assert meta["supersedes"] == expected_predecessor
+        assert rec["comparison"]["result"] == "match", rid
+        assert rec["comparison"]["predicateResults"] and all(v is True for v in rec["comparison"]["predicateResults"].values()), rid
+        assert rec["commands"] and all(isinstance(c["durationMs"], (int, float)) and c["exitCode"] == 0 for c in rec["commands"])
+        assert rec["script"]["sha256"] == hashlib.sha256((fresh_root / rec["script"]["archivePath"]).read_bytes()).hexdigest()
+        # Bind the actual dirty source state and exact interpreter binary, not only HEAD/tool name.
+        assert rec["baseline"] == manifest["baseline"]
+        assert len(rec["baseline"]["sourceTreeSha256"]) == 64 and rec["baseline"]["sourceTreeFileCount"] > 0
+        assert rec["baseline"]["sourceTreeScope"]["excludedPrefix"] == "docs/review/dsh-parity-remediation-2026-12-17/"
+        assert rec["tool"]["sha256"] == hashlib.sha256(Path(rec["tool"]["executable"]).read_bytes()).hexdigest()
+        lanes[rec["lane"]] = lanes.get(rec["lane"], 0) + 1
+    # The manifest exposes per-path final-source digests; they must rebuild the receipt tree digest.
+    source_files = manifest["sourceTreeFiles"]
+    assert len(source_files) == manifest["baseline"]["sourceTreeScope"]["trackedAndUntrackedNonIgnoredPaths"]
+    assert [entry["path"] for entry in source_files] == sorted({entry["path"] for entry in source_files})
+    assert sum(entry["kind"] == "file" for entry in source_files) == manifest["baseline"]["sourceTreeFileCount"]
+    rebuilt = hashlib.sha256()
+    for entry in source_files:
+        assert set(entry) == {"path", "kind", "mode", "sha256"} and len(entry["sha256"]) == 64
+        record = "\0".join((entry["kind"], entry["mode"], entry["path"], entry["sha256"])).encode("utf-8")
+        rebuilt.update(str(len(record)).encode("ascii") + b":" + record + b"\n")
+    assert rebuilt.hexdigest() == manifest["baseline"]["sourceTreeSha256"]
+    assert manifest["ownedReceiptIds"] == sorted(manifest["receipts"])
+    assert manifest["ownedReceiptCount"] == 68 and manifest["additiveReceiptCount"] == 0
+    assert manifest["additiveReceiptIds"] == [] and manifest["totalReceiptCount"] == 68
+    inventory = manifest["receiptInventory"]
+    assert inventory["count"] == len(inventory["entries"]) == manifest["totalReceiptCount"] == 68
+    assert inventory["digest"] == receipts._inventory_digest(inventory["entries"])
+    for entry in inventory["entries"]:
+        raw = (fresh_root / entry["path"]).read_bytes()
+        assert entry["family"] == "owned_evidence_core" and entry["sha256"] == hashlib.sha256(raw).hexdigest()
+        assert entry["bytes"] == len(raw) and entry["receiptId"] == Path(entry["path"]).stem
+    assert manifest["separateEvidenceRoots"][0]["root"] == "runtime-witnesses"
+    assert manifest["separateEvidenceRoots"][0]["includedInTotalReceiptCount"] is False
+    nested_root = manifest["separateEvidenceRoots"][0]
+    assert nested_root["inventory"] == {"present": False, "fileCount": 0, "totalBytes": 0, "digest": receipts._inventory_digest([]), "entries": []}
+    assert nested_root["auditFile"] is None and nested_root["actualReceiptIds"] == []
+    assert nested_root["missingExpectedReceiptIds"] == ["EV-RUNTIME-D7-CALLS", "EV-RUNTIME-F01-ARMS"]
+    current_fp = receipts.source_tree_fingerprint(Path(__file__).resolve().parents[2])
+    assert len(current_fp["sha256"]) == 64
+    assert len(current_fp["files"]) == current_fp["scope"]["trackedAndUntrackedNonIgnoredPaths"]
+    assert lanes == {"L1": 12, "L2": 5, "L5": 8, "L6": 7, "L7": 7, "L8": 5, "L9": 14, "L10": 10}
+    audit = _read_json(fresh_root / "audit.json")
+    assert audit["kind"] == "dsh-parity-evidence-audit"
+    assert audit["pass"] is True and audit["audit_pass"] is True
+    assert audit["schema_errors"] == 0
+    assert audit["errors"] == []
+    assert audit["warningCount"] == 0 and audit["warningsDispositioned"] is True
+    assert audit["receiptsAudited"] == 68
+    assert audit["comparisonResults"] == {"match": 68}
+    assert audit["archiveVerification"]["archive_verify"] is True
+    live_audit = receipts.audit_receipts(fresh_root)
+    assert live_audit["pass"] is True and live_audit["receiptsAudited"] == 68
+    assert live_audit["auditedOwnedCount"] == 68 and live_audit["auditedAdditiveCount"] == 0
+
+
+def test_manifest_inventory_never_silently_omits_additive_boundary_receipts(tmp_path, fresh_root):
+    integrated = tmp_path / "integrated-evidence"
+    shutil.copytree(fresh_root, integrated)
+    additive = copy.deepcopy(_receipt(integrated, "EV-L1-001"))
+    additive["receiptId"] = "EV-BOUND-TESTADD"
+    additive["lane"] = "BOUNDARIES"
+    additive["supersedes"] = None
+    added_path = integrated / "receipts" / "EV-BOUND-TESTADD.json"
+    added_raw = (json.dumps(additive, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    added_path.write_bytes(added_raw)
+    # A stale manifest is detected: a direct child exists that it does not inventory.
+    stale = receipts.audit_receipts(integrated)
+    assert stale["pass"] is False and stale["auditedAdditiveCount"] == 1
+    assert "manifest_inventory_incomplete" in _codes(stale["manifestErrors"])
+    # CLI audit refreshes only hashed inventory metadata, then audits all 69 receipts.
+    proc = _run_cli("audit", "--root", str(integrated), "--require-pass")
+    assert proc.returncode == 0, proc.stderr[-2000:] + proc.stdout[-2000:]
+    result = json.loads(proc.stdout)
+    assert result["pass"] is True and result["receiptsAudited"] == 69
+    assert result["auditedOwnedCount"] == 68 and result["auditedAdditiveCount"] == 1
+    assert result["auditedAdditiveReceiptIds"] == ["EV-BOUND-TESTADD"]
+    manifest = _read_json(integrated / "manifest.json")
+    assert manifest["ownedReceiptCount"] == 68 and manifest["ownedReceiptIds"] == sorted(manifest["receipts"])
+    assert manifest["additiveReceiptCount"] == 1 and manifest["additiveReceiptIds"] == ["EV-BOUND-TESTADD"]
+    assert manifest["totalReceiptCount"] == 69 and manifest["receiptCount"] == 68
+    assert manifest["additiveReceipts"]["EV-BOUND-TESTADD"]["sha256"] == hashlib.sha256(added_raw).hexdigest()
+    assert len(manifest["receiptInventory"]["entries"]) == manifest["receiptInventory"]["count"] == 69
+    entry = next(e for e in manifest["receiptInventory"]["entries"] if e["receiptId"] == "EV-BOUND-TESTADD")
+    assert entry["family"] == "additive" and entry["sha256"] == hashlib.sha256(added_raw).hexdigest()
+    assert entry["bytes"] == len(added_raw) and entry["lane"] == "BOUNDARIES"
+    assert manifest["receiptInventory"]["digest"] == receipts._inventory_digest(manifest["receiptInventory"]["entries"])
+    # A second audit is idempotent when no additive children changed.
+    before = (integrated / "manifest.json").read_bytes()
+    assert _run_cli("audit", "--root", str(integrated), "--require-pass").returncode == 0
+    assert (integrated / "manifest.json").read_bytes() == before
+    # Tampering with an additive child after inventory is also caught without rerun.
+    added_path.write_bytes(added_raw + b" ")
+    tampered = receipts.audit_receipts(integrated)
+    assert tampered["pass"] is False and "manifest_inventory_hash" in _codes(tampered["manifestErrors"])
+
+
+def test_manifest_separate_runtime_root_digests_all_files_and_fails_closed(tmp_path, fresh_root):
+    integrated = tmp_path / "integrated-runtime"
+    shutil.copytree(fresh_root, integrated)
+    runtime = integrated / "runtime-witnesses"
+    (runtime / "receipts").mkdir(parents=True)
+    for rid in ("EV-RUNTIME-F01-ARMS", "EV-RUNTIME-D7-CALLS"):
+        nested = copy.deepcopy(_receipt(integrated, "EV-L1-001"))
+        nested["receiptId"] = rid
+        nested["lane"] = "runtime-witnesses"
+        (runtime / "receipts" / (rid + ".json")).write_text(json.dumps(nested, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    audit_file = runtime / "audit.json"
+    audit_file.write_text(json.dumps({"kind": "runtime-witness-audit", "pass": True, "receiptsAudited": 2, "receiptIds": ["EV-RUNTIME-D7-CALLS", "EV-RUNTIME-F01-ARMS"]}, sort_keys=True) + "\n", encoding="utf-8")
+    (runtime / "archive").mkdir()
+    (runtime / "archive" / "runner.bin").write_bytes(b"nested-runner-evidence")
+    # Nested evidence is not direct root/receipts inventory; it must still be pinned.
+    stale = receipts.audit_receipts(integrated)
+    assert stale["pass"] is False and "manifest_separate_root_inventory" in _codes(stale["manifestErrors"])
+    proc = _run_cli("audit", "--root", str(integrated), "--require-pass")
+    assert proc.returncode == 0, proc.stderr[-2000:] + proc.stdout[-2000:]
+    result = json.loads(proc.stdout)
+    assert result["receiptsAudited"] == 68 and result["auditedOwnedCount"] == 68 and result["auditedAdditiveCount"] == 0
+    assert result["pass"] is True and result["manifestErrors"] == []
+    manifest = _read_json(integrated / "manifest.json")
+    decl = manifest["separateEvidenceRoots"][0]
+    inv = decl["inventory"]
+    assert inv["present"] is True and inv["fileCount"] == 4 and len(inv["entries"]) == 4
+    assert decl["actualReceiptIds"] == ["EV-RUNTIME-D7-CALLS", "EV-RUNTIME-F01-ARMS"]
+    assert decl["missingExpectedReceiptIds"] == [] and decl["unexpectedReceiptIds"] == []
+    assert decl["auditFile"]["path"] == "runtime-witnesses/audit.json"
+    assert decl["auditFile"]["sha256"] == hashlib.sha256(audit_file.read_bytes()).hexdigest()
+    assert inv["digest"] == receipts._inventory_digest(inv["entries"])
+    for entry in inv["entries"]:
+        raw = (integrated / entry["path"]).read_bytes()
+        assert entry["bytes"] == len(raw) and entry["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert manifest["totalReceiptCount"] == 68 and manifest["additiveReceiptIds"] == []
+    # Nested audit tampering or an expected nested receipt disappearing is detected.
+    original_audit = audit_file.read_bytes()
+    audit_file.write_bytes(original_audit + b" ")
+    tampered = receipts.audit_receipts(integrated)
+    assert tampered["pass"] is False and "manifest_separate_root_inventory" in _codes(tampered["manifestErrors"])
+    audit_file.unlink()
+    missing_audit = receipts.audit_receipts(integrated)
+    assert missing_audit["pass"] is False and "manifest_separate_root_audit_missing" in _codes(missing_audit["manifestErrors"])
+    (runtime / "receipts" / "EV-RUNTIME-D7-CALLS.json").unlink()
+    missing_receipt = receipts.audit_receipts(integrated)
+    assert missing_receipt["pass"] is False
+    assert "manifest_separate_root_receipt_missing" in _codes(missing_receipt["manifestErrors"])
+
+
+def test_fca_l7_predecessor_links_and_superseded_exclusion_are_explicit(fresh_root):
+    manifest = _read_json(fresh_root / "manifest.json")
+    excluded = manifest["historicalExclusions"]
+    assert len(excluded) == 1
+    item = excluded[0]
+    assert item["receiptId"] == "RCPT-L7-002"
+    assert item["disposition"] == "excluded_superseded"
+    assert item["excludedFromFreshEquivalents"] is True
+    assert set(item["supersededBy"]) == {"RCPT-L7-008", "IVR-L7-008", "EV-L7-008"}
+    assert not (fresh_root / "receipts" / "EV-L7-002.json").exists()
+    lineage = {x["receiptId"]: x for x in manifest["lineage"]}
+    assert len(lineage) == 68
+    for suffix in ("001", "003", "004", "005", "006", "007", "008"):
+        rid = "EV-L7-" + suffix
+        old = "IVR-L7-" + suffix
+        rec = _receipt(fresh_root, rid)
+        assert rid in lineage and lineage[rid]["supersedes"] == old
+        assert lineage[rid]["freshEquivalentOf"] == old
+        assert rec["supersedes"] == old and "supersedes" in rec
+        assert manifest["receipts"][rid]["supersedes"] == old
+        assert all(s["statement"].strip() for s in rec["scopeClaimsCovered"])
+    assert lineage["EV-L7-008"]["supersedes"] == "IVR-L7-008"
+
+
+def test_fca_scope_statements_and_environment_are_actual_not_placeholders(fresh_root):
+    frozen = _frozen_evidence()
+    allowed = set(receipts.FORWARDED_ENV_KEYS)
+    assert len(allowed) == 13
+    for path in sorted((fresh_root / "receipts").glob("EV-*.json")):
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        rid = rec["receiptId"]
+        pred = rec["supersedes"]
+        if rec["lane"] == "L8":
+            old = _read_json(frozen / "probes" / "l8-tasks-handoff-wake" / "receipts" / (pred + ".json"))
+        else:
+            old = _read_json(frozen / "verification" / "receipts" / (pred + ".json"))
+        # Rows are canonicalized to first-occurrence order (old L5 listed two twice);
+        # every frozen aspect is retained and each claim gets its actual canonical statement.
+        assert rec["rows"] == list(dict.fromkeys(old["rows"])), rid
+        assert set(rec["rows"]) == set(old["rows"]), rid
+        assert len(rec["scopeClaimsCovered"]) == len(old["scopeClaimsCovered"]), rid
+        matrix_rows = {row["id"]: row for row in _read_json(frozen / "architecture" / "matrix-skeleton.json")["rows"]}
+        for claim, previous in zip(rec["scopeClaimsCovered"], old["scopeClaimsCovered"]):
+            assert claim["rowId"] == previous["rowId"] and claim["aspect"] == previous["aspect"], rid
+            assert claim["rowId"].strip() and claim["aspect"].strip() and claim["statement"].strip()
+            assert claim["rowId"] in rec["rows"]
+            if previous.get("statement"):
+                assert claim["statement"] == previous["statement"], rid
+            else:
+                assert claim["statement"] == matrix_rows[claim["rowId"]]["upstreamBehavior"], rid
+        env = rec["environment"]
+        assert os.path.isabs(env["cwd"]) and env["cwd"].endswith(os.sep + "project")
+        assert env["cwd"] == rec["observed"]["environment"]["cwd"]
+        whitelist = env["envWhitelist"]
+        assert whitelist == sorted(set(whitelist))
+        assert allowed.issubset(whitelist)
+        assert whitelist == rec["observed"]["environment"]["envKeys"]
+        assert rec["observed"]["environment"]["envKeys"] == sorted(set(rec["observed"]["environment"]["envKeys"]))
+        assert not Path(env["cwd"]).is_relative_to(frozen.parent)
+        for cmd in rec["commands"]:
+            assert os.path.isabs(cmd["cwd"])
+            assert cmd["argv"] and all(isinstance(x, str) and x for x in cmd["argv"])
+        for raw in rec["rawArtifacts"]:
+            artifact = fresh_root / raw["path"]
+            data = artifact.read_bytes()
+            assert data, raw["path"]
+            assert len(data) == raw["bytes"] and hashlib.sha256(data).hexdigest() == raw["sha256"]
+
+
+def _audit_mutated_receipt(tmp_path: Path, fresh_root: Path, rec: dict) -> dict:
+    root = tmp_path / "mutated-evidence-root"
+    (root / "receipts").mkdir(parents=True)
+    os.symlink(fresh_root / "archive", root / "archive", target_is_directory=True)
+    os.symlink(fresh_root / "raw", root / "raw", target_is_directory=True)
+    (root / "receipts" / (rec["receiptId"] + ".json")).write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+    return receipts.audit_receipts(root)
+
+
+def test_fca_negative_dropped_supersedes_fails_schema_audit(tmp_path, fresh_root):
+    rec = copy.deepcopy(_receipt(fresh_root, "EV-L1-001"))
+    del rec["supersedes"]
+    result = _audit_mutated_receipt(tmp_path, fresh_root, rec)
+    assert result["pass"] is False
+    assert "schema_missing_keys" in _codes(result["errors"])
+    assert any(e["path"] == "$.supersedes" for e in result["errors"])
+    assert result["schema_errors"] >= 1
+
+
+def test_fca_negative_reduced_env_whitelist_fails_even_when_observed_also_reduced(tmp_path, fresh_root):
+    rec = copy.deepcopy(_receipt(fresh_root, "EV-L1-001"))
+    removed = "XDG_CONFIG_HOME"
+    rec["environment"]["envWhitelist"] = [k for k in rec["environment"]["envWhitelist"] if k != removed]
+    rec["observed"]["environment"]["envKeys"] = [k for k in rec["observed"]["environment"]["envKeys"] if k != removed]
+    direct = receipts.validate_receipt(rec, None)
+    assert "envWhitelist_missing_keys" in _codes(direct)
+    result = _audit_mutated_receipt(tmp_path, fresh_root, rec)
+    assert result["pass"] is False
+    assert "envWhitelist_missing_keys" in _codes(result["errors"])
+    assert result["schema_errors"] >= 1
+
+
+def test_fca_negative_wrong_declared_cwd_fails_actual_cwd_audit(tmp_path, fresh_root):
+    rec = copy.deepcopy(_receipt(fresh_root, "EV-L1-001"))
+    rec["environment"]["cwd"] = "/tmp/not-the-actual-probe-scratch/project"
+    result = _audit_mutated_receipt(tmp_path, fresh_root, rec)
+    assert result["pass"] is False
+    assert "environment_cwd_mismatch" in _codes(result["errors"])
+    assert result["schema_errors"] >= 1
+
+
+def test_fca_negative_deleted_scope_statement_fails(tmp_path, fresh_root):
+    rec = copy.deepcopy(_receipt(fresh_root, "EV-L1-001"))
+    del rec["scopeClaimsCovered"][0]["statement"]
+    result = _audit_mutated_receipt(tmp_path, fresh_root, rec)
+    assert result["pass"] is False
+    assert "scope_claim_statement" in _codes(result["errors"])
+    assert result["schema_errors"] >= 1
+
+
+def test_fca_negative_scope_claim_for_nondeclared_row_fails(tmp_path, fresh_root):
+    rec = copy.deepcopy(_receipt(fresh_root, "EV-L1-001"))
+    rec["scopeClaimsCovered"][0]["rowId"] = "NOT-A-DECLARED-ROW"
+    result = _audit_mutated_receipt(tmp_path, fresh_root, rec)
+    assert result["pass"] is False
+    assert "scope_claim_row_not_in_rows" in _codes(result["errors"])
+    assert result["schema_errors"] >= 1
+
+# A23 / VERIFY-B-L8-PROVENANCE-01: archive, fresh final L8 and external limit
+def test_provenance_fresh_l8_five_run_archived_final_recorder(fresh_root):
+    final = receipts.FINAL_L8_RECORDER_SHA256
+    archived = fresh_root / "archive" / "scripts" / final
+    assert archived.is_file() and not archived.is_symlink()
+    assert archive.sha256_file(archived) == final
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o444
+    assert archived.read_bytes() == (_frozen_evidence() / "probes" / "l8-tasks-handoff-wake" / "scripts" / "record.mjs").read_bytes()
+    expected_cases = {
+        "015": ("RCPT-L8-015", "TASK-01-mirror-write-through"),
+        "016": ("RCPT-L8-016", "TASK-02-metadata-merge"),
+        "017": ("RCPT-L8-017", "LIF-01-stop-agent-taskstop"),
+        "018": ("RCPT-L8-018", "LIF-02-wake-ledger"),
+        "019": ("RCPT-L8-019", "LIF-03-adoption-reconcile"),
+    }
+    ext = _read_json(fresh_root / "provenance" / "ext-evidence.json")
+    ext_fresh = {x["receiptId"]: x for x in ext["freshL8Receipts"]}
+    assert set(ext_fresh) == {"EV-L8-" + n for n in expected_cases}
+    for num, (old_id, case) in expected_cases.items():
+        rid = "EV-L8-" + num
+        rec = _receipt(fresh_root, rid)
+        assert rec["lane"] == "L8" and rec["supersedes"] == old_id
+        assert rec["evidenceClass"] == "fresh_deterministic_probe"
+        assert rec["schemaVersion"] == 2
+        assert receipts.validate_receipt(rec, fresh_root) == []
+        assert rec["script"]["sha256"] == final
+        assert rec["script"]["archivePath"] == "archive/scripts/" + final
+        assert rec["script"]["path"].endswith("probes/l8-tasks-handoff-wake/scripts/record.mjs")
+        assert stat.S_IMODE((fresh_root / rec["script"]["archivePath"]).stat().st_mode) == 0o444
+        assert rec["comparison"]["result"] == "match"
+        assert rec["commands"] and rec["commands"][0]["argv"][-1] == old_id
+        assert rec["commands"][0]["argv"][1].endswith("/l8-work/scripts/record.mjs")
+        assert rec["commands"][0]["exitCode"] == 0 and isinstance(rec["commands"][0]["durationMs"], (int, float))
+        assert case in rec["rows"]
+        assert rec["rows"] == _read_json(_frozen_evidence() / "probes" / "l8-tasks-handoff-wake" / "receipts" / (old_id + ".json"))["rows"]
+        assert ext_fresh[rid]["scriptSha256"] == final and ext_fresh[rid]["archivePath"] == "archive/scripts/" + final
+        assert ext_fresh[rid]["freshExecuted"] is True and ext_fresh[rid]["archiveMode"] == "0444"
+        assert ext_fresh[rid]["supersedes"] == old_id and ext_fresh[rid]["comparisonResult"] == "match"
+        raw_stdout = fresh_root / "raw" / rid / "stdout.txt"
+        raw_diff = fresh_root / "raw" / rid / "state-diff.txt"
+        assert raw_stdout.is_file() and raw_stdout.read_text(encoding="utf-8").strip()
+        assert raw_diff.is_file()
+        assert (fresh_root / "raw" / rid / "recorder-stdout.txt").is_file()
+        assert any("declare rev1 SHA dc5bb46a" in x for x in rec["limitations"])
+        assert any("historical frozen reference files outside archive" in x for x in rec["limitations"])
+    assert ext["archiveVerification"]["archive_verify"] is True
+    assert ext["archiveVerification"]["finalRecorderArchivePath"] == "archive/scripts/" + final
+    verified = archive.verify_archive(fresh_root)
+    assert verified["archive_verify"] is True and verified["errors"] == []
+    assert final in {o["name"] for o in verified["objects"]}
+    assert verified["receiptReferenceCount"] == 68
+    assert all(ref["archivePresent"] and ref["archiveSha256"] == ref["sha256"] for ref in verified["receiptReferences"])
+
+
+def test_provenance_external_limit_distinguishes_retained_rev1_from_three_absent_revisions(fresh_root):
+    ext = _read_json(fresh_root / "provenance" / "ext-evidence.json")
+    assert ext["kind"] == "dsh-parity-external-evidence-provenance"
+    assert ext["oldReceiptCount"] == len(ext["oldReceipts"]) == 9
+    assert ext["externalEvidenceClosure"] == "closed_documented_external_limit"
+    assert ext["oldVerdictsUpgraded"] == 0
+    assert ext["archiveAbsent"] is True
+    assert ext["frozen_unchanged"] is True
+    expected_rows = {"TASK-01-mirror-write-through", "TASK-02-metadata-merge", "LIF-01-stop-agent-taskstop", "LIF-02-wake-ledger", "LIF-03-adoption-reconcile"}
+    assert ext["affectedOldRowCount"] == 5 and set(ext["affectedOldRows"]) == expected_rows
+    assert set(ext["originalEbdmProvenanceCaveatRows"]) == expected_rows
+    frozen = Path(ext["frozenEvidenceRoot"])
+    assert frozen.resolve() == _frozen_evidence().resolve()
+    assert not (frozen / "archive").exists()
+    frozen_root = subprocess.run(["git", "-C", str(frozen), "rev-parse", "--show-toplevel"], check=True, text=True, capture_output=True).stdout.strip()
+    status = subprocess.run(["git", "-C", frozen_root, "status", "--porcelain"], check=True, text=True, capture_output=True).stdout
+    assert status == ""
+    head = subprocess.run(["git", "-C", frozen_root, "rev-parse", "HEAD"], check=True, text=True, capture_output=True).stdout.strip()
+    assert ext["frozenCommit"] == head
+    old_audit = _read_json(frozen / "verification" / "ivr-audit.json")
+    assert old_audit["pass"] is False
+    assert "supersedes" not in _read_json(frozen / "verification" / "receipts" / "IVR-L7-004.json")
+    old_ids = ["RCPT-L8-015", "RCPT-L8-016", "RCPT-L8-017", "RCPT-L8-018", "RCPT-L8-019", "RCPT-L8-020", "RCPT-L8-025", "RCPT-L8-027", "RCPT-L8-029"]
+    assert [x["receiptId"] for x in ext["oldReceipts"]] == old_ids
+    rev1 = "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a"
+    rev1_files = ["probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs", "verification/second/replay-l8/source-scripts/record-rev1.mjs"]
+    assert hashlib.sha256((frozen / rev1_files[0]).read_bytes()).hexdigest() == rev1
+    assert hashlib.sha256((frozen / rev1_files[1]).read_bytes()).hexdigest() == rev1
+    for entry in ext["oldReceipts"]:
+        data = (frozen / entry["relativePath"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+        old = json.loads(data)
+        assert entry["rows"] == old["rows"]
+        assert entry["declaredFixtureSha256"] == old["inputs"]["fixtureSha256"][0]
+        assert entry["archiveAbsent"] is True and entry["archivePresent"] is False
+        assert not (fresh_root / "archive" / "scripts" / entry["declaredFixtureSha256"]).exists()
+        assert entry["declaredBytesRetainedInNewArchive"] is False
+        if int(entry["receiptId"].rsplit("-", 1)[1]) <= 20:
+            assert entry["declaredFixtureSha256"] == rev1
+            assert entry["declaredBytesRetainedInFrozen"] is True
+            assert entry["retainedInFrozenReferenceFiles"] == rev1_files
+            assert entry["byteRetentionStatus"] == "retained_as_historical_reference_outside_execution_archive"
+        else:
+            assert entry["declaredFixtureSha256"] != rev1
+            assert entry["declaredBytesRetainedInFrozen"] is False
+            assert entry["retainedInFrozenReferenceFiles"] == []
+            assert entry["byteRetentionStatus"] == "unretained_intermediate_revision_bytes_absent"
+    assert len(ext["declaredHashes"]) == ext["declaredUniqueHashCount"] == 4  # rev1 + three unique intermediate revisions
+    retained_groups = [g for g in ext["declaredHashes"] if g["declaredBytesRetainedInFrozen"]]
+    unretained_groups = [g for g in ext["declaredHashes"] if not g["declaredBytesRetainedInFrozen"]]
+    assert len(retained_groups) == 1 and retained_groups[0]["sha256"] == rev1
+    assert retained_groups[0]["retainedInFrozenReferenceFiles"] == rev1_files
+    assert len(retained_groups[0]["receiptIds"]) == 6
+    assert len(unretained_groups) == 3 and all(g["retainedInFrozenReferenceFiles"] == [] for g in unretained_groups)
+    assert sorted(i for g in unretained_groups for i in g["receiptIds"]) == old_ids[6:]
+    for group in ext["declaredHashes"]:
+        assert group["archiveAbsent"] is True and group["archivePresent"] is False
+        assert group["declaredBytesRetainedInNewArchive"] is False
+        assert not (fresh_root / "archive" / "scripts" / group["sha256"]).exists()
+    comparison = ext["retainedReferenceComparison"]
+    assert comparison["finalRecorderSha256"] == receipts.FINAL_L8_RECORDER_SHA256 and comparison["retainedRev1Sha256"] == rev1
+    assert comparison["retainedRev1Files"] == rev1_files
+    summary = comparison["byteRetentionSummary"]
+    assert summary["receiptsWithDeclaredBytesRetainedAsHistoricalReference"] == 6
+    assert summary["receiptIdsWithDeclaredBytesRetained"] == old_ids[:6]
+    assert summary["receiptIdsWhoseDeclaredBytesAreUnretained"] == old_ids[6:]
+    assert summary["retainedHistoricalReferenceHashCount"] == 1 and summary["unretainedDeclaredHashCount"] == 3
+    assert "outside any execution-time archive" in comparison["retainedRev1Note"]
+    for digest in ("5b408569", "0178108b", "422e8960"):
+        assert digest in ext["archiveAbsenceBasis"]
+
+
+def test_provenance_negative_archived_byte_tamper_and_missing_object_fail(tmp_path, fresh_root):
+    copied = tmp_path / "tampered-evidence-copy"
+    shutil.copytree(fresh_root, copied)
+    final = receipts.FINAL_L8_RECORDER_SHA256
+    archived = copied / "archive" / "scripts" / final
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o444
+    original = archived.read_bytes()
+    os.chmod(archived, 0o644)
+    archived.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    os.chmod(archived, 0o444)
+    tampered = archive.verify_archive(copied)
+    assert tampered["archive_verify"] is False
+    assert "archive_object_hash_mismatch" in _codes(tampered["errors"])
+    assert any(e.get("path") == "archive/scripts/" + final for e in tampered["errors"])
+    audit_tampered = receipts.audit_receipts(copied)
+    assert audit_tampered["pass"] is False
+    assert "archive_archive_object_hash_mismatch" in _codes(audit_tampered["errors"])
+    runner_receipt = _receipt(copied, "EV-L1-001")
+    runner_sha = runner_receipt["script"]["sha256"]
+    assert runner_sha != final
+    (copied / "archive" / "scripts" / runner_sha).unlink()
+    missing_errors = receipts.validate_receipt(runner_receipt, copied)
+    assert "script_archive_missing" in _codes(missing_errors)
+    missing = archive.verify_archive(copied)
+    assert missing["archive_verify"] is False
+    assert "receipt_archive_missing" in _codes(missing["errors"])
+    ref = next(x for x in missing["receiptReferences"] if x["receiptId"] == "EV-L1-001")
+    assert ref["archivePresent"] is False and ref["archivePath"] == "archive/scripts/" + runner_sha
+    audit_missing = receipts.audit_receipts(copied)
+    assert audit_missing["pass"] is False
+    assert "archive_receipt_archive_missing" in _codes(audit_missing["errors"])
+
+# A27 / AF-03..AF-06 dispositions derived from frozen artifacts only
+def test_dispositions_recompute_closed_counts_and_dependency_zero():
+    result = dispositions.build_dispositions()
+    assert result["kind"] == "dsh-parity-audit-finding-dispositions"
+    assert result["closureVocabulary"] == ["closed_fixed", "closed_verified_not_a_defect", "closed_documented_external_limit", "open"]
+    assert result["verdict_dependency_count"] == 0
+    assert result["verdictsChanged"] is False
+    assert result["summary"] == {"findingsTotal": 4, "closed": 4, "closed_verified_not_a_defect": 4,
+                                 "allClosed": True, "allVerifiedNotADefect": True, "verdictChanges": 0,
+                                 "existingTestResultDependencyCount": 0}
+    findings = {f["id"]: f for f in result["findings"]}
+    assert list(findings) == ["AF-03", "AF-04", "AF-05", "AF-06"]
+    for finding in findings.values():
+        assert finding["closed"] is True
+        assert finding["closureStatus"] == "closed_verified_not_a_defect"
+        assert finding["classification"] == "closed_verified_not_a_defect"
+        assert finding["verdictChanged"] is False
+    af03 = findings["AF-03"]
+    assert af03["existingTestResultReceipts"] == ["IVR-L6-007"]
+    assert af03["evidenceClassCounts"] == {"existing_test_result": 1, "fresh_deterministic_probe": 62}
+    assert af03["verdict_dependency_count"] == 0 and af03["flaggedDependencies"] == []
+    af04 = findings["AF-04"]
+    assert af04["rawCatalogRowCount"] == 64
+    assert af04["equivalentToolRowCount"] == 60
+    assert af04["canonicalMappedEquivalentCount"] == 26
+    assert af04["rawPassthroughEquivalentCount"] == 34
+    assert af04["canonicalMappedEquivalentCount"] + af04["rawPassthroughEquivalentCount"] == af04["equivalentToolRowCount"]
+    assert af04["unknownRawPassthroughCount"] == 2 and af04["actionableMismatchCount"] == 2
+    assert len(af04["canonicalMappedRows"]) == 26 and len(af04["rawPassthroughRows"]) == 34 and len(af04["unknownRawPassthroughRows"]) == 2
+    assert not set(af04["canonicalMappedRows"]) & set(af04["rawPassthroughRows"])
+    af05 = findings["AF-05"]
+    expected_affected = {"BYPASS-UNCATALOGED-ALIAS", "EVT-tool.fail", "HOOK-session_init", "NFR-01-state-permissions",
+                         "NFR-02-path-symlink-boundaries", "STATE-PROJECT-MEMORY", "TOOL-ralph", "TOOL-workflow"}
+    assert af05["intentionalDivergenceReceiptCount"] == len(af05["divergentReceipts"]) == 8
+    assert af05["affectedRowCount"] == len(af05["affectedRows"]) == 8
+    assert set(af05["affectedRows"]) == expected_affected
+    af06 = findings["AF-06"]
+    assert af06["nonzeroExitCount"] == 4 and af06["nonzeroReceiptCount"] == 4
+    assert af06["unexpectedNonzeroExitCount"] == 0 and af06["otherReceiptsExitZero"] == 59
+    assert [x["receiptId"] for x in af06["nonzeroExits"]] == ["IVR-L1-002", "IVR-L1-004", "IVR-L1-005", "IVR-L1-009"]
+    assert sorted(x["exitCode"] for x in af06["nonzeroExits"]) == [1, 1, 1, 2]
+    assert all(x["expected"] is True for x in af06["nonzeroExits"])
+    frozen = Path(result["frozenEvidenceRoot"])
+    assert frozen.resolve() == _frozen_evidence().resolve()
+    assert len(result["frozenArtifacts"]) == 65  # report + 63 receipts + L5 raw tools
+    for label, digest in result["frozenArtifacts"].items():
+        if label == "verificationReport":
+            artifact = frozen / "verification" / "verification-report.json"
+        else:
+            assert label.startswith("receipts/IVR-") or label == "l5/raw/RCPT-L5-IV-003/tools.json"
+            artifact = frozen / "verification" / label
+        assert hashlib.sha256(artifact.read_bytes()).hexdigest() == digest, label
+
+
+def _copy_disposition_inputs(base: Path) -> tuple[Path, dict]:
+    base.mkdir(parents=True)
+    verification = base / "verification"
+    frozen = _frozen_evidence() / "verification"
+    shutil.copytree(frozen / "receipts", verification / "receipts")
+    raw_rel = Path("l5/raw/RCPT-L5-IV-003/tools.json")
+    (verification / raw_rel).parent.mkdir(parents=True)
+    shutil.copyfile(frozen / raw_rel, verification / raw_rel)
+    report = _read_json(frozen / "verification-report.json")
+    _write_report(verification, report)
+    return verification, report
+
+
+def _write_report(verification: Path, report: dict) -> Path:
+    path = verification / "verification-report.json"
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def test_dispositions_negative_verdict_depending_on_existing_test_result_is_flagged(tmp_path):
+    verification, report = _copy_disposition_inputs(tmp_path / "fixture")
+    chosen = None
+    for rid, row in report["rows"].items():
+        if isinstance(row, dict) and row.get("verifiedVerdict") not in (None, "UNKNOWN") and "IVR-L6-007" not in json.dumps(row):
+            row.setdefault("reasons", []).append("Unexpected corroboration dependency IVR-L6-007")
+            chosen = rid
+            break
+    assert chosen is not None
+    report_path = _write_report(verification, report)
+    result = dispositions.build_dispositions(report_path)
+    assert result["verdict_dependency_count"] == 1
+    assert result["summary"]["allClosed"] is False
+    assert result["summary"]["closed"] == 3 and result["summary"]["verdictChanges"] == 1
+    assert result["summary"]["existingTestResultDependencyCount"] == 1
+    assert result["verdictsChanged"] is False
+    flagged = {f["id"]: f for f in result["findings"]}
+    assert flagged["AF-03"]["closed"] is False
+    assert flagged["AF-03"]["classification"] == "flagged"
+    assert flagged["AF-03"]["closureStatus"] == "flagged_existing_test_result_dependency"
+    assert flagged["AF-03"]["verdict_dependency_count"] == 1
+    assert flagged["AF-03"]["flaggedDependencies"][0]["rowId"] == chosen
+    assert flagged["AF-03"]["flaggedDependencies"][0]["verifiedVerdict"] == report["rows"][chosen]["verifiedVerdict"]
+    assert "IVR-L6-007" in flagged["AF-03"]["flaggedDependencies"][0]["citedExistingTestReceipts"]
+    for fid in ("AF-04", "AF-05", "AF-06"):
+        assert flagged[fid]["closed"] is True
+
+
+def test_dispositions_negative_inconsistent_or_absent_counts_fail_closed(tmp_path):
+    bad_count, _ = _copy_disposition_inputs(tmp_path / "inconsistent-row-count")
+    raw_rel = bad_count / "l5/raw/RCPT-L5-IV-003/tools.json"
+    tools = _read_json(raw_rel)
+    tools["rowCount"] = tools["rowCount"] + 1
+    raw_rel.write_text(json.dumps(tools, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(dispositions.DispositionInputError, match="AF-04.*rowCount"):
+        dispositions.build_dispositions(bad_count / "verification-report.json")
+    absent, _ = _copy_disposition_inputs(tmp_path / "absent-l5-raw")
+    (absent / "l5/raw/RCPT-L5-IV-003/tools.json").unlink()
+    with pytest.raises(dispositions.DispositionInputError, match="tools.json"):
+        dispositions.build_dispositions(absent / "verification-report.json")
+    absent_receipt, _ = _copy_disposition_inputs(tmp_path / "absent-existing-receipt")
+    (absent_receipt / "receipts/IVR-L6-007.json").unlink()
+    with pytest.raises(dispositions.DispositionInputError, match="AF-03"):
+        dispositions.build_dispositions(absent_receipt / "verification-report.json")
+    with pytest.raises(dispositions.DispositionInputError):
+        dispositions.build_dispositions(tmp_path / "does-not-exist" / "verification-report.json")
+
+# Shared CLI commands and lazy boundary wiring
+def test_cli_dispositions_audit_archive_and_lazy_boundary_parsing(fresh_root, tmp_path):
+    out = tmp_path / "dispositions.json"
+    disp = _run_cli("dispositions", "--out", str(out))
+    assert disp.returncode == 0, disp.stdout + disp.stderr
+    summary = json.loads(disp.stdout)
+    assert summary["ok"] is True and summary["verdict_dependency_count"] == 0
+    assert summary["closedFindingIds"] == ["AF-03", "AF-04", "AF-05", "AF-06"]
+    assert summary["summary"]["allClosed"] is True and summary["summary"]["allVerifiedNotADefect"] is True
+    written = _read_json(out)
+    assert written["verdict_dependency_count"] == 0
+    assert written["summary"]["closed"] == 4 and written["summary"]["verdictChanges"] == 0
+    audited = _run_cli("audit", "--root", str(fresh_root), "--require-pass")
+    assert audited.returncode == 0, audited.stdout + audited.stderr
+    audit_payload = json.loads(audited.stdout)
+    assert audit_payload["pass"] is True and audit_payload["schema_errors"] == 0 and audit_payload["receiptsAudited"] == 68
+    archive_proc = _run_cli("archive", "--verify", str(fresh_root))
+    assert archive_proc.returncode == 0, archive_proc.stdout + archive_proc.stderr
+    archive_payload = json.loads(archive_proc.stdout)
+    assert archive_payload["archive_verify"] is True and archive_payload["errors"] == []
+    assert archive_payload["receiptReferenceCount"] == 68
+    parser = cli.build_parser()
+    commands = parser._subparsers._group_actions[0].choices
+    assert set(commands) == {"generate", "audit", "archive", "dispositions", "verify-closure", "probe-fork", "boundaries"}
+    shared = tmp_path / "shared-evidence"
+    parsed = parser.parse_args(["probe-fork", "--out", str(shared / "af-01-probe")])
+    _, root = cli._shared_root(parsed.out)
+    assert parsed.command == "probe-fork" and root == shared
+    parsed = parser.parse_args(["boundaries", "--out", str(shared / "boundaries")])
+    _, root = cli._shared_root(parsed.out)
+    assert parsed.command == "boundaries" and root == shared
+    parsed = parser.parse_args(["generate", "--out", str(shared)])
+    _, root = cli._shared_root(parsed.out)
+    assert root == shared
+
+
+# A31 / verify-closure: strict report schema, final-code binding, runtime root and frozen rehash
+def _write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _tree_snapshot(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): (hashlib.sha256(p.read_bytes()).hexdigest(), stat.S_IMODE(p.stat().st_mode))
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _make_closure_report(root: Path) -> dict:
+    audit_sha = hashlib.sha256((root / "audit.json").read_bytes()).hexdigest()
+    rows = [{"closureId": cid, "status": status, "actionIds": list(actions), "scope": "Synthetic verifier fixture row", "closureEvidence": "Synthetic verifier fixture evidence"}
+            for cid, (status, actions) in verify_closure.EXPECTED_REGISTER.items()]
+    receipt_refs = ["EV-L1-001", "EV-BOUND-F04", "EV-RUNTIME-F01-ARMS"]
+    actions_out = []
+    for index, aid in enumerate(verify_closure.ACTION_IDS):
+        actions_out.append({
+            "actionId": aid, "status": "verified", "summary": "Synthetic verified action fixture covering " + aid,
+            "evidenceRefs": [{"kind": "receipt", "id": receipt_refs[index % len(receipt_refs)]},
+                             {"kind": "artifact", "path": "tools/parity_evidence/verify_closure.py"}],
+            "commands": [{"argv": ["python3", "-B", "-m", "pytest", "-q", "python/tests/test_parity_evidence.py"],
+                          "cwd": ".", "exitCode": 0, "summary": "Synthetic observed exit zero for verifier fixture"}],
+        })
+    mappings = [{"rowId": rid, "closureRowId": primary, "relatedRowIds": list(related)}
+                for rid, (primary, related) in verify_closure.EXPECTED_VERDICT_MAPPINGS.items()]
+    return {"closureReportSchemaVersion": 1, "kind": verify_closure.REPORT_KIND,
+            "generatedAtUtc": receipts._now(), "evidenceAuditSha256": audit_sha,
+            "closure_open_items": 0, "closure_rows_total": len(rows), "closure_rows": rows,
+            "actions": actions_out, "frozenVerdictMappings": mappings}
+
+
+@pytest.fixture(scope="module")
+def closure_candidate(tmp_path_factory, fresh_root) -> dict:
+    """Synthetic closure fixture on an isolated copy: 68 owned + seven additive + two runtime receipts."""
+    base = tmp_path_factory.mktemp("closure-candidate")
+    root = base / "evidence"
+    shutil.copytree(fresh_root, root)
+    template = _receipt(root, "EV-L1-001")
+    source_script = root / "archive" / "scripts" / template["script"]["sha256"]
+    for rid in verify_closure.BOUNDARY_ADDITIVE_IDS:
+        rec = copy.deepcopy(template)
+        rec["receiptId"] = rid
+        rec["lane"] = "BOUNDARIES"
+        rec["supersedes"] = None
+        for key in ("sourceTreeSha256", "sourceTreeFileCount", "sourceTreeScope", "sourceTreeStatusEntryCount"):
+            rec["baseline"].pop(key, None)
+        _write_json(root / "receipts" / (rid + ".json"), rec)
+    runtime = root / verify_closure.RUNTIME_ROOT
+    for rid in verify_closure.RUNTIME_RECEIPT_IDS:
+        rec = copy.deepcopy(template)
+        rec["receiptId"] = rid
+        rec["lane"] = "runtime-witnesses"
+        rec["supersedes"] = None
+        raw_bytes = (root / "raw" / "EV-L1-001" / "runner-stdout.txt").read_bytes()
+        raw_rel = "raw/" + rid + "/stdout.txt"
+        raw_path = runtime / raw_rel
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.write_bytes(raw_bytes)
+        rec["rawArtifacts"] = [{"path": raw_rel, "bytes": len(raw_bytes), "sha256": hashlib.sha256(raw_bytes).hexdigest()}]
+        rec["script"] = archive.archive_script(source_script, runtime)
+        _write_json(runtime / "receipts" / (rid + ".json"), rec)
+    runtime_audit = receipts.audit_receipts(runtime)
+    assert runtime_audit["pass"] is True and runtime_audit["errors"] == [] and runtime_audit["receiptsAudited"] == 2
+    receipts._atomic_json(runtime / "audit.json", runtime_audit)
+    manifest = receipts.refresh_manifest_inventory(root)
+    assert manifest["ownedReceiptCount"] == 68 and manifest["additiveReceiptCount"] == 7 and manifest["totalReceiptCount"] == 75
+    assert manifest["separateEvidenceRoots"][0]["inventory"]["present"] is True
+    assert manifest["separateEvidenceRoots"][0]["missingExpectedReceiptIds"] == []
+    top_audit = receipts.audit_receipts(root)
+    assert top_audit["pass"] is True and top_audit["errors"] == [] and top_audit["manifestErrors"] == []
+    assert top_audit["receiptsAudited"] == 75 and top_audit["auditedOwnedCount"] == 68 and top_audit["auditedAdditiveCount"] == 7
+    receipts._atomic_json(root / "audit.json", top_audit)
+    report = _make_closure_report(root)
+    report_path = base / "closure-report.json"
+    _write_json(report_path, report)
+    return {"root": root, "report": report, "reportPath": report_path}
+
+
+def test_verify_closure_positive_readonly_schema_actions_bindings_and_frozen(closure_candidate, tmp_path):
+    root, report = closure_candidate["root"], closure_candidate["report"]
+    before = _tree_snapshot(root)
+    result = verify_closure.verify_closure(root, closure_candidate["reportPath"])
+    assert result["pass"] is True and result["ok"] is True and result["readOnly"] is True, result["errors"][:12]
+    assert result["errors"] == [] and result["report_schema_errors"] == []
+    assert result["report_schema_pass"] is True and result["schema_audit_pass"] is True and result["action_checks_passed"] is True
+    assert result["receipts_final_code_hashes_match"] is True
+    assert result["closure_open_items"] == 0 and result["closure_rows_total"] == 41
+    assert result["closure_rows_checked"] == 41 and result["closure_rows_passed"] == 41
+    assert result["closure_status_counts"] == {"closed_fixed": 32, "closed_verified_not_a_defect": 4, "closed_documented_external_limit": 5}
+    assert len(verify_closure.EXPECTED_REGISTER) == 41 and len(verify_closure.ACTION_IDS) == 31 and len(verify_closure.EXPECTED_VERDICT_MAPPINGS) == 15
+    assert len(result["action_checks"]) == 31 and all(c["pass"] is True and c["status"] == "verified" and c["evidenceRefCount"] == 2 and c["commandCount"] == 1 and c["errors"] == [] for c in result["action_checks"])
+    evidence = result["evidenceAudit"]
+    assert evidence["pass"] is True and evidence["schemaErrors"] == 0 and evidence["warningCount"] == 0 and evidence["warningsDispositioned"] is True
+    assert evidence["receiptsAudited"] == 75 and evidence["auditedOwnedCount"] == 68 and evidence["auditedAdditiveCount"] == 7
+    assert evidence["savedMatchesFresh"] is True and evidence["comparisonResults"].get("match") == 75
+    assert evidence["archive"]["archive_verify"] is True and evidence["archive"]["receiptReferenceCount"] == 75 and evidence["archive"]["errors"] == 0
+    runtime = result["runtimeWitnesses"]
+    assert runtime["present"] is True and runtime["receiptIds"] == sorted(verify_closure.RUNTIME_RECEIPT_IDS)
+    assert runtime["audit"]["pass"] is True and runtime["audit"]["matchesFresh"] is True and runtime["audit"]["receiptsAudited"] == 2
+    assert runtime["archive"]["archive_verify"] is True and runtime["archive"]["receiptReferenceCount"] == 2 and runtime["archive"]["errors"] == 0
+    final = result["finalCode"]
+    fp = receipts.source_tree_fingerprint(ROOT)
+    assert final["sourceTreeSha256"] == fp["sha256"] and final["sourceTreeFileCount"] == fp["fileCount"]
+    assert final["sourceTreeScope"]["excludedPaths"] == ["docs/review/dsh-behavioral-parity-remediation-closure.md", "docs/review/dsh-behavioral-parity-remediation-closure.json"]
+    assert final["receiptsBoundToFinalSourceCount"] == 70 and len(final["receiptsBoundToFinalSource"]) == 70
+    assert final["additiveReceiptsWithoutSourceFingerprint"] == sorted(verify_closure.BOUNDARY_ADDITIVE_IDS) and final["additiveReceiptsWithoutSourceFingerprintCount"] == 7
+    assert final["staleReceipts"] == [] and final["manifestBaselineMatchesFinalSource"] is True
+    assert "not by a per-receipt final-source digest" in final["boundaryBindingDisclosure"]
+    frozen = result["frozenChecked"]
+    assert result["frozen_mismatches"] == 0 and result["frozenMismatches"] == []
+    assert frozen["rawArtifactsDeclared"] == frozen["rawArtifactsVerified"] == 282
+    assert frozen["rawBytesDeclared"] == frozen["rawBytesVerified"] == 3362876
+    assert frozen["receiptFilesDeclared"] == frozen["receiptFilesVerified"] == 63
+    assert len(frozen["pinnedArtifacts"]) == 3 and all(x["ok"] is True for x in frozen["pinnedArtifacts"])
+    assert result["reportSha256"] == hashlib.sha256(closure_candidate["reportPath"].read_bytes()).hexdigest()
+    assert result["evidenceAuditSha256"] == hashlib.sha256((root / "audit.json").read_bytes()).hexdigest()
+    assert _tree_snapshot(root) == before  # verifier never refreshes manifest, rewrites receipts or touches archive modes
+    out = tmp_path / "closure-verification.json"
+    proc = _run_cli("verify-closure", "--evidence", str(root), "--report", str(closure_candidate["reportPath"]), "--out", str(out))
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    payload = json.loads(proc.stdout)
+    assert payload["pass"] is True and payload["readOnly"] is True and payload["closure_open_items"] == 0
+    assert _read_json(out)["pass"] is True and _tree_snapshot(root) == before
+
+
+def test_verify_closure_negative_report_statuses_actions_evidence_and_mappings(closure_candidate, tmp_path):
+    root = closure_candidate["root"]
+    cases = []
+    def case(name, expected, mutate):
+        r = copy.deepcopy(closure_candidate["report"])
+        mutate(r)
+        cases.append((name, expected, r))
+    case("forbidden-status", "closure_row_invalid_status", lambda r: r["closure_rows"][0].__setitem__("status", "open"))
+    case("wrong-allowed-status", "closure_row_status_mismatch", lambda r: r["closure_rows"][16].__setitem__("status", "closed_fixed"))
+    case("unverified-action", "action_status_not_verified", lambda r: r["actions"][0].__setitem__("status", "claimed"))
+    case("nonzero-command", "action_command_exit_nonzero", lambda r: r["actions"][1]["commands"][0].__setitem__("exitCode", 1))
+    case("missing-artifact", "action_evidence_artifact_missing", lambda r: r["actions"][2]["evidenceRefs"].__setitem__(slice(None), [{"kind": "artifact", "path": "tools/parity_evidence/definitely-absent.json"}]))
+    case("unknown-receipt", "action_evidence_receipt_unknown", lambda r: r["actions"][3]["evidenceRefs"].__setitem__(slice(None), [{"kind": "receipt", "id": "EV-NOT-A-RECEIPT"}]))
+    case("audit-hash", "report_evidence_audit_hash_mismatch", lambda r: r.__setitem__("evidenceAuditSha256", "0" * 64))
+    case("open-items", "report_closure_open_items", lambda r: r.__setitem__("closure_open_items", 1))
+    case("missing-action", "action_missing", lambda r: r["actions"].pop())
+    case("empty-evidence-refs", "action_evidence_refs_missing", lambda r: r["actions"][4].__setitem__("evidenceRefs", []))
+    case("empty-commands", "action_commands_missing", lambda r: r["actions"][5].__setitem__("commands", []))
+    case("missing-closure-row", "closure_row_missing", lambda r: r["closure_rows"].pop())
+    case("mapping-primary", "frozen_mapping_closure_row", lambda r: r["frozenVerdictMappings"][0].__setitem__("closureRowId", "F-02"))
+    case("mapping-absent", "frozen_mapping_missing_row", lambda r: r["frozenVerdictMappings"].pop())
+    case("unknown-top-key", "report_unknown_keys", lambda r: r.__setitem__("unexpectedExtra", True))
+    for index, (name, expected, report) in enumerate(cases):
+        path = tmp_path / ("mutated-report-%02d.json" % index)
+        _write_json(path, report)
+        result = verify_closure.verify_closure(root, path)
+        assert result["pass"] is False and result["report_schema_pass"] is False, name
+        assert expected in _codes(result["errors"]), (name, expected, _codes(result["errors"]))
+        if name in {"unverified-action", "nonzero-command", "missing-artifact", "unknown-receipt", "missing-action", "empty-evidence-refs", "empty-commands"}:
+            assert result["action_checks_passed"] is False, name
+
+
+def test_verify_closure_negative_tampered_receipt_hash_and_stale_code_fail(closure_candidate, tmp_path):
+    root, report_path = closure_candidate["root"], closure_candidate["reportPath"]
+    tampered = tmp_path / "tampered-evidence"
+    shutil.copytree(root, tampered)
+    target = tampered / "receipts" / "EV-L1-002.json"
+    target.write_bytes(target.read_bytes() + b" ")
+    result = verify_closure.verify_closure(tampered, report_path)
+    assert result["pass"] is False and result["schema_audit_pass"] is False
+    assert _codes(result["errors"]) & {"evidence_fresh_audit_failed", "evidence_saved_audit_stale_or_tampered"}
+    assert result["evidenceAudit"]["savedMatchesFresh"] is False
+    stale = tmp_path / "stale-code-evidence"
+    shutil.copytree(root, stale)
+    manifest = _read_json(stale / "manifest.json")
+    manifest["baseline"]["sourceTreeSha256"] = "0" * 64
+    _write_json(stale / "manifest.json", manifest)
+    result2 = verify_closure.verify_closure(stale, report_path)
+    assert result2["pass"] is False and result2["receipts_final_code_hashes_match"] is False
+    assert "final_code_manifest_stale" in _codes(result2["errors"])
+    assert len(result2["finalCode"]["staleReceipts"]) == 68 and result2["finalCode"]["manifestBaselineMatchesFinalSource"] is False
+    proc = _run_cli("verify-closure", "--evidence", str(stale), "--report", str(report_path))
+    assert proc.returncode == 1 and json.loads(proc.stdout)["pass"] is False
+
+
+def test_verify_closure_negative_frozen_pinned_and_raw_mutation_detected(closure_candidate, tmp_path):
+    real_evidence = _frozen_evidence()
+    analysis_root = real_evidence.parents[2]
+    fake_frozen = tmp_path / "frozen-analysis-copy"
+    shutil.copytree(real_evidence / "verification", fake_frozen / verify_closure.FROZEN_VERIFICATION_PREFIX)
+    for rel in verify_closure.FROZEN_PINS:
+        if rel.startswith(verify_closure.FROZEN_VERIFICATION_PREFIX + "/"):
+            continue
+        destination = fake_frozen / rel
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(analysis_root / rel, destination)
+    report = _read_json(real_evidence / "verification" / "verification-report.json")
+    rid = next(iter(report["receipts"]))
+    raw_rel = next(iter(report["receipts"][rid]["rawArtifactHashes"]))
+    raw_path = fake_frozen / verify_closure.FROZEN_VERIFICATION_PREFIX / raw_rel
+    original_raw = raw_path.read_bytes()
+    os.chmod(raw_path, 0o644)
+    raw_path.write_bytes(bytes([original_raw[0] ^ 1]) + original_raw[1:])
+    raw_result = verify_closure.verify_closure(closure_candidate["root"], closure_candidate["reportPath"], frozen_root=fake_frozen)
+    assert raw_result["pass"] is False and raw_result["frozen_mismatches"] >= 1
+    assert any(m["kind"] == "frozen_raw_artifact_mismatch" and m["path"] == raw_rel for m in raw_result["frozenMismatches"])
+    assert raw_result["schema_audit_pass"] is True and raw_result["receipts_final_code_hashes_match"] is True
+    assert "frozen_artifact_mismatch" in _codes(raw_result["errors"])
+    raw_path.write_bytes(original_raw)  # restore only the raw fixture; now mutate a pinned frozen artifact
+    md_rel = next(rel for rel in verify_closure.FROZEN_PINS if rel.endswith(".md"))
+    md_path = fake_frozen / md_rel
+    original_md = md_path.read_bytes()
+    os.chmod(md_path, 0o644)
+    md_path.write_bytes(original_md + b"\n")
+    pinned_result = verify_closure.verify_closure(closure_candidate["root"], closure_candidate["reportPath"], frozen_root=fake_frozen)
+    assert pinned_result["pass"] is False and pinned_result["frozen_mismatches"] >= 1
+    assert any(m["kind"] == "pinned_frozen_artifact" and m["path"] == md_rel for m in pinned_result["frozenMismatches"])
+    assert any(x["path"] == md_rel and x["ok"] is False for x in pinned_result["frozenChecked"]["pinnedArtifacts"])
+
+def test_fingerprint_excludes_only_generated_closure_outputs_and_tracks_real_edits(tmp_path):
+    repo = tmp_path / "fingerprint-fixture-repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, capture_output=True, timeout=30)
+    source = repo / "src.txt"
+    source.write_text("measured source one\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "src.txt"], check=True, capture_output=True, timeout=30)
+    baseline = receipts.source_tree_fingerprint(repo)
+    assert baseline["fileCount"] == 1 and [f["path"] for f in baseline["files"]] == ["src.txt"]
+    expected_exclusions = ["docs/review/dsh-behavioral-parity-remediation-closure.md", "docs/review/dsh-behavioral-parity-remediation-closure.json"]
+    assert baseline["scope"]["excludedPaths"] == expected_exclusions
+    # Generated root deliverables, their E-namespace source report and raw outputs are not source.
+    for rel in expected_exclusions + ["docs/review/dsh-parity-remediation-2026-12-17/closure-report.json",
+                                      "docs/review/dsh-parity-remediation-2026-12-17/evidence/raw/example.txt"]:
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("generated closure output " + rel + "\n", encoding="utf-8")
+    after_generated = receipts.source_tree_fingerprint(repo)
+    assert after_generated["sha256"] == baseline["sha256"]
+    assert after_generated["fileCount"] == baseline["fileCount"] == 1 and after_generated["files"] == baseline["files"]
+    # A shorter lookalike filename is not authorized for exclusion and changes source identity.
+    shorter = repo / "docs/review/dsh-parity-remediation-closure.md"
+    shorter.write_text("not one of the two exact generated deliverables\n", encoding="utf-8")
+    # Force-add the deliberately unauthorized lookalike so ambient git ignore rules cannot hide it.
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "docs/review/dsh-parity-remediation-closure.md"], check=True, capture_output=True, timeout=30)
+    with_shorter = receipts.source_tree_fingerprint(repo)
+    assert with_shorter["sha256"] != baseline["sha256"]
+    assert "docs/review/dsh-parity-remediation-closure.md" in [f["path"] for f in with_shorter["files"]]
+    subprocess.run(["git", "-C", str(repo), "rm", "--cached", "-q", "docs/review/dsh-parity-remediation-closure.md"], check=True, capture_output=True, timeout=30)
+    shorter.unlink()
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == baseline["sha256"]
+    # Editing a real source file changes the digest even while generated outputs remain excluded.
+    source.write_text("measured source two\n", encoding="utf-8")
+    edited = receipts.source_tree_fingerprint(repo)
+    assert edited["sha256"] != baseline["sha256"] and edited["sha256"] != after_generated["sha256"]
+    assert edited["fileCount"] == 1 and edited["files"][0]["path"] == "src.txt"
+    assert edited["files"][0]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+def test_verify_closure_documents_exact_report_contract_in_help_and_module_docstring():
+    proc = _run_cli("verify-closure", "--help")
+    assert proc.returncode == 0, proc.stderr
+    for token in ("closureReportSchemaVersion", "kind", "generatedAtUtc", "evidenceAuditSha256", "closure_open_items",
+                  "closure_rows_total", "closure_rows", "actions", "frozenVerdictMappings", "evidenceRefs", "receipt", "artifact",
+                  "argv", "cwd", "exitCode", "summary", "status", "verified", "closed_fixed", "closed_verified_not_a_defect",
+                  "closed_documented_external_limit", "Read-only"):
+        assert token in proc.stdout, token
+    assert verify_closure.REPORT_HELP in proc.stdout
+    doc = verify_closure.__doc__ or ""
+    for phrase in ("exactly these nine keys", "closureReportSchemaVersion", "evidenceAuditSha256", "closure_open_items",
+                   "closure_rows_total", "closure_rows", "actions", "A01..A31", "frozenVerdictMappings", "closed_fixed",
+                   "closed_verified_not_a_defect", "closed_documented_external_limit", "Any other label", "strict integer 0",
+                   "non-empty list", "existing regular", "Read-only", "Process exit is 0 only for pass true"):
+        assert phrase in doc, phrase
+
+
+def _git_fixture(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, timeout=60)
+    assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+    return proc.stdout.strip()
+
+
+def _synthetic_dirty_capture_repo(repo: Path) -> tuple[str, dict]:
+    """Create a real git repo with final source bytes as an uncommitted dirty snapshot at h0."""
+    repo.mkdir(parents=True)
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "config", "user.email", "evidence-core-fixture@example.invalid")
+    _git_fixture(repo, "config", "user.name", "Evidence Core Fixture")
+    _git_fixture(repo, "config", "commit.gpgsign", "false")
+    artifact = repo / "tools" / "parity_evidence" / "verify_closure.py"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("# prior source snapshot\n", encoding="utf-8")
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "base before measured final source")
+    recorded_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert len(recorded_head) == 40
+    # Final measured bytes exist first only as a dirty tracked edit plus a new untracked file.
+    artifact.write_text("# synthetic measured final source\n", encoding="utf-8")
+    (repo / "source.txt").write_text("measured final source content\n", encoding="utf-8")
+    status = _git_fixture(repo, "status", "--porcelain")
+    assert len(status.splitlines()) == 2
+    captured = receipts.source_tree_fingerprint(repo)
+    assert captured["fileCount"] == 2 and captured["sha256"]
+    return recorded_head, captured
+
+
+def _rebase_closure_candidate(closure_candidate: dict, base: Path, *, worktree: Path, recorded_head: str,
+                              fingerprint: dict) -> dict:
+    """Clone synthetic evidence and consistently rebind all 68 owned + two runtime baselines.
+
+    This is a verifier unit-test fixture only. It never touches the real evidence root.
+    """
+    base.mkdir(parents=True)
+    root = base / "evidence"
+    shutil.copytree(closure_candidate["root"], root)
+    manifest = _read_json(root / "manifest.json")
+    baseline = copy.deepcopy(manifest["baseline"])
+    status = _git_fixture(worktree, "status", "--porcelain")
+    baseline.update({
+        "worktree": str(worktree.resolve()), "head": recorded_head,
+        "sourceTreeDirtyAtRun": bool(status), "sourceTreeStatusEntryCount": len(status.splitlines()) if status else 0,
+        "sourceTreeSha256": fingerprint["sha256"], "sourceTreeFileCount": fingerprint["fileCount"],
+        "sourceTreeScope": fingerprint["scope"],
+    })
+    manifest["baseline"] = baseline
+    manifest["sourceTreeFiles"] = copy.deepcopy(fingerprint["files"])
+    _write_json(root / "manifest.json", manifest)
+    for receipt_path in sorted((root / "receipts").glob("EV-*.json")):
+        if receipt_path.stem in verify_closure.BOUNDARY_ADDITIVE_IDS:
+            continue  # additive boundary receipts intentionally lack per-receipt source fields
+        rec = _read_json(receipt_path)
+        rec["baseline"] = copy.deepcopy(baseline)
+        _write_json(receipt_path, rec)
+        rewritten = receipt_path.read_bytes()
+        manifest["receipts"][receipt_path.stem]["sha256"] = hashlib.sha256(rewritten).hexdigest()
+        manifest["receipts"][receipt_path.stem]["bytes"] = len(rewritten)
+    _write_json(root / "manifest.json", manifest)
+    runtime = root / verify_closure.RUNTIME_ROOT
+    for rid in verify_closure.RUNTIME_RECEIPT_IDS:
+        receipt_path = runtime / "receipts" / (rid + ".json")
+        rec = _read_json(receipt_path)
+        rec["baseline"] = copy.deepcopy(baseline)
+        _write_json(receipt_path, rec)
+    receipts.refresh_manifest_inventory(root)
+    runtime_audit = receipts.audit_receipts(runtime)
+    assert runtime_audit["pass"] is True and runtime_audit["errors"] == [] and runtime_audit["manifestErrors"] == [], runtime_audit.get("errors")
+    receipts._atomic_json(runtime / "audit.json", runtime_audit)
+    receipts.refresh_manifest_inventory(root)
+    top_audit = receipts.audit_receipts(root)
+    assert top_audit["pass"] is True and top_audit["errors"] == [] and top_audit["manifestErrors"] == [], top_audit.get("errors")
+    assert top_audit["receiptsAudited"] == 75 and top_audit["auditedOwnedCount"] == 68 and top_audit["auditedAdditiveCount"] == 7
+    receipts._atomic_json(root / "audit.json", top_audit)
+    report = copy.deepcopy(closure_candidate["report"])
+    report["evidenceAuditSha256"] = hashlib.sha256((root / "audit.json").read_bytes()).hexdigest()
+    report_path = base / "closure-report.json"
+    _write_json(report_path, report)
+    return {"root": root, "reportPath": report_path, "worktree": worktree}
+
+
+def test_verify_closure_accepts_exact_dirty_capture_and_descendant_commit_with_same_snapshot(closure_candidate, tmp_path):
+    frozen_root = _frozen_evidence().parents[2]
+    repo = tmp_path / "recorded-dirty-repo"
+    captured_head, captured = _synthetic_dirty_capture_repo(repo)
+    rebased = _rebase_closure_candidate(closure_candidate, tmp_path / "recorded-at-dirty-capture",
+                                        worktree=repo, recorded_head=captured_head, fingerprint=captured)
+    root, report_path = rebased["root"], rebased["reportPath"]
+
+    # 1. Exact recorded HEAD (the real dirty-capture case) passes at the recorded content.
+    exact = verify_closure.verify_closure(root, report_path, worktree=repo, frozen_root=frozen_root)
+    assert exact["pass"] is True and exact["ok"] is True and exact["errors"] == [], exact["errors"][:8]
+    final = exact["finalCode"]
+    assert final["headRelation"] == "recorded" and final["headAccepted"] is True
+    assert final["baselineHead"] == final["currentHead"] == final["head"] == captured_head
+    assert final["sourceTreeSha256"] == captured["sha256"] and final["sourceTreeFileCount"] == captured["fileCount"]
+    assert final["receiptsBoundToFinalSourceCount"] == 70 and final["staleReceipts"] == []
+    assert final["manifestBaselineMatchesFinalSource"] is True and exact["receipts_final_code_hashes_match"] is True
+    assert exact["schema_audit_pass"] is True and exact["frozen_mismatches"] == 0
+
+    # 2. Commit exactly those recorded source bytes, advancing HEAD. Identical content remains bound.
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "commit recorded final source snapshot")
+    committed_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert committed_head != captured_head
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == captured["sha256"]
+    descendant = verify_closure.verify_closure(root, report_path, worktree=repo, frozen_root=frozen_root)
+    assert descendant["pass"] is True and descendant["errors"] == [], descendant["errors"][:8]
+    final = descendant["finalCode"]
+    assert final["headRelation"] == "descendant_commit" and final["headAccepted"] is True
+    assert final["baselineHead"] == captured_head and final["currentHead"] == final["head"] == committed_head
+    assert final["sourceTreeSha256"] == captured["sha256"]
+    assert final["receiptsBoundToFinalSourceCount"] == 70 and final["staleReceipts"] == []
+    assert final["manifestBaselineMatchesFinalSource"] is True and descendant["receipts_final_code_hashes_match"] is True
+
+    # 3. A later final-deliverable commit may add only excluded generated closure outputs and still bind.
+    docs = repo / "docs" / "review"
+    docs.mkdir(parents=True)
+    (docs / "dsh-behavioral-parity-remediation-closure.md").write_text("# synthetic generated closure mirror\n", encoding="utf-8")
+    (docs / "dsh-behavioral-parity-remediation-closure.json").write_text("{}\n", encoding="utf-8")
+    _git_fixture(repo, "add", "-f", "docs/review/dsh-behavioral-parity-remediation-closure.md",
+                 "docs/review/dsh-behavioral-parity-remediation-closure.json")
+    _git_fixture(repo, "commit", "-q", "-m", "add excluded generated closure deliverables")
+    final_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert final_head != committed_head
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == captured["sha256"]
+    delivered = verify_closure.verify_closure(root, report_path, worktree=repo, frozen_root=frozen_root)
+    assert delivered["pass"] is True and delivered["errors"] == [], delivered["errors"][:8]
+    final = delivered["finalCode"]
+    assert final["headRelation"] == "descendant_commit" and final["headAccepted"] is True
+    assert final["baselineHead"] == captured_head and final["currentHead"] == final_head
+    assert final["sourceTreeSha256"] == captured["sha256"] and final["receiptsBoundToFinalSourceCount"] == 70
+    proc = _run_cli("verify-closure", "--evidence", str(root), "--report", str(report_path),
+                    "--worktree", str(repo), "--frozen-root", str(frozen_root))
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    payload = json.loads(proc.stdout)
+    assert payload["pass"] is True and payload["finalCode"]["headRelation"] == "descendant_commit"
+    assert payload["finalCode"]["baselineHead"] == captured_head and payload["finalCode"]["currentHead"] == final_head
+
+
+def test_verify_closure_rejects_diverged_unrelated_unknown_heads_and_stale_descendant_source(closure_candidate, tmp_path):
+    frozen_root = _frozen_evidence().parents[2]
+    repo = tmp_path / "head-relation-repo"
+    captured_head, captured = _synthetic_dirty_capture_repo(repo)
+    recorded = _rebase_closure_candidate(closure_candidate, tmp_path / "recorded-at-h0",
+                                         worktree=repo, recorded_head=captured_head, fingerprint=captured)
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "commit captured snapshot on original branch")
+    committed_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == captured["sha256"]
+
+    # A real sibling commit diverges from the recorded capture commit but carries the same snapshot.
+    _git_fixture(repo, "checkout", "-q", "-b", "parallel-snapshot", captured_head)
+    _git_fixture(repo, "checkout", "-q", committed_head, "--", "tools/parity_evidence/verify_closure.py", "source.txt")
+    _git_fixture(repo, "commit", "-q", "-m", "parallel sibling with identical measured snapshot")
+    diverged_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert diverged_head != committed_head
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == captured["sha256"]
+    rebased_to_committed = _rebase_closure_candidate(closure_candidate, tmp_path / "recorded-at-committed-sibling",
+                                                     worktree=repo, recorded_head=committed_head, fingerprint=captured)
+    diverged = verify_closure.verify_closure(rebased_to_committed["root"], rebased_to_committed["reportPath"],
+                                             worktree=repo, frozen_root=frozen_root)
+    assert diverged["pass"] is False and diverged["receipts_final_code_hashes_match"] is False
+    final = diverged["finalCode"]
+    assert final["headRelation"] == "unrelated_or_diverged" and final["headAccepted"] is False
+    assert final["baselineHead"] == committed_head and final["currentHead"] == final["head"] == diverged_head
+    assert final["sourceTreeSha256"] == captured["sha256"]  # same content does not forgive diverged ancestry
+    assert final["manifestBaselineMatchesFinalSource"] is False
+    assert "final_code_manifest_head" in _codes(diverged["errors"]) and "final_code_manifest_stale" not in _codes(diverged["errors"])
+    assert final["receiptsBoundToFinalSourceCount"] == 68 and len(final["staleReceipts"]) == 2
+
+    # A root commit with no shared ancestry is real and has identical content, yet recorded h0 is not its ancestor.
+    _git_fixture(repo, "checkout", "-q", "--orphan", "unrelated-snapshot")
+    _git_fixture(repo, "commit", "-q", "-m", "unrelated root with identical measured snapshot")
+    unrelated_head = _git_fixture(repo, "rev-parse", "HEAD")
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == captured["sha256"]
+    unrelated = verify_closure.verify_closure(recorded["root"], recorded["reportPath"], worktree=repo, frozen_root=frozen_root)
+    assert unrelated["pass"] is False and unrelated["receipts_final_code_hashes_match"] is False
+    final = unrelated["finalCode"]
+    assert final["headRelation"] == "unrelated_or_diverged" and final["headAccepted"] is False
+    assert final["baselineHead"] == captured_head and final["currentHead"] == final["head"] == unrelated_head
+    assert final["sourceTreeSha256"] == captured["sha256"] and final["manifestBaselineMatchesFinalSource"] is False
+    assert "final_code_manifest_head" in _codes(unrelated["errors"]) and "final_code_manifest_stale" not in _codes(unrelated["errors"])
+    assert final["receiptsBoundToFinalSourceCount"] == 68 and len(final["staleReceipts"]) == 2
+
+    # A syntactically valid but nonexistent recorded commit is rejected explicitly, never treated as ancestry.
+    unknown_root = tmp_path / "unknown-recorded-head"
+    shutil.copytree(recorded["root"], unknown_root)
+    manifest = _read_json(unknown_root / "manifest.json")
+    unknown_commit = "f" * 40
+    manifest["baseline"]["head"] = unknown_commit
+    _write_json(unknown_root / "manifest.json", manifest)
+    unknown = verify_closure.verify_closure(unknown_root, recorded["reportPath"], worktree=repo, frozen_root=frozen_root)
+    assert unknown["pass"] is False and unknown["receipts_final_code_hashes_match"] is False
+    final = unknown["finalCode"]
+    assert final["headRelation"] == "unknown_recorded_head" and final["headAccepted"] is False
+    assert final["baselineHead"] == unknown_commit and final["currentHead"] == unrelated_head
+    assert "final_code_manifest_head" in _codes(unknown["errors"])
+    assert verify_closure._assess_recorded_head(repo, "not-a-commit-hash")["headRelation"] == "invalid_recorded_head"
+
+    # Even a verified descendant fails when final tracked source bytes no longer match the recorded fingerprint.
+    _git_fixture(repo, "checkout", "-q", committed_head)  # detached at the captured snapshot commit
+    source = repo / "source.txt"
+    source.write_text("measured final source content\nunreviewed post-capture source change\n", encoding="utf-8")
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "descendant source edit after evidence capture")
+    stale_head = _git_fixture(repo, "rev-parse", "HEAD")
+    stale_fp = receipts.source_tree_fingerprint(repo)
+    assert stale_fp["sha256"] != captured["sha256"]
+    stale = verify_closure.verify_closure(recorded["root"], recorded["reportPath"], worktree=repo, frozen_root=frozen_root)
+    assert stale["pass"] is False and stale["receipts_final_code_hashes_match"] is False
+    final = stale["finalCode"]
+    assert final["headRelation"] == "descendant_commit" and final["headAccepted"] is True
+    assert final["baselineHead"] == captured_head and final["currentHead"] == final["head"] == stale_head
+    assert final["sourceTreeSha256"] == stale_fp["sha256"] and final["sourceTreeSha256"] != captured["sha256"]
+    assert final["manifestBaselineMatchesFinalSource"] is False
+    assert final["staleReceipts"] and final["receiptsBoundToFinalSourceCount"] == 0
+    assert len(final["staleReceipts"]) == 70  # all 68 owned + both runtime receipts; additive seven remain disclosed unbound
+    assert {"final_code_manifest_stale", "final_code_manifest_files", "receipt_final_code_hash_mismatch"} <= _codes(stale["errors"])
+    assert stale["schema_audit_pass"] is True and stale["frozen_mismatches"] == 0
+    assert stale["finalCode"]["headAccepted"] is True and stale["pass"] is False  # ancestry never excuses stale content

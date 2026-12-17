@@ -1,4 +1,9 @@
-# Hook latency, measured
+# Hook latency, measured (historical PACT v4.8.36, 2026-12-03)
+
+> **Historical measurement.** Every number on this page was measured against
+> **PACT v4.8.36 on 2026-12-03**. It has not been re-measured on PACT v4.9.5,
+> and it is **not current PACT v4.9.5 or DSH runtime latency**. Read the figures
+> as a dated transport study, not as a claim about today's runtime.
 
 The harness runs PACT's hooks as processes. That is correct — each hook reads
 stdin once, calls sys.exit, and holds module-level state — but the cost is not
@@ -7,16 +12,18 @@ three regimes, and they differ by more than an order of magnitude.
 
 ## The three regimes
 
-Five hooks run on every `PreToolUse` `Edit` frame. Figures are on the machine
-this harness was specified on, against PACT v4.8.36.
+At that measurement, five hooks ran on every `PreToolUse` `Edit` frame; since
+the v4.9.4 absorb there are six, because `acceptance_stall_launcher` was added.
+The figures below are from the machine this harness was specified on, measured
+against PACT v4.8.36 on 2026-12-03.
 
-| Regime | Five PreToolUse Edit hooks | Notes |
+| Regime (historical, PACT v4.8.36, 2026-12-03) | Five PreToolUse Edit hooks then | Notes |
 |---|---|---|
 | **First run, no bytecode cache** | **4,076–4,826 ms** | A fresh checkout. Python compiles the shared tree on every hook because nothing is cached yet. Measured on 3.12 and 3.14. |
 | **Steady state, cache present** | **201–380 ms** | Bytecode present for every imported module. `bootstrap_gate` alone drops from ~1.2-1.5 s to ~60 ms. |
 | **Warm transport** | **28–31 ms** | Worker start costs 111–167 ms once, including its own warm import. |
 
-So the warm transport is a consistent **7–10x** improvement in steady state, and
+At that measurement, the warm transport was a consistent **7–10x** improvement in steady state, and
 it removes the first-run penalty entirely because the worker pays the compile
 cost during startup instead of on the first tool call.
 
@@ -90,9 +97,12 @@ dramatic one.
 
 ## Scope and declarations (2026-12-03)
 
-- These measurements were taken against PACT v4.8.36 and have not been
-  re-measured on later pins; the three regimes are a property of the transport,
-  not of a release.
+- These measurements were taken against **PACT v4.8.36 on 2026-12-03**. They
+  were not taken on PACT v4.9.5 or through the DSH bridge, have not been
+  re-measured on later pins, and are not current runtime latency claims; the
+  three regimes are a property of the transport, not of a release. The
+  PreToolUse `Edit` set was five hooks then and is six since the v4.9.4 absorb
+  added `acceptance_stall_launcher`.
 - The **optional POSIX pre-warm daemon** named in the plan's Phase E (pre-warm
   the interpreter in a daemon and fork per hook) is **not committed and not
   enabled**. The shipped warm worker (`runtime/warm.py`) is the supported

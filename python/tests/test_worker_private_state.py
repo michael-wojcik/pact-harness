@@ -1,0 +1,369 @@
+"""Private worker socket/state guarantees exercised through real child processes (A21 / F-10)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.runtime import warm
+from pact_harness.runtime.worker_identity import (
+    PrivateDirError,
+    ensure_private_dir,
+    identity_record_path,
+    write_identity_record,
+)
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def plugin_root() -> Path:
+    root = paths.find_harness_root()
+    if root is None:
+        pytest.skip("not running inside the harness checkout")
+    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    if candidate is None or not candidate.is_dir():
+        pytest.skip("vendored submodule not checked out")
+    return candidate
+
+
+def package_env() -> dict[str, str]:
+    env = dict(os.environ)
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
+def short_root(prefix: str) -> Path:
+    # AF_UNIX sun_path is bounded; keep the real socket path short on macOS.
+    return Path(tempfile.mkdtemp(dir="/tmp", prefix=prefix))
+
+
+def spawn(socket_path: Path, mask: int | None = None) -> warm.WarmWorkerProcess:
+    previous = os.umask(mask) if mask is not None else None
+    try:
+        return warm.spawn_worker(
+            python=sys.executable,
+            plugin_root=plugin_root(),
+            socket_path=socket_path,
+            base_env=package_env(),
+        )
+    finally:
+        if previous is not None:
+            os.umask(previous)
+
+
+def assert_worker_state(socket: Path, state: Path, pid: int) -> Path:
+    assert mode(state) == 0o700, "adapter state root must be private"
+    assert mode(socket.parent) == 0o700, "socket parent must be 0700"
+    assert stat.S_ISDIR(os.lstat(socket.parent).st_mode)
+    socket_stat = os.lstat(socket)
+    assert stat.S_ISSOCK(socket_stat.st_mode)
+    assert stat.S_IMODE(socket_stat.st_mode) == 0o600, "socket must be 0600"
+    record = identity_record_path(socket)
+    assert mode(record) == 0o600, "identity record must be 0600"
+    payload = json.loads(record.read_text(encoding="utf-8"))
+    assert payload["pid"] == pid
+    assert payload["socket"] == str(socket)
+    leftovers = [entry.name for entry in socket.parent.iterdir() if ".tmp-" in entry.name]
+    assert leftovers == [], f"temporary identity files leaked: {leftovers}"
+    return record
+
+
+@pytest.mark.parametrize("mask", [0o022, 0o000], ids=["umask0022", "umask0000"])
+def test_modes_under_umask_0022_and_0000(mask: int) -> None:
+    root = short_root("pwu-")
+    state = root / f"state-{mask:o}"
+    socket = state / "pact-harness" / "worker.sock"
+    try:
+        handle = spawn(socket, mask=mask)
+        try:
+            assert handle.process.poll() is None
+            record = assert_worker_state(socket, state, handle.process.pid)
+        finally:
+            handle.stop()
+        assert not socket.exists() and not record.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_direct_python_serve_and_spawn_private() -> None:
+    root = short_root("pws-")
+    try:
+        for mask in (0o022, 0o000):
+            state = root / f"direct-{mask:o}"
+            socket = state / "pact-harness" / "worker.sock"
+            record = identity_record_path(socket)
+
+            def set_umask(value: int = mask) -> None:
+                os.umask(value)
+
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "pact_harness",
+                    "serve",
+                    "--socket",
+                    str(socket),
+                    "--plugin-root",
+                    str(plugin_root()),
+                ],
+                env=package_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                preexec_fn=set_umask,
+            )
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        stderr = (process.stderr.read() if process.stderr else b"").decode("utf-8", "replace")
+                        raise AssertionError(f"direct serve exited during startup: {stderr}")
+                    if socket.exists() and record.is_file():
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError("direct serve never became ready")
+                assert_worker_state(socket, state, process.pid)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
+            assert not socket.exists(), "cleanup removes the socket"
+            assert not record.exists(), "cleanup removes the identity record"
+
+        # The in-process spawn entry point uses the same private parent helper.
+        state = root / "spawned"
+        socket = state / "pact-harness" / "worker.sock"
+        handle = spawn(socket, mask=0o000)
+        try:
+            record = assert_worker_state(socket, state, handle.process.pid)
+        finally:
+            handle.stop()
+        assert not socket.exists() and not record.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_identity_temp_never_broader_than_0600(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = short_root("pwi-")
+    socket = root / "state" / "pact-harness" / "worker.sock"
+    record = identity_record_path(socket)
+    real_open = os.open
+    real_fchmod = os.fchmod
+    real_replace = os.replace
+    opens: list[dict[str, object]] = []
+    chmods: list[int] = []
+    replaced: dict[str, object] = {}
+
+    def spy_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if ".tmp-" in os.fspath(path):
+            opens.append({
+                "path": str(path),
+                "requested": args[0] if args else kwargs.get("mode"),
+                "flags": flags,
+                "observed": stat.S_IMODE(os.fstat(fd).st_mode),
+            })
+        return fd
+
+    def spy_fchmod(fd, bits):
+        chmods.append(bits)
+        return real_fchmod(fd, bits)
+
+    def spy_replace(src, dst):
+        assert Path(dst) == record
+        replaced["name"] = Path(src).name
+        replaced["mode"] = mode(Path(src))
+        replaced["inode"] = os.lstat(src).st_ino
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fchmod", spy_fchmod)
+    monkeypatch.setattr(os, "replace", spy_replace)
+    previous = os.umask(0o000)
+    try:
+        written = write_identity_record(socket, Path("/unused"), identity={"digest": "d"})
+    finally:
+        os.umask(previous)
+        monkeypatch.undo()
+    try:
+        assert written == record
+        assert len(opens) == 1
+        opened = opens[0]
+        assert opened["requested"] == 0o600
+        assert opened["observed"] == 0o600, "temp inode must never be observable broader than 0600"
+        assert int(opened["flags"]) & os.O_CREAT and int(opened["flags"]) & os.O_EXCL
+        assert chmods.count(0o600) == 1
+        assert replaced["mode"] == 0o600, "publish must replace an already-0600 inode"
+        assert str(opened["path"]).endswith(str(replaced["name"]))
+        assert mode(record) == 0o600
+        assert os.lstat(record).st_ino == replaced["inode"]
+        leftovers = [p.name for p in record.parent.iterdir() if ".tmp-" in p.name]
+        assert leftovers == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_broad_existing_repaired_next_start() -> None:
+    root = short_root("pwr-")
+    try:
+        state = root / "state"
+        state.mkdir()
+        os.chmod(state, 0o700)
+        parent = state / "pact-harness"
+        parent.mkdir()
+        os.chmod(parent, 0o777)
+        socket = parent / "worker.sock"
+        record = identity_record_path(socket)
+        record.write_text('{"old": true}\n', encoding="utf-8")
+        os.chmod(record, 0o644)
+        old_inode = os.lstat(record).st_ino
+        handle = spawn(socket, mask=0o000)
+        try:
+            assert mode(parent) == 0o700, "existing broad socket parent must be repaired"
+            assert mode(record) == 0o600, "existing broad identity record must be replaced 0600"
+            assert os.lstat(record).st_ino != old_inode
+            payload = json.loads(record.read_text(encoding="utf-8"))
+            assert payload["pid"] == handle.process.pid
+            assert payload.get("old") is None
+            assert_worker_state(socket, state, handle.process.pid)
+        finally:
+            handle.stop()
+        assert not socket.exists() and not record.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_symlink_or_foreign_parent_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = short_root("pwv-")
+    try:
+        victim_dir = root / "victim-dir"
+        victim_dir.mkdir()
+        os.chmod(victim_dir, 0o755)
+        victim_file = root / "victim-file"
+        victim_file.write_text("VICTIM", encoding="utf-8")
+        os.chmod(victim_file, 0o644)
+
+        # Symlinked socket parent.
+        state = root / "state-symlink"
+        state.mkdir()
+        os.chmod(state, 0o700)
+        parent = state / "pact-harness"
+        parent.symlink_to(victim_dir, target_is_directory=True)
+        socket = parent / "worker.sock"
+        with pytest.raises(PrivateDirError, match="symlink"):
+            warm.spawn_worker(python=sys.executable, plugin_root=plugin_root(), socket_path=socket, base_env=package_env())
+        with pytest.raises(PrivateDirError, match="symlink"):
+            warm.serve(socket, plugin_root())
+        assert list(victim_dir.iterdir()) == []
+        assert mode(victim_dir) == 0o755
+
+        # Non-directory socket parent (both a plain file and symlink to file).
+        state_file = root / "state-file"
+        state_file.mkdir()
+        os.chmod(state_file, 0o700)
+        parent_file = state_file / "pact-harness"
+        parent_file.write_text("not a directory", encoding="utf-8")
+        os.chmod(parent_file, 0o600)
+        socket_file = parent_file / "worker.sock"
+        with pytest.raises(PrivateDirError, match="not a directory"):
+            warm.spawn_worker(python=sys.executable, plugin_root=plugin_root(), socket_path=socket_file, base_env=package_env())
+        with pytest.raises(PrivateDirError, match="not a directory"):
+            warm.serve(socket_file, plugin_root())
+        assert parent_file.read_text(encoding="utf-8") == "not a directory"
+        assert mode(parent_file) == 0o600
+
+        link_file = root / "parent-link-file"
+        state_link = root / "state-link-file"
+        state_link.mkdir()
+        os.chmod(state_link, 0o700)
+        link_file = state_link / "pact-harness"
+        link_file.symlink_to(victim_file)
+        with pytest.raises(PrivateDirError, match="symlink"):
+            warm.spawn_worker(python=sys.executable, plugin_root=plugin_root(), socket_path=link_file / "worker.sock", base_env=package_env())
+        assert victim_file.read_text(encoding="utf-8") == "VICTIM"
+        assert mode(victim_file) == 0o644
+
+        # Foreign-owned socket parent: validation fails explicitly before spawn/bind.
+        state_foreign = root / "state-foreign"
+        state_foreign.mkdir()
+        os.chmod(state_foreign, 0o700)
+        foreign_parent = state_foreign / "pact-harness"
+        foreign_parent.mkdir()
+        os.chmod(foreign_parent, 0o755)
+        foreign_socket = foreign_parent / "worker.sock"
+        real_uid = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: real_uid + 4242)
+        with pytest.raises(PrivateDirError, match="another user"):
+            warm.spawn_worker(python=sys.executable, plugin_root=plugin_root(), socket_path=foreign_socket, base_env=package_env())
+        with pytest.raises(PrivateDirError, match="another user"):
+            warm.serve(foreign_socket, plugin_root())
+        monkeypatch.setattr(os, "geteuid", lambda: real_uid)
+        assert mode(foreign_parent) == 0o755, "refusal must not chmod a foreign-owned directory"
+        assert list(foreign_parent.iterdir()) == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_concurrent_starts_preserve_modes() -> None:
+    root = short_root("pwc-")
+    try:
+        state = root / "shared-state"
+        parent = state / "pact-harness"
+        sockets = [parent / f"worker-{index}.sock" for index in range(4)]
+        previous = os.umask(0o000)
+        try:
+            with ThreadPoolExecutor(max_workers=len(sockets)) as pool:
+                handles = list(pool.map(spawn, sockets))
+        finally:
+            os.umask(previous)
+        try:
+            assert len({handle.process.pid for handle in handles}) == len(sockets)
+            assert all(handle.process.poll() is None for handle in handles)
+            records = [
+                assert_worker_state(socket, state, handle.process.pid)
+                for socket, handle in zip(sockets, handles)
+            ]
+            assert mode(parent) == 0o700
+            assert len({json.loads(record.read_text(encoding="utf-8"))["pid"] for record in records}) == len(sockets)
+            assert len(list(parent.iterdir())) == len(sockets) * 2
+        finally:
+            for handle in handles:
+                handle.stop()
+        for socket, record in zip(sockets, records):
+            assert not socket.exists() and not record.exists()
+        assert mode(parent) == 0o700
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cleanup_removes_state() -> None:
+    root = short_root("pwz-")
+    try:
+        state = root / "state"
+        socket = state / "pact-harness" / "worker.sock"
+        handle = spawn(socket, mask=0o022)
+        record = assert_worker_state(socket, state, handle.process.pid)
+        handle.stop()
+        assert handle.process.poll() is not None
+        assert not socket.exists(), "socket removed on cleanup"
+        assert not record.exists(), "identity record removed on cleanup"
+        parent_names = [entry.name for entry in socket.parent.iterdir()]
+        assert parent_names == [], f"worker state leaked: {parent_names}"
+        assert mode(socket.parent) == 0o700
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

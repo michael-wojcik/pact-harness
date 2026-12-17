@@ -364,3 +364,218 @@ def test_removing_a_claim_makes_the_check_red() -> None:
     claim = "**not committed and not enabled**"
     assert _missing(text, [claim]) == []
     assert _missing(text.replace(_normalise(claim), ""), [claim]) == [claim]
+
+# --- A29/A30 documentation-truth bindings -----------------------------------
+#
+# Each check below has two halves: the shipped pages must carry the corrected
+# wording, and a violated copy of that wording must be rejected by the same
+# helper the page check uses. The negative controls are deliberate mutations of
+# the current text, never edits to the files on disk.
+
+_RELEASE_REQUIRED = (
+    "The current released harness version is v0.11.1",
+    "verified on PyPI",
+    "npm publish job succeeded",
+    "registry propagation was pending at close-out",
+    "v0.11.1 npm availability is not claimed verified",
+    "PACT v4.9.5",
+    "not released and not verified as a release",
+    "never be read as PACT v4.9.5 release parity",
+)
+_RELEASE_FORBIDDEN = (
+    "pact v4.9.5 is released",
+    "pact v4.9.5 was released",
+    "pact v4.9.5 release parity is verified",
+    "v4.9.5 is verified as a release",
+    "v0.11.1 is verified on npm",
+    "v0.11.1 npm availability is verified",
+    "v0.11.1 is published on npm",
+    "published on github, pypi and npm",
+)
+
+
+def _release_truth_violations(text: str) -> list[str]:
+    """Return the release-truth claims a README copy breaks."""
+    flat = _plain(text).replace("**", "")
+    problems = [f"missing: {claim!r}" for claim in _RELEASE_REQUIRED if claim not in flat]
+    lowered = flat.lower()
+    problems.extend(
+        f"forbidden release overclaim: {claim!r}"
+        for claim in _RELEASE_FORBIDDEN
+        if claim in lowered
+    )
+    return problems
+
+
+def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None:
+    roadmap = _page("docs/roadmap.md")
+    assert "Pinned PACT plugin: v4.9.5" in _plain(roadmap)
+    assert "absorbed but **not released and not verified as a release**" in roadmap
+    assert "PyPI verified" in roadmap
+    assert "registry propagation pending at close-out" in roadmap
+    assert "not claimed verified" in roadmap
+    assert "PACT v4.9.5 is pinned/absorbed but not released" in roadmap
+    readme = _page("README.md")
+    assert _release_truth_violations(readme) == []
+    # The release mapping is historical and must not be edited to make an
+    # unreleased pin look released.
+    assert RELEASED_PIN_VERSIONS == {
+        "4.8.42": "v0.6.2",
+        "4.9.1": "v0.8.0",
+        "4.9.4": "v0.10.1",
+    }
+    # Negative controls: parity inflation and pending-npm-as-verified.
+    parity = readme + "\nPACT v4.9.5 is released and verified as a release.\n"
+    assert any("forbidden release overclaim" in item for item in _release_truth_violations(parity))
+    npm = readme + "\nv0.11.1 is verified on npm.\n"
+    assert any("forbidden release overclaim" in item for item in _release_truth_violations(npm))
+    missing = readme.replace("not released and not verified as a release", "released")
+    assert any("missing" in item for item in _release_truth_violations(missing))
+
+
+def _latency_scope_violations(text: str) -> list[str]:
+    """Return why a latency page copy fails to label its historical scope."""
+    flat = _plain(text).replace("**", "")
+    required = (
+        "Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
+        "PACT v4.8.36 on 2026-12-03",
+        "not current PACT v4.9.5 or DSH runtime latency",
+        "five hooks ran on every PreToolUse Edit frame; since the v4.9.4 absorb there are six",
+        "acceptance_stall_launcher",
+        "have not been re-measured on later pins",
+    )
+    return [f"missing historical scope: {claim!r}" for claim in required if claim not in flat]
+
+
+def test_t02_latency_is_dated_historical_and_not_current_runtime_latency() -> None:
+    latency = _page("docs/latency.md")
+    assert _latency_scope_violations(latency) == []
+    readme = _plain(_page("README.md")).replace("**", "")
+    for claim in (
+        "Latency (historical measurement)",
+        "PACT v4.8.36 on 2026-12-03",
+        "not DSH runtime latency",
+        "six since the v4.9.4 absorb added acceptance_stall_launcher",
+    ):
+        assert claim in readme, claim
+    # Negative controls: a current-runtime title or stripped date fails, and so
+    # does a README sentence presenting the numbers as current.
+    mutated = latency.replace(
+        "# Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
+        "# Hook latency, measured: current PACT v4.9.5 DSH runtime latency",
+    ).replace("PACT v4.8.36 on 2026-12-03", "today's runtime")
+    assert _latency_scope_violations(mutated)
+    plain_readme = _plain(_normalise(_page("README.md"))).replace("**", "")
+    assert "Latency (historical measurement)" in plain_readme
+    assert "PACT v4.8.36 on 2026-12-03" in plain_readme
+    mutated_readme = (plain_readme
+        .replace("Latency (historical measurement)", "Latency (current runtime)")
+        .replace("PACT v4.8.36 on 2026-12-03", "PACT v4.9.5 today"))
+    assert "Latency (historical measurement)" not in mutated_readme
+    assert "PACT v4.8.36 on 2026-12-03" not in mutated_readme
+
+
+def test_t06_generic_mcp_is_t0_implemented_not_t1_planned() -> None:
+    roadmap = _page("docs/roadmap.md")
+    assert "T0 implemented (G-17 amended to T0 only; no T1 claim)" in roadmap
+    assert "T0 implemented / T1 planned" not in roadmap
+    assert "plan says T1 — mismatch open" not in roadmap
+    assert "T0 advisory only; plan says T1" not in roadmap
+    assert "amended to T0 in code and docs" in _normalise(roadmap)
+
+    def generic_row_is_honest(text: str) -> bool:
+        rows = [line for line in text.splitlines() if line.startswith("| Declared tier |")]
+        assert rows
+        return "T1 planned" not in rows[0] and "T0 implemented" in rows[0]
+
+    assert generic_row_is_honest(roadmap)
+    assert not generic_row_is_honest(roadmap.replace(
+        "T0 implemented (G-17 amended to T0 only; no T1 claim)",
+        "T0 implemented / T1 planned",
+    ))
+
+
+def _measured_counts(payload: dict) -> dict[str, int]:
+    registry = payload["registry"]
+    return {
+        "registrations": int(registry["registrations"]),
+        "events": int(registry["events"]),
+        "modules": int(registry["modules"]),
+        "async": sum(1 for module in payload["modules"] if module.get("async")),
+        "reachable": int(payload["event_coverage"]["reachable"]),
+        "coverage_registrations": int(payload["event_coverage"]["registrations"]),
+    }
+
+
+def _readme_count_violations(text: str, measured: dict[str, int]) -> list[str]:
+    flat = _plain(text).replace("**", "")
+    expected = (
+        f"{measured['registrations']} registrations on {measured['events']} manifest event names",
+        f"{measured['modules']} modules, {measured['async']} async",
+        f"event coverage {measured['reachable']}/{measured['coverage_registrations']} registrations reachable",
+        "1 declared unsupported",
+    )
+    return [claim for claim in expected if claim not in flat]
+
+
+def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pact_harness import cli
+    from pact_harness.runtime.registry import HookRegistry
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(marker, raising=False)
+    code = cli.main(["doctor", "--json", "--adapter", "dsh"])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    payload = json.loads(captured.out)
+    measured = _measured_counts(payload)
+    # Independent cross-checks: the registry and the shipped catalog/matrix are
+    # the sources the doctor reads; a stale count here fails before any prose.
+    registry = HookRegistry.from_plugin_root(harness_root() / "vendor/pact-plugin/pact-plugin")
+    assert measured["registrations"] == len(registry.registrations)
+    assert measured["events"] == len(registry.events)
+    observed = json.loads((harness_root() / "adapters/dsh/lib/tool-catalog.json").read_text(encoding="utf-8"))["observed"]
+    profile = payload["claim_matrix"]["summary"]["evidence_profile"]
+    catalog_summary = payload["tool_catalog"]["summary"]
+    assert catalog_summary["declared"] == 64
+    assert catalog_summary["aliases"] == 3
+    assert observed == {
+        "dshVersion": "0.2.2-rc.5", "profile": "pact", "agentPreset": None,
+        "captureScope": "sdk-bindings", "at": "2026-12-02",
+    }
+    assert profile == observed
+    readme = _page("README.md")
+    assert "Measured in an isolated hermetic" in readme
+    assert "on 2026-12-17" in readme
+    assert "harness 0.11.1" in readme
+    assert _readme_count_violations(readme, measured) == []
+    # Negative control: a page claiming one more registration than the fresh
+    # doctor output is rejected, not silently accepted.
+    invented = readme.replace(
+        f"{measured['registrations']} registrations on", f"{measured['registrations'] + 1} registrations on", 1
+    )
+    assert _readme_count_violations(invented, measured)
+    # Roadmap: count-bearing statements carry their fresh/dated qualification.
+    roadmap = _page("docs/roadmap.md")
+    assert f"all {measured['registrations']} registrations" in roadmap
+    assert f"event coverage: {measured['reachable']}/{measured['coverage_registrations']} registrations reachable, 1 declared unsupported" in _plain(roadmap)
+    assert "Fresh isolated measurement on 2026-12-17" in roadmap
+    assert "the matrix has **15 rows** (13 gates + 2 policies)" in roadmap
+    matrix_rows = json.loads((harness_root() / "docs/conformance/gate-matrix.json").read_text(encoding="utf-8"))["rows"]
+    assert len(matrix_rows) == 15
+    # Negative control: stale/invented roadmap counts do not satisfy the
+    # measured claim strings.
+    stale = roadmap.replace(f"all {measured['registrations']} registrations", "all 34 registrations")
+    assert f"all {measured['registrations']} registrations" not in stale
+    assert "the matrix has **15 rows** (13 gates + 2 policies)" not in stale.replace("15 rows", "14 rows")
+
+    def matrix_count_claim_matches(text: str, count: int) -> bool:
+        return f"the matrix has **{count} rows** (13 gates + 2 policies)" in text
+
+    assert matrix_count_claim_matches(roadmap, len(matrix_rows))
+    assert not matrix_count_claim_matches(roadmap.replace("15 rows", "16 rows"), len(matrix_rows))

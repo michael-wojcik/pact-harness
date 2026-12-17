@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .capabilities import Tier
-from .contract import Directive, EnvelopeMeta, EnvelopeV1, EventV1
+from .contract import Directive, EnvelopeMeta, EnvelopeV1, EnvelopeV2, EventV1, envelope_for
 from .errors import PactHarnessError
 from .paths import resolve_plugin_root, resolve_state_root
 from .runtime.abi import HookRun, run_event
@@ -130,6 +130,11 @@ def fold(runs: tuple[HookRun, ...], event: EventV1) -> tuple[Directive, ...]:
                 asks.append(directive)
             elif directive.kind == "cancel":
                 cancels.append(directive)
+            elif directive.kind == "turn_stop":
+                # A03: a typed turn-stop request is additive. It never becomes
+                # a refusal or a block, and its detection does not ride the
+                # unknown-kind fallback below: only this branch classifies it.
+                additive.append(directive)
             elif directive.kind == "allow":
                 continue
             elif directive.kind == "hook_error":
@@ -189,7 +194,7 @@ def evaluate(
     config: EngineConfig,
     *,
     adapter: Any = None,
-) -> EnvelopeV1:
+) -> EnvelopeV1 | EnvelopeV2:
     """Run every hook for one event and fold the result."""
     from .adapters.base import AdapterContext
     from .adapters.registry import normalize_adapter_id
@@ -239,7 +244,9 @@ def evaluate(
         elapsed_ms=elapsed_ms,
         gate_skips=skips,
     )
-    return EnvelopeV1(meta=meta, directives=tuple(directives))
+    # A03: ordinary outputs keep the v1 wire bytes; envelope_for selects v2
+    # only when the folded directives include a turn_stop request.
+    return envelope_for(meta=meta, directives=tuple(directives))
 
 
 def manifest_event_for(kind: str) -> str:

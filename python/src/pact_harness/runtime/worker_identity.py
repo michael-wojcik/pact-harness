@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +50,159 @@ class TreeUnstableError(PactHarnessError):
     treated as changed, never as stable. The worker refuses the request and the
     doctor reports the identity as unreadable rather than crashing.
     """
+
+
+class PrivateDirError(PactHarnessError):
+    """A worker private directory is not a real, current-user-owned directory."""
+
+
+def _private_dir_error(path: Path, reason: str, cause: BaseException | None = None) -> PrivateDirError:
+    error = PrivateDirError(f"pact-harness: unsafe private directory {path}: {reason}")
+    if cause is not None:
+        error.__cause__ = cause
+    return error
+
+
+def _validate_private_dir_fd(path: Path, expected_uid: int) -> None:
+    """Open one already-lstat-validated directory and make its mode exactly 0700.
+
+    Callers have established that the path is a non-symlink directory owned by
+    the current user. chmod by path first recovers a restrictive (even 0000)
+    inherited mode; the no-follow directory descriptor then pins the inode whose
+    owner, type and resulting mode are verified.
+    """
+    try:
+        os.chmod(path, 0o700)
+        flags = os.O_RDONLY
+        flags |= getattr(os, "O_DIRECTORY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise _private_dir_error(path, "not a directory")
+            if info.st_uid != expected_uid:
+                raise _private_dir_error(path, "directory is owned by another user")
+            os.fchmod(fd, 0o700)
+            info = os.fstat(fd)
+            if (info.st_mode & 0o777) != 0o700:
+                raise _private_dir_error(path, "could not establish mode 0700")
+        finally:
+            os.close(fd)
+    except PrivateDirError:
+        raise
+    except OSError as exc:
+        raise _private_dir_error(path, str(exc), exc) from exc
+
+
+def ensure_private_dir(path: Path) -> Path:
+    """Create or validate a private worker directory and return its real path.
+
+    Missing components are created one at a time and set to mode 0700
+    explicitly, independent of the process umask. Every visited component is
+    lstat'ed and must be a real directory: symlinks are refused, except for
+    root-owned platform alias ancestors (for example /tmp or /var on macOS),
+    which are canonicalised once and are never chmod'd. Existing owned
+    intermediate directories are left at their existing mode; newly created
+    components and the final directory are set exactly to 0700. An existing
+    final directory is repaired to exactly 0700. The final directory must be
+    owned by the current effective uid and a real (non-symlink) directory.
+    """
+    try:
+        raw = os.fspath(path)
+    except TypeError as exc:
+        raise _private_dir_error(Path(str(path)), "path is not representable", exc) from exc
+    if not isinstance(raw, str) or not raw:
+        raise _private_dir_error(Path(str(path)), "empty or non-text path")
+    target = Path(os.path.abspath(raw))
+    if target.anchor != os.sep:
+        raise _private_dir_error(target, "expected an absolute POSIX path")
+    euid = os.geteuid()
+    parts = target.parts[1:]
+    if not parts:
+        # "/" itself is never an adapter-owned private directory.
+        raise _private_dir_error(target, "refusing the filesystem root as a private directory")
+    cur = Path(os.sep)
+    index = 0
+    while index < len(parts):
+        name = parts[index]
+        candidate = cur / name
+        is_final = index == len(parts) - 1
+        created = False
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            try:
+                os.mkdir(candidate, 0o700)
+                created = True
+                st = os.lstat(candidate)
+            except FileExistsError:
+                try:
+                    st = os.lstat(candidate)
+                except OSError as exc:
+                    raise _private_dir_error(candidate, str(exc), exc) from exc
+            except OSError as exc:
+                raise _private_dir_error(candidate, str(exc), exc) from exc
+        except OSError as exc:
+            raise _private_dir_error(candidate, str(exc), exc) from exc
+
+        if stat.S_ISLNK(st.st_mode):
+            # Only a root-owned platform alias ancestor is canonicalised, and
+            # only when the current user is not root (root could create it).
+            if not is_final and euid != 0 and st.st_uid == 0:
+                try:
+                    resolved = Path(os.path.realpath(candidate, strict=True))
+                    rst = os.lstat(resolved)
+                except (OSError, RuntimeError) as exc:
+                    raise _private_dir_error(candidate, "unresolvable platform alias", exc) from exc
+                if stat.S_ISLNK(rst.st_mode) or not stat.S_ISDIR(rst.st_mode):
+                    raise _private_dir_error(candidate, "platform alias does not resolve to a directory")
+                if rst.st_uid not in (0, euid):
+                    raise _private_dir_error(candidate, "platform alias resolves to a foreign-owned directory")
+                cur = resolved
+                index += 1
+                continue
+            raise _private_dir_error(candidate, "symlinked component refused")
+
+        if not stat.S_ISDIR(st.st_mode):
+            raise _private_dir_error(candidate, "not a directory")
+        if st.st_uid != euid:
+            # Root-owned system ancestors are traversed read-only; the final
+            # directory and every adapter-owned component must be ours.
+            if not is_final and st.st_uid == 0:
+                index += 1
+                cur = candidate
+                continue
+            raise _private_dir_error(candidate, "directory is owned by another user")
+
+        if created:
+            _validate_private_dir_fd(candidate, euid)
+        elif is_final:
+            if os.path.realpath(candidate, strict=True) != str(candidate):
+                raise _private_dir_error(candidate, "directory realpath differs from the validated path")
+            _validate_private_dir_fd(candidate, euid)
+        else:
+            # Existing intermediate owned directories are realpath-checked but
+            # not chmod'd (they may be shared parents such as the user's home).
+            try:
+                if os.path.realpath(candidate, strict=True) != str(candidate):
+                    raise _private_dir_error(candidate, "intermediate realpath differs from the validated path")
+            except OSError as exc:
+                raise _private_dir_error(candidate, str(exc), exc) from exc
+        cur = candidate
+        index += 1
+
+    final = cur
+    try:
+        fst = os.lstat(final)
+    except OSError as exc:
+        raise _private_dir_error(final, str(exc), exc) from exc
+    if not stat.S_ISDIR(fst.st_mode) or stat.S_ISLNK(fst.st_mode) or fst.st_uid != euid:
+        raise _private_dir_error(final, "final directory is not a private owned directory")
+    if (fst.st_mode & 0o777) != 0o700:
+        raise _private_dir_error(final, "private directory mode was not established")
+    return Path(os.path.realpath(final, strict=True))
 
 _DIGEST_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
 _FILES_CACHE: dict[Path, tuple[tuple[tuple[str, int], ...], tuple[tuple[str, Path], ...]]] = {}
@@ -271,12 +426,62 @@ def write_identity_record(
         }
     )
     path = identity_record_path(socket_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # Validate/repair the private parent before creating any temp in it.
+    ensure_private_dir(path.parent)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    euid = os.geteuid()
+    base_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    base_flags |= getattr(os, "O_NOFOLLOW", 0)
+    base_flags |= getattr(os, "O_CLOEXEC", 0)
+    temporary: Path | None = None
+    fd: int | None = None
+    for _attempt in range(32):
+        candidate = path.with_name(f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
+        try:
+            fd = os.open(candidate, base_flags, 0o600)
+            temporary = candidate
+            break
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise _private_dir_error(candidate, f"cannot create identity temp: {exc}", exc) from exc
+    if fd is None or temporary is None:
+        raise PrivateDirError("pact-harness: could not allocate a unique identity temp file")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _private_dir_error(temporary, "identity temp is not a regular file")
+        if info.st_uid != euid:
+            raise _private_dir_error(temporary, "identity temp is owned by another user")
+        os.fchmod(fd, 0o600)
+        info = os.fstat(fd)
+        if (info.st_mode & 0o777) != 0o600:
+            raise _private_dir_error(temporary, "could not establish identity temp mode 0600")
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write of identity record")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(temporary, path)
+        temporary = None
+    except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        raise
     return path
 
 

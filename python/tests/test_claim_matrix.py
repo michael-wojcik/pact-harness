@@ -25,6 +25,7 @@ until its artifact exists, which is why the `unproven` state exists.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -839,3 +840,247 @@ def test_a_float_or_bool_schema_version_is_a_loud_failure(tmp_path: Path) -> Non
             "claim_matrix_bound_schema_invalid: schemaVersion must be 2 "
             f"(got {rendered}); the v1 array shape is retired"
         ], failures
+
+
+def test_t03_catalog_profile_stays_dated_and_veto_count_is_scoped() -> None:
+    """T-03: the static observed profile is a dated capture, never a fresh re-stamp.
+
+    The old "2 of 14" veto sentence was present tense. It may only survive as a
+    dated historical count; the current matrix is 15 rows and speaks for itself.
+    """
+    expected = {
+        "dshVersion": "0.2.2-rc.5",
+        "profile": "pact",
+        "agentPreset": None,
+        "captureScope": "sdk-bindings",
+        "at": "2026-12-02",
+    }
+    catalog = json.loads(
+        (harness_root() / "adapters" / "dsh" / "lib" / "tool-catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    payload = real_payload()
+    assert catalog["observed"] == expected
+    assert payload["evidenceProfile"] == expected
+    assert payload["evidenceProfile"] != {**expected, "at": "2026-12-17"}
+
+    veto = payload["capabilities"]["control.tool.veto"]["honestLimit"]
+    assert "dated 2026-12-02 profile capture" in veto
+    assert "current matrix has 15 rows (13 gates + 2 policies)" in veto
+    assert "Proven for 2 of 14 gate/policy rows" not in veto
+
+    page = (harness_root() / "docs" / "platforms" / "dsh.md").read_text(encoding="utf-8")
+    for phrase in (
+        "**Dated snapshot and scope warning.**",
+        "**UNASSESSED**",
+        "was not recaptured or re-stamped",
+        "**dated evidence-profile label**",
+    ):
+        assert phrase in page, phrase
+
+
+def test_d1_tool_fail_honest_limit_matches_the_actual_frame_and_frozen_verdict() -> None:
+    """D1: document the real error/is_interrupt mapping without upgrading the verdict."""
+    limit = real_payload()["capabilities"]["event.tool.fail"]["honestLimit"]
+    for phrase in (
+        "events.js toolEvent (line 212) maps an isError result to tool.error = {message, is_interrupt}",
+        "message taken from error.message ?? error (or empty)",
+        "is_interrupt classified only from host abort signal / structured error info name/code",
+        "legacy frame in the DSH adapter emits the hook error string only when that message is a string, plus a typed is_interrupt boolean (unknown or missing fails closed to True)",
+        "pinned failure branch reads an error string and typed is_interrupt, not a DSH-native failure record",
+        "frozen parity verdict for this row stays DIFFERENT_ACTIONABLE",
+    ):
+        assert phrase in limit, phrase
+    assert "Failure is still the host's isError boolean, not a finer failure taxonomy" in limit
+
+    root = harness_root()
+    events = (root / "adapters" / "dsh" / "lib" / "events.js").read_text(encoding="utf-8")
+    assert "if (result.isError) {" in events
+    assert "message: String(result.error?.message ?? result.error ?? '')," in events
+    assert "is_interrupt: classifyToolFailureInterrupt(exec, result)," in events
+    assert "if (exec?.signal?.aborted === true) return true;" in events
+    assert "if (info.code === 'TOOL_ABORTED_BEFORE_DISPATCH') return true;" in events
+    assert "return null;" in events
+
+    adapter = (root / "python" / "src" / "pact_harness" / "adapters" / "dsh.py").read_text(encoding="utf-8")
+    assert "if isinstance(message, str):" in adapter
+    assert 'frame["error"] = message' in adapter
+    assert "interrupt = error.get(\"is_interrupt\")" in adapter
+    assert "interrupt if isinstance(interrupt, bool) else True" in adapter
+
+    frozen_path = (
+        root.parent
+        / "dsh-behavioral-parity-analysis-2026-12-16"
+        / "docs"
+        / "review"
+        / "dsh-behavioral-parity-2026-12-16.json"
+    )
+    assert frozen_path.is_file(), "frozen analysis report is the read-only verdict oracle"
+    frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
+    row = next(item for item in frozen["rows"] if item["id"] == "EVT-tool.fail")
+    assert row["verdict"] == "DIFFERENT_ACTIONABLE"
+    assert row["claimDriftStatus"] == "DRIFT_CONFIRMED"
+
+
+# ---------------------------------------------------------------------------
+# A29: the new-namespace correction register (sidecar). It binds the frozen
+# oracle verbatim and only cites fresh receipts/code for its final correction.
+
+CLAIM_CORRECTIONS_RELATIVE = Path(
+    "docs/review/dsh-parity-remediation-2026-12-17/claims/claim-corrections.json"
+)
+FROZEN_ANALYSIS_WORKTREE = "dsh-behavioral-parity-analysis-2026-12-16"
+FROZEN_REPORT_MD = "docs/review/dsh-behavioral-parity-2026-12-16.md"
+FROZEN_REPORT_JSON = "docs/review/dsh-behavioral-parity-2026-12-16.json"
+
+
+def _correction_payload(root: Path) -> dict:
+    return json.loads((root / CLAIM_CORRECTIONS_RELATIVE).read_text(encoding="utf-8"))
+
+
+def _frozen_worktree(root: Path) -> Path:
+    frozen = root.parent / FROZEN_ANALYSIS_WORKTREE
+    assert frozen.is_dir(), "the frozen read-only analysis worktree must exist"
+    return frozen
+
+
+def _final_fingerprint(root: Path) -> dict:
+    """Read-only source fingerprint used by both receipt owners at final freeze."""
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from tools.parity_evidence.receipts import source_tree_fingerprint
+
+    return source_tree_fingerprint(root)
+
+
+def _assert_receipt_bound(receipt: dict, payload: dict, current: dict, expected_id: str) -> None:
+    """Validate fresh receipt identity and final-code binding.
+
+    Runtime receipts carry the full source-tree fingerprint in baseline, which
+    must equal both the sidecar codeBinding and the fingerprint of the current
+    tree. Boundary receipts bind installed/pinned source hashes inside observed;
+    their lane/rows/predicate truth is checked here and D2 eligibility is allowed
+    to depend only on the runtime receipt.
+    """
+    assert receipt["schemaVersion"] == 2
+    assert receipt["receiptId"] == expected_id
+    assert receipt["comparison"]["result"] == "match", expected_id
+    predicates = receipt["comparison"]["predicateResults"]
+    assert predicates and all(value is True for value in predicates.values()), expected_id
+    if expected_id.startswith("EV-BOUND-"):
+        assert receipt["lane"] == "BOUNDARIES", expected_id
+        assert receipt["rows"] and all(str(row).startswith("EXT-") for row in receipt["rows"])
+        assert receipt["scopeClaimsCovered"], expected_id
+        assert receipt["controls"]["positive"] and receipt["controls"]["negative"]
+        return
+    binding = payload["codeBinding"]
+    assert binding["receiptId"] == "EV-RUNTIME-F01-ARMS"
+    actual_hash = receipt["baseline"]["sourceTreeSha256"]
+    assert actual_hash == binding["sourceTreeSha256"] and actual_hash == current["sha256"], (
+        f"stale receipt/code hash for {expected_id}: receipt {actual_hash}, "
+        f"codeBinding {binding['sourceTreeSha256']}, current {current['sha256']}"
+    )
+    assert receipt["baseline"]["sourceTreeFileCount"] == binding["fileCount"] == current["fileCount"]
+
+
+def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> None:
+    root = harness_root()
+    payload = _correction_payload(root)
+    assert payload["schemaVersion"] == 1
+    assert payload["completeness"] == "complete"
+    assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
+    assert payload["plan"] == {
+        "path": "docs/plans/dsh-behavioral-parity-remediation.md",
+        "revision": 2,
+    }
+    assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
+    assert set(payload["closureVocabulary"]) == {
+        "closed_fixed",
+        "closed_verified_not_a_defect",
+        "closed_documented_external_limit",
+    }
+    assert len(payload["closureVocabulary"]) == 3
+
+    frozen_root = _frozen_worktree(root)
+    oracle = payload["frozenOracle"]
+    md_bytes = (frozen_root / FROZEN_REPORT_MD).read_bytes()
+    json_bytes = (frozen_root / FROZEN_REPORT_JSON).read_bytes()
+    assert hashlib.sha256(md_bytes).hexdigest() == oracle["reportMarkdown"]["sha256"]
+    assert hashlib.sha256(json_bytes).hexdigest() == oracle["reportJson"]["sha256"]
+    frozen = json.loads(json_bytes)
+    assert oracle["verdictTotals"] == frozen["verdictTotals"]
+    assert oracle["verdictsUpgraded"] == 0
+    non_unknown = sum(
+        count for verdict, count in frozen["verdictTotals"].items() if verdict != "UNKNOWN"
+    )
+    assert oracle["nonUnknownVerdicts"] == non_unknown == 122
+    severity_counts = Counter(str(item["severity"]) for item in frozen["findings"])
+    for severity, expected in oracle["findingsBySeverity"].items():
+        assert severity_counts.get(severity, 0) == expected, severity
+    by_id = {item["id"]: item for item in frozen["rows"]}
+
+    current = _final_fingerprint(root)
+    binding = payload["codeBinding"]
+    assert binding["receiptId"] == "EV-RUNTIME-F01-ARMS"
+    assert binding["sourceTreeSha256"] == current["sha256"]
+    assert binding["fileCount"] == current["fileCount"]
+
+    corrections = payload["corrections"]
+    ids = [item["id"] for item in corrections]
+    assert ids == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
+    for correction in corrections:
+        assert correction["status"] in payload["closureVocabulary"]
+        assert correction["verdictChanged"] is False
+        assert correction["finding"] and correction["honestScope"]
+        assert correction["frozenRows"], correction["id"]
+        for frozen_row in correction["frozenRows"]:
+            actual = by_id[frozen_row["id"]]
+            assert frozen_row["verdict"] == actual["verdict"], frozen_row["id"]
+            assert frozen_row["verdict"] == correction["frozenVerdict"]
+            if "claimDriftStatus" in frozen_row:
+                assert frozen_row["claimDriftStatus"] == actual["claimDriftStatus"]
+        for changed in correction["changedFiles"]:
+            assert (root / changed).is_file(), changed
+        for code_ref in correction["codeRefs"]:
+            code_path = code_ref.split(":", 1)[0]
+            assert (root / code_path).is_file(), code_ref
+        for named_test in correction["tests"]:
+            relative, separator, function = named_test.partition("::")
+            assert separator and function.startswith("test_")
+            assert f"def {function}(" in (root / relative).read_text(encoding="utf-8"), named_test
+        for historical in correction["historicalReceipts"]:
+            assert historical["fresh"] is False and historical["finalCodeBound"] is False
+            assert (frozen_root / historical["path"]).is_file(), historical["path"]
+        for receipt_ref in correction["receipts"]:
+            assert receipt_ref["fresh"] is True and receipt_ref["finalCodeBound"] is True
+            receipt_path = root / receipt_ref["path"]
+            assert receipt_path.is_file(), str(receipt_path)
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            _assert_receipt_bound(receipt, payload, current, receipt_ref["id"])
+
+    by_correction = {item["id"]: item for item in corrections}
+    assert len(by_correction["D2"]["receipts"]) >= 1
+    assert len(by_correction["D7"]["receipts"]) >= 1
+    assert len(by_correction["D8"]["receipts"]) >= 1
+    assert by_correction["D2"]["receipts"][0]["id"] == "EV-RUNTIME-F01-ARMS"
+    assert by_correction["D7"]["receipts"][0]["id"] == "EV-RUNTIME-D7-CALLS"
+    assert any(ref["id"] == "EV-BOUND-F05" for ref in by_correction["D7"]["receipts"])
+    assert any(ref["id"] == "EV-BOUND-D08" for ref in by_correction["D8"]["receipts"])
+
+
+def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
+    """Negative control: a receipt from other code loses its binding."""
+    root = harness_root()
+    payload = _correction_payload(root)
+    current = _final_fingerprint(root)
+    receipt_path = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
+    real = json.loads(receipt_path.read_text(encoding="utf-8"))
+    _assert_receipt_bound(real, payload, current, "EV-RUNTIME-F01-ARMS")
+    stale = deepcopy(real)
+    stale["baseline"]["sourceTreeSha256"] = "0" * 64
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_receipt_bound(stale, payload, current, "EV-RUNTIME-F01-ARMS")
+    mutated_code = {**current, "sha256": "f" * 64}
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_receipt_bound(real, payload, mutated_code, "EV-RUNTIME-F01-ARMS")

@@ -213,7 +213,15 @@ class SpecOnlyAdapter:
             if event.tool.result is not None:
                 frame["tool_response"] = dict(event.tool.result)
             if event.tool.error is not None:
-                frame["error"] = dict(event.tool.error)
+                # The legacy hook-facing boundary serialises a typed message
+                # and a fail-closed interrupt flag. The neutral event keeps
+                # ToolRef.error as its original mapping.
+                error = event.tool.error
+                message = error.get("message") if isinstance(error, Mapping) else None
+                if isinstance(message, str):
+                    frame["error"] = message
+                    interrupt = error.get("is_interrupt")
+                    frame["is_interrupt"] = interrupt if isinstance(interrupt, bool) else True
             frame["tool_use_id"] = event.tool.call_id
 
         if event.task is not None:

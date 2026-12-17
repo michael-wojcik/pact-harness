@@ -22,6 +22,7 @@ from pact_harness.conformance.catalog import (
     catalog_path,
     evaluate_catalog,
     read_catalog,
+    read_runtime_aliases,
 )
 from pact_harness.conformance.gates import (
     GateMatrix,
@@ -174,13 +175,18 @@ def evaluate(payload: dict[str, object], **kwargs) -> CatalogReport:
 def test_a_complete_catalog_passes() -> None:
     report = evaluate(complete_catalog())
     assert report.failures == (), report.failures
-    assert report.warnings == ()
+    assert report.warnings == (
+        "catalog_live_validation_unavailable: live validation unavailable for this run "
+        "— no fresh activation tool record; catalog rows and alias declarations were "
+        "checked statically only",
+    )
     assert report.declared == 8
     assert report.observed == 6
     assert report.mutating == 8
     assert report.gated == 7
     assert report.exempt == 1
     assert report.unverified == 0
+    assert report.aliases == ()
 
 
 def test_a_mutating_canonical_with_no_row_fails() -> None:
@@ -293,10 +299,18 @@ def test_the_adapter_declares_the_catalog_it_ships() -> None:
 def test_the_summary_is_the_doctor_shape() -> None:
     report = evaluate(complete_catalog())
     payload = report.to_dict()
-    assert set(payload) == {"rows", "failures", "warnings", "summary"}
+    assert set(payload) == {"rows", "aliases", "failures", "warnings", "summary"}
     summary = payload["summary"]
     assert isinstance(summary, dict)
-    assert set(summary) == {"declared", "observed", "mutating", "gated", "exempt", "unverified"}
+    assert set(summary) == {
+        "declared",
+        "observed",
+        "mutating",
+        "gated",
+        "exempt",
+        "unverified",
+        "aliases",
+    }
 
 
 def test_run_code_is_a_mutating_canonical_and_must_be_covered() -> None:
@@ -641,3 +655,259 @@ def test_a_declared_entry_without_owner_is_a_failure(
     report = evaluate(complete_catalog())
     assert "declared_name_without_owner: CronCreate" in report.failures
 
+
+def declared_alias_rows() -> list[dict[str, object]]:
+    return [
+        {
+            "native": "pwsh",
+            "canonical": "Bash",
+            "mutating": True,
+            "channel": "tool",
+            "policy": "gated",
+            "gate": "merge_guard_pre",
+            "appliesTo": ["dsh"],
+            "availability": "packaged",
+            "evidence": "source",
+            "reason": "fixture alias sharing the Bash route",
+        },
+        {
+            "native": "str_replace_editor",
+            "canonical": "Edit",
+            "mutating": True,
+            "channel": "tool",
+            "policy": "gated",
+            "gate": "worktree_guard",
+            "appliesTo": ["dsh"],
+            "availability": "packaged",
+            "evidence": "source",
+            "reason": "fixture alias sharing the Edit route",
+        },
+        {
+            "native": "apply_patch",
+            "canonical": "Edit",
+            "mutating": True,
+            "channel": "tool",
+            "policy": "gated",
+            "gate": "worktree_guard",
+            "appliesTo": ["dsh"],
+            "availability": "packaged",
+            "evidence": "source",
+            "reason": "fixture alias sharing the Edit route; multi-target patches limited",
+        },
+    ]
+
+
+def catalog_with_aliases() -> dict[str, object]:
+    payload = complete_catalog()
+    payload["aliases"] = declared_alias_rows()
+    return payload
+
+
+def test_aliases_equal_runtime_exports() -> None:
+    root = harness_root()
+    path = catalog_path(root)
+    exported = read_runtime_aliases(path.parent / "tools.js")
+    assert exported == {
+        "pwsh": "Bash",
+        "str_replace_editor": "Edit",
+        "apply_patch": "Edit",
+    }
+    payload = read_catalog(path)
+    assert {row["native"]: row["canonical"] for row in payload["aliases"]} == exported
+    report = evaluate_catalog(payload, matrix=real_matrix(), runtime_aliases=exported)
+    assert report.failures == (), report.failures
+    assert len(report.aliases) == 3
+    assert report.to_dict()["summary"]["aliases"] == 3
+    assert report.declared == 64
+    assert report.observed == 52
+
+    fixture = evaluate(
+        catalog_with_aliases(),
+        runtime_aliases={row["native"]: row["canonical"] for row in declared_alias_rows()},
+    )
+    assert fixture.failures == (), fixture.failures
+    assert len(fixture.aliases) == 3
+
+
+def test_undeclared_runtime_alias_rejected() -> None:
+    exported = {row["native"]: row["canonical"] for row in declared_alias_rows()}
+    extra = {**exported, "rg": "Bash"}
+    report = evaluate(catalog_with_aliases(), runtime_aliases=extra)
+    assert "undeclared_runtime_alias: rg -> Bash" in report.failures
+
+    retargeted = {**exported, "apply_patch": "Bash"}
+    report = evaluate(catalog_with_aliases(), runtime_aliases=retargeted)
+    assert (
+        "runtime_alias_target_mismatch: apply_patch catalog=Edit runtime=Bash"
+        in report.failures
+    )
+
+    payload = catalog_with_aliases()
+    payload["aliases"] = [  # type: ignore[index]
+        row for row in payload["aliases"] if row["native"] != "apply_patch"  # type: ignore[index]
+    ]
+    report = evaluate(payload, runtime_aliases=exported)
+    assert "undeclared_runtime_alias: apply_patch -> Edit" in report.failures
+
+    payload = catalog_with_aliases()
+    payload["aliases"].append(  # type: ignore[index]
+        {
+            "native": "not_exported",
+            "canonical": "Bash",
+            "mutating": True,
+            "channel": "tool",
+            "policy": "gated",
+            "gate": "merge_guard_pre",
+            "appliesTo": ["dsh"],
+            "availability": "packaged",
+            "evidence": "source",
+            "reason": "catalog-only alias",
+        }
+    )
+    report = evaluate(payload, runtime_aliases=exported)
+    assert "catalog_alias_not_exported: not_exported -> Bash" in report.failures
+
+    payload = catalog_with_aliases()
+    payload.pop("aliases")
+    report = evaluate(payload, runtime_aliases=exported)
+    assert "undeclared_runtime_alias: pwsh -> Bash" in report.failures
+
+
+def test_ralph_workflow_truthful_channel() -> None:
+    root = harness_root()
+    payload = read_catalog(catalog_path(root))
+    by_native = {row["native"]: row for row in payload["tools"]}
+    ralph = by_native["ralph"]
+    workflow = by_native["workflow"]
+    for name, row, evidence in (
+        ("ralph", ralph, "witness"),
+        ("workflow", workflow, "source"),
+    ):
+        assert row["canonical"] == name
+        assert row["mutating"] is True
+        assert row["channel"] == "tool"
+        assert row["policy"] == "gated"
+        assert row["gate"] == "native_dispatch"
+        assert row["appliesTo"] == ["dsh"]
+        assert row["availability"] == "packaged"
+        assert row["evidence"] == evidence
+        assert row["reason"].strip()
+
+    exported = read_runtime_aliases(catalog_path(root).parent / "tools.js")
+    report = evaluate_catalog(payload, matrix=real_matrix(), runtime_aliases=exported)
+    assert not any("ralph" in failure or "workflow" in failure for failure in report.failures)
+
+    untruthful = deepcopy(payload)
+    for row in untruthful["tools"]:
+        if row["native"] == "ralph":
+            row["canonical"] = "Agent"
+            row["channel"] = "dispatch"
+            row["availability"] = "live"
+    report = evaluate_catalog(
+        untruthful, matrix=real_matrix(), runtime_aliases=exported
+    )
+    assert any(
+        failure.startswith("raw_tool_untruthful_channel: ralph")
+        for failure in report.failures
+    ), report.failures
+
+
+def test_observed_profile_unchanged() -> None:
+    root = harness_root()
+    payload = read_catalog(catalog_path(root))
+    assert payload["observed"] == {
+        "dshVersion": "0.2.2-rc.5",
+        "profile": "pact",
+        "agentPreset": None,
+        "captureScope": "sdk-bindings",
+        "at": "2026-12-02",
+    }
+    assert len(payload["snapshot"]["tools"]) == 52
+    assert "ralph" in payload["snapshot"]["tools"]
+    assert "workflow" not in payload["snapshot"]["tools"]
+    # None of the three runtime aliases was observed live in the dated profile.
+    for alias in ("pwsh", "str_replace_editor", "apply_patch"):
+        assert alias not in payload["snapshot"]["tools"]
+    observed_rows = [row for row in payload["tools"] if row["native"] in payload["snapshot"]["tools"]]
+    non_live = {row["native"]: row["availability"] for row in observed_rows if row["availability"] != "live"}
+    assert non_live == {"pact_agent": "bridge", "ralph": "packaged"}
+
+
+def test_alias_declaration_negative_controls() -> None:
+    # Duplicate alias name.
+    payload = catalog_with_aliases()
+    payload["aliases"].append(deepcopy(payload["aliases"][0]))  # type: ignore[index,union-attr]
+    report = evaluate(payload, runtime_aliases={row["native"]: row["canonical"] for row in declared_alias_rows()})
+    assert "duplicate_alias: pwsh" in report.failures
+
+    # Path traversal or unsafe names on either side are refused.
+    for field, value in (("native", "../pwsh"), ("canonical", "../Edit"), ("canonical", "Edit/../Bash")):
+        payload = catalog_with_aliases()
+        payload["aliases"][0][field] = value  # type: ignore[index]
+        report = evaluate(payload)
+        assert any(
+            failure.startswith("alias_invalid_name:") or failure.startswith("alias_invalid_canonical:")
+            for failure in report.failures
+        ), (field, value, report.failures)
+
+    # Missing or unknown canonical target.
+    payload = catalog_with_aliases()
+    payload["aliases"][0]["canonical"] = None  # type: ignore[index]
+    report = evaluate(payload)
+    assert "alias_missing_canonical: pwsh" in report.failures
+
+    payload = catalog_with_aliases()
+    payload["aliases"][0]["canonical"] = "NoSuchTool"  # type: ignore[index]
+    report = evaluate(payload)
+    assert "alias_unknown_canonical: pwsh -> NoSuchTool" in report.failures
+
+    # An alias cannot invent a different channel, policy or gate from its route.
+    for field, value in (
+        ("gate", "git_commit_check"),
+        ("policy", "exempt"),
+        ("mutating", False),
+        ("channel", "dispatch"),
+    ):
+        payload = catalog_with_aliases()
+        payload["aliases"][0][field] = value  # type: ignore[index]
+        report = evaluate(payload)
+        assert any(
+            failure.startswith("alias_route_mismatch: pwsh -> Bash")
+            or failure.startswith("alias_channel_invalid: pwsh")
+            for failure in report.failures
+        ), (field, value, report.failures)
+
+    # A live/witness claim is not provable from the dated snapshot.
+    payload = catalog_with_aliases()
+    payload["aliases"][0]["availability"] = "live"  # type: ignore[index]
+    payload["aliases"][0]["evidence"] = "witness"  # type: ignore[index]
+    report = evaluate(payload)
+    assert any(
+        failure.startswith("alias_evidence_not_packaged_source: pwsh")
+        for failure in report.failures
+    )
+    assert "alias_live_not_observed: pwsh" in report.failures
+
+    # Missing alias fields (here mutating/policy/gate/reason) fail closed.
+    payload = catalog_with_aliases()
+    for key in ("mutating", "reason"):
+        payload["aliases"][0].pop(key)  # type: ignore[index]
+    report = evaluate(payload)
+    assert any(
+        "aliases[pwsh] missing required field(s)" in failure
+        for failure in report.failures
+    ), report.failures
+
+    payload = catalog_with_aliases()
+    payload["aliases"] = {"pwsh": "Bash"}  # type: ignore[assignment]
+    report = evaluate(payload)
+    assert "catalog_schema_invalid: aliases must be an array" in report.failures
+
+
+def test_runtime_alias_export_reader_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(ToolCatalogError, match="runtime alias export missing"):
+        read_runtime_aliases(tmp_path / "tools.js")
+    broken = tmp_path / "tools.js"
+    broken.write_text("export const TOOL_ALIASES = {;\n", encoding="utf-8")
+    with pytest.raises(ToolCatalogError, match="runtime alias export failed"):
+        read_runtime_aliases(broken)

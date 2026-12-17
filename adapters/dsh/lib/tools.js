@@ -54,6 +54,31 @@ export const CANONICAL_TOOLS = Object.freeze({
 });
 
 /**
+ * Declared runtime aliases (F-07 / A07 + A09).
+ *
+ * These are native tool names the bridge canonicalises even though they are
+ * absent from the observed SDK snapshot. They are exported as one explicit
+ * table so the catalog/validator can require exact equality with the
+ * declared aliases instead of drifting. Only these three names belong here.
+ */
+export const TOOL_ALIASES = Object.freeze({
+  pwsh: 'Bash',
+  str_replace_editor: 'Edit',
+  apply_patch: 'Edit',
+});
+
+/**
+ * DSH's native skill tool takes the skill's short name in `name`; pinned
+ * hooks identify the hook-kind skill by args.skill ("PACT:pin-memory" etc.).
+ * Only these two hook skills are mapped; all other skills/prompt text stay
+ * untouched. Native args are never mutated (A06).
+ */
+export const SKILL_HOOK_ALIASES = Object.freeze({
+  'pact-pin-memory': 'PACT:pin-memory',
+  'pact-prune-memory': 'PACT:prune-memory',
+});
+
+/**
  * The canonical tool names, as a flat list.
  *
  * The Python event-coverage check has to verify that every hook matcher names a
@@ -66,6 +91,109 @@ export const CANONICAL_TOOL_NAMES = Object.freeze(Object.values(CANONICAL_TOOLS)
 export function canonicalize(name) {
   if (typeof name !== 'string' || name === '') return 'Unknown';
   return CANONICAL_TOOLS[name] ?? name;
+}
+
+const PATCH_HEADER = /^\*\*\* (Add File|Update File|Delete File):(.*)$/;
+const PATCH_MOVE = /^\*\*\* (Move to|Rename|Copy)(?::|\s|$)/i;
+const PATCH_EOF_ANCHOR = /^\*\*\* End of File\s*$/;
+
+function limitedPatch(reason, targetCount = 0) {
+  return { kind: 'limited', reason, targetCount };
+}
+
+/**
+ * Inspect an apply_patch payload and decide whether the pinned single-path
+ * trackers can be told exactly one target with no ambiguity.
+ *
+ * Accepted native shapes: a raw patch string, or the documented object
+ * payload { patch: string }. Everything else is conservatively limited.
+ * The returned plan is hook-facing metadata only; the native args/value are
+ * never changed. Only a single Add File or Update File target is trackable.
+ * Zero/multiple targets, Delete, Move/Rename/Copy, malformed grammar or
+ * ambiguous headers produce a bounded limited plan with no file_path.
+ */
+export function inspectPatchTargets(native, args) {
+  if (native !== 'apply_patch') {
+    return limitedPatch('not_apply_patch', 0);
+  }
+  let text;
+  if (typeof args === 'string') {
+    text = args;
+  } else if (args !== null && typeof args === 'object' && !Array.isArray(args)
+    && typeof args.patch === 'string') {
+    text = args.patch;
+  } else {
+    return limitedPatch('unsupported_native_payload', 0);
+  }
+  if (text.includes('\u0000')) return limitedPatch('malformed_patch', 0);
+  const lines = text.split(/\r?\n/);
+  // Ignore only a final empty line produced by a trailing newline; any other
+  // content outside the Begin/End markers makes the payload ambiguous.
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  if (!lines.length || lines[0] !== '*** Begin Patch'
+    || lines[lines.length - 1] !== '*** End Patch') {
+    return limitedPatch('malformed_patch', 0);
+  }
+  const body = lines.slice(1, -1);
+  const targets = [];
+  let hasMoveOrRename = false;
+  let hasDelete = false;
+  let hasAmbiguousHeader = false;
+  let contentOutsideTarget = false;
+  let current = null;
+  for (const line of body) {
+    const header = PATCH_HEADER.exec(line);
+    if (header) {
+      const kind = header[1];
+      const target = header[2].trim();
+      if (kind === 'Delete File') {
+        hasDelete = true;
+        targets.push({ kind, target });
+        current = null;
+        continue;
+      }
+      targets.push({ kind, target });
+      current = targets[targets.length - 1];
+      continue;
+    }
+    if (PATCH_MOVE.test(line)) {
+      hasMoveOrRename = true;
+      current = null;
+      continue;
+    }
+    // `*** End of File` is documented Update File grammar and still belongs
+    // to the current target. Any other unknown/indented *** metadata cannot
+    // be assigned safely.
+    if (PATCH_EOF_ANCHOR.test(line)) {
+      if (!current) hasAmbiguousHeader = true;
+      continue;
+    }
+    if (/^\s*\*\*\*/.test(line)) {
+      // Unknown/indented patch metadata cannot be assigned safely.
+      hasAmbiguousHeader = true;
+      current = null;
+      continue;
+    }
+    if (!current) {
+      if (line !== '') contentOutsideTarget = true;
+      continue;
+    }
+    // Ordinary hunk/content lines belong to this target. A malformed bare
+    // line is still content in the target section; the header count decides
+    // trackability, and the pinned hooks remain the final syntax check.
+  }
+  const targetCount = targets.length;
+  if (hasDelete) return limitedPatch('delete_not_supported', targetCount);
+  if (hasMoveOrRename) return limitedPatch('move_rename_or_copy_not_supported', targetCount);
+  if (hasAmbiguousHeader) return limitedPatch('ambiguous_headers', targetCount);
+  if (contentOutsideTarget) return limitedPatch('content_outside_target', targetCount);
+  if (targetCount === 0) return limitedPatch('no_target', 0);
+  if (targetCount > 1) return limitedPatch('multiple_targets', targetCount);
+  const only = targets[0];
+  if (!only.target || only.target.includes('\u0000') || /[\r\n]/.test(only.target)) {
+    return limitedPatch('invalid_target_path', targetCount);
+  }
+  return { kind: 'single', file_path: only.target, targetCount: 1 };
 }
 
 /** Tools whose target is a single file. */
@@ -189,8 +317,23 @@ function normalizeTaskArguments(args, native) {
  */
 export function normalizeArguments(canonical, rawArgs, native) {
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
+  if (canonical === 'Skill' && native === 'skill') {
+    // Explicit upstream-shaped args.skill wins; never overwrite a non-empty
+    // string. Only the two hook-kind skill names are mapped, and name plus
+    // every other key are preserved.
+    if ((typeof args.skill !== 'string' || args.skill.length === 0)
+      && typeof args.name === 'string'
+      && Object.prototype.hasOwnProperty.call(SKILL_HOOK_ALIASES, args.name)) {
+      args.skill = SKILL_HOOK_ALIASES[args.name];
+    }
+  }
   if (FILE_TOOLS.has(canonical) && typeof args.file_path !== 'string') {
     if (typeof args.path === 'string') args.file_path = args.path;
+  }
+  if (native === 'apply_patch' && canonical === 'Edit'
+    && (typeof args.file_path !== 'string' || args.file_path.length === 0)) {
+    const plan = inspectPatchTargets(native, rawArgs);
+    if (plan.kind === 'single') args.file_path = plan.file_path;
   }
   // terminal_send's text is the command the PTY will execute, including when
   // submit === false: the staged text is a pending execution and the next
@@ -241,7 +384,38 @@ export function normalizeToolResult(canonical, input, value, native) {
   ) {
     return { stdout: value.viewport, stderr: '', interrupted: false };
   }
+  // Native Bash completed-success shape (F-01/A05). Strictly limited to the
+  // native bash tool and a complete, successful, non-interrupted object with
+  // string stdout/stderr and literal exitCode 0. Anything else keeps the
+  // { value } wrapper so no uncertain shape is mistaken for completion.
+  if (
+    canonical === 'Bash' &&
+    native === 'bash' &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof value.stdout === 'string' &&
+    typeof value.stderr === 'string' &&
+    value.exitCode === 0 &&
+    !hasRecognizedInterrupt(value)
+  ) {
+    return { stdout: value.stdout, stderr: value.stderr, interrupted: false };
+  }
   return { value };
+}
+
+function hasRecognizedInterrupt(value) {
+  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted']) {
+    if (Object.prototype.hasOwnProperty.call(value, key)
+      && value[key] !== undefined && value[key] !== false) {
+      return true;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'signal')
+    && value.signal !== undefined && value.signal !== null && value.signal !== '') {
+    return true;
+  }
+  return false;
 }
 
 function answersByQuestion(input, value) {

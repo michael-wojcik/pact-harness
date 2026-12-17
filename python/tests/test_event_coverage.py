@@ -10,8 +10,12 @@ fails, never skips, when the declaration is absent or node cannot read it.
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
+import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -226,26 +230,192 @@ def test_every_declared_event_capability_has_a_witness() -> None:
     assert not declared.has(Capability.UI_COMPACT_INSTRUCTIONS)
 
 
-def test_the_unsupported_warning_reaches_the_doctor(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    from pact_harness import cli
+#: Activation record written into the isolated PACT_HOME. Unknown top-level
+#: keys are ignored by the gate/tool readers; fixtureMarker witnesses which
+#: file the doctor actually read.
+FIXTURE_ACTIVATION = {
+    "schemaVersion": 1,
+    "mode": "shadow",
+    "activatedAt": "2026-12-17T00:00:00Z",
+    "fixtureMarker": "isolated-fixture-activation",
+    "services": {"agentTeams": True, "subagents": True, "tools": True},
+}
 
-    # S5: the doctor reads the profile's managed block; a developer's real DSH
-    # home must not be able to red this test.
-    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+#: Negative control planted at the live/fallback state roots. If the doctor
+#: reads one of these instead of PACT_HOME, agentTeams=False fails closed and
+#: the marker identifies the leaked record.
+DECOY_ACTIVATION = {
+    "schemaVersion": 1,
+    "mode": "shadow",
+    "activatedAt": "2026-12-17T00:00:00Z",
+    "fixtureMarker": "decoy-live-activation",
+    "services": {"agentTeams": False, "subagents": False, "tools": False},
+}
+
+
+def write_doctor_activation(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def isolate_doctor_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Path]:
+    """Give the doctor scratch state for every root and environment seam.
+
+    F2: patching DSH_HOME alone left HOME, PACT_HOME, CLAUDE_CONFIG_DIR, TMPDIR
+    and adapter/gate knobs pointing at the developer's live environment, so the
+    doctor could read a real dsh-activation.json (or real profile/memory roots).
+    Every root the doctor resolves is pinned under tmp_path, ambient adapter and
+    gate-mode knobs are cleared, and PACT_GH answers with a local stub so no
+    real gh process or network call is involved.
+    """
+    roots = {
+        "home": tmp_path / "home",
+        "pact_home": tmp_path / "pact-home",
+        "claude_config": tmp_path / "claude-config",
+        "dsh_home": tmp_path / "dsh-home",
+        "tmp": tmp_path / "tmp",
+    }
+    for path in roots.values():
+        path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(roots["home"]))
+    monkeypatch.setenv("PACT_HOME", str(roots["pact_home"]))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(roots["claude_config"]))
+    monkeypatch.setenv("DSH_HOME", str(roots["dsh_home"]))
+    monkeypatch.setenv("TMPDIR", str(roots["tmp"]))
+    for name in (
+        "CLAUDE_PLUGIN_ROOT",
+        "CLAUDE_PROJECT_DIR",
+        "DSH_CLI",
+        "DSH_PROFILE",
+        "DSH_SESSION_ID",
+        "PACT_ADAPTER",
+        "PACT_CORPUS_OUT",
+        "PACT_DEV_LINK",
+        "PACT_DSH_PYTHON",
+        "PACT_DISPATCH_INLINE_MISSION_MODE",
+        "PACT_DISPATCH_VARIETY_MODE",
+        "PACT_PYTHON",
+        "PACT_TEST_MEMORY_DIR",
+        "PACT_WARM_DEBUG",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir(parents=True, exist_ok=True)
+    gh.write_text(
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  auth) exit 0 ;;\n"
+        "  api) printf '5000\\n'; exit 0 ;;\n"
+        "esac\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PACT_GH", str(gh))
+
+    # Positive control on the isolation itself: HOME and PACT_HOME resolution
+    # really point at the scratch roots before the doctor is invoked.
+    assert Path.home() == roots["home"]
+    assert paths.resolve_state_root(adapter="dsh").path == roots["pact_home"]
+    return roots
+
+
+def isolate_doctor_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Path]:
+    """Isolate all doctor state and install the fixture inventory + activation."""
+    roots = isolate_doctor_state(tmp_path, monkeypatch)
+    write_doctor_activation(
+        roots["pact_home"] / "pact-harness" / "dsh-activation.json",
+        FIXTURE_ACTIVATION,
+    )
     inventory = fixture_inventory()
     monkeypatch.setattr(
         coverage, "read_bridge_inventory", lambda *args, **kwargs: inventory
     )
-    code = cli.main(["doctor", "--adapter", "dsh", "--json"])
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 0
+    return roots
+
+
+def ambient_live_state_roots() -> tuple[Path, ...]:
+    """State roots from the caller's environment before test isolation."""
+    roots: list[Path] = []
+    home = os.environ.get("HOME")
+    if home:
+        roots.extend((Path(home) / ".pact", Path(home) / ".claude"))
+    for name in ("PACT_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
+        value = os.environ.get(name)
+        if value:
+            roots.append(Path(value))
+    return tuple(roots)
+
+
+@contextmanager
+def forbid_reads_under(*forbidden: Path):
+    """Sentinel: fail if Python-level reads touch any ambient live-state root.
+
+    F2's guard against a vacuous pass: even if a future reader bypasses
+    PACT_HOME precedence, reading the launch environment's live state fails
+    loudly instead of silently producing passing measured counts.
+    """
+    roots = tuple(path.resolve() for path in forbidden)
+
+    def check(candidate: object) -> None:
+        if isinstance(candidate, int):
+            return
+        try:
+            resolved = Path(os.fsdecode(candidate)).resolve()
+        except (OSError, TypeError, ValueError):
+            return
+        for root in roots:
+            if resolved == root or root in resolved.parents:
+                raise AssertionError(
+                    f"live state path accessed during isolated doctor: {resolved}"
+                )
+
+    original_builtins_open = builtins.open
+    original_io_open = io.open
+    original_scandir = os.scandir
+    original_listdir = os.listdir
+
+    def guarded_builtins_open(file, *args, **kwargs):
+        check(file)
+        return original_builtins_open(file, *args, **kwargs)
+
+    def guarded_io_open(file, *args, **kwargs):
+        check(file)
+        return original_io_open(file, *args, **kwargs)
+
+    def guarded_scandir(path="."):
+        check(path)
+        return original_scandir(path)
+
+    def guarded_listdir(path="."):
+        check(path)
+        return original_listdir(path)
+
+    builtins.open = guarded_builtins_open
+    io.open = guarded_io_open
+    os.scandir = guarded_scandir
+    os.listdir = guarded_listdir
+    try:
+        yield
+    finally:
+        builtins.open = original_builtins_open
+        io.open = original_io_open
+        os.scandir = original_scandir
+        os.listdir = original_listdir
+
+
+def assert_measured_unsupported_warning(payload: dict) -> None:
     assert payload["tier"] == "T2"
     assert payload["event_coverage"] is not None
     assert payload["event_coverage"]["registrations"] == 35
     unsupported = payload["event_coverage"]["unsupported"]
     assert len(unsupported) == 1
+    assert unsupported[0]["warning"] == UNSUPPORTED_FIXTURE["warning"]
     assert unsupported[0]["warning"].strip()
     assert unsupported[0]["warning"] in payload["warnings"]
     assert not payload["event_coverage"]["failures"]
@@ -265,7 +435,69 @@ def test_the_unsupported_warning_reaches_the_doctor(
         PRETOOL_UNEMITTABLE_DETAIL,
     }
 
-    cli.main(["doctor", "--adapter", "dsh"])
+
+def test_the_unsupported_warning_reaches_the_doctor(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from pact_harness import cli
+
+    # S5 + F2: every doctor state root is scratch, not the developer's live
+    # DSH/PACT/Claude homes; measured counts come from the fixture inventory
+    # and the fixture activation is the record the doctor reads.
+    live_roots = ambient_live_state_roots()
+    isolate_doctor_fixture(tmp_path, monkeypatch)
+    with forbid_reads_under(*live_roots):
+        code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0, payload["errors"]
+    assert payload["errors"] == []
+    assert payload["activation"] == FIXTURE_ACTIVATION
+    assert payload["activation_error"] is None
+    assert_measured_unsupported_warning(payload)
+
+    with forbid_reads_under(*live_roots):
+        cli.main(["doctor", "--adapter", "dsh"])
+    text = capsys.readouterr().out
+    assert "event coverage: 34/35 registrations reachable, 1 declared unsupported" in text
+
+
+def test_doctor_warning_ignores_decoy_live_activation(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from pact_harness import cli
+
+    live_roots = ambient_live_state_roots()
+    roots = isolate_doctor_fixture(tmp_path, monkeypatch)
+    # Decoys sit exactly where the pre-isolation doctor looked by default:
+    # ~/.pact (DSH default state root), $CLAUDE_CONFIG_DIR (Claude Code
+    # override) and ~/.claude (Claude Code fallback / memory-pinned home).
+    decoy_paths = [
+        roots["home"] / ".pact" / "pact-harness" / "dsh-activation.json",
+        roots["home"] / ".claude" / "pact-harness" / "dsh-activation.json",
+        roots["claude_config"] / "pact-harness" / "dsh-activation.json",
+    ]
+    for path in decoy_paths:
+        write_doctor_activation(path, DECOY_ACTIVATION)
+    # Negative-control guard: the decoys are real readable activation records
+    # at the default roots, while PACT_HOME selects the fixture root.
+    assert all(path.is_file() for path in decoy_paths)
+    assert paths.resolve_state_root(adapter="dsh").path == roots["pact_home"]
+
+    with forbid_reads_under(*live_roots):
+        code = cli.main(["doctor", "--adapter", "dsh", "--json"])
+    raw = capsys.readouterr().out
+    payload = json.loads(raw)
+    assert code == 0, payload["errors"]
+    assert payload["errors"] == []
+    assert payload["activation"] == FIXTURE_ACTIVATION
+    assert payload["activation"]["fixtureMarker"] == "isolated-fixture-activation"
+    assert payload["activation_error"] is None
+    assert str(DECOY_ACTIVATION["fixtureMarker"]) not in raw
+    assert "task board unavailable" not in raw
+    assert_measured_unsupported_warning(payload)
+
+    with forbid_reads_under(*live_roots):
+        cli.main(["doctor", "--adapter", "dsh"])
     text = capsys.readouterr().out
     assert "event coverage: 34/35 registrations reachable, 1 declared unsupported" in text
 

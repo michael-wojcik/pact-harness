@@ -142,9 +142,12 @@ def test_the_cli_reports_the_backend(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert code == 0
 
 
-def test_the_d2_guard_refuses_the_test_override_outside_a_temp_root() -> None:
+def test_the_d2_guard_refuses_the_test_override_outside_a_temp_root(monkeypatch: pytest.MonkeyPatch) -> None:
     from pact_harness.memory import require_temp_root_for_test_override
 
+    # Adapter-less resolution reads the operator's HOME. Pin a durable HOME so
+    # the refusal does not depend on where the test runner keeps its scratch.
+    monkeypatch.setenv("HOME", "/pact-harness-durable-home")
     with pytest.raises(MemoryBackendError) as caught:
         require_temp_root_for_test_override({"PACT_TEST_MEMORY_DIR": "/tmp/pact-mem"})
     assert "TEST_MEMORY_DIR_OUTSIDE_TEMP_ROOT" in str(caught.value)
@@ -243,12 +246,13 @@ def test_the_cli_refuses_apply_and_dry_run_together(tmp_path: Path) -> None:
     assert code == 2
 
 
-def test_the_d2_guard_honours_an_explicit_state_root(tmp_path: Path) -> None:
+def test_the_d2_guard_honours_an_explicit_state_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # S5: re-resolving with adapter=None turned a claude-code CLAUDE_CONFIG_DIR
     # temp setup into ~/.pact and falsely refused the lane.
     from pact_harness.memory import require_temp_root_for_test_override
     from pact_harness.paths import resolve_state_root
 
+    monkeypatch.setenv("HOME", "/pact-harness-durable-home")
     env = {
         "PACT_TEST_MEMORY_DIR": str(tmp_path / "mem"),
         "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-state"),

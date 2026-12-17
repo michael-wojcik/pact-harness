@@ -137,6 +137,25 @@ would change Claude hook input and is not part of P5. It is pinned by
 `python/tests/contract/test_abi_claude_fallback.py`; new adapters implement
 section 4, not this fallback.
 
+Declared boundary -- DSH typed failure serialization (A10 / F-01). The neutral
+`EventV1` model keeps `ToolRef.error` as the original mapping (`tool.error` is a
+free-form object; unknown keys are preserved and survive a round trip).
+`DshAdapter.legacy_stdin` does not copy that mapping into the hook-facing frame.
+On a `tool.fail` whose `tool.error` is present, it emits `error` as the typed
+string `tool.error["message"]` only when that value is a string, and emits
+`is_interrupt` as the stored boolean when `tool.error["is_interrupt"]` is a
+boolean. A missing or non-boolean flag (including `null`) fails closed to `true`.
+Extra metadata such as a structured error code stays on the neutral event and is
+not copied into the legacy frame. If `message` is absent or not a string, neither
+`error` nor `is_interrupt` is emitted, so the hook cannot retire a merge token on
+it. This is the hook-facing boundary, not a native failure taxonomy: the bridge
+classifies the neutral `{message, is_interrupt}` from the host result and abort
+truth signals, while the pinned failure branch reads a string `error` and a typed
+`is_interrupt`. Sections 4.4 and the claim matrix's `event.tool.fail` honest
+limit state the same boundary, and the frozen verdict stays `DIFFERENT_ACTIONABLE`.
+Pinned by `python/tests/test_dsh_legacy_frame.py` and the DSH spec host in
+`python/tests/contract/test_abi_frame_equivalence.py`.
+
 ### 3.3 hook_env(event: EventV1, context: AdapterContext) -> HookEnv
 
 Produce the child process environment (section 5). `AdapterContext` carries
@@ -212,7 +231,16 @@ For `tool.pre`, `tool.post` and `tool.fail`, after the identity fields:
 * `tool_name` = `tool.canonical` (the canonical vocabulary, never the native name);
 * `tool_input` = `tool.input`;
 * `tool_response` = `tool.result`, when present;
-* `error` = `tool.error`, when present;
+* `error` and `is_interrupt` on `tool.fail` are serialized from the neutral
+  `tool.error` mapping; they are not a copy of that mapping. The neutral
+  `ToolRef.error` remains the original free-form mapping (section 2.2). The DSH
+  adapter, as declared in section 3.2, emits `error` as the string
+  `tool.error["message"]` only when it is a string, plus a boolean
+  `is_interrupt` from `tool.error["is_interrupt"]` that fails closed to `true`
+  when missing or not a boolean (including `null`). Extra keys are not copied,
+  and without a string `message` neither field is emitted. The Claude synthetic
+  fallback instead emits the mapping as `error` and is outside this section's
+  contract; a raw passthrough frame keeps its own failure fields as authoritative;
 * `tool_use_id` = `tool.call_id`, when present.
 
 For `agent.spawn.pre`, the frame carries the synthetic Agent call: `tool_name` is

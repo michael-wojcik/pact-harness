@@ -54,13 +54,19 @@ dsh --profile pact "implement the feature"
 That creates a bootable profile from the shipped `headless` template, links the
 bridge into it, compiles PACT's personas, commands and skills next to the
 profile, and writes a managed block into the profile's patch layer. A fresh
-install enforces two gates; see [mode](#enforcement-mode). The profile, the
+install runs in `shadow` with its default `enforceGates` selector naming two
+proven gates, `merge_guard_pre` and `git_commit_check`; see
+[mode](#enforcement-mode). The profile, the
 patch block and the compiled playbook are all removable with
 `pact uninstall dsh --profile pact`.
 
-The bridge bundle is also published on npm as `@pact-harness/dsh`, so a profile can add it
-directly with `dsh plugin --profile <name> add @pact-harness/dsh`. `pact install dsh` additionally compiles the playbook
-(personas, commands, skills) next to the profile and writes the enforcement block.
+The bridge bundle is published on npm as `@pact-harness/dsh` for earlier releases; for
+**v0.11.1** the npm publish job succeeded but registry propagation was pending at
+close-out, so v0.11.1 npm availability is not claimed verified (see
+[CHANGELOG.md](CHANGELOG.md)). A profile adds the package directly with
+`dsh plugin --profile <name> add @pact-harness/dsh`. `pact install dsh` additionally
+compiles the playbook (personas, commands, skills) next to the profile and writes the
+enforcement block.
 
 Full quickstart, including how to prove the installation without a model key:
 [docs/platforms/dsh.md](docs/platforms/dsh.md).
@@ -167,21 +173,46 @@ every existing user.
 
 ## Enforcement mode
 
-A fresh DeepSeek Harness install runs in `shadow`: every gate computes and
-journals its verdict, and only two of them act. `merge_guard_pre` and
-`git_commit_check` are enforced from the first session because both read
-`tool_input.command`, which DSH supplies under the identical key — no name or
-argument mapping sits between the gate and its input. Every other refusing gate
-waits until the mapping is proven.
+A fresh DeepSeek Harness install runs in global `shadow` with a default
+`enforceGates` selector naming two gates: every gate computes and journals its
+verdict, and only `merge_guard_pre` and `git_commit_check` act from the first
+session. Both have `parity: proven` in the
+[gate matrix](docs/conformance/gate-matrix.json). `git_commit_check` reads
+`tool_input.command`, which DSH supplies under the identical key.
+
+`merge_guard_pre` reads that key too, but its parity is not inferred from key
+identity: a merge approval is one-use and its retirement happens in
+`merge_guard_post` after the guarded tool result. A fresh final-code runtime
+receipt, `EV-RUNTIME-F01-ARMS` under
+`docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/`,
+runs the real adapter wire through the real worker and pinned pre/post hooks
+over a 14-arm matrix. A successful guarded merge retires the token immediately
+(the next identical call is denied); a compound command whose guarded merge
+succeeded and whose later leg failed as a typed non-interruption
+(`is_interrupt: false`) also retires. DSH native Bash success is normalized at
+the adapter boundary to the flat result the pinned post-hook expects, and a
+foreground `terminal_send` canonicalized to Bash follows the same path.
+Conflict/non-merge failure, known interruption, unknown interruption
+(fail-closed `is_interrupt: true`), background or promoted terminal calls,
+and four un-normalized result shapes keep the token active; approval mints it
+and cancellation does not. This is deterministic evidence from the real bridge,
+worker and pinned hooks, not a live GitHub merge or a claim of installed-host
+model behaviour. Every other refusing gate remains shadow/ineligible until the
+mapping is proven.
 
 ## Measured decisions
 
-- **Latency.** A single file edit ran five hooks when these numbers were
-  measured (six since the v4.9.4 absorb added `acceptance_stall_launcher`). First
-  run without bytecode caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm
-  transport: 28–31 ms. See [docs/latency.md](docs/latency.md).
-- **Counts.** 35 registrations on **13** manifest event names (PACT's model folds
-  `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
+- **Latency (historical measurement).** In a measurement of **PACT v4.8.36 on
+  2026-12-03**, a single file edit ran five hooks (six since the v4.9.4 absorb
+  added `acceptance_stall_launcher`). Those first-run, steady-state and warm
+  figures (4.1–4.8 s; 201–380 ms; 28–31 ms) are historical: they have not been
+  re-measured on PACT v4.9.5 and are not DSH runtime latency. See
+  [docs/latency.md](docs/latency.md).
+- **Counts.** Measured in an isolated hermetic `pact doctor` run on 2026-12-17
+  (harness 0.11.1): 35 registrations on **13** manifest event names (PACT's
+  model folds `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
+  The same run reports event coverage 34/35 registrations reachable, 1 declared
+  unsupported.
 - **Forking.** A transport that forks must never be called from several threads:
   a child forked from a worker thread can deadlock on a lock held at that
   instant. The runtime enforces this with `supports_parallel`.
@@ -190,7 +221,18 @@ waits until the mapping is proven.
 
 Milestones M0–M6 are implemented: contract, adapters, warm transport, DSH
 bridge, playbook compiler, MCP adapter, the upstream compatibility pipeline, and
-the release surface. v0.1.6 is published on GitHub, PyPI and npm.
+the release surface.
+
+The current released harness version is **v0.11.1** (PR #60 → `edc9e2b`; tag
+`v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist); v0.11.1
+is verified on **PyPI**. Its npm publish job succeeded, but registry propagation
+was pending at close-out — v0.11.1 npm availability is not claimed verified
+here. **PACT v4.9.5** (pin `edfea499`) is absorbed as the pinned plugin, but it is
+**not released and not verified as a release**; v0.11.1's release evidence (and
+its upstream verification against the pinned tree) must never be read as PACT
+v4.9.5 release parity or as evidence that v4.9.5 was released. See
+[CHANGELOG.md](CHANGELOG.md) and
+[docs/architecture/absorb-upstream-v4.9.5.md](docs/architecture/absorb-upstream-v4.9.5.md).
 
 Four lanes guard it: contract (push, PR and tag: tests, pin invariant and
 upstream's own suite), release (tags: build and publish to PyPI and npm over

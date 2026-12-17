@@ -528,7 +528,10 @@ def _derived_payload_sites(source: str | None = None) -> dict[str, str]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if not (isinstance(func, ast.Name) and func.id == "_directive_text"):
+        if not (
+            isinstance(func, ast.Name)
+            and func.id in {"_directive_text", "_turn_stop_reason", "_turn_stop_flag"}
+        ):
             continue
         assert node.args, "an extraction site must pass a payload value"
         argument = node.args[0]
@@ -600,7 +603,12 @@ def decode_hook_output():
 
 _PAYLOAD_ROOTS = frozenset({"payload", "specific"})
 _SANITIZING_CALLS = frozenset(
-    {"_directive_text", "sanitize_directive_text", "sanitize_stream_text"}
+    {
+        "_directive_text",
+        "_turn_stop_reason",
+        "sanitize_directive_text",
+        "sanitize_stream_text",
+    }
 )
 
 
@@ -890,4 +898,3 @@ def test_a_nested_additional_context_that_sanitizes_to_empty_falls_back() -> Non
         }
     )
     assert [(d.kind, d.text) for d in decoded.directives] == [("inject", "legitimate advisory")]
-

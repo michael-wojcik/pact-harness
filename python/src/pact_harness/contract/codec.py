@@ -16,7 +16,8 @@ import json
 from typing import Any
 
 from ..errors import ContractError
-from .directives import EnvelopeV1
+from ._util import fail, require_object
+from .directives import ENVELOPE_VERSIONS, EnvelopeV1, EnvelopeV2
 from .events import EventV1
 
 #: The maximum accepted document size, matching upstream's stdin cap.
@@ -51,14 +52,34 @@ def event_from_dict(value: Any) -> EventV1:
     return EventV1.from_dict(value)
 
 
-def envelope_to_dict(envelope: EnvelopeV1) -> dict[str, Any]:
+Envelope = EnvelopeV1 | EnvelopeV2
+"""Any envelope version this runtime emits or accepts."""
+
+
+def envelope_to_dict(envelope: Envelope) -> dict[str, Any]:
     """Return the wire form of one envelope."""
     return envelope.to_dict()
 
 
-def envelope_from_dict(value: Any) -> EnvelopeV1:
-    """Decode one envelope from a JSON-shaped value."""
-    return EnvelopeV1.from_dict(value)
+def envelope_from_dict(value: Any) -> Envelope:
+    """Decode one envelope, dispatching strictly on the integer version field."""
+    obj = require_object(value, "envelope")
+    version = obj.get("v")
+    # bool is an int subclass and a float such as 2.0 compares equal to 2:
+    # neither may select a decoder, so the check is on the exact type.
+    if type(version) is not int:
+        raise fail(
+            "envelope.v",
+            f"expected an integer envelope version in {list(ENVELOPE_VERSIONS)}, got {version!r}",
+        )
+    if version == 1:
+        return EnvelopeV1.from_dict(obj)
+    if version == 2:
+        return EnvelopeV2.from_dict(obj)
+    raise fail(
+        "envelope.v",
+        f"unsupported envelope version {version!r}; supported: {list(ENVELOPE_VERSIONS)}",
+    )
 
 
 def loads_event(text: str | bytes) -> EventV1:
@@ -66,7 +87,7 @@ def loads_event(text: str | bytes) -> EventV1:
     return event_from_dict(_decode_json(text, "event"))
 
 
-def loads_envelope(text: str | bytes) -> EnvelopeV1:
+def loads_envelope(text: str | bytes) -> Envelope:
     """Decode one envelope from JSON text."""
     return envelope_from_dict(_decode_json(text, "envelope"))
 
@@ -76,7 +97,7 @@ def dumps_event(event: EventV1) -> str:
     return json.dumps(event.to_dict(), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-def dumps_envelope(envelope: EnvelopeV1) -> str:
+def dumps_envelope(envelope: Envelope) -> str:
     """Serialise one envelope as compact JSON."""
     return json.dumps(
         envelope.to_dict(), ensure_ascii=False, separators=(",", ":"), sort_keys=True
