@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1340  # re-measured on the Round-5 tree by fresh isolated hermetic collection on 2026-12-17: 1340 tests collected
+P8_COLLECTED = 1341  # current-tree pin carried into Round-9: Round-8 hermetic collection measured 1341 tests; Round-9 docs/test edits add no collected Python test
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -281,6 +281,7 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_memory.py::plugin_root[skip_call#1]",
     "python/tests/test_mode_cli.py::adapter_dir[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::traces[skip_call#0]",
+    "python/tests/test_parity_runtime_witnesses.py::test_ask_user_question_projection_is_hook_facing_and_leaves_raw_native_untouched[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::test_runner_archives_and_audits_fresh_receipts_end_to_end[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::test_run_driver_timeout_preserves_raw_partial_and_watchdog_diagnostic[skip_call#0]",
     "python/tests/test_playbook.py::plugin_root[skip_call#0]",
@@ -1337,9 +1338,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 111, (
-        "the frozen inventory must hold the tree census: 109 skip calls + 2 "
-        "module-level pytestmarks = 111 (architecture section 3.1 erratum)"
+    assert len(inventory) == 112, (
+        "the frozen inventory must hold the tree census: 110 skip calls + 2 "
+        "module-level pytestmarks = 112 (architecture section 3.1 erratum)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

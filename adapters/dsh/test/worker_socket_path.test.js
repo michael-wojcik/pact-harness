@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,23 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'python', 'src');
 const PLUGIN = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin');
+
+// Independent OS contract for the usable AF_UNIX sun_path bytes on supported
+// platforms. The kernel arrays include a terminating NUL (Darwin 104 total =>
+// 103 usable; Linux 108 total => 107 usable). These values are deliberately not
+// read from worker.js or from its errors; a real bind probe cross-checks them.
+const INDEPENDENT_AF_UNIX_MAX_PATH_BYTES = Object.freeze({ darwin: 103, linux: 107 });
+
+function independentAfUnixMaxPathBytes() {
+  const expected = Object.hasOwn(INDEPENDENT_AF_UNIX_MAX_PATH_BYTES, process.platform)
+    ? INDEPENDENT_AF_UNIX_MAX_PATH_BYTES[process.platform]
+    : undefined;
+  assert.ok(
+    Number.isInteger(expected) && expected > 0,
+    `no independent AF_UNIX boundary expectation for platform ${process.platform}`,
+  );
+  return expected;
+}
 
 function pythonAvailable() {
   if (!fs.existsSync(PLUGIN)) return false;
@@ -54,7 +71,7 @@ function pathBytes(value) {
   return Buffer.byteLength(value, 'utf8');
 }
 
-function assertTypedSocketPathError(error, expectedPath) {
+function assertTypedSocketPathError(error, expectedPath, expectedMaxPathBytes = independentAfUnixMaxPathBytes()) {
   assert.ok(error instanceof WorkerSocketPathError, 'expected WorkerSocketPathError');
   assert.equal(error.name, 'WorkerSocketPathError');
   assert.equal(error.code, WORKER_SOCKET_PATH_TOO_LONG);
@@ -62,6 +79,8 @@ function assertTypedSocketPathError(error, expectedPath) {
   assert.equal(error.path, expectedPath);
   assert.equal(error.actualBytes, pathBytes(expectedPath));
   assert.equal(error.maxPathBytes, error.limitBytes - 1);
+  assert.equal(error.maxPathBytes, expectedMaxPathBytes, 'production maximum must match the independent OS boundary');
+  assert.equal(error.limitBytes, expectedMaxPathBytes + 1, 'production sun_path size includes the terminating NUL');
   assert.ok(error.actualBytes > error.maxPathBytes);
   assert.ok(Number.isInteger(error.limitBytes) && error.limitBytes > 1);
   assert.match(error.message, /worker socket path/);
@@ -71,20 +90,59 @@ function assertTypedSocketPathError(error, expectedPath) {
   assert.match(error.message, new RegExp(String(error.maxPathBytes)));
 }
 
-function afUnixMaxPathBytes() {
-  const impossible = path.join(path.sep, 'x'.repeat(512));
-  try {
-    preparePrivateSocketPath(impossible, undefined, { configured: true });
-  } catch (error) {
-    assertTypedSocketPathError(error, path.resolve(impossible));
-    return error.maxPathBytes;
-  }
-  assert.fail('an overlong AF_UNIX socket path must be refused');
+function pythonBindProbeAvailable() {
+  const probe = spawnSync('python3', ['-c', 'import socket; assert hasattr(socket, "AF_UNIX")'], {
+    stdio: 'ignore',
+  });
+  return probe.status === 0;
+}
+
+function probeRealAfUnixBindBoundary(t, expectedMaxPathBytes) {
+  const scratch = shortTempDir(t);
+  const candidates = [
+    expectedMaxPathBytes - 1,
+    expectedMaxPathBytes,
+    expectedMaxPathBytes + 1,
+    expectedMaxPathBytes + 2,
+  ];
+  const script = [
+    'import json, os, socket, sys',
+    'root = sys.argv[1]',
+    'candidates = json.loads(sys.argv[2])',
+    'results = {}',
+    'for length in candidates:',
+    '    padding = length - len(root) - 1',
+    '    if padding <= 0:',
+    '        raise SystemExit("scratch root too long for requested boundary")',
+    '    socket_path = os.path.join(root, "s" * padding)',
+    '    if len(socket_path.encode("utf-8")) != length:',
+    '        raise SystemExit("unexpected probe path byte length")',
+    '    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)',
+    '    try:',
+    '        sock.bind(socket_path)',
+    '        results[str(length)] = {"ok": True}',
+    '    except OSError as exc:',
+    '        results[str(length)] = {"ok": False, "error": str(exc)}',
+    '    finally:',
+    '        sock.close()',
+    '        try:',
+    '            os.unlink(socket_path)',
+    '        except FileNotFoundError:',
+    '            pass',
+    'print(json.dumps(results, sort_keys=True))',
+  ].join('\n');
+  const result = spawnSync('python3', ['-I', '-c', script, scratch, JSON.stringify(candidates)], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(result.error, undefined, `could not run independent AF_UNIX bind probe: ${result.error}`);
+  assert.equal(result.status, 0, `independent AF_UNIX bind probe failed: ${result.stderr}`);
+  return JSON.parse(result.stdout);
 }
 
 test('overlong derived and configured sockets are refused before filesystem changes', (t) => {
   const scratch = shortTempDir(t);
-  const maxPathBytes = afUnixMaxPathBytes();
+  const maxPathBytes = independentAfUnixMaxPathBytes();
   const initialStateBytes = pathBytes(path.join(scratch, 'state'));
   const longStateRoot = path.join(scratch, `state-${'s'.repeat(maxPathBytes)}`);
   assert.ok(pathBytes(longStateRoot) > initialStateBytes && maxPathBytes >= 103);
@@ -130,7 +188,7 @@ test('overlong derived and configured sockets are refused before filesystem chan
 
 test('socket path limit counts UTF-8 bytes including the NUL terminator', (t) => {
   const scratch = shortTempDir(t);
-  const maxPathBytes = afUnixMaxPathBytes();
+  const maxPathBytes = independentAfUnixMaxPathBytes();
   const prefix = scratch + path.sep;
   const prefixBytes = pathBytes(prefix);
   assert.ok(prefixBytes < maxPathBytes - 1);
@@ -167,7 +225,7 @@ test('socket path limit counts UTF-8 bytes including the NUL terminator', (t) =>
 
 test('HarnessWorker reports an overlong stateRoot once as a typed non-retryable failure', async (t) => {
   const scratch = shortTempDir(t);
-  const maxPathBytes = afUnixMaxPathBytes();
+  const maxPathBytes = independentAfUnixMaxPathBytes();
   const longStateRoot = path.join(scratch, `long-${'r'.repeat(maxPathBytes)}`);
   const worker = new HarnessWorker({
     python: process.execPath,
@@ -205,6 +263,30 @@ test('HarnessWorker reports an overlong stateRoot once as a typed non-retryable 
   assert.equal(worker.starting, null);
   assert.equal(fs.existsSync(longStateRoot), false);
   assert.deepEqual(fs.readdirSync(scratch), []);
+});
+
+test('independent real AF_UNIX bind probe confirms the platform boundary', { skip: !pythonBindProbeAvailable() }, (t) => {
+  const maxPathBytes = independentAfUnixMaxPathBytes();
+  assert.equal(maxPathBytes, process.platform === 'darwin' ? 103 : 107);
+  const observed = probeRealAfUnixBindBoundary(t, maxPathBytes);
+  for (const acceptedBytes of [maxPathBytes - 1, maxPathBytes]) {
+    assert.deepEqual(
+      observed[String(acceptedBytes)],
+      { ok: true },
+      `kernel AF_UNIX bind should accept a ${acceptedBytes}-byte path`,
+    );
+  }
+  for (const rejectedBytes of [maxPathBytes + 1, maxPathBytes + 2]) {
+    assert.equal(
+      observed[String(rejectedBytes)]?.ok,
+      false,
+      `kernel AF_UNIX bind should reject a ${rejectedBytes}-byte path`,
+    );
+    assert.ok(
+      typeof observed[String(rejectedBytes)]?.error === 'string' && observed[String(rejectedBytes)].error.length > 0,
+      'kernel refusal should report an OS error',
+    );
+  }
 });
 
 test('retryStale keeps genuine stale-tree retries but never retries a socket path refusal', async () => {
@@ -273,7 +355,7 @@ test('a short state root still starts and evaluates through the real worker', { 
     actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
     tool: { canonical: 'Edit', native: 'edit', input: { file_path: path.join(REPO_ROOT, 'README.md') } },
   });
-  assert.ok(pathBytes(worker.socketPath) <= afUnixMaxPathBytes());
+  assert.ok(pathBytes(worker.socketPath) <= independentAfUnixMaxPathBytes());
   assert.equal(envelope.v, 1);
   assert.equal(envelope.meta.adapter, 'dsh');
   assert.equal(envelope.meta.event, 'tool.pre');

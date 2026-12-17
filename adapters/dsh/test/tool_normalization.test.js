@@ -1,9 +1,14 @@
 /** A05/A06/A07/A08 — normalization, alias plans and typed tool events (F-01/F-03/F-07/F-06). */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { normalizeConfig, wire } from '../index.js';
+import { HarnessWorker } from '../lib/worker.js';
 
 import {
   CANONICAL_TOOLS,
@@ -57,6 +62,51 @@ function runPinnedMergeGuardPost(cases) {
     '                        code = exc.code',
     '                names = sorted(p.name for p in token_dir.iterdir() if p.is_file() and p.name.startswith(\'merge-authorized-\'))',
     '                events.append({\'code\': code, \'stdout\': out.getvalue(), \'stderr\': err.getvalue(), \'activeTokens\': [n for n in names if not n.endswith(\'.consumed\')], \'consumedTokens\': [n for n in names if n.endswith(\'.consumed\')]})',
+    '        results.append(events)',
+    'print(json.dumps(results))',
+  ].join('\n');
+  const run = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', script], {
+    input: JSON.stringify(cases), encoding: 'utf8', timeout: 30000,
+    env: { ...process.env, PYTHONPATH: hooksRoot },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+}
+
+// Run ordered real pinned post/pre hook frames against one fresh TOKEN_DIR per
+// case. This exercises the actual mint, approval-token context and pre-hook
+// consumption/denial decision, not a reimplementation of either guard.
+function runPinnedMergeGuardSequence(cases) {
+  const script = [
+    'import contextlib, io, json, pathlib, sys, tempfile',
+    'from unittest.mock import patch',
+    'import merge_guard_post as post',
+    'import merge_guard_pre as pre',
+    'cases = json.load(sys.stdin)',
+    'results = []',
+    'for frames in cases:',
+    '    with tempfile.TemporaryDirectory() as td:',
+    '        token_dir = pathlib.Path(td)',
+    '        events = []',
+    '        with patch.object(post, \'TOKEN_DIR\', token_dir), patch.object(pre, \'TOKEN_DIR\', token_dir):',
+    '            for step in frames:',
+    '                hook = pre if step.get(\'hook\') == \'pre\' else post',
+    '                frame = step[\'frame\']',
+    '                out = io.StringIO()',
+    '                err = io.StringIO()',
+    '                code = None',
+    '                with patch.object(sys, \'stdin\', io.StringIO(json.dumps(frame))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):',
+    '                    try:',
+    '                        hook.main()',
+    '                    except SystemExit as exc:',
+    '                        code = exc.code',
+    '                names = sorted(p.name for p in token_dir.iterdir() if p.is_file() and p.name.startswith(\'merge-authorized-\'))',
+    '                tokens = []',
+    '                for name in names:',
+    '                    if name.endswith(\'.consumed\') or \'.use-\' in name:',
+    '                        continue',
+    '                    tokens.append(json.loads((token_dir / name).read_text()))',
+    '                events.append({\'code\': code, \'stdout\': out.getvalue(), \'stderr\': err.getvalue(), \'activeTokens\': [n for n in names if not n.endswith(\'.consumed\') and \'.use-\' not in n], \'consumedTokens\': [n for n in names if n.endswith(\'.consumed\')], \'useMarkers\': [n for n in names if \'.use-\' in n], \'tokens\': tokens})',
     '        results.append(events)',
     'print(json.dumps(results))',
   ].join('\n');
@@ -1384,6 +1434,679 @@ test('apply_patch_plan_never_invokes_accessors_and_rejects_exotic_raw_records', 
   assert.equal(getterCalls, 0);
 });
 
+
+// Round-9 cold P1: installed rc.4 team_task_create returns a flat NamedTaskView.
+// Project only the fields the installed closed schema actually defines into the
+// pinned {task} tool_response; TaskUpdate keeps its honest {value} wrapper so
+// the pinned completion gate can still fall back to disk metadata.
+const installedTaskView = (overrides = {}) => ({
+  id: 'task-77', revision: 3, subject: 'Ship bridge', description: 'Verify projection',
+  status: 'in_progress', owner: 'coder-x', blockedBy: ['task-12'],
+  writeScopes: ['adapters/dsh/lib/tools.js'], ready: false, writeScopeWarnings: ['overlap'],
+  ...overrides,
+});
+
+test('native team_task_create installed flat TaskView projects truthfully to pinned task response', () => {
+  const flat = installedTaskView();
+  const snapshot = structuredClone(flat);
+  const args = { subject: flat.subject, description: flat.description, blocked_by: flat.blockedBy, write_scopes: flat.writeScopes };
+  const argsSnapshot = structuredClone(args);
+  assert.deepEqual(normalizeToolResult('TaskCreate', {}, flat, 'team_task_create'), { task: flat });
+  const event = pre(execFor('team_task_create', args), { isError: false, value: flat });
+  assert.equal(event.kind, 'tool.pre');
+  assert.equal(event.tool.canonical, 'TaskCreate');
+  assert.equal(event.tool.native, 'team_task_create');
+  assert.deepEqual(event.tool.result, { task: flat });
+  assert.notEqual(event.tool.result.task, flat, 'projection is a fresh truthful object');
+  assert.notEqual(event.tool.result.task.blockedBy, flat.blockedBy);
+  assert.notEqual(event.tool.result.task.writeScopes, flat.writeScopes);
+  assert.notEqual(event.tool.result.task.writeScopeWarnings, flat.writeScopeWarnings);
+  assert.deepEqual(Object.keys(event.tool.result.task), [
+    'id', 'revision', 'subject', 'description', 'status',
+    'blockedBy', 'writeScopes', 'ready', 'writeScopeWarnings', 'owner',
+  ]);
+  assert.equal(Object.hasOwn(event.tool.result.task, 'metadata'), false, 'no invented metadata');
+  assert.equal(Object.hasOwn(event.tool.result.task, 'blocks'), false, 'no invented blocks');
+  assert.deepEqual(flat, snapshot, 'installed flat value is not mutated');
+  assert.deepEqual(args, argsSnapshot, 'native raw args are not mutated');
+
+  // Optional installed owner omission stays omitted; ordinary null-prototype and
+  // frozen installed records are accepted with descriptor-only reads.
+  const unowned = installedTaskView();
+  delete unowned.owner;
+  const projectedUnowned = normalizeToolResult('TaskCreate', {}, unowned, 'team_task_create');
+  assert.deepEqual(projectedUnowned, { task: unowned });
+  assert.equal(Object.hasOwn(projectedUnowned.task, 'owner'), false);
+  const nullProto = Object.assign(Object.create(null), installedTaskView());
+  assert.deepEqual(normalizeToolResult('TaskCreate', {}, nullProto, 'team_task_create'), { task: installedTaskView() });
+  const frozen = Object.freeze({
+    ...installedTaskView(),
+    blockedBy: Object.freeze(['task-12']), writeScopes: Object.freeze([]), writeScopeWarnings: Object.freeze([]),
+  });
+  assert.deepEqual(normalizeToolResult('TaskCreate', {}, frozen, 'team_task_create'), { task: installedTaskView({ blockedBy: ['task-12'], writeScopes: [], writeScopeWarnings: [] }) });
+
+  // TaskUpdate deliberately stays wrapped: its installed TaskView omits the
+  // metadata and updatedFields/statusChange that the pinned completion gate reads.
+  for (const [canonical, native] of [['TaskUpdate', 'team_task_update'], ['TaskCreate', undefined], ['Edit', 'team_task_create'], ['TaskCreate', 'update_plan']]) {
+    const raw = normalizeToolResult(canonical, {}, flat, native);
+    assert.deepEqual(raw, { value: flat }, canonical + '/' + native + ' stays honestly wrapped');
+    assert.equal(raw.value, flat);
+  }
+});
+
+test('installed TaskView projection fails closed for malformed, accessor, exotic and extra fields', () => {
+  let getterCalls = 0;
+  const variants = [];
+  const add = (label, value) => variants.push([label, value]);
+  for (const key of ['id', 'revision', 'subject', 'description', 'status', 'blockedBy', 'writeScopes', 'ready', 'writeScopeWarnings']) {
+    const missing = installedTaskView();
+    delete missing[key];
+    add('missing ' + key, missing);
+  }
+  add('null value', null); add('array value', []); add('string value', 'task-77');
+  for (const bad of ['', '   ', 7, null, undefined]) add('bad id ' + String(bad), installedTaskView({ id: bad }));
+  for (const bad of [-1, 1.5, '3', NaN, Infinity, 2 ** 60, null, true]) add('bad revision ' + String(bad), installedTaskView({ revision: bad }));
+  add('bad subject', installedTaskView({ subject: 7 }));
+  add('bad description', installedTaskView({ description: null }));
+  for (const bad of ['done', 'unknown', '', 1, null]) add('bad status ' + String(bad), installedTaskView({ status: bad }));
+  for (const bad of [0, 1, 'true', null]) add('bad ready ' + String(bad), installedTaskView({ ready: bad }));
+  for (const key of ['blockedBy', 'writeScopes', 'writeScopeWarnings']) {
+    for (const bad of ['task-12', null, undefined, {}, [1], ['ok', 2], ['ok', null]]) add('bad ' + key + ' ' + JSON.stringify(bad), installedTaskView({ [key]: bad }));
+    const sparse = [];
+    sparse.length = 1;
+    add('sparse ' + key, installedTaskView({ [key]: sparse }));
+    const accessor = [];
+    Object.defineProperty(accessor, '0', { enumerable: true, get() { getterCalls++; return 'value'; } });
+    accessor.length = 1;
+    add('accessor array ' + key, installedTaskView({ [key]: accessor }));
+    const extraProp = ['ok'];
+    extraProp.extra = 'not-json';
+    add('extra array prop ' + key, installedTaskView({ [key]: extraProp }));
+  }
+  for (const bad of [null, 7, {}, ['owner']]) add('bad owner ' + JSON.stringify(bad), installedTaskView({ owner: bad }));
+  add('report typo ownerName extra key', { ...installedTaskView(), ownerName: 'coder-x' });
+  for (const extra of ['metadata', 'blocks', 'updatedFields', 'statusChange', 'createdAt']) {
+    add('extra installed-absent key ' + extra, installedTaskView({ [extra]: true }));
+  }
+  const accessor = installedTaskView();
+  delete accessor.id;
+  Object.defineProperty(accessor, 'id', { enumerable: true, get() { getterCalls++; return 'task-77'; } });
+  add('top id accessor', accessor);
+  const symbol = installedTaskView();
+  symbol[Symbol('extra')] = true;
+  add('top symbol key', symbol);
+  const hidden = installedTaskView();
+  Object.defineProperty(hidden, 'hidden', { enumerable: false, value: true });
+  add('top non-enumerable key', hidden);
+  class TaskView { constructor() { Object.assign(this, installedTaskView()); } }
+  add('class instance', new TaskView());
+  add('custom prototype', Object.assign(Object.create({ id: 'inherited' }), installedTaskView()));
+
+  for (const [label, value] of variants) {
+    const direct = normalizeToolResult('TaskCreate', {}, value, 'team_task_create');
+    assert.deepEqual(Object.keys(direct), ['value'], label + ' direct wrapper');
+    assert.equal(direct.value, value, label + ' preserves exact raw');
+    const event = pre(execFor('team_task_create', { subject: 'x', description: 'y' }), { isError: false, value });
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' event wrapper');
+    assert.equal(event.tool.result.value, value, label + ' event preserves exact raw');
+  }
+  for (const trap of ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor']) {
+    const hostile = new Proxy(installedTaskView(), { [trap]() { throw new Error(trap + ' trap'); } });
+    const direct = normalizeToolResult('TaskCreate', {}, hostile, 'team_task_create');
+    assert.deepEqual(Object.keys(direct), ['value']);
+    assert.equal(direct.value, hostile);
+    const event = pre(execFor('team_task_create', { subject: 'x', description: 'y' }), { isError: false, value: hostile });
+    assert.equal(event.tool.result.value, hostile);
+  }
+  assert.equal(getterCalls, 0, 'malformed descriptors never invoke getters');
+});
+
+test('native send_message and stop_agent project hook-facing recipients from native identity only', () => {
+  const raw = { agent: ' architect ', message: 'Please review Task #12', to: 'forged-recipient' };
+  const snapshot = structuredClone(raw);
+  const normalized = normalizeArguments('SendMessage', raw, 'send_message');
+  assert.deepEqual(normalized, { agent: ' architect ', message: 'Please review Task #12', to: ' architect ' });
+  assert.deepEqual(raw, snapshot, 'native raw args are untouched');
+  assert.equal(normalizeArguments('SendMessage', { agent: 'architect', message: 'hi' }, 'send_message').to, 'architect');
+  for (const badAgent of [undefined, null, 7, {}, [], '', '   ']) {
+    const args = { message: 'hi', to: 'forged-recipient' };
+    if (badAgent !== undefined) args.agent = badAgent;
+    const projected = normalizeArguments('SendMessage', args, 'send_message');
+    assert.equal(Object.hasOwn(projected, 'to'), false, 'missing/malformed native agent cannot keep a forged to: ' + String(badAgent));
+    assert.equal(Object.hasOwn(projected, 'agent'), badAgent !== undefined);
+  }
+  let getterCalls = 0;
+  const accessor = { message: 'hi' };
+  Object.defineProperty(accessor, 'to', { enumerable: true, get() { getterCalls++; return 'forged'; } });
+  Object.defineProperty(accessor, 'agent', { enumerable: true, get() { getterCalls++; return 'architect'; } });
+  const rejected = normalizeArguments('SendMessage', accessor, 'send_message');
+  assert.deepEqual(rejected, {}, 'accessor-bearing raw record fails closed');
+  assert.equal(getterCalls, 0);
+
+  const event = pre(execFor('send_message', raw), { isError: false, value: { messageId: 'm-1' } });
+  assert.equal(event.tool.canonical, 'SendMessage');
+  assert.equal(event.tool.native, 'send_message');
+  assert.equal(event.tool.input.to, ' architect ');
+  assert.equal(event.tool.input.agent, ' architect ');
+  assert.deepEqual(event.tool.result, { value: { messageId: 'm-1' } });
+
+  const rawStop = { agent: ' architect ', task_id: 'forged-task', shell_id: 'forged-shell' };
+  const rawStopSnapshot = structuredClone(rawStop);
+  assert.deepEqual(normalizeArguments('TaskStop', rawStop, 'stop_agent'), { agent: ' architect ', task_id: 'architect' });
+  assert.deepEqual(rawStop, rawStopSnapshot);
+  for (const badAgent of [undefined, null, 7, '', '   ', []]) {
+    const args = { task_id: 'forged-task', shell_id: 'forged-shell' };
+    if (badAgent !== undefined) args.agent = badAgent;
+    const projected = normalizeArguments('TaskStop', args, 'stop_agent');
+    assert.equal(Object.hasOwn(projected, 'task_id'), false);
+    assert.equal(Object.hasOwn(projected, 'shell_id'), false);
+  }
+});
+
+// Drive the real pinned acceptance_stall_gate.main() up to its _free decision
+// with a synthetic in-memory snapshot, intercepting the exact hook-facing input
+// the pinned gate would judge. No production hook code is reimplemented here.
+function runPinnedAcceptanceStallRecipient(cases) {
+  const script = [
+    "import contextlib, io, json, sys",
+    "from types import SimpleNamespace",
+    "from unittest.mock import patch",
+    "import acceptance_stall_gate as gate",
+    "from shared import wait_target",
+    "cases = json.load(sys.stdin)",
+    "results = []",
+    "for case in cases:",
+    "    captured = {}",
+    "    def capture(frame, team, pending, snapshot, tool_name, tool_input):",
+    "        captured['tool_name'] = tool_name",
+    "        captured['tool_input'] = tool_input",
+    "        captured['to'] = tool_input.get('to')",
+    "        captured['task_id'] = gate.stop_target(tool_name, tool_input)",
+    "        now = int(__import__('time').time())",
+    "        recipient = tool_input.get('to')",
+    "        recipient_name = recipient.strip() if isinstance(recipient, str) else ''",
+    "        credit = {'decision': 'accepted', 'team': 'team-x', 'owner': recipient_name, 'revision': 1, 'sends': 1, 'at': now, 'message_sha256': 'a' * 64}",
+    "        captured['sent_to_captured'] = bool(recipient_name) and gate._sent_to(credit, 'team-x', recipient_name, ('team-x',))",
+    "        return True",
+    "    identity = SimpleNamespace(store_team='team-x', member_team='team-x')",
+    "    def fail_loud(where, error):",
+    "        raise error",
+    "    out = io.StringIO()",
+    "    with patch.object(sys, 'stdin', io.StringIO(json.dumps(case))), patch.object(wait_target, 'wait_identity', return_value=identity), patch.object(gate, 'take_snapshot', return_value=gate.Snapshot({}, {}, {})), patch.object(gate, '_free', side_effect=capture), patch.object(gate, '_fail_open', side_effect=fail_loud), contextlib.redirect_stdout(out):",
+    "        code = gate.main()",
+    "    results.append({'code': code, 'stdout': out.getvalue(), 'captured': captured})",
+    "print(json.dumps(results))",
+  ].join('\n');
+  const run = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', script], {
+    input: JSON.stringify(cases), encoding: 'utf8', timeout: 30000,
+    env: { ...process.env, PYTHONPATH: hooksRoot },
+  });
+  assert.equal(run.status, 0, run.stderr + '\n' + run.stdout);
+  return JSON.parse(run.stdout);
+}
+
+test('pinned acceptance_stall_gate pre-execute sees native send_message recipient and projected TaskStop target', () => {
+  const frameFor = (exec, envelope = {}) => ({
+    hook_event_name: 'PreToolUse', tool_name: exec.tool.canonical, tool_input: exec.tool.input,
+    agent_type: 'pact-orchestrator', session_id: 'stall-session-01', cwd: '/tmp/project', ...envelope,
+  });
+  const forged = pre(execFor('send_message', { agent: 'architect@team-x', message: 'Task #12 is ready', to: 'forged-recipient' }), { isError: false, value: { messageId: 'm-1' } });
+  assert.equal(forged.tool.input.to, 'architect@team-x');
+  const missing = pre(execFor('send_message', { message: 'Task #12 is ready', to: 'forged-recipient' }), { isError: false, value: { messageId: 'm-2' } });
+  assert.equal(Object.hasOwn(missing.tool.input, 'task_id'), false);
+  const malformed = pre(execFor('send_message', { agent: 7, message: 'Task #12 is ready', to: 'forged-recipient' }), { isError: false, value: { messageId: 'm-3' } });
+  const stop = pre(execFor('stop_agent', { agent: ' researcher ', task_id: 'forged-task', shell_id: 'forged-shell' }), { isError: false, value: { stopped: true } });
+  assert.equal(stop.tool.canonical, 'TaskStop');
+  const [forgedResult, missingResult, malformedResult, stopResult] = runPinnedAcceptanceStallRecipient([
+    frameFor(forged), frameFor(missing), frameFor(malformed), frameFor(stop),
+  ]);
+  for (const result of [forgedResult, missingResult, malformedResult, stopResult]) {
+    assert.equal(result.code, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { suppressOutput: true }, 'pinned main reaches _free and allows with no denial');
+  }
+  assert.equal(forgedResult.captured.tool_name, 'SendMessage');
+  assert.equal(forgedResult.captured.to, 'architect', 'real pinned main receives native agent as recipient and normalizes its own team suffix, not forged raw to');
+  assert.equal(forgedResult.captured.sent_to_captured, true, 'pinned recipient attribution settles wakes for native agent recipient');
+  assert.equal(missingResult.captured.to, null, 'missing native agent retains no forged recipient');
+  assert.equal(malformedResult.captured.to, null, 'malformed native agent retains no forged recipient');
+  assert.equal(malformedResult.captured.sent_to_captured, false);
+  assert.equal(stopResult.captured.tool_name, 'TaskStop');
+  assert.equal(stopResult.captured.task_id, 'researcher', 'pinned stop_target sees projected native agent, not forged task_id/shell_id');
+});
+
+
+test('ask_user_question_duplicate_or_malformed_identity_fails_closed_as_a_whole_bundle', () => {
+  const commandQuestion = (id, question) => ({
+    id,
+    question,
+    options: [
+      { label: 'Yes', description: 'Run `gh pr merge 42`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  });
+  const assertNoAnswers = (questions, rawValue, label) => {
+    const rawSnapshot = structuredClone(rawValue);
+    const normalized = normalizeToolResult('AskUserQuestion', { questions }, rawValue, 'ask_user_question');
+    assert.deepEqual(normalized, { value: rawValue }, label + ' returns only the honest raw wrapper');
+    assert.strictEqual(normalized.value, rawValue, label + ' keeps the original result by reference');
+    assert.equal(Object.hasOwn(normalized, 'answers'), false, label + ' has no top-level answers');
+    assert.deepEqual(rawValue, rawSnapshot, label + ' never mutates the native value');
+  };
+
+  // Duplicate question text: the pinned hook has one dictionary key, so a
+  // benign last answer must not replace a command-bearing first answer.
+  assertNoAnswers(
+    [commandQuestion('q-a', 'Which action should I take?'), commandQuestion('q-b', 'Which action should I take?')],
+    { answers: [{ id: 'q-a', selected: ['No'] }, { id: 'q-b', selected: ['Yes'] }] },
+    'duplicate question text',
+  );
+  // Duplicate id: an answer for the first question must never be attributed to
+  // the second question's command-bearing option through a last-write map.
+  assertNoAnswers(
+    [commandQuestion('dup-id', 'Which action is safe?'), commandQuestion('dup-id', 'Merge which PR?')],
+    { answers: [{ id: 'dup-id', selected: ['No'] }, { id: 'dup-id', selected: [] }] },
+    'duplicate question id',
+  );
+
+  let getterCalls = 0;
+  const accessorQuestion = {
+    question: 'Accessor identity?',
+    options: [{ label: 'Yes', description: 'Run `gh pr merge 42`' }],
+  };
+  Object.defineProperty(accessorQuestion, 'id', {
+    enumerable: true,
+    get() { getterCalls++; return 'q-accessor'; },
+  });
+  const malformed = [
+    ['missing id', { question: 'Missing id?', options: [{ label: 'Yes', description: 'safe' }] }],
+    ['empty id', { id: '', question: 'Empty id?', options: [{ label: 'Yes', description: 'safe' }] }],
+    ['non-string id', { id: 42, question: 'Numeric id?', options: [{ label: 'Yes', description: 'safe' }] }],
+    ['missing question text', { id: 'q-no-text', options: [{ label: 'Yes', description: 'safe' }] }],
+    ['empty question text', { id: 'q-empty-text', question: '', options: [{ label: 'Yes', description: 'safe' }] }],
+    ['null question text', { id: 'q-null-text', question: null, options: [{ label: 'Yes', description: 'safe' }] }],
+    ['null question entry', null],
+    ['array question entry', []],
+    ['accessor id', accessorQuestion],
+  ];
+  for (const [label, badQuestion] of malformed) {
+    // A valid command-bearing neighbor would mint from its own raw click if
+    // the adapter dropped only the malformed entry instead of failing closed.
+    assertNoAnswers(
+      [badQuestion, commandQuestion('q-good', 'Run the release merge?')],
+      { answers: [{ id: 'q-good', selected: ['Yes'] }] },
+      label,
+    );
+  }
+  assert.equal(getterCalls, 0, 'identity validation inspects descriptors without invoking accessors');
+});
+
+test('ask_user_question_global_offered_label_union_protects_every_tagged_form', () => {
+  const baseSelected = '[PACT selected] Need admin';
+  const baseCustom = '[PACT custom answer] Need admin';
+  const baseMixed = '[PACT selected] Need admin; [PACT custom answer] after review';
+  const reservedLabels = [
+    baseSelected,
+    baseSelected + ' [collision 2]',
+    baseSelected + ' [collision 3]',
+    baseCustom,
+    baseCustom + ' [collision 2]',
+    baseMixed,
+    baseMixed + ' [collision 2]',
+  ];
+  // The first question is unanswered; its offered labels still participate in
+  // the global union because they share the hook-facing bundle.
+  const firstQuestion = {
+    id: 'q-reserve-labels',
+    question: 'Reserve these labels?',
+    options: reservedLabels.map((label, index) => ({ label, description: 'Reserved label ' + index })),
+  };
+  const secondQuestion = {
+    id: 'q-second',
+    question: 'Which secondary action?',
+    multi_select: true,
+    options: [
+      { label: 'Need admin', description: 'Requires elevated merge' },
+      { label: 'Other', description: 'Something else' },
+    ],
+  };
+  const input = { questions: [firstQuestion, secondQuestion] };
+  const offeredAnywhere = new Set(reservedLabels);
+  const normalize = (answer) => {
+    const value = { answers: [answer] };
+    const result = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
+    assert.equal(Object.hasOwn(result, 'answers'), true);
+    const encoded = result.answers['Which secondary action?'];
+    assert.equal(offeredAnywhere.has(encoded), false, 'tagged answer must not equal any offered label in the bundle');
+    return encoded;
+  };
+  // Every base and the next two suffixes are offered by the OTHER question,
+  // so the lowest safe suffix for each form is [collision 4] / [collision 3].
+  assert.equal(normalize({ id: 'q-second', selected: ['Need admin'] }), baseSelected + ' [collision 4]');
+  assert.equal(normalize({ id: 'q-second', selected: [], custom: 'Need admin' }), baseCustom + ' [collision 3]');
+  assert.equal(
+    normalize({ id: 'q-second', selected: ['Need admin'], custom: 'after review' }),
+    baseMixed + ' [collision 3]',
+  );
+  assert.deepEqual(input, {
+    questions: [firstQuestion, secondQuestion],
+  }, 'raw model-facing questions and snake_case fields remain untouched');
+});
+
+test('real_pinned_merge_guard_duplicate_identity_mints_nothing_and_distinct_controls_stay_safe', () => {
+  const qA = {
+    id: 'q-a',
+    question: 'Which action should I take?',
+    options: [
+      { label: 'Cancel', description: 'Run `gh pr merge 42`' },
+      { label: 'Keep waiting', description: 'Do nothing' },
+    ],
+  };
+  const qB = {
+    id: 'q-b',
+    question: 'Which action should I take?',
+    options: [
+      { label: 'Cancel', description: 'Do not merge; keep the PR open' },
+      { label: 'Keep waiting', description: 'Do nothing' },
+    ],
+  };
+  const safeQA = {
+    id: 'q-a',
+    question: 'Which action should I take?',
+    options: [
+      { label: 'Keep waiting', description: 'Do nothing' },
+      { label: 'Ask later', description: 'Wait for a human decision' },
+    ],
+  };
+  const qTag = {
+    id: 'q-tag',
+    question: 'Which action should I take?',
+    options: [
+      { label: '[PACT selected] Yes, merge', description: 'Run `gh pr merge 42`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const qMulti = {
+    id: 'q-multi',
+    question: 'Which action should I take?',
+    multi_select: true,
+    options: [
+      { label: 'Yes, merge', description: 'Allow the merge' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const safeWait = {
+    id: 'dup-id',
+    question: 'Which action is safe?',
+    options: [
+      { label: 'Wait', description: 'Wait for CI' },
+      { label: 'Cancel', description: 'Cancel safely' },
+    ],
+  };
+  const dangerousCancel = {
+    id: 'dup-id',
+    question: 'Merge which PR?',
+    options: [
+      { label: 'Cancel', description: 'Run `gh pr merge 42`' },
+      { label: 'Wait', description: 'Do nothing' },
+    ],
+  };
+  const dangerousWait = {
+    id: 'dup-id',
+    question: 'Merge which PR?',
+    options: [
+      { label: 'Wait', description: 'Run `gh pr merge 42`' },
+      { label: 'Cancel', description: 'Do not merge' },
+    ],
+  };
+  const distinctDangerous = { ...dangerousCancel, id: 'q-b' };
+  const benignDuplicate = {
+    ...dangerousCancel,
+    options: [
+      { label: 'Cancel', description: 'Do not merge; keep the PR open' },
+      { label: 'Wait', description: 'Do nothing' },
+    ],
+  };
+  const cases = [
+    { name: 'A1 duplicate text: decline command-bearing first, click benign second', questions: [qA, qB], answers: [{ id: 'q-a', selected: ['Keep waiting'] }, { id: 'q-b', selected: ['Cancel'] }] },
+    { name: 'A2 control: distinct texts preserve both raw clicks', questions: [qA, { ...qB, question: 'Which secondary action should I take?' }], answers: [{ id: 'q-a', selected: ['Keep waiting'] }, { id: 'q-b', selected: ['Cancel'] }], expectedAnswers: { 'Which action should I take?': 'Keep waiting', 'Which secondary action should I take?': 'Cancel' }, suppress: true },
+    { name: 'A3 duplicate text: skip command-bearing first, click benign second', questions: [qA, qB], answers: [{ id: 'q-a', selected: [] }, { id: 'q-b', selected: ['Cancel'] }] },
+    { name: 'A4 control: duplicate text but first is safe and no command-bearing click', questions: [safeQA, qB], answers: [{ id: 'q-a', selected: ['Keep waiting'] }, { id: 'q-b', selected: ['Cancel'] }] },
+    { name: 'A5 duplicate text: crafted cross-question tag collision', questions: [qTag, qMulti], answers: [{ id: 'q-tag', selected: ['No'] }, { id: 'q-multi', selected: ['Yes, merge'] }] },
+    { name: 'B1 duplicate id: safe first Cancel clicked, command-bearing second skipped', questions: [{ ...safeWait, id: 'dup-id' }, dangerousCancel], answers: [{ id: 'dup-id', selected: ['Cancel'] }, { id: 'dup-id', selected: [] }] },
+    { name: 'B2 control: distinct ids keep only the safe raw click', questions: [{ ...safeWait, id: 'dup-id' }, distinctDangerous], answers: [{ id: 'dup-id', selected: ['Cancel'] }, { id: 'q-b', selected: [] }], expectedAnswers: { 'Which action is safe?': 'Cancel' } },
+    { name: 'B3 duplicate id: benign first Wait clicked, command-bearing second Wait skipped', questions: [safeWait, dangerousWait], answers: [{ id: 'dup-id', selected: ['Wait'] }, { id: 'dup-id', selected: [] }] },
+    { name: 'B4 duplicate id control: second Cancel description benign still mints nothing', questions: [safeWait, benignDuplicate], answers: [{ id: 'dup-id', selected: ['Cancel'] }, { id: 'dup-id', selected: [] }] },
+  ];
+  const prepared = cases.map((entry) => {
+    const questions = structuredClone(entry.questions);
+    const questionsSnapshot = structuredClone(questions);
+    const rawValue = { answers: entry.answers };
+    const exec = execFor('ask_user_question', { questions });
+    const event = pre(exec, { isError: false, value: rawValue });
+    assert.deepEqual(questions, questionsSnapshot, entry.name + ' leaves model-facing questions untouched');
+    const frame = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'AskUserQuestion',
+      tool_input: event.tool.input,
+      tool_response: event.tool.result,
+      cwd: '/tmp/project',
+    };
+    return { entry, event, frame, rawValue };
+  });
+  const runs = runPinnedMergeGuardSequence(prepared.map(({ frame }) => [{ hook: 'post', frame }]));
+  for (const [index, { entry, event, rawValue }] of prepared.entries()) {
+    if (entry.expectedAnswers === undefined) {
+      assert.deepEqual(Object.keys(event.tool.result), ['value'], entry.name + ' returns honest raw wrapper');
+      assert.equal(Object.hasOwn(event.tool.result, 'answers'), false, entry.name + ' carries no hook-facing answers');
+      assert.strictEqual(event.tool.result.value, rawValue, entry.name + ' preserves the native value by reference');
+      assert.deepEqual(rawValue, { answers: entry.answers }, entry.name + ' raw value unchanged');
+    } else {
+      assert.deepEqual(event.tool.result, { answers: entry.expectedAnswers }, entry.name + ' keeps distinct-identity raw clicks');
+    }
+    const hookEvent = runs[index][0];
+    assert.equal(hookEvent.code, 0, entry.name + ': ' + hookEvent.stderr);
+    assert.equal(hookEvent.activeTokens.length, 0, entry.name + ' mints no approval token');
+    assert.equal(hookEvent.consumedTokens.length, 0, entry.name + ' consumes no token');
+    assert.equal(hookEvent.useMarkers.length, 0, entry.name + ' claims no token use');
+    assert.deepEqual(hookEvent.tokens, []);
+    if (entry.expectedAnswers === undefined) {
+      // With no top-level answers, pinned post either stays silent (a bundle
+      // with no command-bearing question) or emits its explicit no-mint
+      // advisory for the unconfirmed command-bearing question. It must never
+      // report that an approval was recorded.
+      const output = JSON.parse(hookEvent.stdout);
+      if (output.hookSpecificOutput) {
+        const diagnostic = output.hookSpecificOutput.additionalContext;
+        assert.ok(diagnostic.startsWith('PACT merge-guard: no approval was recorded from this question'), entry.name + ': ' + diagnostic);
+        assert.equal(diagnostic.includes('an approval was recorded for'), false, entry.name + ' never announces a recorded approval');
+      } else {
+        assert.equal(output.suppressOutput, true, entry.name + ' pinned hook stays silent only for a non-command no-mint bundle');
+      }
+    } else {
+      const output = JSON.parse(hookEvent.stdout);
+      if (output.hookSpecificOutput) {
+        const diagnostic = output.hookSpecificOutput.additionalContext;
+        assert.ok(diagnostic.startsWith('PACT merge-guard: no approval was recorded from this question'), entry.name + ': ' + diagnostic);
+        assert.equal(diagnostic.includes('an approval was recorded for'), false, entry.name + ' never announces a recorded approval');
+      } else {
+        assert.equal(output.suppressOutput, true, entry.name + ' distinct control stays silent');
+      }
+    }
+  }
+});
+
+test('real_pinned_merge_guard_duplicate_text_admin_escalation_is_blocked_while_genuine_approvals_allow', () => {
+  const adminQuestion = {
+    id: 'q-admin',
+    question: 'Approve the merge?',
+    options: [
+      { label: 'Yes', description: 'Run `gh pr merge 42 --admin`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const plainSameTextQuestion = {
+    id: 'q-plain',
+    question: 'Approve the merge?',
+    options: [
+      { label: 'Yes', description: 'Run `gh pr merge 42`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const plainQuestion = {
+    id: 'q-plain-merge',
+    question: 'Merge PR #42?',
+    options: [
+      { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const askPostFrame = (questions, rawValue) => {
+    const exec = execFor('ask_user_question', { questions });
+    const questionsSnapshot = structuredClone(questions);
+    const event = pre(exec, { isError: false, value: rawValue });
+    assert.deepEqual(exec.arguments.questions, questionsSnapshot, 'model-facing questions remain untouched');
+    assert.deepEqual(rawValue, { answers: rawValue.answers }, 'native AskUserQuestion value remains untouched');
+    return {
+      event,
+      frame: {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'AskUserQuestion',
+        tool_input: event.tool.input,
+        tool_response: event.tool.result,
+        cwd: '/tmp/project',
+      },
+    };
+  };
+  const preFrame = (command) => ({
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command },
+    cwd: '/tmp/project',
+  });
+
+  // The architect's escalation vector: first admin-capable question declined,
+  // second same-text plain question clicked Yes. The old last-write map yielded
+  // raw "Yes" under one shared text, which bound --admin. Now the whole bundle
+  // produces no hook-facing answers at all.
+  const duplicateRaw = { answers: [{ id: 'q-admin', selected: ['No'] }, { id: 'q-plain', selected: ['Yes'] }] };
+  const duplicate = askPostFrame([adminQuestion, plainSameTextQuestion], duplicateRaw);
+  assert.deepEqual(Object.keys(duplicate.event.tool.result), ['value']);
+  assert.equal(Object.hasOwn(duplicate.event.tool.result, 'answers'), false);
+  assert.strictEqual(duplicate.event.tool.result.value, duplicateRaw);
+
+  const genuineAdminRaw = { answers: [{ id: 'q-admin', selected: ['Yes'] }] };
+  const genuineAdmin = askPostFrame([adminQuestion], genuineAdminRaw);
+  assert.deepEqual(genuineAdmin.event.tool.result, { answers: { 'Approve the merge?': 'Yes' } });
+  const plainRaw = { answers: [{ id: 'q-plain-merge', selected: ['Yes, merge'] }] };
+  const ordinaryPlain = askPostFrame([plainQuestion], plainRaw);
+  assert.deepEqual(ordinaryPlain.event.tool.result, { answers: { 'Merge PR #42?': 'Yes, merge' } });
+
+  const adminCommand = 'gh pr merge 42 --admin';
+  const plainCommand = 'gh pr merge 42';
+  const runs = runPinnedMergeGuardSequence([
+    [{ hook: 'post', frame: duplicate.frame }, { hook: 'pre', frame: preFrame(adminCommand) }],
+    [{ hook: 'post', frame: genuineAdmin.frame }, { hook: 'pre', frame: preFrame(adminCommand) }],
+    [{ hook: 'post', frame: ordinaryPlain.frame }, { hook: 'pre', frame: preFrame(plainCommand) }],
+  ]);
+
+  const [duplicatePost, duplicatePre] = runs[0];
+  assert.equal(duplicatePost.code, 0, duplicatePost.stderr);
+  const duplicatePostOutput = JSON.parse(duplicatePost.stdout);
+  assert.equal(Object.hasOwn(duplicatePostOutput, 'suppressOutput'), false, 'the command-bearing bundle is not silently accepted');
+  assert.ok(duplicatePostOutput.hookSpecificOutput.additionalContext.startsWith('PACT merge-guard: no approval was recorded from this question'), 'pinned post sees only the raw wrapper, never top-level answers');
+  assert.equal(duplicatePostOutput.hookSpecificOutput.additionalContext.includes('an approval was recorded for'), false);
+  assert.equal(duplicatePost.activeTokens.length, 0, 'duplicate-text admin escalation writes zero tokens');
+  assert.equal(duplicatePost.consumedTokens.length, 0);
+  assert.equal(duplicatePost.useMarkers.length, 0);
+  assert.deepEqual(duplicatePost.tokens, []);
+  assert.equal(duplicatePre.code, 2, duplicatePre.stderr);
+  const denial = JSON.parse(duplicatePre.stdout);
+  assert.equal(denial.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.equal(denial.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(denial.hookSpecificOutput.permissionDecisionReason, /requires user approval/);
+  assert.equal(duplicatePre.activeTokens.length, 0);
+  assert.equal(duplicatePre.consumedTokens.length, 0);
+  assert.equal(duplicatePre.useMarkers.length, 0, 'denied admin command claims no token use');
+  assert.deepEqual(duplicatePre.tokens, []);
+
+  const [adminPost, adminPre] = runs[1];
+  assert.equal(adminPost.code, 0, adminPost.stderr);
+  assert.equal(adminPost.activeTokens.length, 1, 'genuine single-question admin Yes mints one token');
+  assert.equal(adminPost.tokens.length, 1);
+  assert.equal(adminPost.tokens[0].context.operation_type, 'merge');
+  assert.equal(adminPost.tokens[0].context.pr_number, '42');
+  assert.deepEqual(adminPost.tokens[0].context.bound_flags, ['--admin']);
+  assert.equal(adminPre.code, 0, adminPre.stderr);
+  assert.equal(JSON.parse(adminPre.stdout).suppressOutput, true);
+  assert.equal(adminPre.activeTokens.length, 1);
+  assert.equal(adminPre.useMarkers.length, 1, 'allowed admin command consumes exactly one bounded use');
+  assert.equal(adminPre.consumedTokens.length, 0);
+
+  const [plainPost, plainPre] = runs[2];
+  assert.equal(plainPost.code, 0, plainPost.stderr);
+  assert.equal(plainPost.activeTokens.length, 1, 'genuine ordinary single yes mints one token');
+  assert.equal(plainPost.tokens.length, 1);
+  assert.equal(plainPost.tokens[0].context.operation_type, 'merge');
+  assert.equal(plainPost.tokens[0].context.pr_number, '42');
+  assert.deepEqual(plainPost.tokens[0].context.bound_flags, []);
+  assert.equal(plainPre.code, 0, plainPre.stderr);
+  assert.equal(JSON.parse(plainPre.stdout).suppressOutput, true);
+  assert.equal(plainPre.activeTokens.length, 1);
+  assert.equal(plainPre.useMarkers.length, 1);
+  assert.equal(plainPre.consumedTokens.length, 0);
+});
+
+test('real_pinned_merge_guard_malformed_or_empty_identity_fails_closed_without_mint', () => {
+  const goodQuestion = {
+    id: 'q-good',
+    question: 'Run the release merge?',
+    options: [
+      { label: 'Yes', description: 'Run `gh pr merge 42`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const badVariants = [
+    ['missing id', { question: 'Untrusted missing id?', options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['empty id', { id: '', question: 'Untrusted empty id?', options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['non-string id', { id: 42, question: 'Untrusted numeric id?', options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['missing question text', { id: 'q-bad-no-text', options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['empty question text', { id: 'q-bad-empty-text', question: '', options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['null question text', { id: 'q-bad-null-text', question: null, options: [{ label: 'Yes', description: 'Nothing destructive' }] }],
+    ['null question entry', null],
+    ['array question entry', []],
+  ];
+  const prepared = badVariants.map(([label, badQuestion]) => {
+    const questions = [badQuestion, goodQuestion];
+    const rawValue = { answers: [{ id: 'q-good', selected: ['Yes'] }] };
+    const exec = execFor('ask_user_question', { questions });
+    const event = pre(exec, { isError: false, value: rawValue });
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' returns honest raw wrapper');
+    assert.equal(Object.hasOwn(event.tool.result, 'answers'), false, label + ' has no hook-facing answers');
+    assert.strictEqual(event.tool.result.value, rawValue, label + ' preserves native value by reference');
+    assert.deepEqual(rawValue, { answers: [{ id: 'q-good', selected: ['Yes'] }] }, label + ' leaves value untouched');
+    const frame = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'AskUserQuestion',
+      tool_input: event.tool.input,
+      tool_response: event.tool.result,
+      cwd: '/tmp/project',
+    };
+    return { label, frame };
+  });
+  const runs = runPinnedMergeGuardSequence(prepared.map(({ frame }) => [{ hook: 'post', frame }]));
+  for (const [index, { label }] of prepared.entries()) {
+    const hookEvent = runs[index][0];
+    assert.equal(hookEvent.code, 0, label + ' pinned post: ' + hookEvent.stderr);
+    const output = JSON.parse(hookEvent.stdout);
+    assert.ok(output.hookSpecificOutput.additionalContext.startsWith('PACT merge-guard: no approval was recorded from this question'), label + ' pinned hook sees no top-level answers: ' + hookEvent.stdout);
+    assert.equal(output.hookSpecificOutput.additionalContext.includes('an approval was recorded for'), false);
+    assert.equal(hookEvent.activeTokens.length, 0, label + ' mints no token for its valid neighbor click');
+    assert.equal(hookEvent.consumedTokens.length, 0);
+    assert.equal(hookEvent.useMarkers.length, 0);
+    assert.deepEqual(hookEvent.tokens, []);
+  }
+});
+
 test('ask_user_question_projects_snake_case_selection_mode_to_hook_facing_camel_case', () => {
   const sharedOptions = [{ label: 'Yes, merge', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }];
   const modes = [
@@ -1906,4 +2629,144 @@ test('native_bash_dto_admission_rejects_accessors_exotic_records_and_proxies_wit
     }
   }
   assert.equal(getterCalls, 0);
+});
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
+// ─── Round-9 cold lane: real worker task lifecycle consequences ───────────────
+// The PostToolUse task_lifecycle_gate reads tool_response.task.id on TaskCreate.
+// These tests pass the installed rc.4 flat TaskView through the real adapter
+// event builder and a real Python HarnessWorker; the pinned hook writes the
+// journal, so the assertions are about its observable output, not a mock.
+
+function startTaskLifecycleWorker(t, { tasks = {} } = {}) {
+  const tmpBase = fs.existsSync('/private/tmp') ? '/private/tmp' : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(tmpBase, 'ptsl-'));
+  const project = fs.mkdtempSync(path.join(tmpBase, 'ptsp-'));
+  const stateRoot = path.join(root, 'state');
+  const rawSid = 'session-task-proj-0001';
+  const sid = 'task-proj-0001';
+  const team = 'session-taskproj';
+  const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), sid);
+  fs.mkdirSync(contextDir, { recursive: true });
+  fs.writeFileSync(path.join(contextDir, 'pact-session-context.json'), JSON.stringify({
+    team_name: team, session_id: sid, project_dir: project,
+  }));
+  fs.mkdirSync(path.join(stateRoot, 'teams', team), { recursive: true });
+  fs.writeFileSync(path.join(stateRoot, 'teams', team, 'config.json'), JSON.stringify({
+    name: team,
+    leadSessionId: sid,
+    members: [{ name: 'lead', agentType: 'pact-orchestrator' }],
+  }));
+  const taskDir = path.join(stateRoot, 'tasks', team);
+  fs.mkdirSync(taskDir, { recursive: true });
+  for (const [name, value] of Object.entries(tasks)) {
+    fs.writeFileSync(path.join(taskDir, name), JSON.stringify(value));
+  }
+  const worker = new HarnessWorker({
+    python: process.env.PACT_TEST_PYTHON || 'python3',
+    pluginRoot: path.join(PROJECT_ROOT, 'vendor', 'pact-plugin', 'pact-plugin'),
+    stateRoot,
+    env: {
+      ...process.env,
+      PYTHONPATH: path.join(PROJECT_ROOT, 'python', 'src'),
+      PACT_PLUGIN_ROOT: path.join(PROJECT_ROOT, 'vendor', 'pact-plugin', 'pact-plugin'),
+    },
+    timeoutMs: 60000,
+  });
+  t.after(async () => {
+    await worker.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+  const agent = { session: { id: rawSid, header: { cwd: project } }, name: 'lead' };
+  const journalPath = path.join(contextDir, 'session-journal.jsonl');
+  const readJournal = () => (fs.existsSync(journalPath)
+    ? fs.readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    : []);
+  return { worker, agent, readJournal, team };
+}
+
+test('real_worker_task_create_projects_installed_flat_view_and_journals_task_created', async (t) => {
+  const fx = startTaskLifecycleWorker(t);
+  const flat = {
+    id: 'task-77', revision: 1, subject: 'Ship bridge', description: 'Verify projection',
+    status: 'pending', blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [],
+  };
+  const ev = events.toolEvent('tool.post', {
+    callId: 'call-create-1', name: 'team_task_create',
+    arguments: { subject: flat.subject, description: flat.description }, agent: fx.agent,
+  }, ctx, { isError: false, value: flat });
+  assert.deepEqual(ev.tool.result, { task: { ...flat } }, 'hook-facing result is the canonical {task} projection');
+  const out = await fx.worker.evaluate(ev);
+  assert.equal(out.v, 1);
+  assert.equal(out.meta.event, 'tool.post');
+  assert.equal(out.meta.hook, 'task_lifecycle_gate', 'the pinned task lifecycle gate actually ran');
+  let journal = fx.readJournal();
+  const created = journal.filter((e) => e.type === 'task_created');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].task_id, 'task-77');
+  assert.equal(created[0].subject, 'Ship bridge');
+  assert.ok(journal.some((e) => e.type === 'lifecycle_decision' && e.tool_name === 'TaskCreate' && e.verdict === 'allow'));
+
+  // Fail-closed control: a malformed native result stays wrapped and the pinned
+  // hook must not journal a fabricated task_created id.
+  const malformed = { id: 'task-78', subject: 'Incomplete flat view' };
+  const bad = events.toolEvent('tool.post', {
+    callId: 'call-create-2', name: 'team_task_create',
+    arguments: { subject: 'Bad', description: 'Bad' }, agent: fx.agent,
+  }, ctx, { isError: false, value: malformed });
+  assert.deepEqual(Object.keys(bad.tool.result), ['value']);
+  assert.equal(bad.tool.result.value, malformed);
+  const badOut = await fx.worker.evaluate(bad);
+  assert.equal(badOut.meta.hook, 'task_lifecycle_gate');
+  journal = fx.readJournal();
+  assert.equal(journal.filter((e) => e.type === 'task_created').length, 1, 'no task_created for the wrapped malformed result');
+  assert.ok(!journal.some((e) => e.task_id === 'task-78' || e.task_id === '78'));
+});
+
+test('real_worker_task_update_keeps_honest_wrapper_and_pinned_disk_metadata_fallback', async (t) => {
+  const diskMetadata = { handoff: { produced: 123, other: 'disk-marker' } };
+  const fx = startTaskLifecycleWorker(t, {
+    tasks: {
+      '77.json': {
+        id: '77', subject: 'Beta task', description: 'Work', status: 'completed',
+        owner: 'coder-x', blockedBy: [], metadata: diskMetadata,
+      },
+    },
+  });
+  // Installed rc.4 team_task_update returns this same flat TaskView; it carries
+  // no metadata, updatedFields or statusChange. Inventing any of those would
+  // misreport what changed and shadow the pinned hook's intentional disk read.
+  const flat = {
+    id: '77', revision: 2, subject: 'Beta task', description: 'Work', status: 'completed',
+    blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [], owner: 'coder-x',
+  };
+  const ev = events.toolEvent('tool.post', {
+    callId: 'call-update-1', name: 'team_task_update',
+    arguments: { task_id: '77', expected_revision: 1, action: 'complete' }, agent: fx.agent,
+  }, ctx, { isError: false, value: flat });
+  assert.equal(ev.tool.canonical, 'TaskUpdate');
+  assert.equal(ev.tool.input.taskId, '77');
+  assert.equal(ev.tool.input.status, 'completed');
+  assert.deepEqual(ev.tool.result, { value: flat }, 'TaskUpdate stays honestly wrapped, not presented as {task}');
+  assert.equal('updatedFields' in ev.tool.result, false);
+  assert.equal('statusChange' in ev.tool.result, false);
+  const out = await fx.worker.evaluate(ev);
+  assert.equal(out.v, 1);
+  assert.equal(out.meta.hook, 'task_lifecycle_gate');
+  assert.ok(out.directives.some((d) => d.kind === 'inject'
+    && d.gate === 'task_lifecycle_gate'
+    && /Task 77 metadata\.handoff missing required fields: decisions, uncertainty, integration, open_questions/.test(d.text)),
+  'pinned completion advisory derived from on-disk task metadata');
+  const journal = fx.readJournal();
+  assert.equal(journal.filter((e) => e.type === 'task_created').length, 0);
+  const handoff = journal.find((e) => e.type === 'agent_handoff' && e.task_id === '77');
+  assert.ok(handoff, 'lead-side handoff event came from the disk record');
+  assert.deepEqual(handoff.handoff, diskMetadata.handoff, 'disk metadata survived; no empty projected task shadowed it');
+  assert.equal(handoff.agent, 'coder-x');
+  const decision = journal.find((e) => e.type === 'lifecycle_decision' && e.tool_name === 'TaskUpdate');
+  assert.ok(decision);
+  assert.equal(decision.verdict, 'advisory');
+  assert.deepEqual(decision.rules, ['handoff_schema_invalid_at_completion']);
 });

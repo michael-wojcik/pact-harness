@@ -572,12 +572,63 @@ function snapshotPlainJsonRecord(value) {
   return out;
 }
 
+/**
+ * Read a strict JSON string array through own descriptors only. Sparse arrays,
+ * accessor elements, extra properties, symbols and proxies are rejected without
+ * invoking any getter; frozen/null-prototype plain arrays are accepted.
+ */
+function readPlainJsonStringArray(value) {
+  try {
+    if (!Array.isArray(value)) return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Array.prototype && proto !== null) return null;
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+    if (!lengthDescriptor || !Object.prototype.hasOwnProperty.call(lengthDescriptor, 'value')) return null;
+    const length = lengthDescriptor.value;
+    if (!Number.isSafeInteger(length) || length < 0) return null;
+    if (Reflect.ownKeys(value).length !== length + 1) return null;
+    const out = [];
+    for (let index = 0; index < length; index++) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!descriptor
+        || !Object.prototype.hasOwnProperty.call(descriptor, 'value')
+        || descriptor.enumerable !== true
+        || typeof descriptor.value !== 'string') return null;
+      out.push(descriptor.value);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeArguments(canonical, rawArgs, native) {
   // Malformed arguments fail closed to an empty hook-facing snapshot. A raw
   // array/custom prototype/accessor/symbol/non-enumerable record is never
   // spread (which would invoke getters or copy inherited/exotic fields), and
   // an invalid raw record can never masquerade as installed terminal input.
   const args = snapshotPlainJsonRecord(rawArgs) ?? {};
+  if (canonical === 'SendMessage' && native === 'send_message') {
+    // Installed send_message addresses its recipient as 'agent'; pinned hooks
+    // (acceptance_stall_gate) read 'to'. Project ONLY from the authoritative
+    // native string, after deleting any forged/injected 'to'. Keep native
+    // agent/message and every other actual argument unchanged.
+    delete args.to;
+    if (typeof args.agent === 'string' && args.agent.trim().length > 0) {
+      args.to = args.agent;
+    }
+  }
+  if (canonical === 'TaskStop' && native === 'stop_agent') {
+    // The bridge's stop_agent takes {agent}; pinned TaskStop consumers
+    // (acceptance_stall_gate.stop_target) read task_id/shell_id. Derive only
+    // from the native agent name (which the bridge itself trims), removing any
+    // forged address fields first; native agent stays untouched.
+    delete args.task_id;
+    delete args.shell_id;
+    if (typeof args.agent === 'string' && args.agent.trim().length > 0) {
+      args.task_id = args.agent.trim();
+    }
+  }
   if (canonical === 'Skill' && native === 'skill') {
     // Installed skill takes only name; args.skill is never model input. Delete
     // any forged skill first, then derive it solely from the actual short name.
@@ -650,12 +701,72 @@ export function filePathOf(args) {
  * The same rule applies to a terminal command's result: synthesise the Bash
  * success shape only for a foreground run that returned a viewport.
  */
+const INSTALLED_TASK_VIEW_REQUIRED_KEYS = [
+  'id', 'revision', 'subject', 'description', 'status',
+  'blockedBy', 'writeScopes', 'ready', 'writeScopeWarnings',
+];
+const INSTALLED_TASK_VIEW_ALLOWED_KEYS = new Set([...INSTALLED_TASK_VIEW_REQUIRED_KEYS, 'owner']);
+const INSTALLED_TASK_STATUSES = new Set(['pending', 'in_progress', 'completed', 'deleted']);
+
+/**
+ * Truthfully project the installed rc.4 team-task NamedTaskView (a flat plain
+ * record) into the pinned {task} response shape. Only fields the installed
+ * schema actually defines are copied, with exact types. No metadata, blocks,
+ * timestamps, updatedFields or statusChange are invented: the installed
+ * producer emits none of those. Returns null for anything malformed, exotic,
+ * accessor-bearing or outside the installed closed schema.
+ */
+function installedTaskViewProjection(value) {
+  const fields = readPlainJsonFields(value);
+  if (!fields || !hasOnlyFields(fields, INSTALLED_TASK_VIEW_ALLOWED_KEYS)) return null;
+  for (const key of INSTALLED_TASK_VIEW_REQUIRED_KEYS) {
+    if (!fields.has(key)) return null;
+  }
+  const id = fields.get('id');
+  const revision = fields.get('revision');
+  const subject = fields.get('subject');
+  const description = fields.get('description');
+  const status = fields.get('status');
+  const ready = fields.get('ready');
+  if (typeof id !== 'string' || id.trim().length === 0) return null;
+  if (!Number.isSafeInteger(revision) || revision < 0) return null;
+  if (typeof subject !== 'string' || typeof description !== 'string') return null;
+  if (typeof status !== 'string' || !INSTALLED_TASK_STATUSES.has(status)) return null;
+  if (typeof ready !== 'boolean') return null;
+  if (fields.has('owner') && typeof fields.get('owner') !== 'string') return null;
+  const blockedBy = readPlainJsonStringArray(fields.get('blockedBy'));
+  const writeScopes = readPlainJsonStringArray(fields.get('writeScopes'));
+  const writeScopeWarnings = readPlainJsonStringArray(fields.get('writeScopeWarnings'));
+  if (!blockedBy || !writeScopes || !writeScopeWarnings) return null;
+  const task = {
+    id, revision, subject, description, status,
+    blockedBy, writeScopes, ready, writeScopeWarnings,
+  };
+  if (fields.has('owner')) task.owner = fields.get('owner');
+  return task;
+}
+
 export function normalizeToolResult(canonical, input, value, native) {
   try {
     if (canonical === 'AskUserQuestion') {
       const answers = answersByQuestion(input, value);
       if (answers) return { answers };
     }
+    // Installed team_task_create returns a flat TaskView; pinned
+    // task_lifecycle_gate reads tool_response.task.id and task details. Project
+    // only a strict descriptor-only installed record; malformed/exotic/accessor
+    // results stay honestly wrapped with no fabricated task or id.
+    if (canonical === 'TaskCreate' && native === 'team_task_create') {
+      const task = installedTaskViewProjection(value);
+      if (task) return { task };
+      return { value };
+    }
+    // TaskUpdate is deliberately NOT projected: installed team_task_update
+    // returns a flat TaskView with no metadata/updatedFields/statusChange.
+    // Presenting such a metadata-less task as tool_response.task would shadow
+    // pinned task_lifecycle_gate's disk fallback and drop stored metadata. The
+    // existing {value} wrapper leaves the pinned gate's intentional defaults
+    // and disk read intact.
     // A terminal_send result describes a wait outcome, not a Bash response.
     // Only an installed foreground DTO proving an exited-zero/signal-free
     // session AND original trustable raw arguments with own string text and
@@ -815,7 +926,10 @@ function installedTerminalSuccessViewport(value, input) {
  * Deterministic tagged encoding that can never equal an offered option label.
  * Used for free-form custom text, malformed/unoffered selections and questions
  * that cannot be treated as a single unambiguous click (multi-select or
- * duplicate labels). The lowest collision suffix not offered wins.
+ * duplicate labels). The supplied set is the GLOBAL union of every projected
+ * question's offered labels: an answer produced by one question must never
+ * become raw exact-label consent for another question in the same bundle.
+ * The lowest collision suffix not offered anywhere in the bundle wins.
  */
 function encodeCollisionSafeAnswer(base, offeredLabels) {
   let encoded = base;
@@ -868,53 +982,100 @@ function projectHookQuestion(question) {
   return projected;
 }
 
+/**
+ * Identity used to attribute an installed answer item to its question. Only a
+ * strict plain-JSON record with own nonempty string id and question text can
+ * be attributed; malformed or unkeyable identities fail the whole bundle.
+ */
+function questionIdentityOf(question) {
+  const fields = readPlainJsonFields(question);
+  if (!fields) return null;
+  const id = fields.get('id');
+  const text = fields.get('question');
+  if (typeof id !== 'string' || id.length === 0) return null;
+  if (typeof text !== 'string' || text.length === 0) return null;
+  return { fields, id, text };
+}
+
+/** Read offered string labels descriptor-only from one plain question record. */
+function offeredLabelsFromQuestion(fields) {
+  const offered = [];
+  const options = fields.get('options');
+  if (!Array.isArray(options)) return offered;
+  for (const option of options) {
+    const optionFields = readPlainJsonFields(option);
+    if (!optionFields) continue;
+    const label = optionFields.get('label');
+    if (typeof label === 'string') offered.push(label);
+  }
+  return offered;
+}
+
 function answersByQuestion(input, value) {
-  const questions = Array.isArray(input?.questions) ? input.questions : [];
-  const answers = Array.isArray(value?.answers) ? value.answers : [];
-  if (!questions.length || !answers.length) return undefined;
+  const inputFields = readPlainJsonFields(input);
+  const valueFields = readPlainJsonFields(value);
+  const questions = inputFields?.get('questions');
+  const answers = valueFields?.get('answers');
+  if (!Array.isArray(questions) || !questions.length
+    || !Array.isArray(answers) || !answers.length) return undefined;
+  // The pinned merge guard consumes a dictionary keyed only by question text,
+  // while installed rc.4 admits repeated ids and texts and returns one answer
+  // item per question. First prove that every question has a strict plain
+  // identity and that NO id or exact question text repeats anywhere in the
+  // bundle. Any duplicate or malformed/empty identity fails the WHOLE bundle
+  // closed (undefined -> normalizeToolResult keeps its raw {value} wrapper),
+  // so no partial answer dictionary can mint or consume for an unclicked,
+  // skipped or misattributed question.
+  const seenIds = new Set();
+  const seenTexts = new Set();
+  const globalOfferedLabels = new Set();
   const byId = new Map();
   for (const question of questions) {
-    if (question && typeof question.id === 'string' && typeof question.question === 'string') {
-      const offeredLabels = new Set();
-      const offeredList = [];
-      let hasDuplicateOfferedLabels = false;
-      if (Array.isArray(question.options)) {
-        for (const option of question.options) {
-          if (option && typeof option.label === 'string') {
-            if (offeredLabels.has(option.label)) hasDuplicateOfferedLabels = true;
-            offeredLabels.add(option.label);
-            offeredList.push(option.label);
-          }
-        }
-      }
-      byId.set(question.id, {
-        text: question.question,
-        offeredLabels,
-        offeredList,
-        hasDuplicateOfferedLabels,
-        provenSingleSelect: !questionSelectionIsMulti(question),
-      });
+    const identity = questionIdentityOf(question);
+    if (!identity) return undefined;
+    const { fields, id, text } = identity;
+    if (seenIds.has(id) || seenTexts.has(text)) return undefined;
+    seenIds.add(id);
+    seenTexts.add(text);
+    const offeredLabels = new Set();
+    const offeredList = [];
+    let hasDuplicateOfferedLabels = false;
+    for (const label of offeredLabelsFromQuestion(fields)) {
+      if (offeredLabels.has(label)) hasDuplicateOfferedLabels = true;
+      offeredLabels.add(label);
+      offeredList.push(label);
+      globalOfferedLabels.add(label);
     }
+    byId.set(id, {
+      text,
+      offeredLabels,
+      offeredList,
+      hasDuplicateOfferedLabels,
+      provenSingleSelect: !questionSelectionIsMulti(question),
+    });
   }
   const byText = {};
-  for (const answer of answers) {
-    if (!answer || typeof answer !== 'object') continue;
-    const entry = byId.get(typeof answer.id === 'string' ? answer.id : '');
+  for (const rawAnswer of answers) {
+    const answerFields = readPlainJsonFields(rawAnswer);
+    if (!answerFields) continue;
+    const rawId = answerFields.get('id');
+    const entry = byId.get(typeof rawId === 'string' ? rawId : '');
     if (!entry) continue;
-    const rawSelected = answer.selected;
+    const rawSelected = answerFields.get('selected');
     const selected = Array.isArray(rawSelected)
       ? rawSelected.filter((label) => typeof label === 'string' && label)
       : [];
     const singleRawSelection = Array.isArray(rawSelected) && rawSelected.length === 1
       && typeof rawSelected[0] === 'string' && rawSelected[0].length > 0;
-    const customText = typeof answer.custom === 'string' && answer.custom.trim().length > 0
-      ? answer.custom
+    const rawCustom = answerFields.get('custom');
+    const customText = typeof rawCustom === 'string' && rawCustom.trim().length > 0
+      ? rawCustom
       : null;
     if (!selected.length && customText === null) continue;
     let normalized;
     if (customText !== null) {
       // Nonblank custom is always tagged, alone or alongside clicked labels.
-      normalized = encodeCustomAnswer(selected, customText, entry.offeredLabels);
+      normalized = encodeCustomAnswer(selected, customText, globalOfferedLabels);
     } else if (entry.provenSingleSelect && !entry.hasDuplicateOfferedLabels && singleRawSelection) {
       // A raw selected-only answer is a click only when it names exactly one
       // offered label of a proven single-select question with no duplicate
@@ -931,12 +1092,13 @@ function answersByQuestion(input, value) {
       }
       normalized = clickedLabel !== null
         ? clickedLabel
-        : encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, entry.offeredLabels);
+        : encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, globalOfferedLabels);
     } else {
       // Multi-select (including one clicked label), duplicate offered labels,
       // unoffered or malformed selections are tagged and never equal an
-      // offered label, so pinned exact-label matching cannot mint from them.
-      normalized = encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, entry.offeredLabels);
+      // offered label on ANY question in the bundle, so pinned exact-label
+      // matching cannot mint from them.
+      normalized = encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, globalOfferedLabels);
     }
     // defineProperty keeps keys such as __proto__ as own enumerable answers
     // instead of invoking Object.prototype.__proto__ setter semantics.

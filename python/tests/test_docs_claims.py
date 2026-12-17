@@ -582,18 +582,28 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-8 truth: consent projection, socket-path refusal, static eligibility."""
+    """Round-9 truth: lifecycle/recipient + whole-bundle consent, static eligibility, retained repairs."""
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     readme = _plain(_page("README.md"))
     page = _plain(_page("docs/platforms/dsh.md"))
     gate = json.loads(_page("docs/conformance/gate-matrix.json"))
     claim_doc = json.loads(_page("docs/conformance/claim-matrix.json"))
+    merge_w = _plain(gate["rows"][0]["witness"][0])
+    merge_s = _plain(gate["rows"][0]["sideEffects"][1])
+    worktree = _plain(gate["rows"][5]["witness"][2])
+    d08_w = _plain(gate["rows"][11]["witness"][0])
+    d08_b = _plain(gate["rows"][11]["promotion"]["blockedBy"][0])
+    d7_w = _plain(gate["rows"][12]["witness"][0])
+    d7_f05 = _plain(gate["rows"][12]["witness"][1])
+    d7_b0 = _plain(gate["rows"][12]["promotion"]["blockedBy"][0])
+    d7_b1 = _plain(gate["rows"][12]["promotion"]["blockedBy"][1])
+    veto = _plain(claim_doc["capabilities"]["control.tool.veto"]["honestLimit"])
+    turn = _plain(claim_doc["capabilities"]["control.turn.block"]["honestLimit"])
+    stop = _plain(claim_doc["capabilities"]["event.agent.stop"]["honestLimit"])
     regex = r"/\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i"
 
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 10)")
-    assert "Revision 10 is the controlling Round-8 truth reconciliation" in plan[:650], (
-        "the controlling plan revision must name the Round-8 reconciliation"
-    )
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 11)")
+    assert "Revision 11 is the controlling Round-9 truth reconciliation" in plan[:700]
 
     eligibility_truth = "Promotion eligibility is a human-maintained static declaration in the governance matrix"
     eligibility_audit_limit = "rather than enforced or verified by audit_receipts"
@@ -608,380 +618,367 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "evidence-audit metadata",
         "declarative evidence-audit",
     )
+    invalidation = (
+        "Round-9 task lifecycle result/recipient projection corrections, whole-bundle AskUserQuestion duplicate/malformed identity fail-closed and global offered-label collision boundary, and Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts"
+    )
 
     plan_required = (
-        # Historical behavior corrections remain recorded; current proof is Round-8 only.
-        "retains Revision 2 decisions and Revisions 3–9 accuracy corrections where not superseded here",
-        "Revision 10 Addendum — Round-8 hook-facing consent projection and truthful static eligibility",
-        "Round 8 repairs tracked hook-facing adapter projection and owned documentation/tests on the current source; it does not patch or replace the installed host.",
-        "Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official and all earlier generations are superseded historical evidence and supply no current proof.",
-        "Current proof is only the final official Round-8 generation emitted and audited on the exact frozen Round-8 source tree.",
-        "D7, D8 and worktree_guard remain shadow, blocked and ineligible",
-        "EV-L8-016",
-        "raw exit 1 untouched",
+        "retains Revision 2 decisions and Revisions 3–10 accuracy corrections where not superseded here",
+        "Revision 11 Addendum — Round-9 task lifecycle, native-recipient and whole-bundle consent truth",
+        "it does not patch or replace the externally supplied installed 0.3.0-rc.4 host.",
+        "These are hook-facing projections only; native/model-facing values and raw native/worker DTOs stay untouched.",
+        "only a strict descriptor-only plain closed installed flat task view is projected fresh as {task: {...}}: own nonempty-after-trim string id; safe integer revision >= 0; string subject and description; status in pending/in_progress/completed/deleted; strict plain string arrays blockedBy, writeScopes, writeScopeWarnings; boolean ready; and optional string owner only.",
+        "No metadata, timestamps, updatedFields or statusChange is invented.",
+        "TaskUpdate is deliberately unprojected and stays the honest raw {value} wrapper",
+        "real pinned-worker tests show a valid team_task_create journals task_created and lifecycle allows, malformed results fabricate no task_created, while real team_task_update injects the missing-handoff advisory from disk metadata and preserves agent_handoff metadata.",
+        "SendMessage from native send_message snapshots descriptor-only plain raw args, deletes any forged raw to, then adopts a nonblank string native agent as that exact hook-facing to; TaskStop from native stop_agent deletes forged raw task_id and shell_id, then adopts a nonblank native agent's trimmed identity as hook-facing task_id.",
+        "malformed raw args become {} without a forged recipient and a blank native agent projects none.",
+        "no dedicated task-result arm is claimed in the runtime-witness matrix.",
+        "Round-9 validates the whole question bundle before projecting anything: questions and answers must both be nonempty plain arrays and every question must be a strict plain descriptor-only record with own nonempty string id and own nonempty string question text.",
+        "makes the whole projection return raw {value} with no partial dict, mint or consumption.",
+        "any true, nonboolean/null/number/string, conflicting value or malformed/non-plain question fails closed as hook-facing multiSelect: true.",
+        "Valid snake_case true/false projects camelCase true/false without mutating native records.",
+        "Offered string option labels from all plain projected questions, answered or unanswered, form one global offered-label union used for collision protection, so tagged output for one question never becomes raw exact-label consent for another.",
+        "Raw selected retains only truthy strings.",
+        "Non-blank string custom is preserved verbatim including surrounding whitespace; absent, non-string or whitespace-only custom is absent.",
+        "raw selected-only becomes an ordinary clicked offered label only when the answered question is proven single-select, has no duplicate offered string labels and raw selected is an array with exactly one nonempty string.",
+        "An exact offered label wins even if another offered label could strip to it; otherwise the submitted string is restored only if exactly one offered label strips to it under installed rc.4's Recommended-suffix regex",
+        regex,
+        "Zero or multiple normalized matches are tagged; duplicate offered labels never permit raw-click.",
+        "Every other selected-bearing answer, including multi-select even with one clicked label, multi-element/mixed/trailing-empty or malformed selected, unoffered or ambiguous labels and duplicate-label questions, is tagged.",
+        "Tagged answers therefore never equal an offered label and selected-bearing answers are never omitted; pinned hook refusal on mismatch neither mints nor consumes a token.",
+        "An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint, and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
+        "Dict keys including prototype-named question text are own enumerable data properties with no prototype pollution.",
+        "The Round-8 worker socket-path refusal remains: preparePrivateSocketPath preflights resolved UTF-8 socket path bytes before directory changes or spawning",
+        "Its Linux constant is platform-rule-derived and not host-probed.",
+        "repeated-EOF refusal and fail-closed handling, not repair",
+        "Native pwsh foreground success retains the strict closed normalization and narrower sandbox whitelist excluding remote; the synthetic legacy flat shape is native bash-only.",
+        "F-TR-01 remains controlling governance truth",
+        eligibility_truth, eligibility_audit_limit, audit_structure, audit_no_eligibility, gates_static,
+        "merge_guard_pre keeps its actual enforce/proven mode and records eligible: true only under that final official emitted-and-audited Round-9 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt condition: comparison.result: match, every emitted predicate, the full arm matrix of 27 unique arms and binding to that exact frozen Round-9 source.",
+        "D7, F05, D8 and worktree_guard remain shadow, blocked and ineligible for external limits or separate unproven host facts regardless of a matching deterministic receipt.",
+        "the one honest bounded divergence EV-L8-016, raw exit 1 untouched",
         "Frozen verdicts and oracle hashes remain unchanged and unupgraded.",
-        "Revision 10 controls where any earlier summary conflicts.",
-        "No prospective commit, fingerprint or mutable receipt hash is recorded here",
-        eligibility_truth,
-        eligibility_audit_limit,
-        audit_structure,
-        audit_no_eligibility,
-        "Audit success therefore says nothing about whether eligible: true is justified",
-        "It is not an executable runtime rollback switch",
-        "cannot justify eligible: true",
-        "stale evidence never rewrites live gate behavior",
-        # Accepted hook-facing consent semantics, including exact suffix regex and boundaries.
-        "Only both absent or literal boolean false is single-select.",
-        "Any true, nonboolean, null, number, string, conflicting values or malformed/non-plain question fails closed as hook-facing multiSelect: true",
-        "valid snake_case true/false projects camelCase true/false, and the raw question is not mutated.",
-        "A raw selected-only click is admitted only for a proven single-select question, with no duplicate offered string option labels, no custom text, and raw selected consisting of exactly one nonempty string.",
-        "If that submitted string is exactly an offered label, the exact offered string wins, even if another offered label could strip to it.",
-        "under the installed Recommended-suffix regex " + regex,
-        "Zero matches means treated as unoffered and tagged; multiple matches are ambiguous and tagged.",
-        "An exact offered-label raw click or unambiguous restoration can mint and, after a successful guarded Bash, consume the real pinned token.",
-        "An ambiguous restoration never mints a wrong label: an exact click for one label takes precedence over another recommended label stripping to the same text.",
-        "Every other selected-bearing answer is encoded deterministically as a nonmatching tag",
-        "Duplicate offered labels fail closed regardless of which label was selected.",
-        "the base is [PACT selected]" , "followed by those retained strings joined with",
-        "[collision N] is appended to the base using the smallest integer N starting at 2 that avoids every offered label",
-        "The tagged encoding therefore never equals an offered label, never mints and is never omitted as an answer.",
-        "A nonblank string custom is preserved verbatim, including surrounding whitespace.",
-        "Custom-only encodes as [PACT custom answer]", "followed by raw custom text.",
-        "Selected-plus-custom encodes as [PACT selected]", "then raw custom text.",
-        "Such an encoding never equals an offered label, so the real pinned hook refuses it without minting or consuming a token.",
-        "An answer with no nonempty selected string and no nonblank custom is skipped.",
-        "including prototype-named text, without prototype pollution.",
-        "Real pinned merge_guard_post witnesses in owned JS tests confirm ordinary single-select clicks mint and a successful Bash consumes",
-        "multi-select modes never mint or consume; duplicate labels fail closed without minting or consuming",
-        "an unambiguous Recommended-stripped click restores the original offered label and can mint; exact-label precedence avoids wrong minting; ambiguous cases tag and fail closed.",
-        "These witnesses are real pinned-hook invocations in tests, not live interactive UI clicks.",
-        # Accepted deterministic overlong socket-path refusal (N-01) and its limits.
-        "preparePrivateSocketPath preflights the resolved socket path's UTF-8 byte length before any directory creation, chmod or spawn.",
-        "macOS/Darwin allows at most 103 path bytes from a 104-byte buffer and Linux at most 107 bytes from a 108-byte buffer",
-        "the Linux constant is not host-probed on this macOS host.",
-        "An overlong path raises the typed structured refusal naming the actual and permitted bytes with guidance to configure a shorter stateRoot or socketPath.",
-        "It does not fall back to or silently relocate into an insecure directory.",
-        "so retryStale does not retry a deterministic path refusal.",
-        "This is a refusal-and-guidance path safety repair, not a runtime-witness arm, a live installed-host claim, a Linux host probe or permission to relax the private-parent or test-scratch boundaries.",
-        "The deterministic runtime fixture generation/audit contract remains 27 arms and 801 predicates for F01 and 209 predicates for D7",
-        "do not contain a dedicated native pwsh or custom-answer interactive arm.",
-        "68 owned receipts (63 fresh-equivalent and five fresh L8, with 67 matches and the one honest bounded divergence EV-L8-016, raw exit 1 untouched) plus seven additive boundary receipts, 75 total",
-        "js-bridge reported its full hermetic Node suite candidate at 470/470 passes on the Round-8 candidate source",
-        "not official audited evidence, not a receipt predicate, not a permanent stable documentation count",
-        "final-round8- followed by the first eight hexadecimal characters of the final source fingerprint, plan revision 10",
-        "freshness failures are never suppressed",
+        "audit run name final-round9- followed by the first eight hexadecimal characters of the final source fingerprint, plan revision 11",
+        "freshness failures are never suppressed.",
+        "js-bridge reported its full hermetic Node adapter suite candidate at 482/482 passes on the Round-9 candidate source",
+        "those local candidate results are not official audited evidence, not receipt predicates, not permanent stable documentation counts and do not supply promotion eligibility.",
     )
-    plan_absent = [c for c in plan_required if _plain(c) not in plan]
-    assert not plan_absent, "plan truth claims missing: " + repr(plan_absent)
+    missing = _missing(plan, plan_required)
+    assert not missing, f"controlling plan is missing Round-9 truths: {missing}"
 
     readme_required = (
         "The installed DSH executable was externally re-baselined from rc.3 to rc.4 during verification; this worktree did not patch the host.",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, together with Round-7 parser, pwsh and answer-projection changes, the Round-6 external host re-baseline and Round-5 descriptor-only argument admission",
-        "Current proof is the final official Round-8 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-8 source tree",
-        "all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations",
+        "Round-9 task lifecycle result and native-recipient projections, whole-bundle AskUserQuestion identity fail-closed handling and global offered-label collision protection",
+        "Current proof is the final official Round-9 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-9 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        "The Round-8 consent and overlong-socket refusal corrections have owned JS and real-pinned-hook witnesses; neither adds a dedicated pwsh/custom-answer arm or a runtime-witness arm to that measured 27-arm/801-predicate list.",
-        "installed DSH foreground result for native bash or pwsh is a nested DTO",
-        "an affirmative native pwsh success retires the pinned merge token just as native bash does",
-        "Raw argument admission is descriptor-only plain JSON",
-        "Result admission is likewise descriptor-only plain JSON",
-        "own string text and either own submit === true or no own submit property at all",
-        eligibility_truth,
-        eligibility_audit_limit,
-        audit_structure + "; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
-        gates_static + ".",
-        "Audit success therefore says nothing about whether eligible: true is justified",
-        "stale evidence never rewrites live gate behavior",
-        "The matrix row keeps its actual enforced/proven mode and records eligible: true only when that final official emitted and audited Round-8 receipt meets schemaVersion 2",
-        # README consent rules.
-        "only both multi_select and multiSelect absent or literal boolean false is proven single-select",
+        "The Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "they add no dedicated task-result/pwsh/custom-answer arm and no runtime-witness arm to that measured 27-arm/801-predicate list.",
+        "As a dated, scoped development observation only, the js-bridge owner reported the full Node adapter candidate at 482/482; this is not official evidence.",
+        "so an affirmative native pwsh success retires the pinned merge token just as native bash does.",
+        "only native bash also accepts optional remote (boolean).",
+        "Native pwsh rejects remote and any unknown or mistyped sandbox field.",
+        "The earlier synthetic flat success shape is accepted only for native bash as a legacy pinned-worker compatibility fixture; native pwsh never accepts it",
+        "Result retirement requires the strict affirmative installed rc.4 foreground terminal DTO and an affirmative native input",
+        "including duplicate/malformed identity bundles returning raw and minting nothing",
+        "Round-9 adds two hook-facing projections while leaving native/model-facing values untouched.",
+        "For TaskCreate from native team_task_create, only a strict descriptor-only plain closed installed flat task view is projected fresh as {task: {...}}: own nonempty-after-trim string id; safe integer revision >= 0; string subject and description; status in pending/in_progress/completed/deleted; strict plain string arrays blockedBy, writeScopes, writeScopeWarnings; boolean ready; and optional string owner only.",
+        "TaskUpdate is deliberately not projected and stays the honest raw {value} wrapper",
+        "real-worker tests show a valid team_task_create journals task_created and lifecycle allows, malformed results fabricate no task_created, while real team_task_update injects the missing-handoff advisory from disk metadata and preserves agent_handoff metadata.",
+        "SendMessage from native send_message snapshots descriptor-only plain raw args, deletes any forged raw to, then adopts a nonblank string native agent as that exact hook-facing to",
+        "TaskStop from native stop_agent deletes forged raw task_id and shell_id, then adopts a nonblank native agent's trimmed identity as hook-facing task_id.",
+        "Native agent/message fields stay untouched; malformed raw args become {} without a forged recipient and a blank native agent projects none.",
+        "Round-9 validates the whole question bundle before projecting anything. questions and answers must both be nonempty plain arrays and every question must be a strict plain descriptor-only record with own nonempty string id and own nonempty string question text.",
+        "Any malformed, non-plain or empty identity anywhere, or any duplicate id or duplicate exact question text anywhere in the bundle including unanswered or skipped entries, makes the whole projection return the raw {value} with no partial dict, mint or consumption.",
         "any true, nonboolean/null/number/string, conflicting value or malformed/non-plain question fails closed to hook-facing multiSelect: true.",
-        "Valid snake_case true/false projects camelCase true/false.",
-        "A raw selected-only click is normalized to an original offered label only when the question is proven single-select, has no duplicate offered string labels and no custom text, and raw selected is an array with exactly one nonempty string.",
-        "If submitted is exactly an offered label, that exact offered string wins, even if another offered label could strip to it",
-        "under installed rc.4's Recommended-suffix regex " + regex,
-        "Multiple matching offered labels are ambiguous. Zero matches or an unoffered label is tagged.",
-        "Multi-select answers even with a single clicked label, multi-element/mixed/trailing-empty raw selections, malformed/unoffered selections and any answered question with duplicate offered labels are never raw clicks.",
-        "All other selected-bearing answers encode deterministically as [PACT selected]",
-        "plus retained selections joined with",
-        "[collision N] is appended using the smallest integer N starting at 2 that avoids every offered label.",
-        "Such tagged answers never equal an offered label, never mint, and are never omitted as answers.",
-        "A non-blank string custom is preserved verbatim, including surrounding whitespace",
-        "Custom-only encodes as [PACT custom answer]",
-        "plus raw custom text; selected-plus-custom as [PACT selected]",
-        "then raw custom text.",
-        "so any custom-bearing answer is tagged, never equals an offered label and never mints or consumes a token.",
-        "Real pinned merge_guard_post tests confirm ordinary single-select clicks can mint and successful Bash consumes, while multi-select, duplicate-label and ambiguous/custom-bearing cases never mint",
+        "Valid snake_case true/false projects camelCase true/false without mutating native records.",
+        "Offered string option labels from all plain projected questions, answered or unanswered, form one global offered-label union used for collision protection, so tagged output for one question never becomes raw exact-label consent for another.",
+        "Raw selected retains only truthy strings.",
+        "Non-blank string custom is preserved verbatim including surrounding whitespace; absent, non-string or whitespace-only custom is absent.",
+        "An answer with neither retained selected strings nor nonblank custom is skipped.",
+        "Without custom, raw selected-only becomes an ordinary clicked offered label only when the answered question is proven single-select, has no duplicate offered string labels and raw selected is an array with exactly one nonempty string.",
+        "An exact offered label wins; otherwise it is restored only if exactly one offered label strips to the submitted string under installed rc.4's Recommended-suffix regex",
+        regex,
+        "Zero or multiple normalized matches are tagged; duplicate offered labels never permit raw-click.",
+        "Every other selected-bearing answer, including multi-select even with one clicked label, multi-element/mixed/trailing-empty or malformed selected, unoffered or ambiguous labels and duplicate-label questions, is tagged.",
+        "plus retained selections joined with , ; custom-only uses [PACT custom answer]",
+        "plus raw custom text; mixed uses [PACT selected]",
+        "then ; [PACT custom answer] , then raw custom text.",
+        "If a tagged or custom base equals any label in the global offered union, append",
+        "for the smallest integer N starting at 2 that avoids the whole global union.",
+        "Tagged answers therefore never equal an offered label and selected-bearing answers are never omitted; pinned hook refusal on mismatch neither mints nor consumes a token.",
+        "An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint, and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
+        "Real pinned merge_guard_post and real pinned-worker tests confirm these cases",
         "These are hook-facing tests, not live UI clicks.",
-        "Dict keys are own enumerable data properties (including prototype-named question text), with no prototype pollution.",
-        # README parser/oracle scope retained and socket safety development truth.
-        "reads the installed rc.4 parsePatch function from the ASAR read-only in memory",
-        "repeated EOF markers after an anchored hunk make the whole patch limited with reason malformed_patch",
-        "Single valid EOF anchors and the other canonical controls remain accepted.",
-        "real-oracle controls also record agreement where both the recognizer and the installed parser reject the repeated-EOF forms",
-        "one-sided soundness coverage over the deterministic corpus, not full installed-grammar parity or a complete adversarial grammar proof",
-        "not a live installed-host invocation, native tool execution or enforcement claim",
-        "a reason to promote worktree_guard",
-        "Production worker startup also fails closed on an overlong path: Round-8 preparePrivateSocketPath preflights the resolved socket path UTF-8 byte length before creating directories, changing modes or spawning.",
-        "Including the terminating NUL, macOS/Darwin permits at most 103 path bytes in a 104-byte buffer and Linux at most 107 in a 108-byte buffer",
+        "Dict keys including prototype-named question text are own enumerable data properties with no prototype pollution.",
+        "The matrix row keeps its actual enforced/proven mode and records eligible: true only when that final official emitted and audited Round-9 receipt meets schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source binding.",
+        eligibility_truth, eligibility_audit_limit, audit_structure, audit_no_eligibility, gates_static,
+        "Owned tests, local candidate counts or superseded receipts alone never supply that eligibility.",
+        "a matching deterministic runtime receipt does not promote a gate whose host control channel remains an external limit.",
+        "macOS/Darwin permits at most 103 path bytes in a 104-byte buffer and Linux at most 107 in a 108-byte buffer",
         "the Linux constant is not host-probed here.",
+        "An overlong path raises the typed WORKER_SOCKET_PATH_TOO_LONG / WorkerSocketPathError",
         "HarnessWorker preserves it as a non-retryable start failure, so retryStale never retries it.",
         "There is no silent relocation or insecure fallback directory, while valid short roots and genuine stale-tree retries are unchanged.",
+        "repeated EOF markers after an anchored hunk make the whole patch limited with reason malformed_patch, bounded targetCount and no file_path, never an additional anchor or picked target.",
+        "Single valid EOF anchors and the other canonical controls remain accepted.",
+        "one-sided soundness coverage over the deterministic corpus, not full installed-grammar parity or a complete adversarial grammar proof.",
+        "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the installed parser.",
     )
-    readme_absent = [c for c in readme_required if _plain(c) not in readme]
-    assert not readme_absent, "README truth claims missing: " + repr(readme_absent)
+    missing = _missing(readme, readme_required)
+    assert not missing, f"README is missing Round-9 truths: {missing}"
 
     page_required = (
-        "Round-8 final evidence status.",
-        "Current official evidence is the final Round-8 evidence generation only when emitted and audited on the exact frozen Round-8 source tree.",
-        "The installed DSH host was externally re-baselined from rc.3 to rc.4 during verification without a patch from this worktree.",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths",
-        "invalidated the Round-7 official generation and earlier bindings.",
-        "The Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official and older receipts, manifests, audits, dispositions, provenance and sidecar bindings are superseded historical evidence and cannot retain current eligibility.",
-        "they do not add a dedicated pwsh/custom-answer arm or a runtime-witness arm to the measured 27-arm/801-predicate runtime-witness list.",
-        "68 owned receipts (63 fresh-equivalent and five fresh L8) plus seven additive boundary receipts, 75 in total, with zero schema errors",
-        "74 comparisons match and one honest bounded divergence EV-L8-016",
-        "raw exit 1 outputs remain untouched, never rewritten as all-match or used to upgrade frozen verdicts",
-        "Actual measured results are only those in the final emitted and audited Round-8 receipts, never anticipated counts or Round-7 values.",
-        eligibility_truth,
-        eligibility_audit_limit,
-        audit_structure + "; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
-        gates_static + ".",
-        "Audit success therefore says nothing about whether eligible: true is justified.",
-        "This is not an executable runtime rollback",
-        "stale evidence never rewrites live gate behavior",
-        "installed rc.4 terminal_send foreground contract",
-        "native bash and native pwsh shell results",
-        "Malformed, mistyped, accessor, exotic, legacy-on-pwsh, background, promoted or uncertain results stay wrapped",
-        "raw native DTOs are never mutated",
-        "Raw argument admission is descriptor-only plain JSON",
-        # DSH hook-facing consent paragraphs.
-        "The hook-facing AskUserQuestion approval projection is part of the merge lifecycle; the pinned hook sees a fresh hook-facing projection and dict keyed by question text",
-        "Among own plain-data descriptor mode fields, only both multi_select and multiSelect absent or literal boolean false is proven single-select; any true, nonboolean/null/number/string, conflicting value or malformed/non-plain question fails closed to hook-facing multiSelect: true.",
-        "Valid snake_case true/false projects camelCase true/false.",
-        "A raw selected-only click is normalized to an original offered label only when the question is proven single-select, has no duplicate offered string labels and no custom text, and raw selected is an array with exactly one nonempty string.",
-        "If submitted is exactly an offered label, that exact offered string wins, even if another offered label could strip to it",
-        "under installed rc.4's Recommended-suffix regex " + regex,
-        "Multiple matching offered labels are ambiguous. Zero matches or an unoffered label is tagged.",
-        "Multi-select answers even with a single clicked label, multi-element/mixed/trailing-empty raw selections, malformed/unoffered selections and any answered question with duplicate offered labels are never raw clicks.",
-        "All other selected-bearing answers encode deterministically as [PACT selected]",
-        "plus retained selections joined with",
-        "[collision N] is appended using the smallest integer N starting at 2 that avoids every offered label.",
-        "Such tagged answers never equal an offered label, never mint, and are never omitted as answers.",
-        "A non-blank string custom is preserved verbatim, including surrounding whitespace; non-string, absent or whitespace-only custom is no custom text.",
-        "Custom-only encodes as [PACT custom answer]",
-        "plus raw custom text; selected-plus-custom as [PACT selected]",
-        "then raw custom text.",
-        "Real pinned merge_guard_post tests confirm ordinary single-select clicks can mint and successful Bash consumes, while multi-select, duplicate-label and ambiguous/custom-bearing cases never mint",
+        "Round-9 task lifecycle result and native-recipient projections, whole-bundle AskUserQuestion identity fail-closed handling and global offered-label collision protection",
+        "Current proof is the final official Round-9 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-9 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
+        "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
+        "Round-9 task/recipient projections and whole-bundle consent-identity protections have owned JS, real-pinned-hook and real-pinned-worker witnesses",
+        "none adds a dedicated task-result/pwsh/custom-answer arm or a runtime-witness arm to this measured 27-arm/801-predicate list.",
+        "As a dated, scoped development observation only, the js-bridge owner reported the full Node adapter candidate at 482/482; it is not official evidence.",
+        "Native bash admits mode, denied, enforcement, runnerFailed and remote (when present, with their installed types), whereas native pwsh admits only mode, denied, enforcement and runnerFailed and rejects the extra remote field.",
+        "A synthetic flat legacy fixture is accepted only for native bash, never for pwsh.",
+        "Malformed, mistyped, accessor, exotic, legacy-on-pwsh, background, promoted or uncertain results stay wrapped as raw { value } and keep the token active; raw native DTOs are never mutated.",
+        "Raw argument admission is descriptor-only plain JSON: a non-array object with Object.prototype or a null prototype may expose only own enumerable string-key data descriptors.",
+        "Round-9 task-result projection keeps hook-facing TaskCreate truthful without shadowing TaskUpdate disk fallback.",
+        "Only a strict descriptor-only plain closed installed flat team_task_create task view projects fresh as {task: {...}}: own nonempty-after-trim string id; safe integer revision >= 0; string subject and description; status one of pending, in_progress, completed or deleted; strict plain string arrays blockedBy, writeScopes and writeScopeWarnings; boolean ready; and optional string owner only.",
+        "No metadata, timestamps, updatedFields or statusChange is invented.",
+        "TaskUpdate is deliberately not projected and remains the honest raw {value} wrapper",
+        "real pinned-worker tests show a valid team_task_create journals task_created and lifecycle allows, malformed results fabricate no task_created, and real team_task_update injects the missing-handoff advisory from disk metadata and preserves agent_handoff metadata.",
+        "SendMessage from native send_message snapshots descriptor-only plain raw args, deletes any forged raw to, then only for a nonblank string native agent adopts that exact string as hook-facing to.",
+        "TaskStop from native stop_agent deletes forged raw task_id and shell_id, then for a nonblank native agent adopts its trimmed identity as hook-facing task_id.",
+        "Round-9 validates the whole question bundle first. questions and answers must both be nonempty plain arrays and every question must be a strict descriptor-only plain record with own nonempty string id and own nonempty string question text.",
+        "Any malformed, non-plain or empty identity anywhere, or any duplicate id or duplicate exact question text anywhere in the bundle including unanswered or skipped entries, makes the whole projection return raw {value} with no partial dict, mint or consumption.",
+        "Among own plain-data descriptor mode fields, only both multi_select and multiSelect absent or literal boolean false is proven single-select; any true, nonboolean/null/number/string, conflicting value or malformed/non-plain mode record fails closed to hook-facing multiSelect: true.",
+        "Valid installed snake_case true/false projects camelCase true/false without mutating native records.",
+        "Offered string option labels from all plain projected questions, answered or unanswered, form one global offered-label union for collision protection, so tagged output for one question never becomes raw exact-label consent for another.",
+        "Nonblank string custom is preserved verbatim including surrounding whitespace; absent, non-string or whitespace-only custom is absent; an answer with neither retained selections nor nonblank custom is skipped.",
+        "Without custom, raw selected-only becomes an ordinary clicked offered label only when that answered question is proven single-select, has no duplicate offered string labels and raw selected is an array with exactly one nonempty string.",
+        "An exact offered label wins; otherwise it is restored only if exactly one offered label strips to the submitted string under installed rc.4's Recommended-suffix regex",
+        regex,
+        "Zero or multiple normalized matches are tagged; duplicate offered labels never raw-click.",
+        "Every other selected-bearing answer, including multi-select even with one clicked label, multi-element/mixed/trailing-empty or malformed selected, unoffered or ambiguous labels and duplicate-label questions, is tagged.",
+        "Tagged answers never equal an offered label and selected-bearing answers are never omitted; pinned mismatch refusal neither mints nor consumes.",
+        "An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint, and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint.",
+        "Real pinned merge_guard_post and real pinned-worker tests confirm these behaviors, including duplicate/malformed identity bundles returning raw and minting nothing, safe distinct controls, and global-union collision protection.",
         "These are hook-facing tests, not live UI clicks.",
-        "Dict keys are own enumerable data properties (including prototype-named question text), with no prototype pollution.",
-        # DSH N-01 paragraph and limitations.
-        "Overlong socket path refusal (Round 8, N-01).",
+        "Dict keys including prototype-named question text are own enumerable data properties with no prototype pollution.",
+        eligibility_truth, eligibility_audit_limit, audit_structure, audit_no_eligibility, gates_static,
+        "This is not an executable runtime rollback: stale evidence never rewrites live gate behavior.",
+        "The row keeps its actual default enforced/proven mode and records eligible: true only when the final official emitted-and-audited Round-9 EV-RUNTIME-F01-ARMS receipt meets schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact frozen Round-9-source binding.",
+        "Missing, stale, unaudited or mismatching evidence, or any schema, predicate or missing-arm mismatch, supplies no current proof and cannot support eligible: true.",
+        "The installed DSH host was externally re-baselined from rc.3 to rc.4 during verification without a patch from this worktree.",
+        "74 comparisons match and one honest bounded divergence EV-L8-016",
+        "raw exit 1 outputs remain untouched, never rewritten as all-match or used to upgrade frozen verdicts)",
+        "Dispositions close all four audit findings as closed_verified_not_a_defect with zero verdict changes; external-evidence provenance records closed_documented_external_limit, frozen_unchanged: true, nine old receipts and five affected rows with zero old verdicts upgraded.",
+        "Actual measured results are only those in the final emitted and audited Round-9 receipts, never anticipated counts or Round-8 values.",
+        "validate_handoff stays shadow, blocked and ineligible: a matching final official Round-9 EV-BOUND-D08 receipt verifies all 11 predicates for the product-scope external limit with docs-only visibility and no runtime warning.",
+        "A matching final official Round-9 EV-BOUND-F07 receipt verifies all 25 predicates for the adapter's conservative canonical recognizer with repeated-EOF fail-closed handling and the enforced limited-patch boundary",
+        "which stays shadow, blocked and ineligible for separate unproven hook-side host facts.",
+        "The excluded claims sidecar is a supplementary Round-9 witness/provenance snapshot bound to the final official emitted-and-audited Round-9 generation when current, with audit run name final-round9- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "By default it reads the installed rc.4 parsePatch function from the ASAR read-only in memory, without extraction or writing, and executes that real installed parser over a deterministic generated corpus in two real-oracle lanes",
+        "Real-oracle repeated-EOF agreement controls verify that both the adapter recognizer and the installed rc.4 parser reject plain, spaced and repeated markers separated by a blank line after an EOF-anchored hunk, while valid single-EOF controls remain admitted.",
         "preparePrivateSocketPath resolves and measures the UTF-8 byte length of the socket path before creating directories, changing modes or spawning a worker.",
-        "the macOS/Darwin limit is 104 bytes giving at most 103 path bytes, Linux uses a 108-byte buffer giving at most 107 path bytes, and other platforms conservatively use the 104-byte/103-byte bound.",
         "The Linux value is the platform-rule constant, not a host probe run on this macOS machine.",
-        "There is no relocation, insecure fallback directory or partial creation before refusal.",
-        "so retryStale never retries it; valid short roots and genuine stale-tree retries keep their previous behavior.",
-        "This is a refusal-and-guidance safety repair, not a relaxation of the parent or scratch boundaries and not a live-host or Linux runtime-witness claim.",
-        # DSH merge approval bullet and retained parser/oracle scope.
-        "An exact offered label takes precedence over suffix stripping.",
-        "Multi-select even with one clicked label, multi-element/mixed/trailing-empty selections, malformed/unoffered answers and duplicate offered labels are tagged.",
-        "A tagged answer therefore never equals an offered label, is never omitted and never mints or consumes a token.",
-        "Ordinary single-select clicks and an unambiguous Recommended restoration can mint; duplicate-label, multi-select and ambiguous/custom-bearing answers cannot.",
-        "Real pinned guard tests exercise these hook-facing outcomes; they are not live desktop UI clicks.",
-        "malformed_patch",
-        "A repeated EOF marker after a hunk is already EOF-anchored makes the whole patch malformed",
-        "Real-oracle repeated-EOF agreement controls verify that both the adapter recognizer and the installed rc.4 parser reject plain, spaced and repeated markers separated by a blank line after an EOF-anchored hunk",
-        "Installed rc.4 ASAR coverage in adapters/dsh/test/apply_patch_oracle.test.js is test-only",
-        "the final official Round-8 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json emitted and audited on the exact frozen Round-8 source tree",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections",
-        "The Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official and earlier Round-2 receipts are superseded historical evidence and cannot retain eligibility.",
+        "WORKER_SOCKET_PATH_TOO_LONG / WorkerSocketPathError naming the path, actual bytes, buffer limit and permitted maximum bytes with guidance to configure a shorter stateRoot or socketPath.",
+        "HarnessWorker preserves this deterministic typed refusal as a non-retryable start failure (including its cause), so retryStale never retries it",
+        "The Round-8 AskUserQuestion consent rules and Round-9 whole-bundle identity and global offered-label collision protections are likewise exercised through the real pinned hooks against the adapter's hook-facing projection, not a live desktop UI click or installed model reasoner.",
     )
-    page_absent = [c for c in page_required if _plain(c) not in page]
-    assert not page_absent, "DSH platform truth claims missing: " + repr(page_absent)
+    # Drop the intentionally blank probe entry while still checking the stricter facts above.
+    page_required = tuple(c for c in page_required if c)
+    missing = _missing(page, page_required)
+    assert not missing, f"DSH page is missing Round-9 truths: {missing}"
 
-    rows = gate["rows"]
-    merge_row = _plain(json.dumps(rows[0], ensure_ascii=False))
-    assert rows[0]["gate"] == "merge_guard_pre"
-    assert rows[0]["mode"] == "enforce" and rows[0]["parity"] == "proven"
-    assert rows[0]["promotion"]["eligible"] is True
-    for claim in (
-        "Round-8 runtime contract and promotion condition records the row's actual enforced/proven mode",
-        "eligible:true only when the final official runtime receipt",
-        "emitted and audited on the exact frozen Round-8 source tree",
-        "schemaVersion 2",
-        "all 801 emitted predicates true",
-        "full arm matrix of 27 unique arms",
-        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
-        "gates.py checks static parity/blocker consistency only, not measured evidence coverage.",
-        "Audit success therefore says nothing about whether eligible:true is justified",
-        "stale evidence never rewrites live gate behavior",
+    # The merge row and all boundary/claim rows carry current Round-9 conditions; historical rc.3/Round-8 mentions stay historical.
+    for name, text in (
+        ("merge witness", merge_w), ("merge side effects", merge_s), ("worktree boundary", worktree),
+        ("validate_handoff witness", d08_w), ("validate_handoff blocker", d08_b),
+        ("acceptance_stall runtime", d7_w), ("acceptance_stall F05", d7_f05),
+        ("acceptance_stall F05 blocker", d7_b0), ("acceptance_stall runtime blocker", d7_b1),
+    ):
+        assert invalidation in text, f"{name} must record the Round-9 truth-changing invalidations"
+        forbidden = [c for c in false_audit_claims if c in text]
+        assert not forbidden, f"{name} still overclaims audit enforcement: {forbidden}"
+
+    assert merge_w.startswith("The Round-9 runtime contract and promotion condition records the row's actual enforced/proven mode and eligible:true")
+    merge_w_required = (
+        "the final official runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json is emitted and audited on the exact frozen Round-9 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
+        eligibility_truth, eligibility_audit_limit, audit_structure, audit_no_eligibility, gates_static,
+        "missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior.",
+        "The Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
+        "The runtime-witness suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus exactly seven uncertain terminal arms",
         "Canonical Bash from native pwsh is normalized by the same strict closed foreground-success contract and an affirmative pwsh success therefore retires the token.",
-        "pwsh rejects remote, unknown keys and mistyped optionals",
-        "legacy pinned-worker compatibility arm for native bash without its own kind, never for pwsh",
-        "result retirement is separate and requires the strict affirmative installed rc.4 foreground DTO",
-        "Only questions with own string id and string question and answers whose id matches qualify",
-        "Both mode fields absent or the literal boolean false on a plain descriptor record prove single-select; any true, null, number, string, conflicting values or malformed/non-plain mode record fails closed as hook-facing multiSelect:true.",
-        "Valid installed snake_case multi_select projects to camelCase multiSelect:true or false without mutating native values.",
-        "recommended or 推荐, in either ASCII or fullwidth parentheses",
-        "An exact match to an offered label wins; otherwise if the installed UI-normalized submitted label matches exactly one offered label, the original offered label is restored.",
-        "Any other selected-only shape",
-        "duplicate offered labels in any attribution order",
-        "is tagged, never taken as raw consent.",
-        "Tagged selected-only encodes as [PACT selected] followed by retained truthy strings joined with ', '.",
-        "Custom-only encodes as [PACT custom answer] followed by raw custom text; mixed selected-plus-custom encodes as [PACT selected] followed by selected.join(', '), then semicolon-space, then [PACT custom answer] followed by raw custom text.",
-        "append space [collision N] with the smallest integer N starting at 2 that avoids every offered label.",
-        "A tagged answer therefore never equals an offered label and is never omitted when selected-bearing; the pinned hook refuses a nonmatching answer with its mismatch advisory without minting or consuming a token.",
-        "An ordinary proven single-select click on an offered label, including unambiguous Recommended-suffix restoration, can mint and a successful guarded Bash merge consumes it; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint.",
-        "These are hook-facing pinned-hook facts, not live UI claims.",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths",
-        "The Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
-        "records eligible:true only under that final official emitted-and-audited Round-8 receipt condition",
-        "binding to the exact frozen Round-8 source tree.",
-    ):
-        assert _plain(claim) in merge_row, f"merge row missing Round-8 condition: {claim!r}"
+        "only native bash also allows optional remote boolean; pwsh rejects remote, unknown keys and mistyped optionals.",
+        "The earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm for native bash without its own kind, never for pwsh and not as an installed-host emission claim.",
+        "requires the strict affirmative installed rc.4 foreground DTO with exactly own keys kind, viewport, waitReason, sessionStatus, truncated",
+        "a present own submit: undefined, inherited value, false or any other value is not affirmative, and untrusted accessor/proxy/exotic raw arguments never qualify.",
+        "The Round-9 task-result projection keeps hook-facing TaskCreate truthful without shadowing TaskUpdate's disk metadata fallback.",
+        "Canonical TaskUpdate is deliberately not projected and stays the honest raw {value} wrapper, so pinned task_lifecycle_gate still reads stored disk metadata",
+        "real pinned-worker tests confirm valid team_task_create journals task_created and lifecycle allows, malformed results fabricate no task_created, and real team_task_update injects the missing-handoff advisory from disk metadata while preserving agent_handoff metadata.",
+        "canonical SendMessage from send_message snapshots descriptor-only plain raw args, deletes any forged raw to, and only for a nonblank native agent string sets hook-facing to to that exact native agent string",
+        "canonical TaskStop from stop_agent deletes forged raw task_id and shell_id, then only for a nonblank native agent string sets hook-facing task_id to the trimmed native agent identity.",
+        "Round-9 AskUserQuestion hook-facing projection starts only from strict descriptor-only plain input and value while leaving native and model-facing data untouched.",
+        "Questions and answers must both be nonempty plain arrays.",
+        "any duplicate id or duplicate exact question text anywhere in the bundle, fails the whole projection closed to the raw {value} with no partial dictionary, mint or consumption, including for skipped or unanswered entries.",
+        "Offered labels are string option labels from all plain projected questions, answered or unanswered; global offered-label union protects every tagged and custom encoding, so an answer for one question never becomes raw exact-label consent for another question.",
+        "any true, nonboolean, null, number, string, conflicting value or malformed/nonplain mode record fails closed as hook-facing multiSelect:true.",
+        "A valid installed snake_case multi_select projects camelCase multiSelect:true or false without mutating native question records.",
+        "Without custom, a raw selected-only answer stays an ordinary clicked offered label only when that question is proven single-select, has no duplicate offered string labels, and raw selected is exactly one nonempty string.",
+        regex,
+        "Zero or multiple normalized matches are tagged; raw-click never occurs for duplicate offered labels.",
+        "Every other selected-bearing shape, including multi-select even with one selected label, multi-element, mixed, trailing-empty or malformed selected, unoffered or ambiguous labels, and duplicate offered labels in any order, is tagged.",
+        "append ' [collision N]' for the smallest integer N starting at 2 that avoids the whole global union.",
+        "Tagged answers therefore never equal any offered label and selected-bearing answers are never omitted; pinned hook refusal on mismatch neither mints nor consumes.",
+        "An ordinary proven single-select click on an exact offered label, or unambiguous Recommended restoration to the original offered label, can mint, and a successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous or custom-bearing answers cannot mint.",
+        "These are real pinned-hook and pinned-worker test facts, not live UI claims.",
+        "Missing, stale, unaudited or mismatching evidence, any schema, predicate or missing-arm mismatch supplies no current proof and cannot support eligible:true.",
+        "Runtime-witness arms use deterministic real pinned hooks through the real worker, not a live GitHub merge or an installed-host/model run.",
+    )
+    missing = _missing(merge_w, merge_w_required)
+    assert not missing, f"merge witness is missing Round-9 truths: {missing}"
 
-    worktree_row = _plain(json.dumps(rows[5]))
-    assert rows[5]["gate"] == "worktree_guard"
-    assert rows[5]["promotion"]["eligible"] is False
-    for claim in (
-        "Round-8 F07 adapter fail-closed boundary",
-        "A repeated EOF marker after a hunk is already EOF-anchored makes the whole patch malformed",
-        "malformed_patch",
-        "no file_path",
-        "never a second anchor or a guessed target",
-        "one-sided admitted-single soundness",
-        "Real-oracle repeated-EOF agreement controls record that both the adapter recognizer and installed rc.4 parser reject plain, spaced and blank-line repeated-EOF forms",
-        "it does not promote worktree_guard",
-        "not a live installed-host invocation, native tool execution or enforcement claim",
-        "current boundary proof condition is the final official Round-8 real-worker boundary receipt",
-        "emitted and audited on the exact frozen Round-8 source tree: schemaVersion 2, comparison.result: match, all 25 emitted predicates true",
+    merge_s_required = (
+        "Native pwsh is accepted only through the same strict descriptor-only closed foreground-success contract and projects to that flat shape, so an affirmative pwsh success retires the token; its sandbox whitelist is narrower and excludes remote, unknown keys and mistyped optionals",
+        "Round-9 hook-facing task results and native recipients preserve both truthful lifecycle visibility and disk fallback",
+        "AskUserQuestion ordinary proven single-select click on an exact offered label, or unambiguous installed Recommended-suffix restoration to the offered label, can mint and a successful guarded Bash merge consumes it.",
+        "Whole-bundle identity preflight fails closed on any malformed, nonplain or empty question identity or any duplicate id or duplicate exact question text, returning raw with no mint or consumption.",
+        "Tagged/custom suffixes collide safely against the global union of offered string labels from all plain questions including unanswered.",
+        "Multi-select even with one element, multi-element/mixed/trailing-empty/malformed/unoffered/ambiguous/duplicate offered-label or custom-bearing answers are never raw consent",
+        "These are real pinned-hook and real pinned-worker test facts, not live UI claims.",
+        "Only the final official emitted-and-audited Round-9 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-9 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source supplies current proof; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot support eligible:true.",
+        "The row keeps its actual enforced/proven mode and records eligible:true only when that final official audited Round-9 receipt meets schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source binding",
+        "that promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts",
+        "the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility",
+        "gates.py checks static parity/blocker consistency only, and stale evidence never rewrites live gate behavior.",
+    )
+    missing = _missing(merge_s, merge_s_required)
+    assert not missing, f"merge side effects are missing Round-9 truths: {missing}"
+
+    assert worktree.startswith("Round-9 F07 adapter fail-closed boundary (conservative canonical recognizer with repeated-EOF refusal")
+    worktree_required = (
+        "A repeated EOF marker after a hunk is already EOF-anchored makes the whole patch malformed: the recognizer returns limited with reason malformed_patch, bounded targetCount and no file_path, never a second anchor or a guessed target.",
+        "Plain repeated markers, spaced markers and repeated markers separated by a blank line are all limited; valid single-EOF controls and canonical single-target patches remain admitted.",
+        "Real-oracle repeated-EOF agreement controls record that both the adapter recognizer and installed rc.4 parser reject plain, spaced and blank-line repeated-EOF forms, while valid single-EOF controls remain admitted.",
+        "this is one-sided admitted-single soundness coverage over the deterministic corpus, not full grammar parity or a complete adversarial proof.",
+        "When the ASAR is absent or unreadable, those two real-oracle lanes explicitly skip while a separate static observed snapshot/fixture test still runs without executing the parser.",
+        "This real installed-parser differential oracle is test-only, not a live installed-host invocation, native tool execution or enforcement claim, a production path or a change to adapter behavior, and it does not promote worktree_guard.",
+        "The current boundary proof condition is the final official Round-9 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json emitted and audited on the exact frozen Round-9 source tree: schemaVersion 2, comparison.result: match, all 25 emitted predicates true and bound to that final source.",
         "Missing, stale, unaudited or mismatching evidence proves no current boundary.",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections",
-        "The Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official and earlier Round-2 receipts are superseded historical evidence and cannot retain eligibility.",
-    ):
-        assert _plain(claim) in worktree_row, f"worktree row missing Round-8 boundary truth: {claim!r}"
+        "worktree_guard remains shadow, blocked and ineligible for its separate unproven hook-side promotion facts regardless of matching evidence.",
+    )
+    missing = _missing(worktree, worktree_required)
+    assert not missing, f"worktree boundary is missing Round-9 truths: {missing}"
+    assert "repeated-EOF repair" not in worktree and "repeated-EOF repair" not in page and "repeated-EOF repair" not in plan
 
-    d7 = _plain(json.dumps(rows[12]))
-    d8 = _plain(json.dumps(rows[11]))
-    assert rows[12]["gate"] == "acceptance_stall_launcher"
-    assert rows[11]["gate"] == "validate_handoff"
-    for row, name in ((rows[12], "D7"), (rows[11], "D8")):
-        assert row["mode"] == "shadow" and row["parity"] == "blocked"
-        assert row["promotion"]["eligible"] is False
-    for claim in (
-        "Current deterministic evidence is the final official Round-8 runtime receipt",
-        "EV-RUNTIME-D7-CALLS.json only when emitted and audited on the exact frozen Round-8 source tree",
-        "all 209 emitted predicates true and bound to that final source",
-        "missing, stale, unaudited or mismatching evidence supplies no current proof",
-        "stays shadow, parity blocked and ineligible even when the receipt matches, because the external host limit below is independent of evidence freshness.",
-        "Even a deterministic receipt cannot witness an installed live host/model turn actually ending after guidance",
-        "stays shadow, parity blocked and ineligible",
-        "Current boundary evidence is the final official Round-8 boundary receipt",
-        "EV-BOUND-F05.json for EXT-F05 only when emitted and audited on the exact frozen Round-8 source tree",
-        "all 16 emitted predicates true and bound to that final source",
-        "no graceful turn-end control channel exists",
-        "never a claim of host-managed graceful termination",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections",
-        "the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 runtime receipts are superseded historical evidence",
-    ):
-        assert _plain(claim) in d7, f"D7 row missing Round-8 truth: {claim!r}"
-    for claim in (
-        "current boundary proof condition is the final official Round-8 boundary receipt",
-        "EV-BOUND-D08.json emitted and audited on the exact frozen Round-8 source tree",
-        "all 11 emitted predicates true and bound to that final source",
-        "missing, stale or mismatching evidence proves no current boundary and this external limit remains ineligible regardless",
-        "no DSH SubagentStop hook-control channel",
-        "adapter emits no runtime warning and docs-only visibility is deliberate",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections",
-        "the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility",
-    ):
-        assert _plain(claim) in d8, f"D8 row missing Round-8 truth: {claim!r}"
+    assert d08_w.startswith("The current boundary proof condition is the final official Round-9 boundary receipt")
+    for name, text in (("validate_handoff witness", d08_w), ("validate_handoff blocker", d08_b)):
+        assert "EV-BOUND-D08.json" in text and "schemaVersion 2, comparison.result: match, all 11 emitted predicates true" in text, name
+        assert "exact frozen Round-9 source" in text, name
+        assert "the Round-8 official generation, the Round-7 official generation, Round-6 official generation" in text, name
+        assert "cannot retain eligibility." in text or "remains ineligible regardless." in text, name
+    assert "This external product-scope limit remains shadow, blocked and ineligible regardless of matching evidence." in d08_w
+    assert "adapter emits no runtime warning" in d08_w and "documentation-level only" in d08_w and "does not promote the gate." in d08_w
+    assert "this external limit remains ineligible regardless." in d08_b and "adapter emits no runtime warning" in d08_b and "UNSUPPORTED_VERIFIED" in d08_b
 
-    caps = claim_doc["capabilities"]
-    stop = _plain(caps["event.agent.stop"]["honestLimit"])
-    veto = _plain(caps["control.tool.veto"]["honestLimit"])
-    block = _plain(caps["control.turn.block"]["honestLimit"])
-    assert "final official Round-8 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-8 source tree" in stop
-    assert "stays shadow, blocked and ineligible and is not promoted by evidence" in stop
-    assert "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections" in stop
-    for phrase in (
-        "Only the final official emitted-and-audited Round-8 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-8 source tree establishes the current condition",
-        "all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations",
-        eligibility_truth,
-        eligibility_audit_limit,
-        audit_structure,
-        audit_no_eligibility,
-        gates_static,
-        "Audit success therefore says nothing about whether eligible:true is justified",
-        "Native pwsh foreground success, landed in Round 7 and retained in Round 8, follows the same strict closed descriptor-only contract and retires the pinned token",
-        "including pwsh remote sandbox fields",
-        "legacy synthetic flat fixture is native-bash-only",
+    assert d7_w.startswith("Current deterministic evidence is the final official Round-9 runtime receipt")
+    for name, text in (("D7 witness", d7_w), ("D7 F05 witness", d7_f05), ("D7 F05 blocker", d7_b0), ("D7 runtime blocker", d7_b1)):
+        assert invalidation in text, name
+        assert "the Round-8 official generation, the Round-7 official generation, Round-6 official generation" in text, name
+        assert "superseded historical evidence and cannot retain eligibility." in text, name
+    assert "all 209 emitted predicates true and bound to that final source" in d7_w and "EV-RUNTIME-D7-CALLS.json" in d7_w
+    assert "This gate stays shadow, parity blocked and ineligible even when the receipt matches, because the external host limit below is independent of evidence freshness." in d7_w
+    assert "The final official emitted and audited Round-9 receipt meeting that condition confirms the real-bridge + pinned-launcher behavior on the exact frozen Round-9 source tree; it is never a live installed-host/model turn." in d7_w
+    assert "all 16 emitted predicates true and bound to that final source" in d7_f05 and "EV-BOUND-F05.json" in d7_f05
+    assert "the external host limit below remains ineligible regardless." in d7_f05
+    assert "the matching final emitted audited Round-9 runtime receipt separately proves calls 1–2 allowed and calls 3–4 pinned deny only." in d7_f05
+    assert "this external limit remains ineligible regardless." in d7_b0 and "closed_documented_external_limit, not parity promotion" in d7_b0
+    assert "all 209 emitted predicates true and bound to that final source" in d7_b1
+    assert "Even a deterministic receipt cannot witness an installed live host/model turn actually ending after guidance, so the external host limit keeps the gate shadow, parity blocked and ineligible." in d7_b1
+
+    for name, text in (("veto", veto), ("turn.block", turn), ("event.agent.stop", stop)):
+        assert invalidation in text, name
+        assert not [c for c in false_audit_claims if c in text], name
+    veto_required = (
+        "Only the final official emitted-and-audited Round-9 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-9 source tree establishes the current condition: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
+        eligibility_truth, eligibility_audit_limit, audit_structure, audit_no_eligibility, gates_static,
+        "Native pwsh foreground success, landed in Round 7 and retained through Round 9, follows the same strict closed descriptor-only contract and retires the pinned token",
+        "Round-9 hook-facing task and recipient projections leave model-facing data untouched.",
+        "Canonical TaskCreate from native team_task_create accepts only a strict descriptor-only closed plain installed flat task view with the required and optional TaskView fields exactly typed and returns a fresh {task: {...}} without invented metadata, updatedFields or statusChange",
+        "Canonical TaskUpdate is deliberately not projected and stays the honest raw {value} wrapper so pinned task_lifecycle_gate still reads disk metadata rather than a shadowed empty surface.",
+        "SendMessage native send_message deletes forged raw to and exposes a nonblank string native agent as that exact to; TaskStop native stop_agent deletes forged raw task_id and shell_id and exposes a nonblank native agent's trimmed identity as task_id",
         "Hook-facing AskUserQuestion projection leaves model-facing data untouched.",
+        "Questions and answers must be nonempty plain arrays and every question must have a strict plain own nonempty string id and own nonempty string question text; any malformed/nonplain/empty identity or any duplicate id or duplicate exact question text in the whole bundle returns raw {value} with no partial projection, mint or consumption.",
+        "Tagged/custom outputs are collision-safe against the global union of offered string labels from all plain questions including unanswered.",
         "Ordinary raw selected-only answers remain plain submitted labels only for proven single-select questions with no duplicate offered labels and exactly one nonempty string element",
-        "an unambiguous installed Recommended-suffix restoration back to the original offered label may proceed; that ordinary click can mint and a successful guarded Bash merge consumes it.",
-        "Multi-select in either mode spelling, multi-element/mixed/malformed/unoffered/ambiguous or duplicate-label answers, and custom-only or mixed answers use exact PACT selected/custom tags",
-        "tagged outputs never equal an offered label and such answers cannot mint or consume a token.",
-        "Whitespace-only custom is absent and fully empty answers skip; malformed or nonboolean mode fields fail closed as multi-select; installed snake_case multi_select projects to camelCase multiSelect without mutating native values.",
-        "These are pinned-hook results, not live UI claims.",
-        "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections",
-        "records eligible:true only when that final official emitted and audited Round-8 receipt meets schemaVersion 2",
-        "binding to the exact frozen Round-8 source tree",
-    ):
-        assert _plain(phrase) in veto, f"veto honestLimit missing Round-8 truth: {phrase!r}"
-    assert "Current deterministic runtime evidence is the final official Round-8 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-8 source tree" in block
-    assert "all 209 emitted predicates true and bound to that final source" in block
-    assert "stays shadow, parity blocked and ineligible" in block
-    assert "Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections" in block
-    assert "current boundary evidence is the final official Round-8 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-8 source tree" in block
+        "that ordinary click can mint and a successful guarded Bash merge consumes it.",
+        "Multi-select in either mode spelling, multi-element/mixed/malformed/unoffered/ambiguous or duplicate-label answers, and custom-only or mixed answers use exact PACT selected/custom tags with collision suffix space [collision N] from 2 avoiding the global offered union; tagged outputs never equal an offered label and such answers cannot mint or consume.",
+        "Any true, nonboolean, conflicting or malformed mode value fails closed as multi-select; a valid installed snake_case multi_select projects to camelCase multiSelect without mutating native values.",
+        "These are real pinned-hook and pinned-worker test facts, not live UI claims.",
+        "Owned tests, local candidate counts and superseded receipts never supply that eligibility.",
+    )
+    missing = _missing(veto, veto_required)
+    assert not missing, f"claim-matrix veto is missing Round-9 truths: {missing}"
+    assert "the Round-8 official generation, the Round-7 official generation, Round-6 official generation" in veto
 
-    # Current proof is Round-8 only; historical sections may retain old supersession notes.
-    current_plan = plan.split("## 19. Revision 10 Addendum", 1)[1]
-    surfaces = (current_plan, readme, page, json.dumps(gate), json.dumps(claim_doc))
-    assert "rolls eligibility back" not in " ".join(surfaces)
-    for stale in ("final official Round-7 generation emitted", "Round-7 final evidence status.", "final-round7-", "pure offered-label click mints", "pure selected offered-label approval mints"):
-        assert all(stale not in surface for surface in surfaces), stale
+    turn_required = (
+        "Current deterministic runtime evidence is the final official Round-9 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-9 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof.",
+        "A matching deterministic receipt cannot witness a live installed host/model turn actually ending after guidance; that external host limit keeps the gate shadow, blocked and ineligible regardless.",
+        "current boundary evidence is the final official Round-9 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-9 source tree (schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source), and missing, stale or mismatching evidence leaves that limit in force.",
+        "Installed DSH cannot gracefully end a turn from denied pre-execute",
+        "That gate stays shadow, parity blocked and ineligible; no installed live host/model turn-end claim is made, and deterministic guidance cannot remove the external host limit.",
+    )
+    missing = _missing(turn, turn_required)
+    assert not missing, f"claim-matrix turn.block is missing Round-9 truths: {missing}"
+    stop_required = (
+        "Current boundary evidence for the separate product-scope external limit is the final official Round-9 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-9 source tree",
+        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source",
+        "missing, stale, unaudited or mismatching evidence supplies no current boundary and this external limit persists regardless; it stays shadow, blocked and ineligible and is not promoted by evidence.",
+        "The host-boundary facts remain: installed observe-only subagent/end is not a Claude-Code SubagentStop hook-control channel, forwards no transcript/validation inputs",
+        "This row claims only the event.agent.stop lifecycle emission; the validation surface is product-scope unsupported",
+        "the frozen verdict remains the scoped UNSUPPORTED_VERIFIED.",
+    )
+    missing = _missing(stop, stop_required)
+    assert not missing, f"claim-matrix event.agent.stop is missing Round-9 truths: {missing}"
 
-    # F-TR-01: no surface may claim the audit or gates.py verifies eligibility.
-    for surface_name, surface in (("plan", plan), ("README", readme), ("DSH page", page), ("gate matrix", merge_row), ("claim matrix", veto)):
-        assert eligibility_truth in surface, f"{surface_name} lacks static-declaration truth"
-        for forbidden_claim in false_audit_claims:
-            assert forbidden_claim not in surface, f"{surface_name} retains false audit verification: {forbidden_claim}"
-    assert _missing(readme.replace(eligibility_truth, "Promotion eligibility is declarative static matrix metadata verified by the evidence audit and tests"), [eligibility_truth])
-    assert _missing(readme.replace(eligibility_audit_limit, "and verified by audit_receipts"), [eligibility_audit_limit])
-    assert _missing(page.replace(eligibility_audit_limit, "with independent evidence-audit verification"), [eligibility_audit_limit])
-    assert _missing(merge_row.replace(eligibility_truth, "Promotion eligibility is approved automatically after audit success"), [eligibility_truth])
-    assert _missing(merge_row.replace(eligibility_truth, "Promotion eligibility is checked by gates.py and verified by the evidence audit and tests"), [eligibility_truth])
-    assert _missing(veto.replace(eligibility_truth, "Promotion eligibility is verified by audit_receipts"), [eligibility_truth])
-    assert _missing(veto.replace("never reads gate-matrix.json", "reads gate-matrix.json and validates promotion.eligible"), ["never reads gate-matrix.json"])
-
-    # Accepted Round-8 consent semantics: removing restoration, fail-closed handling, or the suffix regex is detected.
-    for surface_name, surface in (("plan", plan), ("README", readme), ("DSH page", page)):
-        assert regex in surface, f"{surface_name} lacks exact Recommended-suffix regex"
-        assert _missing(surface.replace(regex, regex.replace("|推荐", "")), [regex])
-    assert "case-insensitive parentheses containing recommended or 推荐, in either ASCII or fullwidth parentheses" in merge_row
-    assert _missing(merge_row.replace("case-insensitive parentheses containing recommended or 推荐", "case-sensitive ASCII-only parentheses"), ["case-insensitive parentheses containing recommended or 推荐"])
-    assert _missing(readme.replace("Valid snake_case true/false projects camelCase true/false.", "Snake_case mode fields are ignored."), ["Valid snake_case true/false projects camelCase true/false."])
-    assert _missing(plan.replace("Duplicate offered labels fail closed regardless of which label was selected.", "Duplicate offered labels resolve to the first matching label."), ["Duplicate offered labels fail closed regardless of which label was selected."])
-    assert _missing(page.replace("Such tagged answers never equal an offered label, never mint, and are never omitted as answers.", "Such tagged answers can equal an offered label and mint."), ["Such tagged answers never equal an offered label, never mint, and are never omitted as answers."])
-    assert _missing(merge_row.replace("An exact match to an offered label wins; otherwise if the installed UI-normalized submitted label matches exactly one offered label, the original offered label is restored.", "Any suffix match is returned without checking ambiguity."), ["An exact match to an offered label wins; otherwise if the installed UI-normalized submitted label matches exactly one offered label, the original offered label is restored."])
-    assert _missing(veto.replace("tagged outputs never equal an offered label and such answers cannot mint or consume a token.", "tagged outputs may mint like a raw click."), ["tagged outputs never equal an offered label and such answers cannot mint or consume a token."])
-
-    # N-01: implementation limit is platform-rule based, not a host probe or runtime arm.
-    assert _missing(page.replace("not a host probe run on this macOS machine", "a host probe run on this macOS machine"), ["not a host probe run on this macOS machine"])
-    assert _missing(plan.replace("the Linux constant is not host-probed on this macOS host.", "the Linux constant was host-probed on this macOS host."), ["the Linux constant is not host-probed on this macOS host."])
-    assert _missing(readme.replace("neither adds a dedicated pwsh/custom-answer arm or a runtime-witness arm", "adds a dedicated runtime-witness arm"), ["neither adds a dedicated pwsh/custom-answer arm or a runtime-witness arm"])
-
-    # Existing retained truth/safety controls remain mutation-sensitive.
-    assert _missing(plan.replace("Revision 10 is the controlling", "Revision 9 is the controlling"), ["Revision 10 is the controlling Round-8 truth reconciliation"])
-    assert _missing(plan.replace("not an executable runtime rollback switch", "an executable runtime rollback switch"), ["not an executable runtime rollback switch"])
-    assert _missing(plan.replace("raw exit 1 untouched", "rewritten as all-match"), ["raw exit 1 untouched"])
-    assert _missing(plan.replace("never for native pwsh", "also for native pwsh"), ["never for native pwsh"])
-    assert _missing(readme.replace("rc.4 parsePatch", "rc.3 parsePatch"), ["reads the installed rc.4 parsePatch function from the ASAR read-only in memory"])
-    assert _missing(page.replace("never a claim of host-managed graceful termination", "host-managed graceful termination"), ["never a claim of host-managed graceful termination"])
-    assert _missing(worktree_row.replace("malformed_patch", "second_anchor"), ["malformed_patch"])
-    assert _missing(d7.replace("cannot witness an installed live host/model turn actually ending", "can witness an installed live host/model turn actually ending"), ["cannot witness an installed live host/model turn actually ending"])
-    assert _missing(d8.replace("all 11 emitted predicates true", "some emitted predicates false"), ["all 11 emitted predicates true"])
-    assert _missing(plan.replace("Current proof is only the final official Round-8 generation emitted and audited on the exact frozen Round-8 source tree.", "Current proof is any locally reported candidate."), ["Current proof is only the final official Round-8 generation emitted and audited on the exact frozen Round-8 source tree."])
+    # Negative controls: audit overclaims, stale round proof, broad consent raw-click, repair wording and host probes are detectable.
+    for name, text in (("plan", plan), ("README", readme), ("DSH page", page), ("merge witness", merge_w), ("veto", veto)):
+        assert eligibility_truth in text and eligibility_audit_limit in text, name
+        assert not [c for c in false_audit_claims if c in text], name
+        mutated = text.replace(eligibility_truth, "Promotion eligibility is verified by the evidence audit and tests")
+        assert mutated != text, name
+        assert _missing(mutated, (eligibility_truth,)) == [eligibility_truth], name
+        assert not _missing(mutated, ("verified by the evidence audit and tests",)), name
+    for name, text in (("plan", plan), ("README", readme), ("DSH page", page), ("merge witness", merge_w), ("veto", veto)):
+        mutated = text.replace(audit_no_eligibility, "it reads gate-matrix.json and verifies per-receipt coverage and promotion eligibility")
+        assert mutated != text, name
+        assert _missing(mutated, (audit_no_eligibility,)) == [audit_no_eligibility], name
+    round9_proof = "Current proof is the final official Round-9 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-9 source tree"
+    assert round9_proof in readme
+    stale = readme.replace(round9_proof, round9_proof.replace("Round-9", "Round-8"))
+    assert _missing(stale, (round9_proof,)) == [round9_proof]
+    whole_rule = "Any malformed, non-plain or empty identity anywhere, or any duplicate id or duplicate exact question text anywhere in the bundle including unanswered or skipped entries, makes the whole projection return the raw {value} with no partial dict, mint or consumption."
+    assert whole_rule in readme
+    relaxed_bundle = readme.replace(whole_rule, "Malformed or duplicate identities are ignored per answer and partial projection is allowed.")
+    assert _missing(relaxed_bundle, (whole_rule,)) == [whole_rule]
+    raw_rule = "Without custom, raw selected-only becomes an ordinary clicked offered label only when the answered question is proven single-select, has no duplicate offered string labels and raw selected is an array with exactly one nonempty string."
+    assert raw_rule in readme
+    broad_mint = readme.replace(raw_rule, "Without custom, raw selected-only always becomes an ordinary clicked offered label.")
+    assert _missing(broad_mint, (raw_rule,)) == [raw_rule]
+    assert "tagged answers therefore never equal an offered label" in readme.lower()
+    task_rule = "TaskUpdate is deliberately not projected and stays the honest raw {value} wrapper"
+    assert task_rule in readme
+    task_overclaim = readme.replace(task_rule, "TaskUpdate is projected as a fresh invented task result with metadata.")
+    assert _missing(task_overclaim, (task_rule,)) == [task_rule]
+    eof_rule = "repeated EOF markers after an anchored hunk make the whole patch limited with reason malformed_patch, bounded targetCount and no file_path, never an additional anchor or picked target."
+    assert eof_rule in readme
+    repaired = readme.replace(eof_rule, "repeated EOF markers after an anchored hunk are repaired by anchoring another guessed target.")
+    assert _missing(repaired, (eof_rule,)) == [eof_rule]
+    assert "repeated-EOF repair" not in readme.replace("not repair", "")
+    linux_rule = "the Linux constant is not host-probed here."
+    assert linux_rule in readme
+    probed = readme.replace(linux_rule, "the Linux constant was host-probed on Linux here.")
+    assert _missing(probed, (linux_rule,)) == [linux_rule]
+    assert "planned final Round-9 receipt already exists" not in readme and "prospective commit" not in readme and "prospective fingerprint" not in readme
+    plan_current = plan[plan.index("## 20. Revision 11 Addendum"):]
+    for name, text in (("plan", plan_current), ("README", readme), ("DSH page", page), ("merge witness", merge_w), ("veto", veto)):
+        assert "final-round8-" not in text, name
+        assert ("final-round9-" in text) == (name in ("plan", "DSH page")), name
