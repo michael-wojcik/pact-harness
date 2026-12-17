@@ -1085,8 +1085,9 @@ test('blocked_by is aliased only where the store applies it', async () => {
 });
 
 test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
-  // Ruling A: the owner is kept only for reassign and create, where PACT's
-  // wiring is canonical. On the other writes DSH discards it, and a frame
+  // Installed team_task_update applies owner only on reassign; on other writes
+  // the bridge drops it. Installed team_task_create accepts no owner at all and
+  // creates an UNOWNED pending task, so a raw owner is dropped there too. A frame
   // carrying owner + addBlockedBy is the composite
   // shared/dispatch_helpers.py:319-327 reads as terminal dispatch wiring --
   // which handoff_ordering_gate denies and task_lifecycle_gate E1 watches.
@@ -1140,7 +1141,11 @@ test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
     );
     const create = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
     assert.equal(create.tool.canonical, 'TaskCreate');
-    assert.equal(create.tool.input.owner, 'architect', 'create keeps the canonical owner wiring');
+    assert.equal(create.tool.input.subject, 'CODE: G-40');
+    assert.equal('owner' in create.tool.input, false, 'installed create is unowned; raw owner is not projected');
+    assert.deepEqual(create.tool.input.addBlockedBy, ['task-1']);
+    assert.equal('addBlockedBy' in create.tool.input, true);
+    assert.equal('blockedBy' in create.tool.input, false, 'no forged camelCase alias travels');
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
   }

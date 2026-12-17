@@ -1588,6 +1588,25 @@ function boundedTaskField(value, fallback = 'unknown') {
   return text;
 }
 
+// Installed DSH job kinds differ from the pinned hook vocabulary. Translate only
+// for the hook-facing turn.stop background_tasks frame (never mutate the host
+// JobView): bash jobs and background pty-send terminal jobs are shell work, and
+// workflow already uses its pinned name. Genuine upstream vocabulary (shell,
+// subagent, monitor, workflow, 'MCP task') passes through unchanged, as does an
+// unknown kind -- which the pinned counter then leaves uncounted rather than
+// inventing a countable kind.
+const INSTALLED_HOOK_JOB_KIND = Object.freeze({
+  bash: 'shell',
+  'pty-send': 'shell',
+  workflow: 'workflow',
+});
+
+function hookFacingJobKind(kind) {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(INSTALLED_HOOK_JOB_KIND, kind)
+    ? INSTALLED_HOOK_JOB_KIND[kind]
+    : kind;
+}
+
 /** Normalize one host JobView into a bounded background_tasks entry. */
 function backgroundTaskEntryOf(job, sessionId) {
   if (!job || typeof job !== 'object' || Array.isArray(job)) return null;
@@ -1599,7 +1618,7 @@ function backgroundTaskEntryOf(job, sessionId) {
   if (status === 'completed' || status === 'killed' || status === 'failed') return null;
   return {
     id: boundedTaskField(job.id),
-    type: boundedTaskField(job.kind),
+    type: boundedTaskField(hookFacingJobKind(job.kind)),
     status: boundedTaskField(status),
     command: boundedTaskField(job.label, ''),
   };

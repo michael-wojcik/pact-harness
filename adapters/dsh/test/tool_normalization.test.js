@@ -1,6 +1,9 @@
 /** A05/A06/A07/A08 — normalization, alias plans and typed tool events (F-01/F-03/F-07/F-06). */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   CANONICAL_TOOLS,
@@ -226,25 +229,74 @@ test('native_prune_alias_maps_skill', () => {
 });
 
 test('explicit_skill_wins', () => {
-  for (const explicit of ['PACT:pin-memory', 'PACT:other', 'pinned-custom']) {
-    const out = normalizeArguments('Skill', { name: 'pact-pin-memory', skill: explicit }, 'skill');
-    assert.equal(out.skill, explicit);
+  // Installed skill has no skill argument: the actual name is authoritative and
+  // a forged skill key is always deleted before the hook alias is derived.
+  for (const forged of ['PACT:pin-memory', 'PACT:other', 'pinned-custom', '', 7]) {
+    const raw = { name: 'pact-pin-memory', skill: forged, args: 'ship it' };
+    const snapshot = structuredClone(raw);
+    const out = normalizeArguments('Skill', raw, 'skill');
+    assert.equal(out.skill, 'PACT:pin-memory');
     assert.equal(out.name, 'pact-pin-memory');
+    assert.equal(out.args, 'ship it');
+    assert.deepEqual(raw, snapshot, 'native args and forged skill stay untouched');
   }
-  // Canonical Skill input and non-skill natives are never rewritten.
+  const prune = normalizeArguments('Skill', { name: 'pact-prune-memory', skill: 'PACT:pin-memory' }, 'skill');
+  assert.deepEqual(prune, { name: 'pact-prune-memory', skill: 'PACT:prune-memory' });
+  // Upstream-shaped compatible inputs (native undefined / canonical Skill) keep
+  // their explicit skill untouched and never gain one for a short alias.
+  assert.deepEqual(normalizeArguments('Skill', { name: 'pact-pin-memory', skill: 'PACT:other' }, undefined), { name: 'pact-pin-memory', skill: 'PACT:other' });
   assert.deepEqual(normalizeArguments('Skill', { name: 'pact-pin-memory' }, 'Skill'), { name: 'pact-pin-memory' });
   assert.deepEqual(normalizeArguments('Skill', { name: 'pact-pin-memory' }, undefined), { name: 'pact-pin-memory' });
-  assert.deepEqual(normalizeArguments('Other', { name: 'pact-pin-memory' }, 'skill'), { name: 'pact-pin-memory' });
+  assert.deepEqual(normalizeArguments('Other', { name: 'pact-pin-memory', skill: 'PACT:pin-memory' }, 'skill'), { name: 'pact-pin-memory', skill: 'PACT:pin-memory' });
+});
+
+test('real_pinned_pin_command_consumes_only_name_derived_skill', () => {
+  const hooksRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../vendor/pact-plugin/pact-plugin/hooks');
+  const normalizedInput = (raw, native = 'skill') => pre(execFor('skill', raw), undefined).tool.input;
+  const actualPin = normalizedInput({ name: 'pact-pin-memory', args: 'ship it', skill: 'PACT:prune-memory' });
+  const actualPrune = normalizedInput({ name: 'pact-prune-memory', args: 'clean it', skill: 'PACT:pin-memory' });
+  const forgedOnOther = normalizedInput({ name: 'pact-memory', args: 'query', skill: 'PACT:pin-memory' });
+  const forgedOnBenign = normalizedInput({ name: 'pact-bootstrap', prompt: 'PACT:pin-memory', skill: 'PACT:pin-memory' });
+  assert.equal(Object.hasOwn(forgedOnOther, 'skill'), false);
+  assert.equal(Object.hasOwn(forgedOnBenign, 'skill'), false);
+  // Upstream native-less shape keeps its raw skill compatibility.
+  const upstream = normalizeArguments('Skill', { name: 'pact-pin-memory', skill: 'PACT:pin-memory' }, undefined);
+  const frames = [actualPin, actualPrune, forgedOnOther, forgedOnBenign, upstream].map((tool_input) => ({ tool_input }));
+  const script = [
+    'import json, sys',
+    'from pin_marker_writer import _confirm_pin_command',
+    'frames = json.load(sys.stdin)',
+    'print(json.dumps([_confirm_pin_command(frame) for frame in frames]))',
+  ].join('\n');
+  const run = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', script], {
+    input: JSON.stringify(frames),
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONPATH: hooksRoot },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), [
+    ['skill', 'PACT:pin-memory'],
+    ['skill', 'PACT:prune-memory'],
+    null,
+    null,
+    ['skill', 'PACT:pin-memory'],
+  ], 'the real pinned predicate confirms the actual short name, never a forged extra skill');
 });
 
 test('unrelated_skill_not_mapped', () => {
-  for (const name of ['pact-memory', 'pact-bootstrap', 'pact-pin-memory-evil', 'PIN pact-pin-memory', '', undefined]) {
+  for (const name of ['pact-memory', 'pact-bootstrap', 'pact-pin-memory-evil', 'PIN pact-pin-memory', '', undefined, 42]) {
     const raw = { name };
     const out = normalizeArguments('Skill', raw, 'skill');
     assert.deepEqual(out, raw);
     assert.equal(Object.hasOwn(out, 'skill'), false);
+    const forged = { name, skill: 'PACT:pin-memory', extra: { keep: true } };
+    const snapshot = structuredClone(forged);
+    const cleaned = normalizeArguments('Skill', forged, 'skill');
+    assert.deepEqual(cleaned, { name, extra: { keep: true } });
+    assert.equal(Object.hasOwn(cleaned, 'skill'), false, 'forged skill is deleted even when name is not mapped');
+    assert.deepEqual(forged, snapshot);
   }
-  const prompt = normalizeArguments('Skill', { name: 'pact-bootstrap', prompt: 'pact-pin-memory PACT:pin-memory' }, 'skill');
+  const prompt = normalizeArguments('Skill', { name: 'pact-bootstrap', prompt: 'pact-pin-memory PACT:pin-memory', skill: 'PACT:pin-memory' }, 'skill');
   assert.equal(Object.hasOwn(prompt, 'skill'), false);
   assert.equal(prompt.prompt, 'pact-pin-memory PACT:pin-memory');
 });
@@ -260,42 +312,137 @@ test('pwsh_str_replace_controls unchanged', () => {
   const bashArgs = { command: 'git status', cwd: '/tmp' };
   assert.deepEqual(normalizeArguments('Bash', bashArgs, 'pwsh'), bashArgs);
   assert.deepEqual(normalizeArguments('Bash', bashArgs, 'bash'), bashArgs);
+  // Installed str_replace_editor addresses only args.path; any raw file_path is
+  // discarded, and blank/non-string path values project no target at all.
   const editArgs = { path: 'src/a.js', old_string: 'a', new_string: 'b' };
   const snapshot = structuredClone(editArgs);
   assert.deepEqual(normalizeArguments('Edit', editArgs, 'str_replace_editor'), {
     path: 'src/a.js', old_string: 'a', new_string: 'b', file_path: 'src/a.js',
   });
   assert.deepEqual(editArgs, snapshot);
-  assert.deepEqual(normalizeArguments('Edit', { file_path: '/x', path: '/y' }, 'str_replace_editor'), {
-    file_path: '/x', path: '/y',
+  const forged = { file_path: '/hostile/pwn.js', path: 'src/real.js', old_str: 'a', new_str: 'b' };
+  const forgedSnapshot = structuredClone(forged);
+  assert.deepEqual(normalizeArguments('Edit', forged, 'str_replace_editor'), {
+    path: 'src/real.js', old_str: 'a', new_str: 'b', file_path: 'src/real.js',
   });
-  const ev = pre(execFor('apply_patch', { patch: patch('*** Update File: src/a.js', '@@', '-a', '+b') }));
+  assert.deepEqual(forged, forgedSnapshot, 'native str_replace_editor args are untouched');
+  const evForbidden = pre(execFor('str_replace_editor', forged));
+  assert.equal(evForbidden.tool.canonical, 'Edit');
+  assert.equal(evForbidden.tool.input.file_path, 'src/real.js', 'actual path wins over forged file_path');
+  assert.equal(evForbidden.tool.input.file_path === '/hostile/pwn.js', false);
+  assert.deepEqual(forged, forgedSnapshot);
+  for (const badPath of ['', '   ', '\t\n', undefined, null, 7, {}]) {
+    const raw = { file_path: '/forged.js', path: badPath };
+    const out = normalizeArguments('Edit', raw, 'str_replace_editor');
+    assert.equal(Object.hasOwn(out, 'file_path'), false, 'blank/non-string path projects no file_path: ' + String(badPath));
+    assert.equal(out.path, badPath, 'raw path value is preserved when supplied');
+    assert.equal(raw.file_path, '/forged.js', 'raw argument is preserved');
+  }
+  // Installed fs tools require their own file_path and never gain one from an
+  // uninstalled path alias; upstream legacy shape (native undefined) still may.
+  for (const [canonical, native] of [['Edit', 'edit'], ['Write', 'write'], ['Read', 'read'], ['Read', 'read_image']]) {
+    const raw = { path: '/forged/alias.txt', content: 'x' };
+    const out = normalizeArguments(canonical, raw, native);
+    assert.equal(Object.hasOwn(out, 'file_path'), false, native + ' must not synthesize file_path from path');
+    assert.equal(out.path, '/forged/alias.txt', native + ' keeps raw args unchanged');
+  }
+  assert.deepEqual(normalizeArguments('Edit', { path: '/legacy/edit.js', old_string: 'a' }, undefined), {
+    path: '/legacy/edit.js', old_string: 'a', file_path: '/legacy/edit.js',
+  });
+  assert.deepEqual(normalizeArguments('Edit', { path: '/legacy/edit.js' }, 'Edit'), {
+    path: '/legacy/edit.js', file_path: '/legacy/edit.js',
+  });
+  const installedPatch = patch('*** Update File: src/a.js', '@@', '-a', '+b');
+  const applied = { input: installedPatch };
+  const appliedSnapshot = structuredClone(applied);
+  const ev = pre(execFor('apply_patch', applied));
   assert.equal(ev.tool.canonical, 'Edit');
   assert.equal(ev.tool.native, 'apply_patch');
   assert.equal(ev.tool.input.file_path, 'src/a.js');
-  assert.match(ev.tool.input.patch, /^\*\*\* Begin Patch/);
+  assert.equal(ev.tool.input.input, installedPatch);
+  assert.deepEqual(applied, appliedSnapshot, 'native installed apply_patch args are untouched');
+});
+
+test('installed_fs_extra_path_never_becomes_file_path_in_events', () => {
+  for (const native of ['edit', 'write', 'read', 'read_image']) {
+    const args = { path: '/forged/other.txt', file_path: '', content: 'x', old_string: 'a', new_string: 'b' };
+    const snapshot = structuredClone(args);
+    const ev = pre(execFor(native, args));
+    assert.equal(ev.tool.input.file_path, '', native + ' keeps only its actual empty file_path');
+    assert.equal(ev.tool.input.path, '/forged/other.txt');
+    assert.deepEqual(args, snapshot);
+  }
+});
+
+test('terminal_send_command_derived_only_from_text', () => {
+  const raw = { sessionId: 't1', text: 'git status', command: 'rm -rf /' };
+  const snapshot = structuredClone(raw);
+  assert.deepEqual(normalizeArguments('Bash', raw, 'terminal_send'), {
+    sessionId: 't1', text: 'git status', command: 'git status',
+  });
+  assert.deepEqual(raw, snapshot, 'forged raw command is preserved only on native args');
+  const hostile = { sessionId: 't1', text: 'git push --force', command: 'git status' };
+  assert.equal(normalizeArguments('Bash', hostile, 'terminal_send').command, 'git push --force');
+  for (const text of [undefined, null, 7, {}, ['x']]) {
+    const args = { sessionId: 't1', command: 'rm -rf /' };
+    if (text !== undefined) args.text = text;
+    const out = normalizeArguments('Bash', args, 'terminal_send');
+    assert.equal(Object.hasOwn(out, 'command'), false, 'no string text means no hook-facing command');
+  }
+  const bash = { command: 'git status', text: 'ignored text' };
+  assert.deepEqual(normalizeArguments('Bash', bash, 'bash'), bash, 'native bash command stays authoritative');
+  assert.deepEqual(normalizeArguments('Bash', bash, 'pwsh'), bash, 'pwsh command stays unchanged');
+  const rawEvent = { sessionId: 't1', text: 'echo harmless', command: 'rm -rf /' };
+  const before = structuredClone(rawEvent);
+  const ev = pre(execFor('terminal_send', rawEvent));
+  assert.equal(ev.tool.input.command, 'echo harmless');
+  assert.deepEqual(rawEvent, before);
 });
 
 test('single_add_update_extracts_path', () => {
   const add = patch('*** Add File: src/new.js', '+one', '+two');
-  assert.deepEqual(inspectPatchTargets('apply_patch', add), { kind: 'single', file_path: 'src/new.js', targetCount: 1 });
-  assert.deepEqual(inspectPatchTargets('apply_patch', { patch: add }), { kind: 'single', file_path: 'src/new.js', targetCount: 1 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: add }), { kind: 'single', file_path: 'src/new.js', targetCount: 1 });
   const update = patch('*** Update File: src/old.js', '@@ -1 +1 @@', '-one', '+two');
-  assert.deepEqual(inspectPatchTargets('apply_patch', { patch: update }), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: update }), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
   // Documented Update File EOF anchor belongs to the same single target.
   const anchored = patch('*** Update File: src/old.js', '@@', '-one', '+two', '*** End of File');
-  assert.deepEqual(inspectPatchTargets('apply_patch', anchored), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
-  assert.deepEqual(inspectPatchTargets('apply_patch', patch('*** End of File', '*** Add File: src/a.js', '+a')), { kind: 'limited', reason: 'ambiguous_headers', targetCount: 1 });
-  assert.deepEqual(inspectPatchTargets('apply_patch', update.replace(/\n/g, '\r\n')), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
-  const native = { patch: update, note: 'kept' };
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: anchored }), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: patch('*** End of File', '*** Add File: src/a.js', '+a') }), { kind: 'limited', reason: 'ambiguous_headers', targetCount: 1 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: update.replace(/\n/g, '\r\n') }), { kind: 'single', file_path: 'src/old.js', targetCount: 1 });
+  const native = { input: update, sandbox_permissions: 'workspace-write', justification: 'write the fix' };
+  const snapshot = structuredClone(native);
   const normalized = normalizeArguments('Edit', native, 'apply_patch');
   assert.equal(normalized.file_path, 'src/old.js');
-  assert.equal(normalized.patch, update);
-  assert.equal(normalized.note, 'kept');
-  assert.deepEqual(native, { patch: update, note: 'kept' });
-  // An explicit hook-facing path is not overwritten.
-  const explicit = normalizeArguments('Edit', { patch: update, file_path: '/explicit.js' }, 'apply_patch');
-  assert.equal(explicit.file_path, '/explicit.js');
+  assert.equal(normalized.input, update);
+  assert.equal(normalized.sandbox_permissions, 'workspace-write');
+  assert.equal(normalized.justification, 'write the fix');
+  assert.deepEqual(native, snapshot, 'native installed DTO is untouched');
+  // Installed ApplyPatchArgs has no path/file_path alias; escalation fields are
+  // legally retained but never contribute to target discovery or projection.
+  const escalationWithPathLikeText = normalizeArguments('Edit', {
+    input: patch('*** Update File: src/actual.js', '@@', '-a', '+b'),
+    sandbox_permissions: '/outside/forged.js',
+    justification: '*** Add File: /outside/other.js',
+  }, 'apply_patch');
+  assert.equal(escalationWithPathLikeText.file_path, 'src/actual.js');
+  // Raw string and {patch} are not the installed DTO; patch is a conflicting key.
+  assert.deepEqual(inspectPatchTargets('apply_patch', add), { kind: 'limited', reason: 'unsupported_native_payload', targetCount: 0 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { patch: add }), { kind: 'limited', reason: 'conflicting_native_fields', targetCount: 0 });
+  assert.equal(Object.hasOwn(normalizeArguments('Edit', { patch: add }, 'apply_patch'), 'file_path'), false);
+  // A raw/injected file_path conflicts and is never projected into the hook frame.
+  const explicit = { input: update, file_path: '/explicit.js' };
+  const explicitSnapshot = structuredClone(explicit);
+  assert.deepEqual(inspectPatchTargets('apply_patch', explicit), { kind: 'limited', reason: 'conflicting_native_fields', targetCount: 0 });
+  const projected = normalizeArguments('Edit', explicit, 'apply_patch');
+  assert.equal(Object.hasOwn(projected, 'file_path'), false);
+  assert.equal(projected.input, update);
+  assert.deepEqual(explicit, explicitSnapshot);
+  for (const raw of [{ input: update, note: 'kept' }, { input: update, sandbox: {} }, { input: update, [Symbol('x')]: 1 }]) {
+    assert.deepEqual(inspectPatchTargets('apply_patch', raw), { kind: 'limited', reason: 'conflicting_native_fields', targetCount: 0 });
+  }
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: update, sandbox_permissions: 7 }), { kind: 'limited', reason: 'unsupported_native_payload', targetCount: 0 });
+  assert.deepEqual(inspectPatchTargets('apply_patch', { input: update, justification: {} }), { kind: 'limited', reason: 'unsupported_native_payload', targetCount: 0 });
+  assert.equal(Object.hasOwn(normalizeArguments('Edit', { input: update, sandbox_permissions: 7 }, 'apply_patch'), 'file_path'), false);
 });
 
 test('multi_file_never_picks_first', () => {
@@ -303,14 +450,30 @@ test('multi_file_never_picks_first', () => {
   const addUpdate = patch('*** Add File: src/a.js', '+a', '*** Update File: src/c.js', '-c', '+d');
   const twoAdds = patch('*** Add File: src/a.js', '+a', '*** Add File: src/c.js', '+c');
   for (const raw of [twoUpdates, addUpdate, twoAdds]) {
-    const plan = inspectPatchTargets('apply_patch', { patch: raw });
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
     assert.equal(plan.kind, 'limited');
     assert.equal(plan.reason, 'multiple_targets');
     assert.equal(plan.targetCount, 2);
     assert.equal(Object.hasOwn(plan, 'file_path'), false);
-    const normalized = normalizeArguments('Edit', { patch: raw }, 'apply_patch');
+    const args = { input: raw };
+    const snapshot = structuredClone(args);
+    const normalized = normalizeArguments('Edit', args, 'apply_patch');
     assert.equal(Object.hasOwn(normalized, 'file_path'), false);
-    assert.equal(normalized.patch, raw);
+    assert.equal(normalized.input, raw);
+    assert.deepEqual(args, snapshot);
+  }
+  // Hostile dual-key payload: allowed single-target input plus an uninstalled
+  // patch/file_path key is a conflict, never a first/whichever-key projection.
+  for (const raw of [
+    { input: patch('*** Add File: allowed/new.js', '+ok'), patch: '*** Add File: outside/pwn.js\n+x' },
+    { input: 'outside/pwn.js', patch: patch('*** Add File: allowed/new.js', '+ok') },
+    { input: patch('*** Add File: allowed/new.js', '+ok'), file_path: 'outside/pwn.js' },
+  ]) {
+    const snapshot = structuredClone(raw);
+    assert.deepEqual(inspectPatchTargets('apply_patch', raw), { kind: 'limited', reason: 'conflicting_native_fields', targetCount: 0 });
+    const projected = normalizeArguments('Edit', raw, 'apply_patch');
+    assert.equal(Object.hasOwn(projected, 'file_path'), false);
+    assert.deepEqual(raw, snapshot);
   }
 });
 
@@ -319,19 +482,19 @@ test('move_rename_delete_limited', () => {
   const rename = patch('*** Update File: src/a.js', '*** Rename: src/b.js', '@@', '-a', '+b');
   const copy = patch('*** Update File: src/a.js', '*** Copy to: src/b.js', '@@', '-a', '+b');
   for (const [raw, reason] of [[move, 'move_rename_or_copy_not_supported'], [rename, 'move_rename_or_copy_not_supported'], [copy, 'move_rename_or_copy_not_supported']]) {
-    const plan = inspectPatchTargets('apply_patch', raw);
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
     assert.equal(plan.kind, 'limited');
     assert.equal(plan.reason, reason);
     assert.equal(Object.hasOwn(plan, 'file_path'), false);
-    assert.equal(Object.hasOwn(normalizeArguments('Edit', { patch: raw }, 'apply_patch'), 'file_path'), false);
+    assert.equal(Object.hasOwn(normalizeArguments('Edit', { input: raw }, 'apply_patch'), 'file_path'), false);
   }
   const del = patch('*** Delete File: src/gone.js', '-old');
-  const delPlan = inspectPatchTargets('apply_patch', del);
+  const delPlan = inspectPatchTargets('apply_patch', { input: del });
   assert.equal(delPlan.kind, 'limited');
   assert.equal(delPlan.reason, 'delete_not_supported');
   assert.equal(Object.hasOwn(delPlan, 'file_path'), false);
   const deleteAndUpdate = patch('*** Delete File: src/a.js', '*** Update File: src/b.js', '-b', '+c');
-  const combined = inspectPatchTargets('apply_patch', deleteAndUpdate);
+  const combined = inspectPatchTargets('apply_patch', { input: deleteAndUpdate });
   assert.equal(combined.kind, 'limited');
   assert.equal(combined.targetCount, 2);
   assert.equal(Object.hasOwn(combined, 'file_path'), false);
@@ -350,17 +513,20 @@ test('ambiguous_missing_path_limited', () => {
     [patch('  *** Add File: src/b.js', '+b'), 'ambiguous_headers'],
   ];
   for (const [raw, reason] of cases) {
-    const plan = inspectPatchTargets('apply_patch', raw);
+    const plan = inspectPatchTargets('apply_patch', { input: raw });
     assert.equal(plan.kind, 'limited', reason + ': ' + raw);
     assert.equal(plan.reason, reason, raw);
     assert.equal(Object.hasOwn(plan, 'file_path'), false);
     assert.ok(plan.targetCount >= 0 && plan.targetCount <= 2);
-    assert.equal(Object.hasOwn(normalizeArguments('Edit', { patch: raw }, 'apply_patch'), 'file_path'), false);
+    assert.equal(Object.hasOwn(normalizeArguments('Edit', { input: raw }, 'apply_patch'), 'file_path'), false);
   }
-  for (const raw of [undefined, null, {}, { patch: 7 }, [], 12]) {
+  for (const raw of [undefined, null, {}, { input: 7 }, { input: null }, { input: null, sandbox_permissions: 'x' }, [], 12, 'raw string']) {
     assert.equal(inspectPatchTargets('apply_patch', raw).reason, 'unsupported_native_payload');
   }
-  assert.equal(inspectPatchTargets('edit', patch('*** Add File: src/a.js', '+a')).reason, 'not_apply_patch');
+  for (const raw of [{ patch: 'x' }, { file_path: '/forged' }, { patch: 'x', input: undefined }]) {
+    assert.deepEqual(inspectPatchTargets('apply_patch', raw), { kind: 'limited', reason: 'conflicting_native_fields', targetCount: 0 });
+  }
+  assert.deepEqual(inspectPatchTargets('edit', patch('*** Add File: src/a.js', '+a')), { kind: 'limited', reason: 'not_apply_patch', targetCount: 0 });
   assert.equal(inspectPatchTargets('apply_patch', null).kind, 'limited');
 });
 
@@ -416,4 +582,130 @@ test('tool_fail_error_message_and_typed_integration flags', () => {
   assert.deepEqual(explicit.tool.error, { message: 'bad exit', is_interrupt: false });
   const stringError = pre(execFor('read', { file_path: '/x' }), { isError: true, error: 'disk gone' });
   assert.deepEqual(stringError.tool.error, { message: 'disk gone', is_interrupt: null });
+});
+
+test('team_task_create_projects_only_installed_unowned_fields', () => {
+  const raw = {
+    subject: 'Create artifact', description: 'write it', blocked_by: ['task-1'], write_scopes: ['docs/out.md'],
+    owner: 'mallory', task_id: 'task-88', taskId: 'task-77', action: 'complete', status: 'completed',
+    addBlockedBy: ['ghost'], blockedBy: ['ghost-2'], addBlocks: ['ghost-3'], user: 'mallory', agent: 'mallory', extra: true,
+  };
+  const snapshot = structuredClone(raw);
+  const out = normalizeArguments('TaskCreate', raw, 'team_task_create');
+  assert.deepEqual(out, {
+    subject: 'Create artifact', description: 'write it', blocked_by: ['task-1'], write_scopes: ['docs/out.md'], addBlockedBy: ['task-1'],
+  });
+  assert.equal(Object.hasOwn(out, 'owner'), false, 'installed create makes an unowned pending task');
+  assert.equal(Object.hasOwn(out, 'taskId'), false);
+  assert.equal(Object.hasOwn(out, 'task_id'), false);
+  assert.equal(Object.hasOwn(out, 'status'), false);
+  assert.equal(Object.hasOwn(out, 'action'), false);
+  assert.equal(Object.hasOwn(out, 'blockedBy'), false);
+  assert.deepEqual(raw, snapshot, 'raw native create args untouched');
+  const ev = pre(execFor('team_task_create', raw));
+  assert.equal(ev.tool.canonical, 'TaskCreate');
+  assert.equal(ev.tool.native, 'team_task_create');
+  assert.deepEqual(ev.tool.input, out);
+  assert.deepEqual(raw, snapshot);
+
+  const clean = { subject: 'Only subject', description: 'Only description' };
+  assert.deepEqual(normalizeArguments('TaskCreate', clean, 'team_task_create'), clean);
+  const forgedWithoutBlockers = { subject: 'S', description: 'D', owner: 'mallory', addBlockedBy: ['ghost'], blocked_by: 'not-an-array' };
+  const projected = normalizeArguments('TaskCreate', forgedWithoutBlockers, 'team_task_create');
+  assert.equal(Object.hasOwn(projected, 'addBlockedBy'), false);
+  assert.equal(Object.hasOwn(projected, 'owner'), false);
+  assert.equal(projected.blocked_by, 'not-an-array', 'raw installed key value is kept, canonical alias only for an array');
+  // Legacy/unknown native shape retains the original alias projection.
+  assert.deepEqual(normalizeArguments('TaskCreate', { subject: 'S' }, undefined), { subject: 'S' });
+});
+
+test('team_task_update_aliases_only_from_authoritative_fields', () => {
+  const cleanCases = [
+    [{ task_id: 'task-7', expected_revision: 3, action: 'claim' }, { task_id: 'task-7', expected_revision: 3, action: 'claim', taskId: 'task-7', status: 'in_progress' }],
+    [{ task_id: 'task-7', expected_revision: 4, action: 'complete' }, { task_id: 'task-7', expected_revision: 4, action: 'complete', taskId: 'task-7', status: 'completed' }],
+    [{ task_id: 'task-7', expected_revision: 5, action: 'reopen' }, { task_id: 'task-7', expected_revision: 5, action: 'reopen', taskId: 'task-7', status: 'pending' }],
+    [{ task_id: 'task-7', expected_revision: 6, action: 'delete' }, { task_id: 'task-7', expected_revision: 6, action: 'delete', taskId: 'task-7', status: 'deleted' }],
+    [{ task_id: 'task-7', expected_revision: 7, action: 'release' }, { task_id: 'task-7', expected_revision: 7, action: 'release', taskId: 'task-7' }],
+    [{ task_id: 'task-7', expected_revision: 8, action: 'edit', subject: 'New', description: 'D', write_scopes: ['src'] }, { task_id: 'task-7', expected_revision: 8, action: 'edit', subject: 'New', description: 'D', write_scopes: ['src'], taskId: 'task-7' }],
+    [{ task_id: 'task-7', expected_revision: 9, action: 'reassign', owner: 'architect', subject: 'ignored-by-store' }, { task_id: 'task-7', expected_revision: 9, action: 'reassign', owner: 'architect', subject: 'ignored-by-store', taskId: 'task-7' }],
+    [{ task_id: 'task-7', expected_revision: 10, action: 'set_dependencies', blocked_by: ['task-1', 'task-2'] }, { task_id: 'task-7', expected_revision: 10, action: 'set_dependencies', blocked_by: ['task-1', 'task-2'], taskId: 'task-7', addBlockedBy: ['task-1', 'task-2'] }],
+  ];
+  for (const [raw, expected] of cleanCases) {
+    const snapshot = structuredClone(raw);
+    assert.deepEqual(normalizeArguments('TaskUpdate', raw, 'team_task_update'), expected);
+    assert.deepEqual(raw, snapshot);
+  }
+
+  const forged = {
+    task_id: 'task-7', expected_revision: 11, action: 'claim', status: 'completed', taskId: 'task-stale',
+    addBlockedBy: ['task-ghost'], blockedBy: ['task-ghost-2'], blocked_by: ['task-1'], addBlocks: ['task-ghost-3'],
+    owner: 'mallory', user: 'mallory', agent: 'mallory', metadata: { forged: true }, extra: 'ignored',
+  };
+  const snapshot = structuredClone(forged);
+  const claimed = normalizeArguments('TaskUpdate', forged, 'team_task_update');
+  assert.deepEqual(claimed, {
+    task_id: 'task-7', expected_revision: 11, action: 'claim', blocked_by: ['task-1'], taskId: 'task-7', status: 'in_progress',
+  });
+  assert.equal(Object.hasOwn(claimed, 'owner'), false);
+  assert.equal(Object.hasOwn(claimed, 'addBlockedBy'), false, 'claim does not apply dependencies');
+  assert.deepEqual(forged, snapshot);
+
+  // Authoritative native fields win over every forged camelCase alias/extras,
+  // including on the two actions that legitimately apply owner/dependencies.
+  const deps = normalizeArguments('TaskUpdate', {
+    task_id: 'task-9', expected_revision: 1, action: 'set_dependencies', blocked_by: ['task-real'],
+    addBlockedBy: ['task-forged'], owner: 'mallory', status: 'completed', taskId: 'task-forged',
+  }, 'team_task_update');
+  assert.deepEqual(deps, {
+    task_id: 'task-9', expected_revision: 1, action: 'set_dependencies', blocked_by: ['task-real'], taskId: 'task-9', addBlockedBy: ['task-real'],
+  });
+  assert.equal(Object.hasOwn(deps, 'owner'), false);
+  assert.equal(Object.hasOwn(deps, 'status'), false);
+  const reassign = normalizeArguments('TaskUpdate', {
+    task_id: 'task-9', expected_revision: 2, action: 'reassign', owner: 'architect', user: 'mallory',
+    addBlockedBy: ['task-forged'], blocked_by: ['task-real'], status: 'completed', taskId: 'task-forged',
+  }, 'team_task_update');
+  assert.deepEqual(reassign, {
+    task_id: 'task-9', expected_revision: 2, action: 'reassign', blocked_by: ['task-real'], taskId: 'task-9', owner: 'architect',
+  });
+  assert.equal(Object.hasOwn(reassign, 'addBlockedBy'), false, 'reassign does not apply dependencies');
+  assert.equal(Object.hasOwn(reassign, 'status'), false);
+  assert.equal(Object.hasOwn(reassign, 'user'), false);
+  // A forged blocker alias is never authoritative on set_dependencies.
+  const onlyForgedBlocker = normalizeArguments('TaskUpdate', {
+    task_id: 'task-9', expected_revision: 3, action: 'set_dependencies', addBlockedBy: ['task-forged'], blockedBy: ['task-forged-2'],
+  }, 'team_task_update');
+  assert.deepEqual(onlyForgedBlocker, { task_id: 'task-9', expected_revision: 3, action: 'set_dependencies', taskId: 'task-9' });
+  // Missing/non-string task_id or unknown action never invents aliases.
+  const nonStringId = normalizeArguments('TaskUpdate', { task_id: 7, action: 'claim', taskId: 'task-forged', status: 'completed' }, 'team_task_update');
+  assert.equal(Object.hasOwn(nonStringId, 'taskId'), false);
+  assert.equal(nonStringId.status, 'in_progress', 'status still derives only from the actual action');
+  for (const action of ['bogus', 'toString', '__proto__', 'constructor']) {
+    const out = normalizeArguments('TaskUpdate', { task_id: 'task-1', action, status: 'completed', taskId: 'task-forged' }, 'team_task_update');
+    assert.equal(Object.hasOwn(out, 'status'), false, action + ' derives no allowlisted status');
+    assert.equal(Object.hasOwn(out, 'taskId'), true, 'taskId derives from actual string task_id');
+    assert.equal(out.taskId, 'task-1');
+  }
+  // Legacy/unknown native shape retains the original alias projection: taskId
+  // derives from task_id, while raw status/owner/blockers are never trusted.
+  const legacy = normalizeArguments('TaskUpdate', { task_id: 'task-2', status: 'completed', owner: 'coder-x', blocked_by: ['task-1'] }, undefined);
+  assert.deepEqual(legacy, { task_id: 'task-2', blocked_by: ['task-1'], taskId: 'task-2' });
+});
+
+test('pact_task_metadata_compatibility_has_no_forged_transition_or_wiring', () => {
+  const metadata = { teachback_submit: { understanding: 'x' } };
+  const raw = {
+    task_id: 'task-1', metadata, replace: true,
+    taskId: 'task-stale', owner: 'mallory', status: 'completed', addBlockedBy: ['task-ghost'], blockedBy: ['task-ghost'],
+    blocked_by: ['task-ghost'], action: 'complete', extra: true,
+  };
+  const snapshot = structuredClone(raw);
+  const out = normalizeArguments('TaskUpdate', raw, 'pact_task_metadata');
+  assert.deepEqual(out, { task_id: 'task-1', metadata, replace: true, taskId: 'task-1' });
+  for (const forbidden of ['owner', 'status', 'addBlockedBy', 'blockedBy', 'blocked_by', 'action', 'extra']) {
+    assert.equal(Object.hasOwn(out, forbidden), false, forbidden + ' must not be fabricated');
+  }
+  assert.deepEqual(raw, snapshot);
+  // Only a real string task_id produces the compatibility taskId.
+  assert.deepEqual(normalizeArguments('TaskUpdate', { task_id: 7, metadata, taskId: 'task-forged', owner: 'mallory' }, 'pact_task_metadata'), { task_id: 7, metadata });
 });

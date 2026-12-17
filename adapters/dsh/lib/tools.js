@@ -102,13 +102,27 @@ function limitedPatch(reason, targetCount = 0) {
 }
 
 /**
+ * Own argument keys of the installed apply_patch tool. Its declared DTO is
+ * ApplyPatchArgs extends FsEscalationArgs: input is the patch text and the two
+ * escalation fields are optional host policy inputs. They are legitimate on
+ * the wire but never contribute to patch target discovery or file_path
+ * projection.
+ */
+const INSTALLED_APPLY_PATCH_KEYS = new Set(['input', 'sandbox_permissions', 'justification']);
+
+/** Installed fs tools all take file_path themselves; path is never an alias for them. */
+const INSTALLED_FILE_PATH_NATIVES = new Set(['read', 'read_image', 'write', 'edit', 'str_replace_editor', 'apply_patch']);
+
+/**
  * Inspect an apply_patch payload and decide whether the pinned single-path
  * trackers can be told exactly one target with no ambiguity.
  *
- * Accepted native shapes: a raw patch string, or the documented object
- * payload { patch: string }. Everything else is conservatively limited.
- * The returned plan is hook-facing metadata only; the native args/value are
- * never changed. Only a single Add File or Update File target is trackable.
+ * Only the installed DTO object is authoritative: { input: string } plus the
+ * optional sandbox_permissions / justification escalation fields. Any other
+ * own key (including patch or a forged file_path / tracking alias) is a
+ * conflicting native payload and is refused as limited, with no target. The
+ * returned plan is hook-facing metadata only; native args/value are never
+ * changed. Only a single Add File or Update File target in input is trackable.
  * Zero/multiple targets, Delete, Move/Rename/Copy, malformed grammar or
  * ambiguous headers produce a bounded limited plan with no file_path.
  */
@@ -116,15 +130,23 @@ export function inspectPatchTargets(native, args) {
   if (native !== 'apply_patch') {
     return limitedPatch('not_apply_patch', 0);
   }
-  let text;
-  if (typeof args === 'string') {
-    text = args;
-  } else if (args !== null && typeof args === 'object' && !Array.isArray(args)
-    && typeof args.patch === 'string') {
-    text = args.patch;
-  } else {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     return limitedPatch('unsupported_native_payload', 0);
   }
+  const ownKeys = Reflect.ownKeys(args);
+  if (ownKeys.some((key) => typeof key !== 'string' || !INSTALLED_APPLY_PATCH_KEYS.has(key))) {
+    return limitedPatch('conflicting_native_fields', 0);
+  }
+  if (!ownKeys.includes('input') || typeof args.input !== 'string') {
+    return limitedPatch('unsupported_native_payload', 0);
+  }
+  for (const escalationKey of ['sandbox_permissions', 'justification']) {
+    if (ownKeys.includes(escalationKey) && args[escalationKey] !== undefined
+      && typeof args[escalationKey] !== 'string') {
+      return limitedPatch('unsupported_native_payload', 0);
+    }
+  }
+  const text = args.input;
   if (text.includes('\u0000')) return limitedPatch('malformed_patch', 0);
   const lines = text.split(/\r?\n/);
   // Ignore only a final empty line produced by a trailing newline; any other
@@ -273,6 +295,55 @@ const OWNER_NATIVE = new Set(['team_task_create']);
  * Returns a NEW object; the caller's arguments are never mutated.
  */
 function normalizeTaskArguments(args, native) {
+  // Installed team_task_create accepts ONLY subject, description, blocked_by and
+  // write_scopes, and creates an UNOWNED pending task. Project those installed
+  // fields instead of cloning extras: a forged owner/status/task id or a
+  // camelCase addBlockedBy/blockedBy alias must never describe a write the host
+  // did not make. addBlockedBy is derived solely from the native blocked_by.
+  if (native === 'team_task_create') {
+    const out = {};
+    for (const key of ['subject', 'description', 'blocked_by', 'write_scopes']) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) out[key] = args[key];
+    }
+    if (Array.isArray(args.blocked_by)) out.addBlockedBy = args.blocked_by;
+    return out;
+  }
+  // Installed team_task_update carries task_id/expected_revision/action plus the
+  // action-specific edit/set_dependencies/reassign fields. Only actual installed
+  // keys travel; a raw or injected status/taskId/addBlockedBy/blockedBy/extras
+  // cannot spoof a transition, owner or dependency list. The canonical aliases
+  // below are derived only from those authoritative fields.
+  if (native === 'team_task_update') {
+    const out = {};
+    for (const key of ['task_id', 'expected_revision', 'action', 'subject', 'description', 'blocked_by', 'write_scopes']) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) out[key] = args[key];
+    }
+    if (typeof args.task_id === 'string') out.taskId = args.task_id;
+    if (typeof args.action === 'string' && Object.prototype.hasOwnProperty.call(ACTION_STATUS, args.action)) {
+      const status = ACTION_STATUS[args.action];
+      if (typeof status === 'string') out.status = status;
+    }
+    if (BLOCKER_LIST_ACTIONS.has(args.action) && Array.isArray(args.blocked_by)) {
+      out.addBlockedBy = args.blocked_by;
+    }
+    if (OWNER_ACTIONS.has(args.action) && Object.prototype.hasOwnProperty.call(args, 'owner')) {
+      out.owner = args.owner;
+    }
+    return out;
+  }
+  // The bridge-owned metadata tool accepts task_id, metadata and replace only.
+  // It is surfaced as TaskUpdate metadata compatibility, never as an owner,
+  // status transition or blocker write.
+  if (native === 'pact_task_metadata') {
+    const out = {};
+    for (const key of ['task_id', 'metadata', 'replace']) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) out[key] = args[key];
+    }
+    if (typeof args.task_id === 'string') out.taskId = args.task_id;
+    return out;
+  }
+  // Legacy/upstream-shaped TaskCreate/TaskUpdate input (no installed native
+  // name): keep the original alias projection.
   const out = { ...args };
   if (typeof args.task_id === 'string') {
     out.taskId = args.task_id;
@@ -280,9 +351,9 @@ function normalizeTaskArguments(args, native) {
     delete out.taskId;
   }
   delete out.status;
-  if (typeof args.action === 'string') {
+  if (typeof args.action === 'string' && Object.prototype.hasOwnProperty.call(ACTION_STATUS, args.action)) {
     const status = ACTION_STATUS[args.action];
-    if (status) out.status = status;
+    if (typeof status === 'string') out.status = status;
   }
   const appliesBlockers =
     BLOCKER_LIST_NATIVE.has(native) || BLOCKER_LIST_ACTIONS.has(args.action);
@@ -291,12 +362,6 @@ function normalizeTaskArguments(args, native) {
   } else {
     delete out.addBlockedBy;
   }
-  // G-40 (ruling A): DSH's store applies the owner only on create and reassign;
-  // on the other writes it discards it. An owner carried alongside addBlockedBy
-  // is the composite shared/dispatch_helpers.py:319-327 reads as terminal
-  // dispatch wiring -- which handoff_ordering_gate denies and task_lifecycle_gate
-  // E1 watches -- for a write that never wired a dependency. Keep the owner only
-  // where the store applies it so the frame describes the call DSH performs.
   const appliesOwner = OWNER_NATIVE.has(native) || OWNER_ACTIONS.has(args.action);
   if (!appliesOwner) delete out.owner;
   return out;
@@ -318,29 +383,46 @@ function normalizeTaskArguments(args, native) {
 export function normalizeArguments(canonical, rawArgs, native) {
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   if (canonical === 'Skill' && native === 'skill') {
-    // Explicit upstream-shaped args.skill wins; never overwrite a non-empty
-    // string. Only the two hook-kind skill names are mapped, and name plus
-    // every other key are preserved.
-    if ((typeof args.skill !== 'string' || args.skill.length === 0)
-      && typeof args.name === 'string'
+    // Installed skill takes only name; args.skill is never model input. Delete
+    // any forged skill first, then derive it solely from the actual short name.
+    delete args.skill;
+    if (typeof args.name === 'string'
       && Object.prototype.hasOwnProperty.call(SKILL_HOOK_ALIASES, args.name)) {
       args.skill = SKILL_HOOK_ALIASES[args.name];
     }
   }
-  if (FILE_TOOLS.has(canonical) && typeof args.file_path !== 'string') {
-    if (typeof args.path === 'string') args.file_path = args.path;
+  if (native === 'str_replace_editor') {
+    // Installed str_replace_editor addresses its target only through path; a
+    // raw file_path is not an installed field and never wins. Blank/non-string
+    // path values produce no hook-facing target.
+    delete args.file_path;
+    if (typeof args.path === 'string' && args.path.trim().length > 0) {
+      args.file_path = args.path;
+    }
   }
-  if (native === 'apply_patch' && canonical === 'Edit'
-    && (typeof args.file_path !== 'string' || args.file_path.length === 0)) {
-    const plan = inspectPatchTargets(native, rawArgs);
-    if (plan.kind === 'single') args.file_path = plan.file_path;
+  // Legacy/upstream-shaped file tools may still spell the path 'path'. Installed
+  // fs tools require file_path themselves, and apply_patch is handled below, so
+  // none of them may gain a synthesized file_path from an uninstalled alias.
+  if (FILE_TOOLS.has(canonical) && !INSTALLED_FILE_PATH_NATIVES.has(native)
+    && typeof args.file_path !== 'string' && typeof args.path === 'string') {
+    args.file_path = args.path;
+  }
+  if (native === 'apply_patch') {
+    // The hook-facing target is projected only from the installed input DTO.
+    // Always drop any raw/injected file_path first, including for limited plans.
+    delete args.file_path;
+    if (canonical === 'Edit') {
+      const plan = inspectPatchTargets(native, rawArgs);
+      if (plan.kind === 'single') args.file_path = plan.file_path;
+    }
   }
   // terminal_send's text is the command the PTY will execute, including when
   // submit === false: the staged text is a pending execution and the next
-  // submit runs it, so it must be gate-visible now. Without this synthesis a
-  // staged `git push --force` reaches the shell with no merge_guard_pre verdict.
-  if (native === 'terminal_send' && canonical === 'Bash' && typeof args.text === 'string') {
-    args.command = args.text;
+  // submit runs it, so it must be gate-visible now. Installed terminal_send has
+  // no command argument: delete any forged one before deriving from text.
+  if (native === 'terminal_send' && canonical === 'Bash') {
+    delete args.command;
+    if (typeof args.text === 'string') args.command = args.text;
   }
   if (TASK_WRITE_TOOLS.has(canonical)) return normalizeTaskArguments(args, native);
   return args;

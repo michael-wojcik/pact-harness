@@ -1016,34 +1016,362 @@ export function sha256Hex(text) {
   return crypto.createHash('sha256').update(utf8SurrogatePass(String(text))).digest('hex');
 }
 
-function bestEffortPinState(document) {
-  try {
-    const rows = scanRows(document);
-    const fences = classifyFences(rows);
-    if (!fences.unknown) {
-      const starts = [];
-      const ends = [];
-      rows.forEach((row, index) => {
-        if (row.kind !== 'prose') return;
-        if (row.content.trim() === PINNED_START_MARKER) starts.push(index);
-        if (row.content.trim() === PINNED_END_MARKER) ends.push(index);
-      });
-      if (starts.length === 1 && ends.length === 1 && starts[0] < ends[0]) {
-        const inner = rows.slice(starts[0] + 1, ends[0]);
-        const hasHeading = inner.some((row) => row.kind === 'prose' && row.content.trim() === '## Pinned Context');
-        if (!hasHeading) return { state: 'not_found', count: null };
-        // Count only rows in the final document; a prior baseline's count/state is
-        // never trusted as evidence about this document.
-        let estimate = 0;
-        for (const row of inner) {
-          if (row.kind === 'prose' && /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+\S/.test(row.content)) estimate += 1;
+// ── Pinned pin-state parity ────────────────────────────────────────────────
+// Faithful JavaScript port of the pinned marker locator and pin count used by
+// shared.claude_md_drift._pin_state: shared.claude_md_markers.parse/find_block/
+// find_section/find_lines, staleness.locate_pinned, and the pins_in_rows count
+// from pin_caps.section_pins. Keep this in sync with the vendored source; the
+// test suite compares it against the real pinned Python _pin_state oracle.
+const MEMORY_START_MARKER = '<!-- PACT_MEMORY_START -->';
+const MEMORY_END_MARKER = '<!-- PACT_MEMORY_END -->';
+const MANAGED_START_MARKER = '<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->';
+const MANAGED_END_MARKER = '<!-- PACT_MANAGED_END -->';
+const PINNED_STOP_PREFIXES = ['<!-- PACT_MEMORY_', '<!-- PACT_MANAGED_', '<!-- PACT_ROUTING_', '<!-- SESSION_'];
+const MD_PROSE = 'PROSE';
+const MD_FENCE = 'FENCE';
+const MD_CODE = 'CODE';
+const MD_UNKNOWN = 'UNKNOWN';
+const MARKDOWN_OPENER = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/;
+const MARKDOWN_CONTAINER_FENCE = /^ {0,3}(?:>[ \t]*|(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)+(?:\x60{3,}[^\x60]*|~{3,}[^\n]*)$/;
+const MARKDOWN_REST_OF_COMMENT = /^(?:(?!-->)[^\n])*-->[ \t]*$/;
+const MARKDOWN_HTML_BLOCKS = Object.freeze([
+  Object.freeze({ start: /^ {0,3}<(?:script|pre|style|textarea)(?:[ \t>]|$)/iu, end: /<\/(?:script|pre|style|textarea)>/iu }),
+  Object.freeze({ start: /^ {0,3}<!--/, end: /-->/ }),
+  Object.freeze({ start: /^ {0,3}<\?/, end: /\?>/ }),
+  Object.freeze({ start: /^ {0,3}<![A-Za-z]/, end: />/ }),
+  Object.freeze({ start: /^ {0,3}<!\[CDATA\[/, end: /\]\]>/ }),
+]);
+const MARKDOWN_COMMENT_START = /^ {0,3}<!--/;
+// Python re's Unicode \s set (rows contain no CR/LF terminators).
+const PYTHON_REGEX_SPACE = '[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+const PINNED_CONTEXT_HEADING = new RegExp('^## Pinned Context' + PYTHON_REGEX_SPACE + '*$');
+const PINNED_CONTEXT_TERMINATOR = new RegExp('#{1,2}' + PYTHON_REGEX_SPACE);
+const PIN_HEADING_ROW = /^### /;
+
+function matchesAtStart(pattern, content) {
+  if (pattern.global || pattern.sticky) pattern.lastIndex = 0;
+  const match = pattern.exec(content);
+  return match !== null && match.index === 0;
+}
+
+function markdownOpener(content) {
+  const match = MARKDOWN_OPENER.exec(content);
+  if (match === null) return null;
+  if (match[1][0] === '\x60' && match[2].includes('\x60')) return null;
+  return match[1];
+}
+
+function markdownFenceCloses(content, fence) {
+  const stripped = content.replace(/^ +/, '');
+  if (content.length - stripped.length > 3) return false;
+  let run = 0;
+  while (stripped[run] === fence[0]) run += 1;
+  return run >= fence.length && /^[ \t]*$/.test(stripped.slice(run));
+}
+
+function markdownTokenAtEdge(content, endPattern) {
+  const edge = content.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
+  const flags = endPattern.flags.includes('g') ? endPattern.flags : endPattern.flags + 'g';
+  const scanner = new RegExp(endPattern.source, flags);
+  let match;
+  while ((match = scanner.exec(edge)) !== null) {
+    if (match.index === 0 || match.index + match[0].length === edge.length) return true;
+    if (match[0].length === 0) scanner.lastIndex += 1;
+  }
+  return false;
+}
+
+function markdownStartsStructure(content) {
+  if (markdownOpener(content) !== null || MARKDOWN_CONTAINER_FENCE.test(content)) return true;
+  for (const block of MARKDOWN_HTML_BLOCKS) {
+    if (block.start.test(content)) return !block.end.test(content);
+  }
+  return false;
+}
+
+/**
+ * Port of shared.claude_md_markers._classify: CommonMark top-level fences,
+ * HTML block types 1-5 for fence suppression/visibility, and the earliest
+ * UNKNOWN boundary. Boundary rows become UNKNOWN (never hidden).
+ */
+function classifyMarkdownRows(contents) {
+  const kinds = [];
+  const inHtml = new Array(contents.length).fill(false);
+  let fence = null;
+  let htmlEnd = null;
+  let htmlType = 0;
+  let htmlStart = 0;
+  let htmlCovers = false;
+  let firstOpener = null;
+  const candidates = [];
+  for (let row = 0; row < contents.length; row += 1) {
+    const content = contents[row];
+    if (fence !== null) {
+      if (markdownFenceCloses(content, fence)) {
+        fence = null;
+        kinds.push(MD_FENCE);
+      } else {
+        kinds.push(MD_CODE);
+      }
+      continue;
+    }
+    kinds.push(MD_PROSE);
+    if (htmlEnd !== null) {
+      htmlCovers = htmlCovers || markdownStartsStructure(content);
+      if (htmlEnd.test(content)) {
+        if (MARKDOWN_COMMENT_START.test(content)) candidates.push([htmlStart, 'COMMENT_BOUNDARY']);
+        if (htmlType !== 4 && markdownTokenAtEdge(content, htmlEnd)) {
+          for (let hidden = htmlStart; hidden <= row; hidden += 1) inHtml[hidden] = true;
+        } else if (htmlCovers) {
+          candidates.push([htmlStart, 'HTML_HIDES_FENCE']);
         }
-        return { state: 'found', count: estimate };
+        htmlEnd = null;
+      }
+      continue;
+    }
+    const opened = markdownOpener(content);
+    if (opened !== null) {
+      fence = opened;
+      kinds[row] = MD_FENCE;
+      if (firstOpener === null) firstOpener = row;
+      continue;
+    }
+    if (MARKDOWN_CONTAINER_FENCE.test(content)) {
+      candidates.push([row, 'CONTAINER_FENCE']);
+      continue;
+    }
+    for (let index = 0; index < MARKDOWN_HTML_BLOCKS.length; index += 1) {
+      const block = MARKDOWN_HTML_BLOCKS[index];
+      if (block.start.test(content)) {
+        if (!block.end.test(content)) {
+          htmlEnd = block.end;
+          htmlType = index + 1;
+          htmlStart = row;
+          htmlCovers = false;
+        }
+        break;
       }
     }
-  } catch { /* fall back below */ }
-  // Unknown/malformed fence or marker structure falls back to the conservative
-  // not_found state with count None; a stale prior count is never carried.
+  }
+  if (fence !== null) candidates.push([firstOpener, 'UNCLOSED_FENCE']);
+  if (htmlEnd !== null && htmlCovers) candidates.push([htmlStart, 'UNCLOSED_HTML']);
+  if (candidates.length === 0) return { kinds, inHtml, boundary: null, cause: null };
+  let best = candidates[0];
+  for (let index = 1; index < candidates.length; index += 1) {
+    if (candidates[index][0] < best[0]) best = candidates[index];
+  }
+  return { kinds, inHtml, boundary: best[0], cause: best[1] };
+}
+
+function parsePinnedMarkdown(text) {
+  const contents = scanRows(text).map((row) => row.content);
+  const { kinds, inHtml, boundary, cause } = classifyMarkdownRows(contents);
+  const lines = contents.map((content, row) => (
+    boundary === null || row < boundary
+      ? { row, content, kind: kinds[row], inHtml: inHtml[row] }
+      : { row, content, kind: MD_UNKNOWN, inHtml: false }
+  ));
+  return { lines, boundary, boundaryCause: cause };
+}
+
+function markdownRowsInScope(doc, scope) {
+  if (scope === null || scope === undefined) return doc.lines;
+  const rows = [];
+  for (let row = scope.first; row <= scope.last; row += 1) rows.push(doc.lines[row]);
+  return rows;
+}
+
+function markdownScopeKnown(doc, scope = null) {
+  return markdownRowsInScope(doc, scope).every((line) => line.kind !== MD_UNKNOWN);
+}
+
+function markdownCodeSpanRegions(content) {
+  const runs = [];
+  const scanner = /(\\*)(\x60+)/g;
+  let match;
+  while ((match = scanner.exec(content)) !== null) {
+    const start = match.index + match[1].length;
+    const end = start + match[2].length;
+    runs.push({ start, end, escaped: match[1].length % 2 === 1 });
+  }
+  const regions = [];
+  let index = 0;
+  while (index < runs.length) {
+    const open = runs[index];
+    const width = open.end - open.start - (open.escaped ? 1 : 0);
+    let partner = null;
+    if (width > 0) {
+      for (let next = index + 1; next < runs.length; next += 1) {
+        if (runs[next].end - runs[next].start === width) { partner = next; break; }
+      }
+    }
+    if (partner === null) { index += 1; continue; }
+    regions.push([open.end, runs[partner].start]);
+    index = partner + 1;
+  }
+  return regions;
+}
+
+function markdownHasStray(content, literal) {
+  let regions = null;
+  let position = content.indexOf(literal);
+  while (position !== -1) {
+    if (regions === null) regions = markdownCodeSpanRegions(content);
+    const end = position + literal.length;
+    if (!regions.some(([lo, hi]) => lo <= position && end <= hi)) return true;
+    position = content.indexOf(literal, position + 1);
+  }
+  return false;
+}
+
+function isMarkdownMarkerLine(line, literal) {
+  if (line.kind !== MD_PROSE) return false;
+  const stripped = line.content.replace(/^ +/, '');
+  if (line.content.length - stripped.length > 3 || !stripped.startsWith(literal)) return false;
+  const rest = stripped.slice(literal.length);
+  if (literal.endsWith('-->')) return rest.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '') === '';
+  return MARKDOWN_REST_OF_COMMENT.test(rest);
+}
+
+function markdownMarkerRows(doc, literal, scope = null) {
+  if (!literal.startsWith('<!--')) throw new TypeError('pinned marker literals are HTML comments');
+  return markdownRowsInScope(doc, scope)
+    .filter((line) => isMarkdownMarkerLine(line, literal))
+    .map((line) => line.row);
+}
+
+function markdownStrayRows(doc, literals, scope) {
+  return markdownRowsInScope(doc, scope)
+    .filter((line) => line.kind === MD_PROSE
+      && !literals.some((literal) => isMarkdownMarkerLine(line, literal))
+      && literals.some((literal) => markdownHasStray(line.content, literal)))
+    .map((line) => line.row);
+}
+
+function markdownLocated(state, spans = [], cause = null) {
+  return { state, spans, cause };
+}
+
+function markdownUncertainCopy(doc, literals, scope) {
+  for (const line of markdownRowsInScope(doc, scope)) {
+    if (line.kind !== MD_UNKNOWN) continue;
+    for (const literal of literals) {
+      if (markdownHasStray(line.content, literal)) {
+        return markdownLocated('UNKNOWN', [], doc.boundaryCause || 'UNKNOWN');
+      }
+    }
+  }
+  return null;
+}
+
+/** Port of Document.find_block: marker-literal pairing under stray/nesting/uncertainty rules. */
+function findMarkdownBlock(doc, startLiteral, endLiteral, scope = null) {
+  const events = [];
+  for (const row of markdownMarkerRows(doc, startLiteral, scope)) events.push({ row, isStart: true });
+  for (const row of markdownMarkerRows(doc, endLiteral, scope)) events.push({ row, isStart: false });
+  events.sort((left, right) => left.row - right.row || Number(left.isStart) - Number(right.isStart));
+  const strays = markdownStrayRows(doc, [startLiteral, endLiteral], scope);
+  if (strays.length > 0) {
+    const clean = Array.from(new Set(events.map((event) => event.row))).sort((a, b) => a - b);
+    return markdownLocated('MALFORMED', clean.map((row) => [row, row]), 'STRAY');
+  }
+  const pairs = [];
+  let openRow = null;
+  for (const event of events) {
+    if (event.isStart && openRow !== null) return markdownLocated('MALFORMED', [], 'NESTED');
+    if (event.isStart) openRow = event.row;
+    else if (openRow === null) return markdownLocated('MALFORMED', [], 'UNPAIRED');
+    else { pairs.push([openRow, event.row]); openRow = null; }
+  }
+  const known = markdownScopeKnown(doc, scope);
+  if (openRow !== null && known) return markdownLocated('MALFORMED', [], 'UNPAIRED');
+  if (pairs.length > 1) return markdownLocated('DUPLICATE', pairs, 'DUPLICATE');
+  if (openRow !== null) return markdownLocated('UNKNOWN', [], doc.boundaryCause || 'UNKNOWN');
+  if (pairs.length > 0) {
+    return markdownUncertainCopy(doc, [startLiteral, endLiteral], scope) || markdownLocated('FOUND', [pairs[0]]);
+  }
+  if (known) return markdownLocated('ABSENT');
+  return markdownLocated('UNKNOWN', [], doc.boundaryCause || 'UNKNOWN');
+}
+
+/** Port of Document.find_lines: PROSE rows (hidden or not) whose content matches at column 0. */
+function findMarkdownLines(doc, pattern, scope = null) {
+  return markdownRowsInScope(doc, scope)
+    .filter((line) => line.kind === MD_PROSE && matchesAtStart(pattern, line.content))
+    .map((line) => line.row);
+}
+
+/** Port of Document.find_section with unique/commented/terminator/stop-prefix semantics. */
+function findMarkdownSection(doc, headingPattern, terminatorPattern, scope = null, { stopPrefixes = [], unique = false } = {}) {
+  for (const prefix of stopPrefixes) {
+    if (!prefix.startsWith('<!--')) throw new TypeError('pinned stop prefixes are HTML comments');
+  }
+  const matches = findMarkdownLines(doc, headingPattern, scope);
+  const headings = matches.filter((row) => !doc.lines[row].inHtml);
+  if (headings.length === 0) {
+    if (matches.length > 0) return markdownLocated('UNKNOWN', [], 'COMMENTED');
+    if (markdownScopeKnown(doc, scope)) return markdownLocated('ABSENT');
+    return markdownLocated('UNKNOWN', [], doc.boundaryCause || 'UNKNOWN');
+  }
+  const first = headings[0];
+  if (unique && headings.length > 1) {
+    return markdownLocated('DUPLICATE', headings.map((row) => [row, row]), 'DUPLICATE');
+  }
+  const last = scope === null || scope === undefined ? doc.lines.length - 1 : scope.last;
+  for (const line of markdownRowsInScope(doc, { first: first + 1, last })) {
+    const ends = terminatorPattern !== null && line.kind === MD_PROSE && matchesAtStart(terminatorPattern, line.content);
+    if (ends || stopPrefixes.some((prefix) => isMarkdownMarkerLine(line, prefix))) {
+      return markdownLocated('FOUND', [[first, line.row - 1]]);
+    }
+  }
+  if (markdownScopeKnown(doc, { first, last })) return markdownLocated('FOUND', [[first, last]]);
+  return markdownLocated('UNKNOWN', [], doc.boundaryCause || 'UNKNOWN');
+}
+
+function locatePinnedContext(doc, { unique = false } = {}) {
+  const memory = findMarkdownBlock(doc, MEMORY_START_MARKER, MEMORY_END_MARKER);
+  let scope;
+  if (memory.state === 'FOUND') {
+    scope = { first: memory.spans[0][0] + 1, last: memory.spans[0][1] - 1 };
+  } else if (memory.state === 'ABSENT' && !unique) {
+    const managed = findMarkdownBlock(doc, MANAGED_START_MARKER, MANAGED_END_MARKER);
+    scope = managed.state === 'FOUND'
+      ? { first: managed.spans[0][0] + 1, last: managed.spans[0][1] - 1 }
+      : null;
+  } else {
+    return memory;
+  }
+  const pair = findMarkdownBlock(doc, PINNED_START_MARKER, PINNED_END_MARKER, scope);
+  if (pair.state === 'FOUND') {
+    scope = { first: pair.spans[0][0] + 1, last: pair.spans[0][1] - 1 };
+  } else if (pair.state !== 'ABSENT') {
+    return pair;
+  }
+  return findMarkdownSection(doc, PINNED_CONTEXT_HEADING, PINNED_CONTEXT_TERMINATOR, scope, {
+    stopPrefixes: PINNED_STOP_PREFIXES,
+    unique,
+  });
+}
+
+/**
+ * Pinned _pin_state parity: (state, count). count is the number of pins in a
+ * unique FOUND Pinned Context section. pins_in_rows creates one pin per PROSE
+ * row starting '### ' inside that section span; list bullets in bodies are
+ * never pins, fenced headings are not PROSE, and hidden PROSE headings count
+ * exactly as doc.find_lines does in the pinned implementation.
+ */
+export function bestEffortPinState(document) {
+  const doc = parsePinnedMarkdown(document);
+  const located = locatePinnedContext(doc, { unique: true });
+  if (located.state === 'FOUND') {
+    const [heading, last] = located.spans[0];
+    const count = findMarkdownLines(doc, PIN_HEADING_ROW, { first: heading + 1, last: last }).length;
+    return { state: 'found', count };
+  }
+  const memory = findMarkdownBlock(doc, MEMORY_START_MARKER, MEMORY_END_MARKER);
+  if (memory.state === 'ABSENT' && locatePinnedContext(doc, { unique: false }).state === 'FOUND') {
+    return { state: 'no_markers', count: null };
+  }
   return { state: 'not_found', count: null };
 }
 

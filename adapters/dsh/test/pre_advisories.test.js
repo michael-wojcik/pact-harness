@@ -275,13 +275,34 @@ test('limited_patch_enforced_denies_before_worker_with_repair_guidance', async (
       reason: 'content_outside_target', targetCount: 0,
       patch: ['*** Begin Patch', 'not a diff and outside any target', '*** End Patch'].join('\n'),
     },
+    {
+      reason: 'conflicting_native_fields', targetCount: 0,
+      args: {
+        input: ['*** Begin Patch', '*** Add File: allowed/new.txt', '+ok', '*** End Patch'].join('\n'),
+        patch: ['*** Begin Patch', '*** Add File: outside/pwn.txt', '+pwn', '*** End Patch'].join('\n'),
+      },
+    },
+    {
+      reason: 'conflicting_native_fields', targetCount: 0,
+      args: {
+        input: ['*** Begin Patch', '*** Add File: /outside/pwn', '+pwn', '*** End Patch'].join('\n'),
+        patch: ['*** Begin Patch', '*** Add File: allowed', '+ok', '*** End Patch'].join('\n'),
+      },
+    },
+    {
+      reason: 'conflicting_native_fields', targetCount: 0,
+      args: {
+        input: ['*** Begin Patch', '*** Add File: allowed/new.txt', '+ok', '*** End Patch'].join('\n'),
+        file_path: '/outside/pwn.txt',
+      },
+    },
   ];
   for (const variant of limited) {
     const h = makeHarness(t, {
       config: { mode: 'shadow', gates: { worktree_guard: 'enforce' } },
       envelope: v1([inject('must not be delivered on refusal', { gate: 'worktree_guard' })]),
     });
-    const args = { patch: variant.patch };
+    const args = variant.args ?? { input: variant.patch };
     const { result, exec } = await h.pre('apply_patch', args);
     assert.equal(result.kind, 'deny', variant.reason + ' must be refused under worktree_guard enforce');
     assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason'], 'model-visible deny uses the strict PreToolDecision shape');
@@ -296,8 +317,10 @@ test('limited_patch_enforced_denies_before_worker_with_repair_guidance', async (
     assert.equal(h.evaluated.length, 0, 'a limited patch never reaches the worker');
     assert.equal(h.nextCalls, 0, 'a limited patch never reaches tool execution');
     assert.equal(h.injected.length, 0);
-    assert.deepEqual(exec.arguments, args, 'native patch is untouched');
-    assert.equal(exec.arguments.file_path, undefined);
+    assert.deepEqual(exec.arguments, args, 'native DTO is untouched');
+    if (!Object.prototype.hasOwnProperty.call(args, 'file_path')) {
+      assert.equal(exec.arguments.file_path, undefined);
+    }
     const warnings = patchWarnings(h.warnings);
     assert.equal(warnings.length, 1, 'one structured warning per limited call');
     assert.deepEqual(warnings[0], {
@@ -320,7 +343,7 @@ test('single_add_or_update_patch_allowed_and_tracked_under_enforce', async (t) =
       config: { mode: 'shadow', gates: { worktree_guard: 'enforce' } },
       envelope: v1([]),
     });
-    const args = { patch: variant.patch };
+    const args = { input: variant.patch };
     const { result, exec } = await h.pre('apply_patch', args);
     assert.deepEqual(result, ALLOW, 'a single unambiguous Add/Update patch remains allowed');
     assert.equal(h.nextCalls, 1);
@@ -337,24 +360,33 @@ test('single_add_or_update_patch_allowed_and_tracked_under_enforce', async (t) =
 
 test('limited_patch_shadow_and_off_warn_honestly_without_enforcement', async (t) => {
   const patch = ['*** Begin Patch', '*** Add File: one.txt', '+one', '*** Add File: two.txt', '+two', '*** End Patch'].join('\n');
+  const single = ['*** Begin Patch', '*** Add File: allowed/new.txt', '+ok', '*** End Patch'].join('\n');
+  const variants = [
+    { args: { input: patch }, reason: 'multiple_targets', targetCount: 2 },
+    { args: { input: single, file_path: '/outside/forged.txt' }, reason: 'conflicting_native_fields', targetCount: 0 },
+    { args: { input: single, patch: ['*** Begin Patch', '*** Add File: outside/pwn.txt', '+pwn', '*** End Patch'].join('\n') }, reason: 'conflicting_native_fields', targetCount: 0 },
+    { args: { input: ['*** Begin Patch', '*** Add File: /outside/pwn', '+pwn', '*** End Patch'].join('\n'), patch: ['*** Begin Patch', '*** Add File: allowed', '+ok', '*** End Patch'].join('\n') }, reason: 'conflicting_native_fields', targetCount: 0 },
+  ];
   for (const guardMode of ['shadow', 'off']) {
-    const h = makeHarness(t, {
-      config: { mode: 'shadow', enforceGates: [], gates: { worktree_guard: guardMode } },
-      envelope: v1([inject('advisory still allowed here', { gate: 'dispatch_gate' })]),
-    });
-    const args = { patch };
-    const { result, exec } = await h.pre('apply_patch', args);
-    assert.deepEqual(result, ALLOW, guardMode + ' must not refuse the call');
-    assert.equal(h.nextCalls, 1);
-    assert.equal(h.evaluated.length, 1);
-    assert.equal(h.evaluated[0].tool.input.file_path, undefined, 'no fabricated target is presented to hooks');
-    assert.deepEqual(exec.arguments, args);
-    const warnings = patchWarnings(h.warnings);
-    assert.equal(warnings.length, 1);
-    assert.equal(warnings[0].code, 'PATCH_TRACKING_LIMITED');
-    assert.equal(warnings[0].reason, 'multiple_targets');
-    assert.equal(warnings[0].targetCount, 2);
-    assert.equal(warnings[0].worktreeGuardMode, guardMode);
-    assert.equal(h.warnings.some((line) => /refused it before execution/.test(line)), false, 'log never claims enforcement happened');
+    for (const variant of variants) {
+      const h = makeHarness(t, {
+        config: { mode: 'shadow', enforceGates: [], gates: { worktree_guard: guardMode } },
+        envelope: v1([inject('advisory still allowed here', { gate: 'dispatch_gate' })]),
+      });
+      const args = variant.args;
+      const { result, exec } = await h.pre('apply_patch', args);
+      assert.deepEqual(result, ALLOW, guardMode + ' must not refuse the call');
+      assert.equal(h.nextCalls, 1);
+      assert.equal(h.evaluated.length, 1);
+      assert.equal(h.evaluated[0].tool.input.file_path, undefined, 'no fabricated target is presented to hooks');
+      assert.deepEqual(exec.arguments, args, 'raw native arguments, including hostile extras, are untouched');
+      const warnings = patchWarnings(h.warnings);
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].code, 'PATCH_TRACKING_LIMITED');
+      assert.equal(warnings[0].reason, variant.reason);
+      assert.equal(warnings[0].targetCount, variant.targetCount);
+      assert.equal(warnings[0].worktreeGuardMode, guardMode);
+      assert.equal(h.warnings.some((line) => /refused it before execution/.test(line)), false, 'log never claims enforcement happened');
+    }
   }
 });

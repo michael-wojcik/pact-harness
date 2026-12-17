@@ -9,11 +9,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   SESSION_START_MARKER, SESSION_END_MARKER, PINNED_START_MARKER, PINNED_END_MARKER,
   parseManagedOwnership, verifyLiveForeignOwner, ensureSafeTarget, acquireOwnershipLock,
-  deriveTrustedProjectScope, mergeOwnership, computeBaseline, readBaseline, sha256Hex,
+  deriveTrustedProjectScope, bestEffortPinState, mergeOwnership, computeBaseline, readBaseline, sha256Hex,
 } from '../lib/project-memory-guard.js';
 import { HarnessWorker } from '../lib/worker.js';
 
 const T = String.fromCharCode(96);
+const PACT_MEMORY_START = '<!-- PACT_MEMORY_START -->';
+const PACT_MEMORY_END = '<!-- PACT_MEMORY_END -->';
+const PACT_MANAGED_START = '<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->';
+const PACT_MANAGED_END = '<!-- PACT_MANAGED_END -->';
 const guardPath = fileURLToPath(new URL('../lib/project-memory-guard.js', import.meta.url));
 const RESOLVER = { module: 'shared.claude_md_manager', function: 'resolve_managed_document', pluginRoot: '/plugin' };
 
@@ -549,47 +553,122 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   assert.ok(virtualNow - 1000 >= 140, 'virtual budget exhausted only after modeled probes and bounded sleeps');
   assert.equal(JSON.parse(fs.readFileSync(holder.lockPath, 'utf8')).token, holder.token);
   assert.equal(fs.readFileSync(holder.lockPath, 'utf8'), JSON.stringify(stored) + '\n', 'live owner lock bytes untouched');
-  // A real second process blocks until the holding process releases, then acquires.
+  const initialRelease = holder.release();
+  assert.equal(initialRelease.released, true, JSON.stringify(initialRelease));
+  assert.equal(fs.existsSync(holder.lockPath), false, 'initial holder lock removed before later owner-token checks');
+  // Real two-process exclusion with deterministic handoff: the child's injected
+  // synchronous sleep publishes a full WAITING line only after it has actually
+  // observed the held lock and returned from a delayed process-start probe. It
+  // stays inside bounded contention (Atomics.wait polls the parent marker) until
+  // the parent observes that line and releases its own token. No wall-clock race.
   const childCode = [
+    "import fs from 'node:fs';",
     "import { acquireOwnershipLock } from " + JSON.stringify(pathToFileURL(guardPath).href) + ";",
-    "process.stdout.write('GO\\n');",
-    "const started = Date.now();",
-    "const result = acquireOwnershipLock({ stateRoot: process.env.G_STATE, targetPath: process.env.G_TARGET, timeoutMs: 5000, pollMs: 20 });",
-    "const elapsed = Date.now() - started;",
-    "const released = result.ok ? result.release() : null;",
-    "process.stdout.write('RESULT:' + JSON.stringify({ ok: result.ok, code: result.code || null, attempts: result.attempts, elapsed, released: released && released.released, lockPath: result.lockPath || null }) + '\\n');",
+    "const waitArray = new Int32Array(new SharedArrayBuffer(4));",
+    "const pause = (ms) => Atomics.wait(waitArray, 0, 0, ms);",
+    "let sleepCalls = 0;",
+    "let sawMarker = false;",
+    "const ownerPid = Number(process.env.G_OWNER_PID);",
+    "const delayedStartLookup = (pid) => { pause(40); if (pid === ownerPid) return process.env.G_OWNER_START; if (pid === process.pid) return process.env.G_CHILD_START; return null; };",
+    "const result = acquireOwnershipLock({",
+    "  stateRoot: process.env.G_STATE, targetPath: process.env.G_TARGET, timeoutMs: 8000, pollMs: 20,",
+    "  startIdentityOf: delayedStartLookup,",
+    "  sleep: () => {",
+    "    sleepCalls += 1;",
+    "    fs.writeSync(1, 'WAITING\\n');",
+    "    const until = Date.now() + 8000;",
+    "    while (!fs.existsSync(process.env.G_RELEASE)) {",
+    "      if (Date.now() >= until) throw new Error('bounded contender wait expired');",
+    "      Atomics.wait(waitArray, 0, 0, 5);",
+    "    }",
+    "    sawMarker = true;",
+    "  },",
+    "});",
+    "let released = null;",
+    "let releaseReason = null;",
+    "if (result.ok) { const info = result.release(); released = info && info.released; releaseReason = info ? info.reason || null : null; }",
+    "fs.writeSync(1, 'RESULT:' + JSON.stringify({ ok: result.ok, code: result.code || null, reason: result.reason || null, attempts: result.attempts, sleepCalls, sawMarker, released, releaseReason, lockPath: result.lockPath || null }) + '\\n');",
   ].join('\n');
-  const child = spawn(process.execPath, ['--input-type=module', '-e', childCode], {
-    env: { ...process.env, G_STATE: stateRoot, G_TARGET: targetPath }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '';
-  let err = '';
-  let scheduled = false;
-  let releaseResult = null;
-  child.stderr.on('data', (chunk) => { err += String(chunk); });
-  child.stdout.on('data', (chunk) => {
-    out += String(chunk);
-    if (!scheduled && out.includes('GO')) {
-      scheduled = true;
-      setTimeout(() => { releaseResult = holder.release(); }, 300);
-    }
-  });
-  const closeCode = await new Promise((resolve, reject) => {
-    child.on('error', reject);
-    child.on('close', resolve);
-  });
-  assert.equal(closeCode, 0, err);
-  assert.equal(err, '');
-  assert.equal(releaseResult.released, true, JSON.stringify(releaseResult));
-  assert.equal(fs.existsSync(holder.lockPath), false, 'released lock removed');
-  const resultLine = out.split('\n').find((line) => line.startsWith('RESULT:'));
-  assert.ok(resultLine, out);
-  const childResult = JSON.parse(resultLine.slice('RESULT:'.length));
-  assert.equal(childResult.ok, true, JSON.stringify(childResult));
-  assert.ok(childResult.attempts >= 2, 'second process observed the held lock and waited');
-  assert.ok(childResult.elapsed >= 180, 'second process waited for the holder release, elapsed=' + childResult.elapsed);
-  assert.equal(childResult.released, true);
-  assert.equal(fs.existsSync(holder.lockPath), false);
+  const stressRounds = 24;
+  for (let iteration = 0; iteration < stressRounds; iteration += 1) {
+    const iterationRoot = path.join(root, 'stress-' + iteration);
+    const iterationState = path.join(iterationRoot, 'state');
+    const iterationTarget = path.join(iterationRoot, 'project', '.claude', 'CLAUDE.md');
+    const iterationHolder = acquireOwnershipLock({ stateRoot: iterationState, targetPath: iterationTarget, timeoutMs: 1000, pollMs: 20 });
+    assert.equal(iterationHolder.ok, true, 'stress ' + iteration + ' holder: ' + JSON.stringify(iterationHolder));
+    const iterationStored = JSON.parse(fs.readFileSync(iterationHolder.lockPath, 'utf8'));
+    const iterationBytes = fs.readFileSync(iterationHolder.lockPath, 'utf8');
+    const releaseMarker = path.join(root, 'release-' + iteration);
+    const child = spawn(process.execPath, ['--input-type=module', '-e', childCode], {
+      env: {
+        ...process.env,
+        G_STATE: iterationState, G_TARGET: iterationTarget, G_RELEASE: releaseMarker,
+        G_OWNER_PID: String(process.pid), G_OWNER_START: iterationStored.start,
+        G_CHILD_START: 'synthetic-child-start-' + iteration,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    let triggered = false;
+    let heldAtWaiting = null;
+    let observedRelease = null;
+    let parentReleaseError = null;
+    const close = await new Promise((resolve, reject) => {
+      let done = false;
+      let timer = null;
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        if (timer !== null) clearTimeout(timer);
+        fn(value);
+      };
+      timer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        finish(reject, new Error('stress child ' + iteration + ' timed out before completion; stdout=' + out + ' stderr=' + err));
+      }, 15000);
+      if (typeof timer.unref === 'function') timer.unref();
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (!triggered && out.split('\n').includes('WAITING')) {
+          triggered = true;
+          heldAtWaiting = fs.readFileSync(iterationHolder.lockPath, 'utf8');
+          try {
+            observedRelease = iterationHolder.release();
+          } catch (error) {
+            parentReleaseError = error;
+          } finally {
+            fs.writeFileSync(releaseMarker, 'release\n');
+          }
+        }
+      });
+      child.stderr.on('data', (chunk) => { err += String(chunk); });
+      child.on('error', (error) => finish(reject, error));
+      child.on('close', (code, signal) => {
+        if (!triggered) {
+          finish(reject, new Error('stress child ' + iteration + ' closed before WAITING: code=' + code + ' signal=' + signal + ' stdout=' + out + ' stderr=' + err));
+          return;
+        }
+        finish(resolve, { code, signal });
+      });
+    });
+    assert.equal(parentReleaseError, null, String(parentReleaseError && parentReleaseError.stack));
+    assert.equal(close.code, 0, 'stress ' + iteration + ' child stderr=' + err + ' stdout=' + out);
+    assert.equal(err, '', 'stress ' + iteration + ' stderr');
+    assert.equal(heldAtWaiting, iterationBytes, 'stress ' + iteration + ': live holder lock bytes must remain exact while contender waits');
+    assert.equal(observedRelease && observedRelease.released, true, 'stress ' + iteration + ' release: ' + JSON.stringify(observedRelease));
+    const resultLine = out.split('\n').find((line) => line.startsWith('RESULT:'));
+    assert.ok(resultLine, 'stress ' + iteration + ' missing RESULT in ' + out);
+    const childResult = JSON.parse(resultLine.slice('RESULT:'.length));
+    assert.equal(childResult.ok, true, 'stress ' + iteration + ': ' + JSON.stringify(childResult));
+    assert.ok(childResult.attempts >= 2, 'stress ' + iteration + ': contender observed held lock and retried after release: ' + JSON.stringify(childResult));
+    assert.ok(childResult.sleepCalls >= 1, 'stress ' + iteration + ': contender yielded while held: ' + JSON.stringify(childResult));
+    assert.equal(childResult.sawMarker, true, 'stress ' + iteration + ': contender resumed only after parent release marker: ' + JSON.stringify(childResult));
+    assert.equal(childResult.released, true, 'stress ' + iteration + ': contender released its own token: ' + JSON.stringify(childResult));
+    assert.equal(childResult.lockPath, iterationHolder.lockPath);
+    assert.equal(fs.existsSync(iterationHolder.lockPath), false, 'stress ' + iteration + ': released lock removed');
+    assert.deepEqual(fs.readdirSync(path.dirname(iterationHolder.lockPath)), [], 'stress ' + iteration + ': no lock or staging files remain');
+  }
   // Wrong token can never release a lock, and release is idempotent only for its own token.
   const second = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 500, pollMs: 20 });
   assert.equal(second.ok, true, JSON.stringify(second));
@@ -786,7 +865,7 @@ test('orphan_reclaim_guard_fails_closed_without_stealing_dead_lock', (t) => {
 test('merge_preserves_latest_host_bytes_and_A_exact: narrow byte-exact block replacement', () => {
   const hostPrefix = '# Host Title\n\nHost added a line after session started \u2014 keep it.\n\n';
   const oldBlock = makeBlock({ team: 'team-B-old', sessionId: 'session-B', sessionDir: '/state/B', pluginRoot: '/plugin-B', started: '2026-01-01 00:00:00 UTC' });
-  const hostSuffix = '\n\n## Host Tail\nHost added this too.\r\n' + PINNED_START_MARKER + '\n## Pinned Context\n- pin one\n' + PINNED_END_MARKER + '\n';
+  const hostSuffix = '\n\n## Host Tail\nHost added this too.\r\n' + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### pin one\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n';
   const currentDocument = hostPrefix + oldBlock + hostSuffix;
   const aBlock = makeBlock({ team: 'team-A', sessionId: 'session-A', sessionDir: '/state/A', pluginRoot: '/plugin-A', started: '2026-12-16 12:34:56 UTC' });
   const bBaseline = { base: '/old/project/base', path: '/old/project/.claude/CLAUDE.md', hash: 'b'.repeat(64), count: null, state: 'not_found', extraKey: 'keep-prior' };
@@ -872,7 +951,7 @@ test('baseline_digest_matches_merged_document in pinned UTF-8 format', () => {
 
 test('baseline_recomputes_final_pin_state_and_never_carries_stale_prior_count', () => {
   const host = '# Host notes\n\n';
-  const finalSection = PINNED_START_MARKER + '\n## Pinned Context\n- pin one\n- pin two\n' + PINNED_END_MARKER + '\n';
+  const finalSection = PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### pin one\n- body bullet is not a pin\n### pin two\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n';
   const currentDocument = host + makeBlock({ team: 'team-B-old', sessionId: 'session-B' }) + '\n' + finalSection;
   const foreignBlock = makeBlock({ team: 'team-A', sessionId: 'session-A' });
   const expectedDocument = host + foreignBlock + '\n' + finalSection;
@@ -906,9 +985,10 @@ test('baseline_recomputes_final_pin_state_and_never_carries_stale_prior_count', 
   // Conservative unknown: ambiguous pinned structure with a numeric prior count
   // must not retain that stale count/state.
   const ambiguous = [
-    host + PINNED_START_MARKER + '\n## Pinned Context\n- one\n' + PINNED_END_MARKER + '\n- two\n' + PINNED_END_MARKER,
-    host + PINNED_START_MARKER + '\n## Pinned Context\n- one\n' + T + T + T + '\nunclosed\n' + PINNED_END_MARKER,
-    host + PINNED_START_MARKER + '\n## Other Heading\n- one\n' + PINNED_END_MARKER,
+    host + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### one\n' + PINNED_END_MARKER + '\n### two\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n',
+    host + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### one\n' + T + T + T + '\nunclosed\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n',
+    host + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Other Heading\n### one\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n',
+    host + PACT_MEMORY_START + '\n## Pinned Context\n### one\n## Other\n## Pinned Context\n### two\n' + PACT_MEMORY_END + '\n',
   ];
   for (const document of ambiguous) {
     const baseline = computeBaseline({ document, base, path: documentPath, prior: stalePrior });
@@ -919,6 +999,146 @@ test('baseline_recomputes_final_pin_state_and_never_carries_stale_prior_count', 
 });
 
 // ── A16: the real JS client talks to the pinned Python resolver ────────────
+test('pin_state_pinned_vectors_matches_markers_prose_fences_and_never_stale_baseline', () => {
+  const fifteenPins = Array.from({ length: 15 }, (_, index) => {
+    const day = String(index + 1).padStart(2, '0');
+    return [
+      '<!-- pinned: 2026-12-' + day + ' -->',
+      '### 2026-12-' + day + ' \u2014 Decision ' + day,
+      '',
+      'Rationale for pinned decision ' + day + '.',
+      '- rationale bullet is not a pin',
+      '  - nested bullet is not a pin',
+      '1. ordered rationale is not a pin',
+    ].join('\n');
+  }).join('\n');
+  const canonical = '# Host notes\n\n' + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n' + fifteenPins + '\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n## Tail\n### Outside the managed section\n';
+  const expectPins = (document, state, count, label) => {
+    assert.deepEqual(bestEffortPinState(document), { state, count }, label);
+  };
+
+  expectPins(canonical, 'found', 15, 'canonical dated ### headings under the managed pinned markers');
+  expectPins('## Pinned Context\n### One\n### Two\n', 'no_markers', null, 'prose-only Pinned Context with no PACT memory markers has no_markers state');
+  expectPins(PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n- bullet one\n* bullet two\n1. ordered item\nplain body\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n', 'found', 0, 'bullets and ordered lists in bodies are never pins');
+
+  const fenced = PACT_MEMORY_START + '\n## Pinned Context\n### prose outside fence\n' + T + T + T + 'md\n### backtick fenced fake\n' + T + T + T + '\n### second prose\n~~~\n### tilde fenced fake\n~~~\n# Next Section\n### outside section\n' + PACT_MEMORY_END + '\n';
+  expectPins(fenced, 'found', 2, 'only PROSE ### headings inside the section count; fenced and post-section headings do not');
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context \t\u00a0\n### One\n' + PACT_MEMORY_END + '\n', 'found', 1, 'pinned heading accepts Python Unicode whitespace trailing forms');
+  const crlfBom = '\ufeff' + [PACT_MEMORY_START, PINNED_START_MARKER, '## Pinned Context', '### One', '- bullet body', '### Two', '### Three', PINNED_END_MARKER, PACT_MEMORY_END].join('\r\n') + '\r\n';
+  expectPins(crlfBom, 'found', 3, 'CRLF rows and a leading BOM are parsed like pinned Document');
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n### A\n### B\n' + PACT_MEMORY_END + '\n', 'found', 2, 'section inside the managed memory block works without optional pinned pair markers');
+  expectPins(PINNED_START_MARKER + '\n## Pinned Context\n### A\n### B\n' + PINNED_END_MARKER + '\n', 'no_markers', null, 'pinned pair without the managed memory block yields no_markers');
+  expectPins(PACT_MEMORY_START + '\nhello\n' + PACT_MEMORY_END + '\n## Pinned Context\n### Outside memory\n', 'not_found', null, 'a section outside a present memory block is not searched when no_markers is evaluated');
+  expectPins(PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n## Pinned Context\n### Outside pinned pair\n', 'not_found', null, 'a section outside a present pinned pair is out of scope');
+  expectPins(PACT_MANAGED_START + '\n## Pinned Context\n### Managed one\n### Managed two\n' + PACT_MANAGED_END + '\n', 'no_markers', null, 'managed block alone is the legacy no_markers location');
+
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n### One\n## Other\n## Pinned Context\n### Two\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'two visible Pinned Context headings are ambiguous/duplicate');
+  expectPins(PACT_MEMORY_START + '\n<!--\n## Pinned Context\n### One\n-->\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'a Pinned Context heading hidden inside a multi-line HTML comment is not visible');
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n' + T + T + T + '\n### swallowed\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'an unclosed fence makes the marker scope unknown, never guessed');
+  expectPins(PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### A\n' + PINNED_END_MARKER + '\n' + PINNED_START_MARKER + '\n### B\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'duplicate pinned marker pairs are ambiguous');
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n### A\nText ' + PINNED_END_MARKER + ' stray\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'a stray marker copy outside inline code is malformed');
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n' + PACT_MEMORY_START + '\n### B\n' + PACT_MEMORY_END + '\n', 'not_found', null, 'duplicate managed memory blocks are ambiguous');
+  // Pinned find_lines counts PROSE rows even when a row is hidden by an HTML block;
+  // list bullets, unlike hidden PROSE headings, are still never pins.
+  expectPins(PACT_MEMORY_START + '\n## Pinned Context\n<!--\n### Hidden PROSE heading still counted\n-->\n### Visible\n- bullet body\n' + PACT_MEMORY_END + '\n', 'found', 2, 'hidden PROSE headings have pinned find_lines count parity');
+});
+
+test('pin_state_differential_matches_real_pinned_python_oracle', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
+  const hooksPath = path.join(repoRoot, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
+  const cases = [];
+  const add = (name, document) => { cases.push({ name, document }); };
+  const fifteenPins = Array.from({ length: 15 }, (_, index) => {
+    const day = String(index + 1).padStart(2, '0');
+    return '<!-- pinned: 2026-12-' + day + ' -->\n### 2026-12-' + day + ' \u2014 Decision ' + day + '\nBody.\n- bullet body\n';
+  }).join('\n');
+  add('canonical-15', '# Host\n\n' + PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n' + fifteenPins + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n## Tail\n### Outside\n');
+  add('prose-only', '## Pinned Context\n### One\n### Two\n');
+  add('bullets-only', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n- one\n- two\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('mixed-fences', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### Real one\n' + T + T + T + 'md\n### backtick fake\n' + T + T + T + '\n### Real two\n~~~\n### tilde fake\n~~~\n  ' + T + T + T + '\n### indented closer fake?\n  ' + T + T + T + '\n    ### indented prose not pin\n### Real three\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('unclosed-fence', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### Real one\n' + T + T + T + 'md\n### fake\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('unicode-heading-space', PACT_MEMORY_START + '\n## Pinned Context\u00a0\n### One\n' + PACT_MEMORY_END + '\n');
+  add('duplicate-headings', PACT_MEMORY_START + '\n## Pinned Context\n### One\n## Pinned Context\n### Two\n' + PACT_MEMORY_END + '\n');
+  add('hidden-heading', PACT_MEMORY_START + '\n<!--\n## Pinned Context\n### One\n-->\n' + PACT_MEMORY_END + '\n');
+  add('hidden-and-visible-heading', PACT_MEMORY_START + '\n<!--\n## Pinned Context\n-->\n## Pinned Context\n### One\n' + PACT_MEMORY_END + '\n');
+  add('hidden-prose-pin', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!-- start\n### Hidden maybe counts\nend -->\n### B\n' + PACT_MEMORY_END + '\n');
+  add('crlf', PACT_MEMORY_START + '\r\n' + PINNED_START_MARKER + '\r\n## Pinned Context\r\n### One\r\n- body\r\n### Two\r\n' + PINNED_END_MARKER + '\r\n' + PACT_MEMORY_END + '\r\n');
+  add('bom', '\ufeff' + PACT_MEMORY_START + '\n## Pinned Context\n### One\n' + PACT_MEMORY_END + '\n');
+  add('dup-memory', PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n' + PACT_MEMORY_START + '\n### B\n' + PACT_MEMORY_END + '\n');
+  add('missing-memory-end', PACT_MEMORY_START + '\n## Pinned Context\n### A\n');
+  add('missing-memory-start', '## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n');
+  add('nested-memory', PACT_MEMORY_START + '\n' + PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n');
+  add('stray-memory-indented4', '    ' + PACT_MEMORY_START + '\n## Pinned Context\n### A\n');
+  add('quoted-memory-marker', '> ' + PACT_MEMORY_START + '\n## Pinned Context\n### A\n');
+  add('inlinecode-memory-marker', 'Example ' + T + PACT_MEMORY_START + T + ' then\n## Pinned Context\n### A\n');
+  add('double-inlinecode-memory', 'Example ' + T + T + ' x ' + PACT_MEMORY_START + ' ' + T + T + ' then\n## Pinned Context\n### A\n');
+  add('escaped-inlinecode-marker', 'Example \\' + T + PACT_MEMORY_START + T + ' then\n## Pinned Context\n### A\n');
+  add('dup-pinned-pair', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### A\n' + PINNED_END_MARKER + '\n' + PINNED_START_MARKER + '\n### B\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('missing-pinned-end', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n');
+  add('stray-pinned-end', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### A\nText ' + PINNED_END_MARKER + ' more\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('pinned-adjacent', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('managed-only', PACT_MANAGED_START + '\n## Pinned Context\n### M1\n### M2\n' + PACT_MANAGED_END + '\n');
+  add('memory-section-outside', PACT_MEMORY_START + '\nhello\n' + PACT_MEMORY_END + '\n## Pinned Context\n### Outside\n');
+  add('memory-pair-section-outside', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n## Pinned Context\n### Outside\n');
+  add('multiple-headings-inside-pair', PACT_MEMORY_START + '\n' + PINNED_START_MARKER + '\n## Pinned Context\n### A\n## Pinned Context\n### B\n' + PINNED_END_MARKER + '\n' + PACT_MEMORY_END + '\n');
+  add('container-fences', PACT_MEMORY_START + '\n## Pinned Context\n### A\n- ' + T + T + T + '\n### maybe\n' + T + T + T + '\n' + PACT_MEMORY_END + '\n');
+  add('quoted-container-fence', PACT_MEMORY_START + '\n## Pinned Context\n### A\n> ' + T + T + T + '\n### hidden?\n' + T + T + T + '\n' + PACT_MEMORY_END + '\n');
+  add('html-script', '<script>\n### no\n</script>\n' + PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n');
+  add('html-type4-decl', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!DOCTYPE\n### maybe\n>\n### B\n' + PACT_MEMORY_END + '\n');
+  add('html-unclosed-after-memory', PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n<script>\n');
+  add('pinned-marker-extra-text', PACT_MEMORY_START + ' x\n## Pinned Context\n### A\n');
+  add('pinned-markers-without-memory', PINNED_START_MARKER + '\n## Pinned Context\n### A\n### B\n' + PINNED_END_MARKER + '\n');
+  add('pact-boundary-terminator', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!-- PACT_ROUTING_START -->\n### B\n' + PACT_MEMORY_END + '\n');
+  add('session-boundary-terminator', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!-- SESSION_START -->\n### B\n' + PACT_MEMORY_END + '\n');
+
+  // Deterministic mixed-line corpus exercises uncertainty boundaries and marker
+  // combinations far beyond the hand-picked cases. It stays reproducible.
+  let seed = 0x12345678;
+  const nextRandom = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+  const pool = [
+    PACT_MEMORY_START, PACT_MEMORY_END, PINNED_START_MARKER, PINNED_END_MARKER, PACT_MANAGED_START, PACT_MANAGED_END,
+    '## Pinned Context', '## Pinned Context   ', '## Pinned Context\u00a0', '## Other', '### Pin A', '### Pin B', '### ', '###x',
+    '   ### indented3?', '\t### tab', '- bullet', '  - nested', '1. ordered', '', 'plain prose', T + T + T, '~~~', T + T + T + 'js',
+    '<!-- comment -->', '<!--', '-->', '<script>', '</script>', '<?x?>', '<!DOCTYPE', '>', '<![CDATA[', ']]>',
+    '    ' + PACT_MEMORY_START, '> ' + PACT_MEMORY_START, T + PACT_MEMORY_START + T,
+    '<!-- PACT_ROUTING_START -->', '<!-- SESSION_END -->', '\\t' + T + T + T,
+  ];
+  for (let index = 0; index < 240; index += 1) {
+    const count = 4 + (nextRandom() % 24);
+    const lines = [];
+    for (let row = 0; row < count; row += 1) lines.push(pool[nextRandom() % pool.length]);
+    const separator = nextRandom() % 5 === 0 ? '\r\n' : '\n';
+    add('deterministic-corpus-' + index, lines.join(separator) + (nextRandom() % 2 ? separator : ''));
+  }
+
+  const oracleScript = [
+    'import json, sys',
+    'from shared.claude_md_drift import _pin_state',
+    'documents = json.load(sys.stdin)',
+    'print(json.dumps([list(_pin_state(document)) for document in documents]))',
+  ].join('\n');
+  const oracleRun = spawnSync('python3', ['-c', oracleScript], {
+    input: JSON.stringify(cases.map((entry) => entry.document)),
+    encoding: 'utf8',
+    cwd: hooksPath,
+    env: { ...process.env, PYTHONPATH: hooksPath },
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  assert.equal(oracleRun.status, 0, 'real pinned Python _pin_state oracle failed: ' + String(oracleRun.stderr || oracleRun.error));
+  const oracle = JSON.parse(oracleRun.stdout);
+  assert.equal(oracle.length, cases.length);
+  assert.deepEqual(oracle[0], ['found', 15], 'oracle must be the pinned implementation: canonical document has 15 pin headings');
+  for (let index = 0; index < cases.length; index += 1) {
+    const { name, document } = cases[index];
+    assert.deepEqual(
+      bestEffortPinState(document),
+      { state: oracle[index][0], count: oracle[index][1] },
+      'pin-state parity mismatch for ' + name + ': ' + JSON.stringify(document),
+    );
+  }
+});
+
+ // ── A16: the real JS client talks to the pinned Python resolver ────────────
 test('resolver_rpc_client_contract', async (t) => {
   const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
   const src = path.join(repoRoot, 'python', 'src');
