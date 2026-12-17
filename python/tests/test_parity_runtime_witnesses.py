@@ -646,6 +646,9 @@ def test_supervisor_inactivity_resets_on_real_forward_progress():
     assert outcome["termination"]["groupGone"] is True
     assert outcome["termination"]["residualGroupFound"] is False
     assert outcome["termination"]["reaped"] is True
+    watched = outcome["termination"]["descendantObservation"]
+    assert watched["intervalMs"] == 100
+    assert watched["successes"] >= 1 and watched["errors"] == 0 and watched["probeErrors"] == 0
     assert not _pid_alive(outcome["rootPid"])
 
 
@@ -681,6 +684,10 @@ def test_supervisor_inactivity_wedge_kills_tree_and_preserves_diagnostic(tmp_pat
         assert _wait_pid_gone(root_pid) and _wait_pid_gone(descendant_pid)
         assert descendant_pid in term["treeSnapshot"]["pids"]
         assert term["treeSnapshot"]["groups"] == sorted({root_pid, descendant_pid})
+        assert term["descendantObservation"]["errors"] == 0
+        assert term["descendantObservation"]["probeErrors"] == 0
+        assert descendant_pid in term["descendantObservation"]["observedDescendantPids"]
+        assert descendant_pid in term["descendantObservation"]["observedDescendantGroups"]
         assert outcome["durationMs"] < 8000
         assert outcome["progressEventCount"] == 1
         assert outcome["lastProgress"]["event"] == "fixture-stuck"
@@ -754,6 +761,134 @@ def test_supervisor_reports_and_cleans_residual_children_after_leader_exit():
     finally:
         _kill_owned_pid_if_alive(outcome["rootPid"])
         _kill_owned_pid_if_alive(child_pid)
+
+
+def test_supervisor_cleans_observed_detached_grandchild_after_parent_normal_exit():
+    grandchild_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    parent = "\n".join([
+        "import subprocess, sys, time",
+        "child = subprocess.Popen([sys.executable, '-c', " + repr(grandchild_code) + "], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+        "print('DETACHED_GRANDCHILD_PID=%d' % child.pid, flush=True)",
+        # Stay attached well beyond several observation samples, then exit
+        # normally. Reparenting to pid 1 hides the grandchild from ppid walks;
+        # the continuously observed pid+start identity must still own it.
+        "time.sleep(0.35)",
+    ])
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", parent], cwd=str(WT), env=None,
+        inactivity_s=5.0, hard_ceiling_s=10.0, grace_s=0.25, kill_reap_s=2.0,
+        residual_wait_s=0.1, descendant_poll_s=0.02, relay_stderr=False,
+    )
+    root_pid = outcome["rootPid"]
+    match = re.search(r"DETACHED_GRANDCHILD_PID=(\d+)", outcome["stdout"].decode("utf-8"))
+    grandchild_pid = int(match.group(1)) if match else None
+    try:
+        assert match and grandchild_pid not in (None, root_pid)
+        term = outcome["termination"]
+        watched = term["descendantObservation"]
+        assert outcome["returncode"] == 0
+        assert outcome["status"] == "residual_children", term
+        assert term["residualGroupFound"] is True
+        assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
+        assert term["groupGone"] is True and term["residualGroupCleaned"] is True and term["reaped"] is True
+        assert watched["intervalMs"] == 20 and watched["errors"] == 0 and watched["probeErrors"] == 0
+        assert grandchild_pid in watched["observedDescendantPids"]
+        assert grandchild_pid in watched["observedDescendantGroups"]
+        assert term["residualObservedTargets"]["pids"] == [grandchild_pid]
+        assert _wait_pid_gone(root_pid) and _wait_pid_gone(grandchild_pid)
+    finally:
+        _kill_owned_pid_if_alive(root_pid)
+        _kill_owned_pid_if_alive(grandchild_pid)
+        if grandchild_pid:
+            _wait_pid_gone(grandchild_pid)
+
+
+def test_supervisor_unobserved_between_sample_detached_orphan_is_explicit_limit():
+    """Boundary of the guarantee: no ps snapshot can observe this descendant.
+
+    The parent spawns a detached child only AFTER the initial sample and exits
+    before the next scheduled sample. The child is then reparented to pid 1
+    with no recorded pid+start identity, so the supervisor returns ok while it
+    is alive. This is the documented external limit, not claimed coverage.
+    """
+    orphan_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    parent = "\n".join([
+        "import subprocess, sys, time",
+        "time.sleep(0.25)",
+        "child = subprocess.Popen([sys.executable, '-c', " + repr(orphan_code) + "], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+        "print('UNOBSERVED_ORPHAN_PID=%d' % child.pid, flush=True)",
+    ])
+    orphan_pid = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-u", "-c", parent], cwd=str(WT), env=None,
+            inactivity_s=5.0, hard_ceiling_s=10.0, grace_s=0.2, kill_reap_s=2.0,
+            residual_wait_s=0.1, descendant_poll_s=5.0, relay_stderr=False,
+        )
+        match = re.search(r"UNOBSERVED_ORPHAN_PID=(\d+)", outcome["stdout"].decode("utf-8"))
+        orphan_pid = int(match.group(1)) if match else None
+        assert match and orphan_pid not in (None, outcome["rootPid"])
+        assert outcome["returncode"] == 0 and outcome["status"] == "ok", outcome["termination"]
+        watched = outcome["termination"]["descendantObservation"]
+        assert watched["intervalMs"] == 5000 and watched["attempts"] >= 1
+        assert watched["observedDescendantPids"] == []
+        assert outcome["termination"]["residualGroupFound"] is False
+        assert _wait_pid_gone(outcome["rootPid"])
+        # Deliberately demonstrate the residual external boundary truthfully.
+        assert _pid_alive(orphan_pid), "boundary fixture must leave its unobserved orphan alive for this assertion"
+    finally:
+        _kill_owned_pid_if_alive(orphan_pid)
+        if orphan_pid:
+            _wait_pid_gone(orphan_pid)
+
+
+def test_live_owned_targets_never_targets_reused_pid_or_unrelated_group(monkeypatch):
+    root_pid = 999999
+    tracker = rw._ObservedDescendantTracker(root_pid)
+    tracker.identities = {
+        555555: {"pid": 555555, "pgid": 555555, "start": "Thu Dec 17 10:00:00 2026"},
+        556556: {"pid": 556556, "pgid": 556556, "start": "Thu Dec 17 10:00:01 2026"},
+    }
+    now_rows = [
+        # Same pid as an observed descendant, but a new ps start identity and
+        # a different group: this is unowned unrelated/reused work.
+        {"pid": 555555, "ppid": 1, "pgid": 777777, "state": "S", "start": "Thu Dec 17 10:00:09 2026"},
+        # The still-live, exactly matched observed detached descendant.
+        {"pid": 556556, "ppid": 1, "pgid": 556556, "state": "S", "start": "Thu Dec 17 10:00:01 2026"},
+    ]
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (now_rows, None))
+
+    class ExitedProc:
+        def poll(self):
+            return 0
+
+    targets, error = rw._live_owned_targets(ExitedProc(), root_pid, tracker)
+    assert error is None
+    assert targets == {"groups": {556556}, "pids": {556556}}
+    assert 555555 not in targets["pids"] and 777777 not in targets["groups"]
+    signalled = []
+    monkeypatch.setattr(rw, "_signal_targets", lambda groups, pids, sig: signalled.append((set(groups), set(pids), sig)) or True)
+    assert rw._signal_owned_targets(ExitedProc(), root_pid, tracker, signal.SIGKILL) is True
+    assert signalled == [({556556}, {556556}, signal.SIGKILL)]
+
+
+def test_supervisor_process_snapshot_failure_is_not_reported_as_clean(monkeypatch):
+    def unavailable():
+        return None, "synthetic ps failure"
+
+    monkeypatch.setattr(rw, "_read_process_snapshot", unavailable)
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", "import time; time.sleep(0.08)"], cwd=str(WT), env=None,
+        inactivity_s=2.0, hard_ceiling_s=5.0, grace_s=0.2, kill_reap_s=0.5,
+        residual_wait_s=0.05, descendant_poll_s=0.02, relay_stderr=False,
+    )
+    assert outcome["returncode"] == 0 and outcome["status"] == "observation_failed", outcome["termination"]
+    term = outcome["termination"]
+    assert term["groupGone"] is False and term["reaped"] is True
+    assert term["observationError"] == "synthetic ps failure"
+    watched = term["descendantObservation"]
+    assert watched["errors"] >= 1 and watched["probeErrors"] >= 1
+    assert watched["lastError"] == "synthetic ps failure"
 
 
 def test_run_driver_timeout_preserves_raw_partial_and_watchdog_diagnostic(tmp_path):

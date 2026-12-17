@@ -1715,18 +1715,21 @@ def test_source_fingerprint_never_excludes_staging_named_untracked_source(tmp_pa
     assert rel in {item["path"] for item in edited["files"]}
 
 
-# --- Round-5 ownership regressions: real descendants, not mocked success ---
+# --- Ownership regressions (Round-5, extended Round-10): real descendants and explicit group scope ---
 
 _STUBBORN_WRITER_SOURCE = """import os, signal, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 pid_path, tick_path = sys.argv[1:3]
-with open(pid_path, "w", encoding="utf-8") as handle:
+with open(pid_path + ".tmp", "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
+os.replace(pid_path + ".tmp", pid_path)
 i = 0
 while True:
     i += 1
-    with open(tick_path, "w", encoding="utf-8") as handle:
+    # Publish whole values atomically so a reader never observes a partial or truncated tick.
+    with open(tick_path + ".tmp", "w", encoding="utf-8") as handle:
         handle.write(str(i))
+    os.replace(tick_path + ".tmp", tick_path)
     time.sleep(0.01)
 """
 
@@ -1750,11 +1753,22 @@ while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
 print("parent-finished", flush=True)
 """
 
+_DETACHED_PARENT_SOURCE = """import os, subprocess, sys, time
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path, "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+deadline = time.monotonic() + 10.0
+while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
+    time.sleep(0.005)
+print("parent-finished", flush=True)
+"""
+
 
 def _owned_tree_scripts(base: Path) -> dict[str, Path]:
     base.mkdir(parents=True, exist_ok=True)
     scripts = {}
-    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE)):
+    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE), ("detached_parent.py", _DETACHED_PARENT_SOURCE)):
         script = base / name
         script.write_text(source, encoding="utf-8")
         scripts[name] = script
@@ -1790,6 +1804,43 @@ def _force_cleanup_owned_pidfiles(*pid_paths: Path) -> None:
             pass
 
 
+def _cleanup_owned_pidfiles(*pid_paths: Path) -> None:
+    _force_cleanup_owned_pidfiles(*pid_paths)
+    for pid_path in pid_paths:
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        _wait_dead(pid)
+
+
+def _tick_value(tick_path: Path) -> int | None:
+    try:
+        return int(tick_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _wait_for_tick(tick_path: Path, timeout: float = 3.0) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = _tick_value(tick_path)
+        if value is not None:
+            return value
+        time.sleep(0.01)
+    raise AssertionError("stub writer did not publish a tick: " + str(tick_path))
+
+
+def _wait_tick_changes(tick_path: Path, before: int, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = _tick_value(tick_path)
+        if value is not None and value > before:
+            return True
+        time.sleep(0.01)
+    return False
+
+
 def _archived_runner_ownership_namespace(scratch: Path) -> dict:
     namespace = {"__name__": "parity_runner_ownership_test"}
     saved = list(sys.argv)
@@ -1802,7 +1853,7 @@ def _archived_runner_ownership_namespace(scratch: Path) -> dict:
     return namespace
 
 
-def test_archived_runner_reaps_stubborn_descendant_tree_on_timeout_and_normal_exit(tmp_path):
+def test_archived_runner_reaps_stubborn_owned_group_members_on_timeout_and_normal_exit(tmp_path):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -1837,7 +1888,68 @@ def test_archived_runner_reaps_stubborn_descendant_tree_on_timeout_and_normal_ex
         _force_cleanup_owned_pidfiles(timeout_pid, timeout_parent_pid, linger_pid, linger_parent_pid)
 
 
-def test_unconfirmed_process_death_is_never_masked_and_preserves_producer_scratch(tmp_path, monkeypatch):
+def test_stop_owned_process_reaps_in_group_lingerer_but_reports_true_for_detached_new_session_writer(tmp_path):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    attached_pid, attached_tick, attached_parent = tmp_path / "attached-child.pid", tmp_path / "attached-ticks.txt", tmp_path / "attached-parent.pid"
+    detached_pid, detached_tick, detached_parent = tmp_path / "detached-child.pid", tmp_path / "detached-ticks.txt", tmp_path / "detached-parent.pid"
+    try:
+        # An already-exited leader can still own a group with a stubborn member.
+        attached = subprocess.Popen(_owned_tree_args(scripts, "lingering_parent.py", attached_pid, attached_tick, attached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        assert attached.wait(timeout=10) == 0
+        attached_child = int(attached_pid.read_text(encoding="utf-8"))
+        assert int(attached_parent.read_text(encoding="utf-8")) == attached.pid
+        attached_before = _wait_for_tick(attached_tick)
+        assert _pid_alive(attached_child) and os.getpgid(attached_child) == attached.pid
+        assert receipts._stop_owned_process(attached) is True
+        assert _wait_dead(attached_child)
+        stopped_value = _tick_value(attached_tick)
+        assert stopped_value is not None and stopped_value >= attached_before
+        time.sleep(0.12)
+        assert _tick_value(attached_tick) == stopped_value
+
+        # A setsid/start_new_session descendant is outside that owned group.
+        detached = subprocess.Popen(_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        assert detached.wait(timeout=10) == 0
+        detached_writer = int(detached_pid.read_text(encoding="utf-8"))
+        assert int(detached_parent.read_text(encoding="utf-8")) == detached.pid
+        assert detached_writer != detached.pid
+        detached_before = _wait_for_tick(detached_tick)
+        assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
+        # Cleanup truthfully reports the owned group gone; the new-session
+        # writer remains alive and keeps writing after that True return.
+        assert receipts._stop_owned_process(detached) is True
+        assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
+        assert _wait_tick_changes(detached_tick, detached_before), "detached writer did not continue beyond the owned-group cleanup return"
+    finally:
+        _cleanup_owned_pidfiles(attached_pid, attached_parent, detached_pid, detached_parent)
+
+
+def test_archived_runner_normal_exit_does_not_observe_detached_new_session_writer(tmp_path):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    detached_pid, detached_tick, detached_parent = tmp_path / "detached-child.pid", scratch / "detached-ticks.txt", tmp_path / "detached-parent.pid"
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["PROJECT"] = scratch
+        rc, out, err = namespace["run"](_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), timeout=15.0)
+        # The embedded runner reaps its owned group and truthfully reports the
+        # command complete; only its group-scoped guarantee is claimed.
+        assert rc == 0 and "parent-finished" in out and err == ""
+        assert namespace["COMMANDS"][-1]["exitCode"] == 0
+        parent_pid = int(detached_parent.read_text(encoding="utf-8"))
+        detached_writer = int(detached_pid.read_text(encoding="utf-8"))
+        assert parent_pid != detached_writer
+        before = _wait_for_tick(detached_tick)
+        assert not _pid_alive(parent_pid)
+        assert namespace["_group_alive"](parent_pid) is False
+        assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
+        assert _wait_tick_changes(detached_tick, before), "detached writer outside the owned group kept writing after normal runner return"
+    finally:
+        _cleanup_owned_pidfiles(detached_pid, detached_parent)
+
+
+def test_unconfirmed_owned_group_death_is_never_masked_and_preserves_producer_scratch(tmp_path, monkeypatch):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     pid_path, tick_path, parent_pid_path = tmp_path / "child.pid", tmp_path / "ticks.txt", tmp_path / "parent.pid"
     # The ordinary scratch context removes its directory only on the safe path.
@@ -1878,7 +1990,7 @@ def test_unconfirmed_process_death_is_never_masked_and_preserves_producer_scratc
         with pytest.raises(receipts.ProcessCleanupError) as caught:
             receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=0.5, timeout_grace=0.02, hard_timeout=0.03)
         message = str(caught.value)
-        assert "timed out after 0.5s" in message and "process-tree cleanup failed" in message
+        assert "timed out after 0.5s" in message and "owned process-group cleanup failed" in message
         assert not isinstance(caught.value, receipts.OwnedProcessTimeout)
         child_pid = int(pid_path.read_text(encoding="utf-8"))
         parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
@@ -1896,8 +2008,8 @@ def test_unconfirmed_process_death_is_never_masked_and_preserves_producer_scratc
         with pytest.raises(receipts.ProcessCleanupError) as caught:
             receipts._run_non_l8(tmp_path / "archiveroot", ROOT, _frozen_evidence(), {}, {})
         text = str(caught.value)
-        assert "simulated unconfirmed descendant death" in text and "scratch preserved at " in text and "process-tree death was not confirmed" in text
-        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because process-tree death", 1)[0])
+        assert "simulated unconfirmed descendant death" in text and "scratch preserved at " in text and "death of the owned process group was not confirmed" in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
         assert preserved.is_dir() and (preserved / "project").is_dir()
         assert not (tmp_path / "archiveroot" / "receipts").exists()
     finally:
@@ -1919,7 +2031,7 @@ def test_inner_cleanup_failure_exit_code_and_producer_preserve_scratch(tmp_path,
     assert namespace["_main_exit_code"]() == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
     payload = json.loads(capsys.readouterr().out)
     assert payload["processCleanupFailed"] is True
-    assert "process-tree cleanup failed" in payload["runnerError"]
+    assert "owned process-group cleanup failed" in payload["runnerError"]
     assert payload["commands"] == []  # cleanup failure aborts before a success is recorded
 
     # Producer handling of that dedicated exit code preserves both scratch and
@@ -1935,8 +2047,8 @@ def test_inner_cleanup_failure_exit_code_and_producer_preserve_scratch(tmp_path,
             receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
         text = str(caught.value)
         assert "could not be cleaned up (exit 86)" in text and "simulated unreaped inner descendant" in text
-        assert "scratch preserved at " in text and "process-tree death was not confirmed" in text
-        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because process-tree death", 1)[0])
+        assert "scratch preserved at " in text and "death of the owned process group was not confirmed" in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
         assert preserved.is_dir() and (preserved / "project").is_dir()
         assert not (root / "receipts").exists()
     finally:
@@ -1961,12 +2073,18 @@ def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_
             l8 += 1
             assert len(keys) == 13 and "GH_TELEMETRY" not in keys
             assert "processTreeSupervised" not in rec["stateDiff"]
+            assert rec["stateDiff"]["processGroupSupervised"] is True
+            assert rec["stateDiff"]["processGroupScope"] == receipts.OWNED_PROCESS_GROUP_SCOPE
+            assert any("fresh producer-owned session/process group" in item and "setsid/start_new_session" in item for item in rec["limitations"])
             assert all("non-L8 probes set GH_TELEMETRY" not in item for item in rec["limitations"])
         else:
             non_l8 += 1
             assert "GH_TELEMETRY" in keys and "non-L8 gh telemetry disabled" in rec["environment"]["mode"]
             assert any("set GH_TELEMETRY=false for real gh readiness invocations only" in item for item in rec["limitations"])
-            assert rec["stateDiff"]["processTreeSupervised"] is True
+            assert "processTreeSupervised" not in rec["stateDiff"]
+            assert rec["stateDiff"]["processGroupSupervised"] is True
+            assert rec["stateDiff"]["processGroupScope"] == receipts.OWNED_PROCESS_GROUP_SCOPE
+            assert any("each command's fresh owned session/process group" in item and "setsid/start_new_session" in item for item in rec["limitations"])
             raw = _read_json(fresh_root / "raw" / rec["receiptId"] / "runner-stdout.txt")
             assert raw["environment"]["envKeys"] == keys and "GH_TELEMETRY" in raw["environment"]["envKeys"]
             # The assertion is about supervision and truthful recorded state, not
@@ -1981,7 +2099,7 @@ def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_
     assert failure["comparison"]["result"] == "divergence" and failure["commands"][0]["exitCode"] == 1
 
 
-def test_producer_owned_process_reaps_stubborn_tree_on_timeout_and_normal_lingering_exit(tmp_path):
+def test_producer_owned_process_reaps_stubborn_group_members_on_timeout_and_normal_lingering_exit(tmp_path):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     timeout_pid, timeout_tick, timeout_parent_pid = tmp_path / "child.pid", tmp_path / "timeout-ticks.txt", tmp_path / "parent.pid"
     linger_pid, linger_tick, linger_parent_pid = tmp_path / "linger-child.pid", tmp_path / "linger-ticks.txt", tmp_path / "linger-parent.pid"

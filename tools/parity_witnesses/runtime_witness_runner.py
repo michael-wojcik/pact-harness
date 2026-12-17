@@ -60,6 +60,7 @@ DEFAULT_HARD_CEILING_S = 1200.0
 GRACEFUL_TERMINATE_S = 5.0
 KILL_REAP_S = 5.0
 RESIDUAL_CHILD_WAIT_S = 0.5
+DESCENDANT_OBSERVATION_INTERVAL_S = 0.1
 READER_JOIN_S = 5.0
 MAX_CAPTURE_BYTES = 64 * 1024 * 1024
 PROGRESS_PREFIX = "PACT_RUNTIME_PROGRESS "
@@ -867,49 +868,193 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
     return preds, observed
 
 
-def _process_snapshot():
-    """One bounded ps snapshot; empty on failure (watchdog still kills root group)."""
+def _read_process_snapshot():
+    """Return (rows, error): bounded ps snapshot with pid+start identities.
+
+    Failure is explicit so callers can fail closed instead of mistaking an
+    unavailable process table for a clean exit. start is ps lstart under the
+    C locale; it prevents a stale observed pid from matching a reused pid.
+    """
     ps_bin = shutil.which("ps") or "/bin/ps"
+    ps_env = dict(os.environ)
+    ps_env["LC_ALL"] = "C"
+    ps_env["LANG"] = "C"
     try:
-        proc = subprocess.run([ps_bin, "-axo", "pid=,ppid=,pgid=,stat="], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run([ps_bin, "-axo", "pid=,ppid=,pgid=,stat=,lstart="], capture_output=True, text=True, timeout=5, env=ps_env)
         if proc.returncode != 0:
-            return []
-    except Exception:
-        return []
+            return None, f"ps exited with status {proc.returncode}"
+    except Exception as error:
+        return None, f"{type(error).__name__}: {error}"
     rows = []
     for line in proc.stdout.splitlines():
-        parts = line.split()
+        parts = line.split(None, 4)
         if len(parts) < 4:
             continue
         try:
-            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "pgid": int(parts[2]), "state": parts[3]})
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
         except ValueError:
             continue
-    return rows
+        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid, "state": parts[3], "start": parts[4].strip() if len(parts) > 4 else ""})
+    return rows, None
 
 
-def _descendant_targets(root_pid):
-    """Snapshot root's descendants (including detached grandchildren) before killing it."""
-    rows = _process_snapshot()
+def _process_snapshot():
+    """Compatibility helper: rows only, empty on failure."""
+    rows, _ = _read_process_snapshot()
+    return rows if rows is not None else []
+
+
+def _descendant_rows(rows, root_pid):
+    """Map pid -> row for current descendants reachable from root by ppid."""
     by_parent = {}
-    pgid_by_pid = {}
     for row in rows:
-        by_parent.setdefault(row["ppid"], []).append(row["pid"])
-        pgid_by_pid[row["pid"]] = row["pgid"]
-    seen = set()
+        by_parent.setdefault(row["ppid"], []).append(row)
+    seen = {}
     stack = [root_pid]
     while stack:
         parent = stack.pop()
         for child in by_parent.get(parent, []):
-            if child != root_pid and child not in seen:
-                seen.add(child)
-                stack.append(child)
+            pid = child["pid"]
+            if pid != root_pid and pid not in seen:
+                seen[pid] = child
+                stack.append(pid)
+    return seen
+
+
+def _descendant_targets(root_pid):
+    """One-shot snapshot of root's current descendants and their groups."""
+    rows, _ = _read_process_snapshot()
+    seen = set()
     groups = {root_pid}
-    for pid in [root_pid, *seen]:
-        pg = pgid_by_pid.get(pid)
-        if pg and pg > 1 and pg != os.getpgrp():
+    if not rows:
+        return seen, groups
+    for pid, row in _descendant_rows(rows, root_pid).items():
+        seen.add(pid)
+        pg = row["pgid"]
+        if pg > 1 and pg != os.getpgrp():
             groups.add(pg)
     return seen, groups
+
+
+class _ObservedDescendantTracker:
+    """Continuously observed descendants keyed by pid + ps start identity.
+
+    A child that detaches into its own session is still a descendant while its
+    parent lives; after the parent exits it is reparented and no longer
+    discoverable by walking ppid. Recording its start identity while observed
+    lets cleanup verify that the currently live pid is the same process, never
+    an unrelated pid reused after it exited. Descendants that exit and detach
+    entirely between observations are explicitly outside this mechanism.
+    """
+
+    def __init__(self, root_pid):
+        self.root_pid = root_pid
+        self.identities = {}
+        self.attempts = 0
+        self.successes = 0
+        self.errors = 0
+        self.probe_errors = 0
+        self.last_error = None
+        self.engaged_groups = set()
+
+    def observe(self):
+        self.attempts += 1
+        rows, error = _read_process_snapshot()
+        if rows is None:
+            self.errors += 1
+            self.last_error = error or "unknown ps snapshot failure"
+            return None
+        self.successes += 1
+        for pid, row in _descendant_rows(rows, self.root_pid).items():
+            if not row["start"]:
+                self.last_error = f"missing ps start identity for descendant pid {pid}"
+                continue
+            self.identities[pid] = {"pid": pid, "pgid": row["pgid"], "start": row["start"]}
+        return rows
+
+    def observed_groups(self):
+        own_group = os.getpgrp()
+        groups = {self.root_pid}
+        for info in self.identities.values():
+            pg = info["pgid"]
+            if pg > 1 and pg != own_group:
+                groups.add(pg)
+        return groups
+
+    def note_probe_error(self, error):
+        self.probe_errors += 1
+        self.last_error = error or "unknown ps probe failure"
+
+    def summary(self, interval_s):
+        observed_groups = sorted(self.observed_groups() - {self.root_pid})
+        return {
+            "intervalMs": int(round(interval_s * 1000)),
+            "attempts": self.attempts,
+            "successes": self.successes,
+            "errors": self.errors,
+            "probeErrors": self.probe_errors,
+            "lastError": self.last_error,
+            "observedUniquePids": len(self.identities),
+            "observedDescendantPids": sorted(self.identities),
+            "observedDescendantGroups": observed_groups,
+        }
+
+
+def _live_owned_targets(proc, root_pid, tracker):
+    """Return (targets, error) for currently live processes this supervisor owns.
+
+    Ownership comes only from the session/group created by Popen and from pid
+    identities actually observed as descendants with the same ps start token.
+    A detached group already confirmed by observation stays engaged while it
+    has live members; an empty group is discarded so later group-id reuse is
+    never treated as ours. Snapshot failure returns None (fail closed).
+    """
+    rows, error = _read_process_snapshot()
+    if rows is None:
+        tracker.note_probe_error(error)
+        return None, error
+    own_group = os.getpgrp()
+    groups = set()
+    pids = set()
+    live_rows = [row for row in rows if not row["state"].startswith("Z")]
+    live_by_pgid = {}
+    for row in live_rows:
+        live_by_pgid.setdefault(row["pgid"], []).append(row)
+    if root_pid > 1 and root_pid != own_group:
+        if proc.poll() is None and root_pid not in live_by_pgid:
+            groups.add(root_pid)
+            pids.add(root_pid)
+        if root_pid in live_by_pgid:
+            groups.add(root_pid)
+            if proc.poll() is None:
+                pids.add(root_pid)
+    for row in live_rows:
+        info = tracker.identities.get(row["pid"])
+        if info is None or info["start"] != row["start"]:
+            continue
+        pids.add(row["pid"])
+        pg = row["pgid"]
+        if pg > 1 and pg != own_group:
+            groups.add(pg)
+            if pg != root_pid:
+                tracker.engaged_groups.add(pg)
+    for pg in list(tracker.engaged_groups):
+        members = live_by_pgid.get(pg, [])
+        if not members:
+            tracker.engaged_groups.discard(pg)
+            continue
+        groups.add(pg)
+        pids.update(row["pid"] for row in members)
+    return {"groups": groups, "pids": pids}, None
+
+
+def _signal_owned_targets(proc, root_pid, tracker, sig, fallback_root=False):
+    targets, _ = _live_owned_targets(proc, root_pid, tracker)
+    if targets is None:
+        if not fallback_root:
+            return False
+        targets = {"groups": {root_pid}, "pids": {root_pid}}
+    return _signal_targets(targets["groups"], targets["pids"], sig)
 
 
 def _signal_targets(groups, pids, sig):
@@ -935,37 +1080,35 @@ def _signal_targets(groups, pids, sig):
     return dispatched
 
 
-def _targets_alive(proc, root_pid, groups, pids):
-    """True while root is unreaped or a non-zombie target remains (incl. detached groups)."""
-    if proc.poll() is None:
-        return True
-    rows = _process_snapshot()
-    for row in rows:
-        if row["state"].startswith("Z"):
-            continue
-        if row["pid"] == root_pid or row["pid"] in pids or row["pgid"] in groups:
-            return True
-    return False
-
-
-def _wait_until_gone(proc, root_pid, groups, pids, timeout_s):
+def _wait_until_gone(proc, root_pid, tracker, timeout_s):
+    """Wait until root is reaped and no verified live targets remain."""
     deadline = time.monotonic() + max(0.0, timeout_s)
     while True:
-        if not _targets_alive(proc, root_pid, groups, pids):
+        targets, _ = _live_owned_targets(proc, root_pid, tracker)
+        if targets is not None and proc.poll() is not None and not targets["groups"] and not targets["pids"]:
             return True
         now = time.monotonic()
         if now >= deadline:
-            return not _targets_alive(proc, root_pid, groups, pids)
+            targets, _ = _live_owned_targets(proc, root_pid, tracker)
+            return targets is not None and proc.poll() is not None and not targets["groups"] and not targets["pids"]
         time.sleep(min(0.02, max(0.0, deadline - now)))
 
 
-def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s=DEFAULT_HARD_CEILING_S, grace_s=GRACEFUL_TERMINATE_S, kill_reap_s=KILL_REAP_S, residual_wait_s=RESIDUAL_CHILD_WAIT_S, relay_stderr=False, max_capture_bytes=MAX_CAPTURE_BYTES):
+def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s=DEFAULT_HARD_CEILING_S, grace_s=GRACEFUL_TERMINATE_S, kill_reap_s=KILL_REAP_S, residual_wait_s=RESIDUAL_CHILD_WAIT_S, descendant_poll_s=DESCENDANT_OBSERVATION_INTERVAL_S, relay_stderr=False, max_capture_bytes=MAX_CAPTURE_BYTES):
     """Run one child session with progress-aware inactivity and hard ceiling.
 
     Actual pipe bytes (stdout, stderr/progress) reset inactivity, never the
-    supervisor's own clock. A wedge gets SIGTERM to its whole tree snapshot,
-    bounded grace, then SIGKILL and a bounded reap. A normally exiting leader
-    that leaves group members is also reported/cleaned (never silently ok)."""
+    supervisor's own clock. Descendants are sampled continuously with ps and
+    recorded by pid+start identity, so a detached grandchild observed before
+    its parent exits stays owned for cleanup. A wedge gets SIGTERM to verified
+    targets, bounded grace, then SIGKILL and a bounded reap. A normally exiting
+    leader that leaves group members or observed detached descendants is
+    reported/cleaned (never silently ok). A process that detaches and becomes
+    unobservable between samples is an explicit external limit, not a claim of
+    universal child-process containment."""
+    if descendant_poll_s <= 0:
+        raise ValueError("descendant_poll_s must be positive")
+    observation_interval = float(descendant_poll_s)
     started = time.monotonic()
     proc = subprocess.Popen(list(argv), cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     root_pid = proc.pid
@@ -1040,8 +1183,14 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
     for reader in readers:
         reader.start()
 
+    tracker = _ObservedDescendantTracker(root_pid)
+    next_descendant_observation = started
     reason = None
     while True:
+        now = time.monotonic()
+        if now >= next_descendant_observation:
+            tracker.observe()
+            next_descendant_observation = time.monotonic() + observation_interval
         if proc.poll() is not None:
             break
         now = time.monotonic()
@@ -1059,23 +1208,26 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
             break
         time.sleep(0.02)
 
-    tracked_groups = {root_pid}
-    tracked_pids = {root_pid}
     termination = {"termSent": False, "killSent": False, "forcedKill": False, "residualGroupFound": False, "groupGone": None, "reaped": False}
     status = "ok"
     if reason is not None:
-        # Snapshot the full descendant tree BEFORE signalling the leader:
-        # grandchildren may have their own session/process group.
-        descendants, descendant_groups = _descendant_targets(root_pid)
-        tracked_pids.update(descendants)
-        tracked_groups.update(descendant_groups)
+        # Refresh and freeze the observed descendant identities BEFORE
+        # signalling the leader; detached grandchildren may have their own
+        # session/process group and disappear from ppid walks once leader exits.
+        tracker.observe()
+        targets_before_signal, _ = _live_owned_targets(proc, root_pid, tracker)
+        tracked_pids = {root_pid} | set(tracker.identities)
+        tracked_groups = set(tracker.observed_groups())
+        if targets_before_signal is not None:
+            tracked_pids.update(targets_before_signal["pids"])
+            tracked_groups.update(targets_before_signal["groups"])
         termination["treeSnapshot"] = {"groups": sorted(tracked_groups), "pids": sorted(tracked_pids)}
-        termination["termSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGTERM)
-        gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, grace_s)
+        termination["termSent"] = _signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True)
+        gone = _wait_until_gone(proc, root_pid, tracker, grace_s)
         if not gone:
-            termination["killSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGKILL)
+            termination["killSent"] = _signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL, fallback_root=True)
             termination["forcedKill"] = termination["killSent"]
-            gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, kill_reap_s)
+            gone = _wait_until_gone(proc, root_pid, tracker, kill_reap_s)
         termination["groupGone"] = gone
         termination["reaped"] = proc.poll() is not None
         if not gone or not termination["reaped"]:
@@ -1086,18 +1238,23 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
             status = "timeout"
     else:
         # Normal exit: Node must have awaited its real workers. Give the OS a
-        # short grace for group disappearance; otherwise surface + clean leaks.
-        residual = _targets_alive(proc, root_pid, tracked_groups, tracked_pids)
-        if residual:
-            gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, residual_wait_s)
+        # short grace for verified residual disappearance; otherwise clean it.
+        targets, probe_error = _live_owned_targets(proc, root_pid, tracker)
+        if targets is None:
+            termination["groupGone"] = False
+            termination["observationError"] = probe_error
+            status = "observation_failed"
+        elif targets["groups"] or targets["pids"]:
+            termination["residualObservedTargets"] = {"groups": sorted(targets["groups"]), "pids": sorted(targets["pids"])}
+            gone = _wait_until_gone(proc, root_pid, tracker, residual_wait_s)
             if not gone:
                 termination["residualGroupFound"] = True
-                termination["termSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGTERM)
-                gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, grace_s)
+                termination["termSent"] = _signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM)
+                gone = _wait_until_gone(proc, root_pid, tracker, grace_s)
                 if not gone:
-                    termination["killSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGKILL)
+                    termination["killSent"] = _signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL)
                     termination["forcedKill"] = termination["killSent"]
-                    gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, kill_reap_s)
+                    gone = _wait_until_gone(proc, root_pid, tracker, kill_reap_s)
                 termination["groupGone"] = gone
                 termination["residualGroupCleaned"] = gone
                 status = "residual_children" if gone else "termination_failed"
@@ -1107,6 +1264,7 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
             termination["groupGone"] = True
         termination["reaped"] = proc.poll() is not None
 
+    termination["descendantObservation"] = tracker.summary(observation_interval)
     for reader in readers:
         reader.join(timeout=READER_JOIN_S)
     termination["readersJoined"] = all(not reader.is_alive() for reader in readers)
@@ -1403,8 +1561,8 @@ def main(argv=None) -> int:
             # Recompute (never trust) the containment claim from the actual
             # canonical scratch path before any receipt is built.
             validate_scratch_containment(state_diff)
-            limitations.append("Runtime supervision (Round-5 reliability): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; the raw stderr artifact retains it and stdout remains one JSON trace. The runner supervises Node in its own session/process group, resets inactivity only on observed child output, enforces a fixed hard ceiling, terminates the tree gracefully then forcibly on timeout, and refuses ok status if the driver leaves residual processes. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
-            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "fail closed and clean actual residual process group"}
+            limitations.append("Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; the raw stderr artifact retains it and stdout remains one JSON trace. The runner supervises Node in its own session/process group, resets inactivity only on observed child output, and enforces a fixed hard ceiling. It samples the process table continuously for descendants and records pid+ps-start identities, so detached descendants actually observed before their parent exits remain owned targets during graceful-then-forced cleanup; only the root group and verified observed identities/groups are signalled. A descendant that detaches and is orphaned entirely between samples is an explicit external limit and may survive with an ok status; snapshot failures during cleanup fail closed. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
+            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "descendantObservationIntervalMs": run["watchdog"]["termination"]["descendantObservation"]["intervalMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "continuously observed pid+ps-start descendant identities and root group; clean verified residual targets, fail closed on snapshot/cleanup failure; unobserved between-sample orphans are an explicit external limit"}
             fails = [k for k, v in preds.items() if not v]
             all_ok = bool(preds) and not fails
             rid = f01_id if mode == "f01" else d7_id

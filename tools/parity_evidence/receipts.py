@@ -533,10 +533,13 @@ ENV_KEYS = sorted(os.environ.keys())
 COMMANDS = []
 RESULTS = {}
 
-# Each command owns a fresh session/process group.  The producer owns this
-# runner in an outer group; on SIGTERM we clean up the active command group
-# before exiting, and on a normal return no command-group member is left
-# alive.  Only after that gate may the producer remove the scratch tree.
+# Each command owns a fresh session/process group whose id is the leader pid.
+# The producer likewise owns this runner in an outer process group. On SIGTERM
+# we clean up the active owned command group before exiting; on normal return
+# we confirm that the owned process group has no remaining members before the
+# producer may remove scratch. This is group-scoped supervision only: a
+# descendant that calls setsid/start_new_session leaves the owned group and is
+# neither observed nor guaranteed killed by this portable group-only cleanup.
 class OwnedProcessTimeout(RuntimeError):
     def __init__(self, argv, timeout, stdout, stderr):
         super().__init__("command %r timed out after %ss" % (list(argv), timeout))
@@ -603,18 +606,18 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
         try:
             _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r timed out after %ss and process-tree cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r timed out after %ss and owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
         raise OwnedProcessTimeout(argv, timeout, out, err) from None
     except BaseException as exc:
         try:
             _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and process-tree cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r was interrupted (%s) and owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
         raise
     try:
         _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
-        raise ProcessCleanupError("command %r exited but process-tree cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+        raise ProcessCleanupError("command %r exited but owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 def run(argv, timeout=90):
@@ -869,10 +872,10 @@ def main():
     return 0 if passed else 1
 
 def _main_exit_code():
-    # Normal probe outcomes stay exit 0; the JSON envelope carries pass/fail and
-    # measured divergences.  A cleanup failure is different: report it with a
-    # dedicated nonzero code so the producer preserves scratch instead of
-    # deleting a directory beside a possibly live inner writer.
+# Normal probe outcomes stay exit 0; the JSON envelope carries pass/fail and
+# measured divergences.  A cleanup failure is different: report it with a
+# dedicated nonzero code so the producer preserves scratch instead of
+# deleting a directory beside a possibly live member of the inner owned group.
     try:
         main()
     except ProcessCleanupError as exc:
@@ -901,9 +904,11 @@ RUNNER_BYTES = PROBE_RUNNER.encode("utf-8")
 RUNNER_SHA256 = hashlib.sha256(RUNNER_BYTES).hexdigest()
 # Kept in sync with the embedded _main_exit_code cleanup-failure return value.
 RUNNER_CLEANUP_FAILURE_EXIT = 86
+OWNED_PROCESS_GROUP_SCOPE = ("fresh owned session/process group only; descendants that call "
+                              "setsid/start_new_session are not observed or guaranteed killed")
 
 class OwnedProcessTimeout(RuntimeError):
-    """An owned producer child exceeded its bound; its tree was already reaped."""
+    """An owned producer command exceeded its bound; its owned process group was reaped."""
 
     def __init__(self, argv, timeout, stdout, stderr):
         super().__init__("command %r timed out after %ss" % (list(argv), timeout))
@@ -911,7 +916,7 @@ class OwnedProcessTimeout(RuntimeError):
 
 
 class ProcessCleanupError(RuntimeError):
-    """An owned tree could not be confirmed dead; scratch MUST NOT be removed."""
+    """An owned process group could not be confirmed gone; scratch MUST NOT be removed."""
 
 
 def _group_alive(pgid: int) -> bool:
@@ -925,11 +930,20 @@ def _group_alive(pgid: int) -> bool:
 
 
 def _stop_owned_process(p: subprocess.Popen, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
-    """Terminate, kill if needed and reap the group/session owned by ``p``.
+    """Terminate or kill as needed, reap the leader, and confirm the owned group is gone.
 
-    The leader is reaped while the group is polled.  A cleanup failure is
+    Ownership is scoped to the fresh session/process group created for ``p``
+    (its process-group id equals ``p.pid``). Members that remain in that group
+    are signalled and polled, including descendants still there after the
+    leader exits. A descendant that calls setsid/start_new_session leaves this
+    group; portable group-only signalling cannot observe or guarantee killing
+    it. Returning True means the leader is reaped and no live member remains in
+    the owned group, not that every arbitrary descendant is dead.
+
+    The leader is reaped while the group is polled. A cleanup failure is
     raised with the group id, never swallowed; callers keep scratch on disk
-    in that case so a still-live writer can never race a successful rmtree.
+    in that case so a still-live group member can never race a successful
+    rmtree.
     """
     pgid = p.pid
 
@@ -970,13 +984,20 @@ def _stop_owned_process(p: subprocess.Popen, *, grace: float = 0.5, hard_timeout
 
 def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: float,
                        timeout_grace: float = 4.0, hard_timeout: float = 3.0) -> subprocess.CompletedProcess:
-    """Run one producer command in a new session and own its complete tree.
+    """Run one producer command in a new session and supervise its owned process group.
+
+    The fresh group id is the leader pid. On timeout or interruption the leader
+    is reaped and group members still present are sent SIGTERM, then SIGKILL
+    after the bounded grace. A normal exit still checks the owned group for
+    lingering members before returning to scratch-owning code. A descendant
+    that calls setsid/start_new_session leaves the owned group and is neither
+    observed nor guaranteed killed by this portable group-only cleanup; this
+    is not arbitrary process-tree containment.
 
     The archived runner puts each inner command in its own session and handles
-    SIGTERM by unwinding and reaping that inner group.  ``timeout_grace`` is
-    the outer bound for that handshake; SIGKILL of the outer group follows if
-    it does not complete.  A normal exit still checks the outer group for
-    lingering descendants before returning to scratch-owning code.
+    SIGTERM by unwinding and reaping that inner group. ``timeout_grace`` is the
+    outer bound for that handshake; SIGKILL of the outer group follows if it
+    does not complete.
     """
     p = subprocess.Popen(argv, cwd=str(cwd), env=env, text=True, errors="replace",
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -993,18 +1014,18 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
         try:
             _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r timed out after %ss and process-tree cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r timed out after %ss and owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
         raise OwnedProcessTimeout(argv, timeout, out, err) from None
     except BaseException as exc:
         try:
             _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and process-tree cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r was interrupted (%s) and owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
         raise
     try:
         _stop_owned_process(p, grace=0.5, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
-        raise ProcessCleanupError("command %r exited but process-tree cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+        raise ProcessCleanupError("command %r exited but owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
@@ -1012,10 +1033,11 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
 def _scratch_directory(prefix: str):
     """Own a scratch directory, removing it only if safe removal is allowed.
 
-    The caller sets ``preserve[0]`` when process-tree death could not be
-    confirmed.  In that case scratch is deliberately left on disk for
-    inspection; rmtree is never attempted beside a possibly live writer.
-    Removal errors on the safe path are ordinary exceptions and propagate.
+    The caller sets ``preserve[0]`` when death of the owned process group could
+    not be confirmed. In that case scratch is deliberately left on disk for
+    inspection; rmtree is never attempted beside a possibly live member of
+    that group. Removal errors on the safe path are ordinary exceptions and
+    propagate.
     """
     path = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
     preserve = [False]
@@ -1260,7 +1282,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                                               cwd=scratch / "project", env=env, timeout=240)
                 except ProcessCleanupError as exc:
                     preserve_scratch[0] = True
-                    raise ProcessCleanupError("%s; scratch preserved at %s because process-tree death was not confirmed" % (exc, scratch)) from exc
+                    raise ProcessCleanupError("%s; scratch preserved at %s because death of the owned process group was not confirmed" % (exc, scratch)) from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
                 if proc.returncode == RUNNER_CLEANUP_FAILURE_EXIT:
@@ -1268,7 +1290,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     # command group.  Do not turn that into an ordinary receipt
                     # or remove scratch beside a possible live writer.
                     preserve_scratch[0] = True
-                    raise ProcessCleanupError("archived runner reported that an inner process tree could not be cleaned up (exit %d): %s; scratch preserved at %s because process-tree death was not confirmed" % (proc.returncode, proc.stdout[-2000:], scratch))
+                    raise ProcessCleanupError("archived runner reported that an inner owned process group could not be cleaned up (exit %d): %s; scratch preserved at %s because death of the owned process group was not confirmed" % (proc.returncode, proc.stdout[-2000:], scratch))
                 (raw_dir / "runner-stdout.txt").write_text(proc.stdout, encoding="utf-8")
                 if proc.returncode != 0:
                     (raw_dir / "runner-stderr.txt").write_text(proc.stderr, encoding="utf-8")
@@ -1316,6 +1338,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
                     "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
                     "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
+                    "Process supervision is scoped to each command's fresh owned session/process group: the leader is reaped and remaining members of that group are signalled until the group is gone; a normal exit checks that owned group is gone. A descendant that calls setsid/start_new_session leaves that group and is neither observed nor guaranteed killed by this portable group-only cleanup.",
                 ]
                 receipt = build_receipt(
                     root, receipt_id=new_id, lane=lane, rows=rows, scope_claims=scopes,
@@ -1329,7 +1352,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     raw_artifacts=raw_artifacts,
                     controls={"positive": [{"check": k, "passed": bool(v)} for k, v in checks.items() if v],
                               "negative": [{"check": k, "failedAsObserved": True} for k, v in checks.items() if not v] or [{"description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.", "rawArtifact": "raw/%s/runner-stdout.txt" % new_id}]},
-                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command group was reaped before scratch cleanup.", "scratchIsolated": True, "liveStateTouched": False, "processTreeSupervised": True},
+                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's leader was reaped and the fresh owned process group was signalled and confirmed gone before scratch cleanup; descendants that left that group by calling setsid/start_new_session are outside this group-only guarantee.", "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
                     sanitization={"credentialsPresent": False, "redactions": [], "environmentForwardedByWhitelist": True},
                     script=runner_archive,
                     replay_command="python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
@@ -1422,15 +1445,18 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                 started = _now()
                 t0 = time.monotonic()
                 # The unmodified recorder keeps its pinned 13-key environment.
-                # Producer ownership still applies: the node recorder and any
-                # ordinary descendants are reaped before scratch or stage removal.
+                # Producer supervision is group-scoped: the node recorder and
+                # descendants that stay in its owned process group are signalled
+                # and polled until that group is gone before scratch or stage
+                # removal. Descendants that call setsid/start_new_session leave
+                # the group and are outside this portable group-only guarantee.
                 try:
                     proc = _run_owned_process([node_exe, str(stage / "scripts/record.mjs"), old_id],
                                               cwd=scratch / "project", env=env, timeout=300)
                 except ProcessCleanupError as exc:
                     preserve_scratch[0] = True
                     preserve_stage[0] = True
-                    raise ProcessCleanupError("%s; scratch preserved at %s and recorder stage at %s because process-tree death was not confirmed" % (exc, scratch, stage)) from exc
+                    raise ProcessCleanupError("%s; scratch preserved at %s and recorder stage at %s because death of the owned process group was not confirmed" % (exc, scratch, stage)) from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
                 old_path = stage / "receipts" / (old_id + ".json")
@@ -1489,7 +1515,8 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                     lims = [lims]
                 if not isinstance(lims, list) or not lims:
                     lims = ["Recorder limitations were not supplied; see raw stdout and state-diff."]
-                lims = [str(x) for x in lims] + ["Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance."]
+                lims = [str(x) for x in lims] + ["Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
+                                               "Process supervision is scoped to the fresh producer-owned session/process group of the unmodified recorder: the recorder leader is reaped and members remaining in that group are signalled until the group is gone before scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves that group and is neither observed nor guaranteed killed by this portable group-only cleanup."]
                 inputs = dict(old.get("inputs") or {})
                 inputs.update({"freshRunOf": old_id, "originalProducerReceipt": old_id,
                                "originalProducerReceiptSha256": _sha_file(frozen / "probes/l8-tasks-handoff-wake/receipts" / (old_id + ".json")),
@@ -1508,7 +1535,7 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                     comparison={"result": result, "summary": comparison_summary,
                                 "predicateResults": preds, "normalisationsApplied": old_comparison.get("normalisationsApplied", [])},
                     raw_artifacts=staged_artifacts, controls=controls,
-                    state_diff={"summary": str(old.get("stateDiff", "scratch files only")), "scratchIsolated": True, "liveStateTouched": False},
+                    state_diff={"summary": str(old.get("stateDiff", "scratch files only")), "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
                     sanitization=old.get("sanitization") if isinstance(old.get("sanitization"), dict) else {"credentialsPresent": False, "redactions": []},
                     script=record_arch,
                     replay_command="python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",

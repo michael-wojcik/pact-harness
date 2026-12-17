@@ -8,6 +8,8 @@
  * silently dropped here would be a gate silently not running.
  */
 
+import { types as utilTypes } from 'node:util';
+
 export const CANONICAL_TOOLS = Object.freeze({
   bash: 'Bash',
   pwsh: 'Bash',
@@ -536,7 +538,8 @@ function normalizeTaskArguments(args, native) {
  */
 function readPlainJsonFields(value) {
   try {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (value === null || typeof value !== 'object'
+      || utilTypes.isProxy(value) || Array.isArray(value)) return null;
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return null;
     const fields = new Map();
@@ -578,22 +581,38 @@ function snapshotPlainJsonRecord(value) {
  * invoking any getter; frozen/null-prototype plain arrays are accepted.
  */
 function readPlainJsonStringArray(value) {
+  const snapshot = snapshotPlainJsonArray(value);
+  if (!snapshot) return null;
+  for (const item of snapshot) {
+    if (typeof item !== 'string') return null;
+  }
+  return snapshot;
+}
+
+/**
+ * Snapshot a dense plain-JSON array through own data descriptors only, reading
+ * each index exactly once into a fresh ordinary array. Proxies, custom
+ * prototypes, sparse holes, accessors, extra properties and symbols fail
+ * closed without running user code; frozen/null-prototype plain arrays work.
+ */
+function snapshotPlainJsonArray(value) {
   try {
-    if (!Array.isArray(value)) return null;
+    if (value === null || typeof value !== 'object'
+      || utilTypes.isProxy(value) || !Array.isArray(value)) return null;
     const proto = Object.getPrototypeOf(value);
     if (proto !== Array.prototype && proto !== null) return null;
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
     if (!lengthDescriptor || !Object.prototype.hasOwnProperty.call(lengthDescriptor, 'value')) return null;
     const length = lengthDescriptor.value;
-    if (!Number.isSafeInteger(length) || length < 0) return null;
-    if (Reflect.ownKeys(value).length !== length + 1) return null;
+    if (!Number.isSafeInteger(length) || length < 0 || length > 0xffffffff) return null;
+    const ownKeys = Reflect.ownKeys(value);
+    if (ownKeys.length !== length + 1 || ownKeys.some((key) => typeof key !== 'string')) return null;
     const out = [];
     for (let index = 0; index < length; index++) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
       if (!descriptor
         || !Object.prototype.hasOwnProperty.call(descriptor, 'value')
-        || descriptor.enumerable !== true
-        || typeof descriptor.value !== 'string') return null;
+        || descriptor.enumerable !== true) return null;
       out.push(descriptor.value);
     }
     return out;
@@ -671,13 +690,17 @@ export function normalizeArguments(canonical, rawArgs, native) {
     delete args.command;
     if (typeof args.text === 'string') args.command = args.text;
   }
-  if (canonical === 'AskUserQuestion' && Array.isArray(args.questions)) {
+  if (canonical === 'AskUserQuestion') {
     // Installed input spells the mode multi_select; the vendored merge guard
     // reads camelCase multiSelect. Project every question into a fresh
     // hook-facing record, never mutating the model-facing native arguments.
     // Only a proven single-select question may carry a raw click; malformed or
     // conflicting mode fields fail closed as multi-select.
-    args.questions = args.questions.map(projectHookQuestion);
+    if (Object.prototype.hasOwnProperty.call(args, 'questions')) {
+      const projectedQuestions = projectHookQuestions(args.questions);
+      if (!projectedQuestions) return {};
+      args.questions = projectedQuestions;
+    }
   }
   if (TASK_WRITE_TOOLS.has(canonical)) return normalizeTaskArguments(args, native);
   return args;
@@ -962,8 +985,7 @@ function parseRecommendedLabel(label) {
  * the question's own data descriptors. Only literal false or absence is
  * single-select; true, nonboolean values and conflicting fields are multi.
  */
-function questionSelectionIsMulti(question) {
-  const fields = readPlainJsonFields(question);
+function selectionIsMultiFromFields(fields) {
   if (!fields) return true;
   let multi = false;
   for (const key of ['multi_select', 'multiSelect']) {
@@ -975,11 +997,43 @@ function questionSelectionIsMulti(question) {
   return multi;
 }
 
-/** Fresh hook-facing question with the pinned guard's camelCase mode key. */
-function projectHookQuestion(question) {
-  const projected = snapshotPlainJsonRecord(question) ?? {};
-  projected.multiSelect = questionSelectionIsMulti(question);
-  return projected;
+/**
+ * Fresh hook-facing question bundle with the pinned guard's camelCase mode
+ * key. Every consumed nested array (questions and each question.options) is
+ * snapshotted descriptor-only; malformed structure fails to a no-question
+ * record without invoking getters or reading any index more than once.
+ */
+function projectHookQuestions(rawQuestions) {
+  const questions = snapshotPlainJsonArray(rawQuestions);
+  if (!questions) return null;
+  const projectedQuestions = [];
+  for (const question of questions) {
+    const fields = readPlainJsonFields(question);
+    if (!fields) return null;
+    const projected = {};
+    for (const [key, fieldValue] of fields) {
+      let value = fieldValue;
+      if (key === 'options') {
+        const options = snapshotPlainJsonArray(fieldValue);
+        if (!options) return null;
+        value = [];
+        for (const option of options) {
+          const optionRecord = snapshotPlainJsonRecord(option);
+          if (!optionRecord) return null;
+          value.push(optionRecord);
+        }
+      }
+      Object.defineProperty(projected, key, {
+        value, enumerable: true, writable: true, configurable: true,
+      });
+    }
+    Object.defineProperty(projected, 'multiSelect', {
+      value: selectionIsMultiFromFields(fields),
+      enumerable: true, writable: true, configurable: true,
+    });
+    projectedQuestions.push(projected);
+  }
+  return projectedQuestions;
 }
 
 /**
@@ -1000,11 +1054,12 @@ function questionIdentityOf(question) {
 /** Read offered string labels descriptor-only from one plain question record. */
 function offeredLabelsFromQuestion(fields) {
   const offered = [];
-  const options = fields.get('options');
-  if (!Array.isArray(options)) return offered;
+  if (!fields.has('options')) return offered;
+  const options = snapshotPlainJsonArray(fields.get('options'));
+  if (!options) return null;
   for (const option of options) {
     const optionFields = readPlainJsonFields(option);
-    if (!optionFields) continue;
+    if (!optionFields) return null;
     const label = optionFields.get('label');
     if (typeof label === 'string') offered.push(label);
   }
@@ -1014,10 +1069,10 @@ function offeredLabelsFromQuestion(fields) {
 function answersByQuestion(input, value) {
   const inputFields = readPlainJsonFields(input);
   const valueFields = readPlainJsonFields(value);
-  const questions = inputFields?.get('questions');
-  const answers = valueFields?.get('answers');
-  if (!Array.isArray(questions) || !questions.length
-    || !Array.isArray(answers) || !answers.length) return undefined;
+  if (!inputFields || !valueFields) return undefined;
+  const questions = snapshotPlainJsonArray(inputFields.get('questions'));
+  const answers = snapshotPlainJsonArray(valueFields.get('answers'));
+  if (!questions || !questions.length || !answers || !answers.length) return undefined;
   // The pinned merge guard consumes a dictionary keyed only by question text,
   // while installed rc.4 admits repeated ids and texts and returns one answer
   // item per question. First prove that every question has a strict plain
@@ -1040,7 +1095,9 @@ function answersByQuestion(input, value) {
     const offeredLabels = new Set();
     const offeredList = [];
     let hasDuplicateOfferedLabels = false;
-    for (const label of offeredLabelsFromQuestion(fields)) {
+    const offered = offeredLabelsFromQuestion(fields);
+    if (offered === null) return undefined;
+    for (const label of offered) {
       if (offeredLabels.has(label)) hasDuplicateOfferedLabels = true;
       offeredLabels.add(label);
       offeredList.push(label);
@@ -1051,22 +1108,28 @@ function answersByQuestion(input, value) {
       offeredLabels,
       offeredList,
       hasDuplicateOfferedLabels,
-      provenSingleSelect: !questionSelectionIsMulti(question),
+      provenSingleSelect: !selectionIsMultiFromFields(fields),
     });
   }
   const byText = {};
+  const seenAnswerIds = new Set();
   for (const rawAnswer of answers) {
     const answerFields = readPlainJsonFields(rawAnswer);
-    if (!answerFields) continue;
+    if (!answerFields) return undefined;
     const rawId = answerFields.get('id');
-    const entry = byId.get(typeof rawId === 'string' ? rawId : '');
-    if (!entry) continue;
-    const rawSelected = answerFields.get('selected');
-    const selected = Array.isArray(rawSelected)
-      ? rawSelected.filter((label) => typeof label === 'string' && label)
-      : [];
-    const singleRawSelection = Array.isArray(rawSelected) && rawSelected.length === 1
-      && typeof rawSelected[0] === 'string' && rawSelected[0].length > 0;
+    if (typeof rawId !== 'string' || rawId.length === 0) return undefined;
+    if (seenAnswerIds.has(rawId)) return undefined;
+    seenAnswerIds.add(rawId);
+    const entry = byId.get(rawId);
+    if (!entry) return undefined;
+    let selectedSnapshot = [];
+    if (answerFields.has('selected')) {
+      selectedSnapshot = snapshotPlainJsonArray(answerFields.get('selected'));
+      if (!selectedSnapshot) return undefined;
+    }
+    const selected = selectedSnapshot.filter((label) => typeof label === 'string' && label);
+    const singleRawSelection = selectedSnapshot.length === 1
+      && typeof selectedSnapshot[0] === 'string' && selectedSnapshot[0].length > 0;
     const rawCustom = answerFields.get('custom');
     const customText = typeof rawCustom === 'string' && rawCustom.trim().length > 0
       ? rawCustom
@@ -1082,7 +1145,7 @@ function answersByQuestion(input, value) {
       // offered labels. Mirror installed UI submission: an exact offered label
       // stays untouched; otherwise only an unambiguous recommended-suffix
       // restoration may map back to its single original offered label.
-      const submitted = rawSelected[0];
+      const submitted = selectedSnapshot[0];
       let clickedLabel = null;
       if (entry.offeredLabels.has(submitted)) {
         clickedLabel = submitted;

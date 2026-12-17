@@ -2098,8 +2098,13 @@ test('real_pinned_merge_guard_malformed_or_empty_identity_fails_closed_without_m
     const hookEvent = runs[index][0];
     assert.equal(hookEvent.code, 0, label + ' pinned post: ' + hookEvent.stderr);
     const output = JSON.parse(hookEvent.stdout);
-    assert.ok(output.hookSpecificOutput.additionalContext.startsWith('PACT merge-guard: no approval was recorded from this question'), label + ' pinned hook sees no top-level answers: ' + hookEvent.stdout);
-    assert.equal(output.hookSpecificOutput.additionalContext.includes('an approval was recorded for'), false);
+    const advisory = output.hookSpecificOutput?.additionalContext;
+    const noMintAdvisory = typeof advisory === 'string'
+      && advisory.startsWith('PACT merge-guard: no approval was recorded from this question');
+    assert.ok(noMintAdvisory || output.suppressOutput === true, label + ' pinned hook sees no top-level answers or a no-question bundle: ' + hookEvent.stdout);
+    if (noMintAdvisory) {
+      assert.equal(advisory.includes('an approval was recorded for'), false);
+    }
     assert.equal(hookEvent.activeTokens.length, 0, label + ' mints no token for its valid neighbor click');
     assert.equal(hookEvent.consumedTokens.length, 0);
     assert.equal(hookEvent.useMarkers.length, 0);
@@ -2769,4 +2774,461 @@ test('real_worker_task_update_keeps_honest_wrapper_and_pinned_disk_metadata_fall
   assert.ok(decision);
   assert.equal(decision.verdict, 'advisory');
   assert.deepEqual(decision.rules, ['handoff_schema_invalid_at_completion']);
+});
+
+test('ask_user_question_nested_index_accessors_fail_closed_before_any_getter_runs', () => {
+  let getterCalls = 0;
+  const commandOption = { label: 'Yes', description: 'Run `gh pr merge 42`' };
+  const accessorArray = (value) => {
+    const array = new Array(1);
+    Object.defineProperty(array, '0', {
+      enumerable: true, configurable: true,
+      get() { getterCalls++; return value; },
+    });
+    return array;
+  };
+  const accessorRecord = (base, key, value) => {
+    const record = { ...base };
+    delete record[key];
+    Object.defineProperty(record, key, {
+      enumerable: true, configurable: true,
+      get() { getterCalls++; return value; },
+    });
+    return record;
+  };
+  const question = { id: 'q', question: 'Approve the merge?', options: [commandOption] };
+  const cases = [
+    ['questions index getter', { questions: accessorArray(question) }],
+    ['options index getter', { questions: [{ id: 'q', question: 'Approve the merge?', options: accessorArray(commandOption) }] }],
+    ['question id getter', { questions: [accessorRecord({ question: 'Approve the merge?', options: [commandOption] }, 'id', 'q')] }],
+    ['question mode getter', { questions: [accessorRecord({ id: 'q', question: 'Approve the merge?', options: [commandOption] }, 'multi_select', false)] }],
+    ['option label getter', { questions: [{ id: 'q', question: 'Approve the merge?', options: [accessorRecord({ description: 'Run `gh pr merge 42`' }, 'label', 'Yes')] }] }],
+  ];
+  for (const [label, rawArgs] of cases) {
+    assert.deepEqual(normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question'), {}, label + ' produces safe empty hook-facing args');
+    const exec = execFor('ask_user_question', rawArgs);
+    const event = pre(exec, {});
+    assert.equal(event.tool.canonical, 'AskUserQuestion');
+    assert.deepEqual(event.tool.input, {}, label + ' reaches tool.pre as a no-question record');
+    assert.strictEqual(exec.arguments, rawArgs, label + ' leaves native model-facing args untouched');
+    const postEvent = events.toolEvent('tool.post', exec, ctx, { isError: false, value: { answers: [{ id: 'q', selected: ['Yes'] }] } });
+    assert.deepEqual(postEvent.tool.result, { value: { answers: [{ id: 'q', selected: ['Yes'] }] } }, label + ' produces no answers from a malformed input bundle');
+  }
+  assert.equal(getterCalls, 0, 'no nested array or record accessor was invoked');
+});
+
+test('ask_user_question_answers_selected_index_accessor_toggling_yes_is_never_invoked_and_never_mints', () => {
+  let getterCalls = 0;
+  const question = {
+    id: 'q-admin', question: 'Approve the admin merge?',
+    options: [
+      { label: 'Yes', description: 'Run `gh pr merge 42 --admin`' },
+      { label: 'No', description: 'Do not merge' },
+    ],
+  };
+  const selected = new Array(1);
+  Object.defineProperty(selected, '0', {
+    enumerable: true, configurable: true,
+    get() { getterCalls++; return getterCalls === 1 ? 'No' : 'Yes'; },
+  });
+  const rawValue = { answers: [{ id: question.id, selected }] };
+  const direct = normalizeToolResult('AskUserQuestion', { questions: [question] }, rawValue, 'ask_user_question');
+  assert.deepEqual(direct, { value: rawValue });
+  assert.strictEqual(direct.value, rawValue);
+  assert.equal(Object.hasOwn(direct, 'answers'), false);
+  assert.equal(getterCalls, 0, 'direct normalization never reads selected[0]');
+  const exec = execFor('ask_user_question', { questions: [question] });
+  const event = events.toolEvent('tool.post', exec, ctx, { isError: false, value: rawValue });
+  assert.deepEqual(event.tool.result, { value: rawValue });
+  assert.strictEqual(event.tool.result.value, rawValue);
+  assert.equal(getterCalls, 0, 'tool.post never reads selected[0]');
+  // The adapter returned the original value untouched. Replace the accessor
+  // with plain data (without invoking it) only so the pinned-hook boundary can
+  // serialize the honest wrapper; even a native Yes inside {value:...} mints nothing.
+  Object.defineProperty(selected, '0', { value: 'Yes', enumerable: true, writable: true, configurable: true });
+  assert.equal(getterCalls, 0);
+  const frame = {
+    hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion',
+    tool_input: event.tool.input, tool_response: event.tool.result, cwd: '/tmp/project',
+  };
+  const [hookEvent] = runPinnedMergeGuardPost([[frame]])[0];
+  assert.equal(hookEvent.code, 0, hookEvent.stderr);
+  assert.equal(hookEvent.activeTokens.length, 0, 'pinned merge_guard_post mints zero tokens from the raw wrapper');
+  assert.equal(hookEvent.consumedTokens.length, 0);
+  assert.equal(hookEvent.stdout.includes('an approval was recorded for'), false);
+  assert.equal(getterCalls, 0);
+});
+
+test('ask_user_question_throwing_nested_getters_never_escape_pre_or_post', () => {
+  let getterCalls = 0;
+  const option = { label: 'Yes', description: 'Run `gh pr merge 42 --admin`' };
+  const question = { id: 'q', question: 'Approve the admin merge?', options: [option] };
+  const answer = { id: 'q', selected: ['Yes'] };
+  const throwingArray = (value) => {
+    const array = new Array(1);
+    Object.defineProperty(array, '0', {
+      enumerable: true, configurable: true,
+      get() { getterCalls++; throw new Error('nested array getter exploded'); },
+    });
+    return array;
+  };
+  const throwingRecord = (base, key) => {
+    const record = { ...base };
+    delete record[key];
+    Object.defineProperty(record, key, {
+      enumerable: true, configurable: true,
+      get() { getterCalls++; throw new Error('nested record getter exploded'); },
+    });
+    return record;
+  };
+  const preCases = [
+    ['questions index getter throws', { questions: throwingArray(question) }],
+    ['question id getter throws', { questions: [throwingRecord({ question: question.question, options: [option] }, 'id')] }],
+    ['question mode getter throws', { questions: [throwingRecord({ id: 'q', question: question.question, options: [option] }, 'multi_select')] }],
+    ['question options getter throws', { questions: [throwingRecord({ id: 'q', question: question.question }, 'options')] }],
+    ['options index getter throws', { questions: [{ id: 'q', question: question.question, options: throwingArray(option) }] }],
+    ['option label getter throws', { questions: [{ id: 'q', question: question.question, options: [throwingRecord({ description: 'Run it' }, 'label')] }] }],
+  ];
+  for (const [label, rawArgs] of preCases) {
+    let normalized;
+    assert.doesNotThrow(() => { normalized = normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question'); }, label + ' normalizeArguments');
+    assert.deepEqual(normalized, {}, label + ' fails closed');
+    let event;
+    assert.doesNotThrow(() => { event = events.toolEvent('tool.pre', execFor('ask_user_question', rawArgs), ctx, {}); }, label + ' tool.pre');
+    assert.deepEqual(event.tool.input, {}, label + ' reaches tool.pre as no-question input');
+    assert.doesNotThrow(() => {
+      event = events.toolEvent('tool.post', execFor('ask_user_question', rawArgs), ctx, { isError: false, value: { answers: [answer] } });
+    }, label + ' tool.post');
+    assert.equal(Object.hasOwn(event.tool.result, 'answers'), false, label + ' never fabricates answers');
+    assert.doesNotThrow(() => normalizeToolResult('AskUserQuestion', rawArgs, { answers: [answer] }, 'ask_user_question'), label + ' direct post');
+  }
+  const postCases = [
+    ['answers index getter throws', { answers: throwingArray(answer) }],
+    ['answer id getter throws', { answers: [throwingRecord({ selected: ['Yes'] }, 'id')] }],
+    ['answer selected getter throws', { answers: [throwingRecord({ id: 'q' }, 'selected')] }],
+    ['answer custom getter throws', { answers: [throwingRecord({ id: 'q', selected: ['Yes'] }, 'custom')] }],
+    ['selected index getter throws', { answers: [{ id: 'q', selected: throwingArray('Yes') }] }],
+  ];
+  for (const [label, rawValue] of postCases) {
+    let normalized;
+    assert.doesNotThrow(() => { normalized = normalizeToolResult('AskUserQuestion', { questions: [question] }, rawValue, 'ask_user_question'); }, label + ' normalizeToolResult');
+    assert.deepEqual(normalized, { value: rawValue }, label + ' returns only the raw wrapper');
+    assert.strictEqual(normalized.value, rawValue);
+    let event;
+    assert.doesNotThrow(() => {
+      event = events.toolEvent('tool.post', execFor('ask_user_question', { questions: [question] }), ctx, { isError: false, value: rawValue });
+    }, label + ' tool.post');
+    assert.deepEqual(event.tool.result, { value: rawValue }, label + ' tool.post result stays raw-safe');
+    assert.strictEqual(event.tool.result.value, rawValue);
+  }
+  assert.equal(getterCalls, 0, 'no nested throwing getter was invoked');
+});
+
+test('ask_user_question_nested_arrays_reject_proxy_exotic_sparse_extra_symbol_and_accessor_shapes', () => {
+  let sideEffects = 0;
+  const option = { label: 'Yes', description: 'Run `gh pr merge 42`' };
+  const question = { id: 'q', question: 'Approve the merge?', options: [option] };
+  const validAnswer = { id: 'q', selected: ['Yes'] };
+  const hostileArrays = (element) => [
+    ['proxy', new Proxy([element], {
+      get(target, key, receiver) { sideEffects++; return Reflect.get(target, key, receiver); },
+      ownKeys(target) { sideEffects++; return Reflect.ownKeys(target); },
+      getOwnPropertyDescriptor(target, key) { sideEffects++; return Reflect.getOwnPropertyDescriptor(target, key); },
+    })],
+    ['custom prototype', (() => { const array = [element]; Object.setPrototypeOf(array, {}); return array; })()],
+    ['sparse hole', new Array(1)],
+    ['extra property', (() => { const array = [element]; array.extra = true; return array; })()],
+    ['symbol key', (() => { const array = [element]; array[Symbol('extra')] = true; return array; })()],
+    ['accessor index', (() => {
+      const array = new Array(1);
+      Object.defineProperty(array, '0', { enumerable: true, configurable: true, get() { sideEffects++; return element; } });
+      return array;
+    })()],
+    ['non-enumerable index', (() => {
+      const array = [];
+      Object.defineProperty(array, '0', { value: element, enumerable: false, writable: true, configurable: true });
+      return array;
+    })()],
+  ];
+  for (const [shape, hostile] of hostileArrays(question)) {
+    const rawArgs = { questions: hostile };
+    assert.deepEqual(normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question'), {}, 'questions ' + shape + ' fails closed');
+    const event = pre(execFor('ask_user_question', rawArgs), {});
+    assert.deepEqual(event.tool.input, {}, 'questions ' + shape + ' tool.pre empty');
+    const rawValue = { answers: [validAnswer] };
+    assert.deepEqual(normalizeToolResult('AskUserQuestion', rawArgs, rawValue, 'ask_user_question'), { value: rawValue }, 'questions ' + shape + ' raw wrapper');
+  }
+  for (const [shape, hostile] of hostileArrays(option)) {
+    const rawArgs = { questions: [{ id: 'q', question: 'Approve the merge?', options: hostile }] };
+    assert.deepEqual(normalizeArguments('AskUserQuestion', rawArgs, 'ask_user_question'), {}, 'options ' + shape + ' fails closed');
+    const event = pre(execFor('ask_user_question', rawArgs), {});
+    assert.deepEqual(event.tool.input, {}, 'options ' + shape + ' tool.pre empty');
+    const rawValue = { answers: [validAnswer] };
+    assert.deepEqual(normalizeToolResult('AskUserQuestion', rawArgs, rawValue, 'ask_user_question'), { value: rawValue }, 'options ' + shape + ' raw wrapper');
+  }
+  for (const [shape, hostile] of hostileArrays(validAnswer)) {
+    const rawValue = { answers: hostile };
+    assert.deepEqual(normalizeToolResult('AskUserQuestion', { questions: [question] }, rawValue, 'ask_user_question'), { value: rawValue }, 'answers ' + shape + ' raw wrapper');
+    const event = events.toolEvent('tool.post', execFor('ask_user_question', { questions: [question] }), ctx, { isError: false, value: rawValue });
+    assert.deepEqual(event.tool.result, { value: rawValue }, 'answers ' + shape + ' tool.post raw wrapper');
+  }
+  for (const [shape, hostile] of hostileArrays('Yes')) {
+    const rawValue = { answers: [{ id: 'q', selected: hostile }] };
+    assert.deepEqual(normalizeToolResult('AskUserQuestion', { questions: [question] }, rawValue, 'ask_user_question'), { value: rawValue }, 'selected ' + shape + ' raw wrapper');
+  }
+  assert.equal(sideEffects, 0, 'proxy traps and accessors never ran');
+});
+
+test('ask_user_question_plain_json_controls_keep_frozen_null_proto_and_pinned_mint_or_no_mint_truthful', () => {
+  const offered = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'No', description: 'Do not merge' },
+  ];
+  const frozenOptions = Object.freeze(offered.map((item) => Object.freeze({ ...item })));
+  const frozenQuestion = Object.freeze({ id: 'q-frozen', question: 'Frozen merge?', options: frozenOptions });
+  const frozenArgs = Object.freeze({ questions: Object.freeze([frozenQuestion]) });
+  const frozenProjected = normalizeArguments('AskUserQuestion', frozenArgs, 'ask_user_question');
+  assert.equal(frozenProjected.questions[0].question, 'Frozen merge?');
+  assert.equal(frozenProjected.questions[0].multiSelect, false);
+  assert.deepEqual(frozenProjected.questions[0].options, offered);
+  const frozenValue = Object.freeze({ answers: Object.freeze([Object.freeze({ id: 'q-frozen', selected: Object.freeze(['Yes, merge']) })]) });
+  assert.deepEqual(normalizeToolResult('AskUserQuestion', frozenArgs, frozenValue, 'ask_user_question'), { answers: { 'Frozen merge?': 'Yes, merge' } });
+  assert.deepEqual(frozenArgs, { questions: [{ id: 'q-frozen', question: 'Frozen merge?', options: offered }] }, 'frozen raw args unchanged');
+  const nullProtoOptions = [{ label: 'Yes', description: 'Safe' }];
+  Object.setPrototypeOf(nullProtoOptions, null);
+  const nullProtoQuestions = [{ id: 'q-null-proto', question: 'Null proto?', options: nullProtoOptions }];
+  Object.setPrototypeOf(nullProtoQuestions, null);
+  const nullProtoArgs = { questions: nullProtoQuestions };
+  const nullProtoProjected = normalizeArguments('AskUserQuestion', nullProtoArgs, 'ask_user_question');
+  assert.equal(Object.getPrototypeOf(nullProtoProjected.questions), Array.prototype);
+  assert.equal(Object.getPrototypeOf(nullProtoProjected.questions[0].options), Array.prototype);
+  assert.deepEqual(nullProtoProjected.questions[0].options, [{ label: 'Yes', description: 'Safe' }]);
+  assert.deepEqual(normalizeToolResult('AskUserQuestion', nullProtoArgs, { answers: [{ id: 'q-null-proto', selected: ['Yes'] }] }, 'ask_user_question'), { answers: { 'Null proto?': 'Yes' } });
+
+  const normalizedAsk = (question, answer) => {
+    const rawArgs = { questions: [question] };
+    const rawValue = { answers: [answer] };
+    const preEvent = events.toolEvent('tool.pre', execFor('ask_user_question', rawArgs), ctx, {});
+    const postEvent = events.toolEvent('tool.post', execFor('ask_user_question', rawArgs), ctx, { isError: false, value: rawValue });
+    assert.ok(postEvent.tool.result.answers && typeof postEvent.tool.result.answers[question.question] === 'string');
+    return {
+      normalized: postEvent.tool.result.answers[question.question],
+      frame: { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: preEvent.tool.input, tool_response: postEvent.tool.result, cwd: '/tmp/project' },
+    };
+  };
+  const bashPreFrame = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: '/tmp/project' });
+  const clickQuestion = { id: 'q-click', question: 'Merge PR #42?', options: offered };
+  const click = normalizedAsk(clickQuestion, { id: 'q-click', selected: ['Yes, merge'] });
+  assert.equal(click.normalized, 'Yes, merge');
+  const multiQuestion = { id: 'q-multi', question: 'Pick merge modes?', multi_select: true, options: offered };
+  const multi = normalizedAsk(multiQuestion, { id: 'q-multi', selected: ['Yes, merge'] });
+  assert.equal(multi.normalized, '[PACT selected] Yes, merge');
+  const customQuestion = { id: 'q-custom', question: 'Need admin merge?', options: offered };
+  const custom = normalizedAsk(customQuestion, { id: 'q-custom', selected: [], custom: 'please merge with admin after checks' });
+  assert.equal(custom.normalized, '[PACT custom answer] please merge with admin after checks');
+  const mixed = normalizedAsk({ ...customQuestion, id: 'q-mixed', question: 'Merge with caveat?' }, { id: 'q-mixed', selected: ['Yes, merge'], custom: 'only after CI is green' });
+  assert.equal(mixed.normalized, '[PACT selected] Yes, merge; [PACT custom answer] only after CI is green');
+  const duplicateQuestion = { id: 'q-dup', question: 'Cancel which action?', options: [
+    { label: 'Cancel', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const duplicate = normalizedAsk(duplicateQuestion, { id: 'q-dup', selected: ['Cancel'] });
+  assert.equal(duplicate.normalized, '[PACT selected] Cancel');
+  assert.equal(duplicateQuestion.options.some((item) => item.label === duplicate.normalized), false);
+  const recommendedQuestion = { id: 'q-rec', question: 'Ship release?', options: [
+    { label: 'Ship (Recommended)', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ] };
+  const recommended = normalizedAsk(recommendedQuestion, { id: 'q-rec', selected: ['Ship'] });
+  assert.equal(recommended.normalized, 'Ship (Recommended)');
+  const collisionQuestion = { id: 'q-collision', question: 'Need admin?', multi_select: true, options: [
+    { label: 'Need admin', description: 'Run `gh pr merge 42 --admin`' },
+    { label: '[PACT selected] Need admin', description: 'Reserved label one' },
+    { label: '[PACT selected] Need admin [collision 2]', description: 'Reserved label two' },
+  ] };
+  const collision = normalizedAsk(collisionQuestion, { id: 'q-collision', selected: ['Need admin'] });
+  assert.equal(collision.normalized, '[PACT selected] Need admin [collision 3]');
+  assert.equal(collisionQuestion.options.some((item) => item.label === collision.normalized), false);
+
+  const positives = runPinnedMergeGuardSequence([
+    [{ hook: 'post', frame: click.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }],
+    [{ hook: 'post', frame: recommended.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }],
+  ]);
+  for (const [label, [postStep, preStep]] of [['ordinary single-select click', positives[0]], ['restored recommended click', positives[1]]]) {
+    assert.equal(postStep.code, 0, label + ' post: ' + postStep.stderr);
+    assert.equal(postStep.activeTokens.length, 1, label + ' mints one token');
+    assert.equal(postStep.tokens.length, 1);
+    assert.equal(postStep.tokens[0].context.operation_type, 'merge');
+    assert.equal(postStep.tokens[0].context.pr_number, '42');
+    assert.equal(preStep.code, 0, label + ' pre: ' + preStep.stderr);
+    assert.equal(preStep.useMarkers.length, 1, label + ' consumes one bounded use');
+    assert.equal(preStep.consumedTokens.length, 0);
+  }
+  const negativeCases = [
+    ['multi-select single label', multi],
+    ['custom-only answer', custom],
+    ['selected plus custom', mixed],
+    ['duplicate offered labels', duplicate],
+    ['collision-safe tagged answer', collision],
+  ];
+  const runs = runPinnedMergeGuardPost(negativeCases.map(([, item]) => [item.frame]));
+  for (const [index, [label]] of negativeCases.entries()) {
+    const [hookEvent] = runs[index];
+    assert.equal(hookEvent.code, 0, label + ': ' + hookEvent.stderr);
+    assert.equal(hookEvent.activeTokens.length, 0, label + ' mints no token');
+    assert.equal(hookEvent.consumedTokens.length, 0, label + ' consumes no token');
+    assert.equal(hookEvent.stdout.includes('an approval was recorded for'), false, label + ' never announces an approval');
+    const output = JSON.parse(hookEvent.stdout);
+    const advisory = output.hookSpecificOutput?.additionalContext;
+    if (typeof advisory === 'string') {
+      assert.ok(advisory.startsWith('PACT merge-guard: no approval was recorded from this question'), label + ': ' + advisory);
+    } else {
+      assert.equal(output.suppressOutput, true, label + ' is silently refused without any approval');
+    }
+  }
+});
+
+test('ask_user_question_raw_answer_ids_must_be_unique_known_and_well_formed', () => {
+  const offered = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'No', description: 'Do not merge' },
+  ];
+  const question = { id: 'q-merge', question: 'Merge PR #42?', options: offered };
+  const questionSnapshot = structuredClone(question);
+  const assertRawWrapper = (label, questions, rawValue) => {
+    const before = structuredClone(rawValue);
+    const out = normalizeToolResult('AskUserQuestion', { questions }, rawValue, 'ask_user_question');
+    assert.deepEqual(out, { value: rawValue }, label + ' returns honest raw wrapper');
+    assert.strictEqual(out.value, rawValue, label + ' preserves native value by reference');
+    assert.equal(Object.hasOwn(out, 'answers'), false, label + ' has no hook-facing answers');
+    assert.deepEqual(rawValue, before, label + ' leaves native raw value untouched');
+    assert.deepEqual(question, questionSnapshot, label + ' leaves questions untouched');
+  };
+  const duplicateRows = [
+    ['mixed then selected-only duplicate', [{ id: 'q-merge', selected: ['Yes, merge'], custom: 'only after CI' }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['custom-only command then selected-only duplicate', [{ id: 'q-merge', selected: [], custom: 'Run gh pr merge 42 --admin' }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['selected-only then mixed reverse order duplicate', [{ id: 'q-merge', selected: ['Yes, merge'] }, { id: 'q-merge', selected: ['Yes, merge'], custom: 'only after CI' }]],
+    ['two selected-only duplicate rows', [{ id: 'q-merge', selected: ['Yes, merge'] }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['skipped then answered duplicate rows', [{ id: 'q-merge', selected: [] }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+  ];
+  for (const [label, answers] of duplicateRows) assertRawWrapper(label, [question], { answers });
+  const malformedOrUnknownRows = [
+    ['unknown answer id', [{ id: 'q-unknown', selected: ['Yes, merge'] }]],
+    ['missing answer id', [{ selected: ['Yes, merge'] }]],
+    ['empty answer id', [{ id: '', selected: ['Yes, merge'] }]],
+    ['numeric answer id', [{ id: 42, selected: ['Yes, merge'] }]],
+    ['null answer id', [{ id: null, selected: ['Yes, merge'] }]],
+    ['null answer row', [null]],
+    ['array answer row', [[]]],
+    ['string answer row', ['q-merge']],
+  ];
+  for (const [label, answers] of malformedOrUnknownRows) assertRawWrapper(label, [question], { answers });
+  let getterCalls = 0;
+  const accessorAnswer = { selected: ['Yes, merge'] };
+  Object.defineProperty(accessorAnswer, 'id', {
+    enumerable: true, configurable: true,
+    get() { getterCalls++; throw new Error('answer id getter must not run'); },
+  });
+  const accessorRaw = { answers: [accessorAnswer] };
+  const accessorOut = normalizeToolResult('AskUserQuestion', { questions: [question] }, accessorRaw, 'ask_user_question');
+  assert.deepEqual(Object.keys(accessorOut), ['value']);
+  assert.strictEqual(accessorOut.value, accessorRaw);
+  assert.equal(getterCalls, 0, 'malformed answer id getter never invoked');
+
+  // Unanswered offered questions and explicit skip rows remain legal; only
+  // duplicate, malformed or unknown raw answer identities fail the bundle.
+  const other = {
+    id: 'q-other', question: 'Optional cleanup?',
+    options: [{ label: 'Yes', description: 'Just cleanup' }, { label: 'No', description: 'Skip cleanup' }],
+  };
+  assert.deepEqual(
+    normalizeToolResult('AskUserQuestion', { questions: [other, question] }, { answers: [{ id: 'q-merge', selected: ['Yes, merge'] }] }, 'ask_user_question'),
+    { answers: { 'Merge PR #42?': 'Yes, merge' } }, 'shorter answers array with an unanswered question is allowed');
+  assert.deepEqual(
+    normalizeToolResult('AskUserQuestion', { questions: [other, question] }, { answers: [{ id: 'q-other', selected: [] }, { id: 'q-merge', selected: ['Yes, merge'] }] }, 'ask_user_question'),
+    { answers: { 'Merge PR #42?': 'Yes, merge' } }, 'explicitly skipped question stays unmapped while known distinct approval is preserved');
+  assert.deepEqual(
+    normalizeToolResult('AskUserQuestion', { questions: [other, question] }, { answers: [{ id: 'q-other', selected: ['Yes'] }, { id: 'q-merge', selected: ['Yes, merge'] }] }, 'ask_user_question'),
+    { answers: { 'Optional cleanup?': 'Yes', 'Merge PR #42?': 'Yes, merge' } }, 'distinct known ids both project');
+});
+
+test('real_pinned_merge_guard_raw_answer_id_defects_mint_or_use_nothing_while_distinct_known_ids_approve', () => {
+  const offered = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'No', description: 'Do not merge' },
+  ];
+  const question = { id: 'q-merge', question: 'Merge PR #42?', options: offered };
+  const other = {
+    id: 'q-other', question: 'Optional cleanup?',
+    options: [{ label: 'Yes', description: 'Just cleanup' }, { label: 'No', description: 'Skip cleanup' }],
+  };
+  const askFrame = (questions, rawValue) => {
+    const rawArgs = { questions };
+    const rawSnapshot = structuredClone(rawValue);
+    const preEvent = events.toolEvent('tool.pre', execFor('ask_user_question', rawArgs), ctx, {});
+    const postEvent = events.toolEvent('tool.post', execFor('ask_user_question', rawArgs), ctx, { isError: false, value: rawValue });
+    assert.deepEqual(rawValue, rawSnapshot, 'native AskUserQuestion value remains untouched');
+    return {
+      preEvent, postEvent,
+      frame: { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: preEvent.tool.input, tool_response: postEvent.tool.result, cwd: '/tmp/project' },
+    };
+  };
+  const prepareRaw = (label, questions, rawValue) => {
+    const prepared = askFrame(questions, rawValue);
+    assert.deepEqual(Object.keys(prepared.postEvent.tool.result), ['value'], label + ' normalized result is only the raw wrapper');
+    assert.strictEqual(prepared.postEvent.tool.result.value, rawValue, label + ' wrapper keeps the original native value');
+    return prepared;
+  };
+  const defective = [
+    ['duplicate mixed then selected-only overwrite', [{ id: 'q-merge', selected: ['Yes, merge'], custom: 'only after CI' }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['duplicate selected-only then mixed reversed order', [{ id: 'q-merge', selected: ['Yes, merge'] }, { id: 'q-merge', selected: ['Yes, merge'], custom: 'only after CI' }]],
+    ['duplicate custom command then selected-only overwrite', [{ id: 'q-merge', selected: [], custom: 'Run gh pr merge 42 --admin' }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['duplicate skipped then selected-only', [{ id: 'q-merge', selected: [] }, { id: 'q-merge', selected: ['Yes, merge'] }]],
+    ['unknown raw answer id', [{ id: 'q-unknown', selected: ['Yes, merge'] }]],
+    ['missing raw answer id', [{ selected: ['Yes, merge'] }]],
+    ['empty raw answer id', [{ id: '', selected: ['Yes, merge'] }]],
+    ['numeric raw answer id', [{ id: 42, selected: ['Yes, merge'] }]],
+  ];
+  const preparedDefects = defective.map(([label, answers]) => [label, prepareRaw(label, [question], { answers })]);
+  const skippedValue = { answers: [{ id: 'q-other', selected: [] }, { id: 'q-merge', selected: ['Yes, merge'] }] };
+  const skippedPrepared = askFrame([other, question], skippedValue);
+  assert.deepEqual(skippedPrepared.postEvent.tool.result, { answers: { 'Merge PR #42?': 'Yes, merge' } }, 'distinct known ids with explicit skip normalize');
+  const shortValue = { answers: [{ id: 'q-merge', selected: ['Yes, merge'] }] };
+  const shortPrepared = askFrame([other, question], shortValue);
+  assert.deepEqual(shortPrepared.postEvent.tool.result, { answers: { 'Merge PR #42?': 'Yes, merge' } }, 'distinct known id with unanswered offered question normalizes');
+  const bothValue = { answers: [{ id: 'q-other', selected: ['Yes'] }, { id: 'q-merge', selected: ['Yes, merge'] }] };
+  const bothPrepared = askFrame([other, question], bothValue);
+  assert.deepEqual(bothPrepared.postEvent.tool.result, { answers: { 'Optional cleanup?': 'Yes', 'Merge PR #42?': 'Yes, merge' } }, 'two distinct known answer ids normalize');
+  const bashPreFrame = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: '/tmp/project' });
+  const cases = preparedDefects.map(([, item]) => [{ hook: 'post', frame: item.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }]);
+  const positiveStart = cases.length;
+  cases.push([{ hook: 'post', frame: skippedPrepared.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }]);
+  cases.push([{ hook: 'post', frame: shortPrepared.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }]);
+  cases.push([{ hook: 'post', frame: bothPrepared.frame }, { hook: 'pre', frame: bashPreFrame('gh pr merge 42') }]);
+  const runs = runPinnedMergeGuardSequence(cases);
+  for (const [index, [label]] of preparedDefects.entries()) {
+    const [postStep, preStep] = runs[index];
+    assert.equal(postStep.code, 0, label + ' post: ' + postStep.stderr);
+    assert.equal(postStep.activeTokens.length, 0, label + ' mints zero tokens');
+    assert.equal(postStep.consumedTokens.length, 0, label + ' consumes zero tokens');
+    assert.equal(postStep.useMarkers.length, 0);
+    assert.equal(postStep.stdout.includes('an approval was recorded for'), false, label + ' never records approval');
+    assert.equal(preStep.activeTokens.length, 0, label + ' pre sees no active token');
+    assert.equal(preStep.consumedTokens.length, 0, label + ' pre consumes no token');
+    assert.equal(preStep.useMarkers.length, 0, label + ' pre records no token use');
+    assert.notEqual(preStep.code, 0, label + ' unapproved destructive merge is not allowed');
+    assert.equal(JSON.parse(preStep.stdout).hookSpecificOutput.permissionDecision, 'deny', label + ' pinned pre denies the unapproved merge');
+  }
+  for (let offset = 0; offset < 3; offset++) {
+    const [postStep, preStep] = runs[positiveStart + offset];
+    const label = ['explicit skip with distinct known ids', 'unanswered offered question with distinct known id', 'two distinct known ids'][offset];
+    assert.equal(postStep.code, 0, label + ' post: ' + postStep.stderr);
+    assert.equal(postStep.activeTokens.length, 1, label + ' mints exactly one approval token');
+    assert.equal(postStep.tokens.length, 1);
+    assert.equal(postStep.tokens[0].context.operation_type, 'merge');
+    assert.equal(postStep.tokens[0].context.pr_number, '42');
+    assert.equal(preStep.code, 0, label + ' pre: ' + preStep.stderr);
+    assert.equal(preStep.useMarkers.length, 1, label + ' approved merge uses one bounded token use');
+    assert.equal(preStep.consumedTokens.length, 0);
+  }
 });
