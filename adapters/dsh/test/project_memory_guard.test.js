@@ -19,6 +19,7 @@ const PACT_MEMORY_END = '<!-- PACT_MEMORY_END -->';
 const PACT_MANAGED_START = '<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->';
 const PACT_MANAGED_END = '<!-- PACT_MANAGED_END -->';
 const guardPath = fileURLToPath(new URL('../lib/project-memory-guard.js', import.meta.url));
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const RESOLVER = { module: 'shared.claude_md_manager', function: 'resolve_managed_document', pluginRoot: '/plugin' };
 
 function scratch(t) {
@@ -345,9 +346,11 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   const root = scratch(t);
   const valid = projectTarget(root, 'valid');
   const before = fs.readFileSync(valid.docPath);
-  const ok = ensureSafeTarget(safeInputs(valid, { expectedBaselinePath: path.join(valid.stateRoot, 'pact-sessions', 'slug', 'claude-md-baseline.json') }));
+  const validBaseline = path.join(fs.realpathSync(valid.stateRoot), 'pact-sessions', path.basename(valid.realProject), 'claude-md-baseline.json');
+  const ok = ensureSafeTarget(safeInputs(valid, { expectedBaselinePath: validBaseline }));
   assert.equal(ok.ok, true, JSON.stringify(ok));
   assert.equal(ok.safe, true);
+  assert.equal(ok.canonicalBaselinePath, validBaseline);
   assert.equal(ok.path, valid.target.path);
   assert.equal(ok.realpath, valid.target.realpath);
   assert.equal(ok.canonicalProjectRoot, valid.realProject);
@@ -364,6 +367,7 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   const freshOk = ensureSafeTarget(safeInputs(fresh));
   assert.equal(freshOk.ok, true, JSON.stringify(freshOk));
   assert.equal(freshOk.existed, false);
+  assert.equal(freshOk.canonicalBaselinePath, path.join(fs.realpathSync(fresh.stateRoot), 'pact-sessions', 'fresh', 'claude-md-baseline.json'));
   assert.equal(fs.existsSync(path.join(fresh.realProject, '.claude')), false, 'validation must not create directories');
   // Both user-global documents are refused even when the resolver claims them as project root.
   const home = path.join(root, 'home');
@@ -406,6 +410,151 @@ test('target_refuses_user_global_and_symlink accepts only the canonical project 
   const direct = path.join(valid.realProject, 'notes.md');
   fs.writeFileSync(direct, 'x\n');
   assert.equal(ensureSafeTarget(safeInputs(valid, { target: { ...valid.target, path: direct, realpath: direct, exists: true } })).ok, false);
+});
+
+test('baseline_claim_independently_derived_and_forged_paths_refused', (t) => {
+  const root = fs.realpathSync(scratch(t));
+  const valid = projectTarget(root, 'valid');
+  const canonicalState = fs.realpathSync(valid.stateRoot);
+  const derived = path.join(canonicalState, 'pact-sessions', 'valid', 'claude-md-baseline.json');
+  const original = fs.readFileSync(valid.docPath, 'utf8');
+  const refuse = (label, overrides, reason) => {
+    const result = ensureSafeTarget(safeInputs(valid, overrides));
+    assert.equal(result.ok, false, label + ': ' + JSON.stringify(result));
+    assert.equal(result.safe, false, label);
+    assert.equal(result.reason, reason, label + ': ' + JSON.stringify(result));
+    assert.equal(fs.readFileSync(valid.docPath, 'utf8'), original, label + ': target never written');
+  };
+  const validBoth = ensureSafeTarget(safeInputs(valid, { baselinePath: derived, expectedBaselinePath: derived }));
+  assert.equal(validBoth.ok, true, JSON.stringify(validBoth));
+  assert.equal(validBoth.canonicalBaselinePath, derived);
+  assert.equal(fs.existsSync(derived), false, 'validation derives but never creates the baseline');
+  const slugDir = path.dirname(derived);
+  const forged = [
+    ['target document as baseline', valid.target.path, 'baseline_path_invalid'],
+    ['unrelated task artifact', path.join(canonicalState, 'tasks', 'team', 'task-1.json'), 'baseline_path_invalid'],
+    ['arbitrary json name', path.join(slugDir, 'other.json'), 'baseline_path_invalid'],
+    ['nested under baseline directory', path.join(slugDir, 'nested', 'claude-md-baseline.json'), 'baseline_path_mismatch'],
+    ['other state root', path.join(root, 'other-state', 'pact-sessions', 'valid', 'claude-md-baseline.json'), 'baseline_path_mismatch'],
+    ['sibling project', path.join(canonicalState, 'pact-sessions', 'sibling', 'claude-md-baseline.json'), 'baseline_path_mismatch'],
+    ['other project slug', path.join(canonicalState, 'pact-sessions', 'other', 'claude-md-baseline.json'), 'baseline_path_mismatch'],
+    ['traversal segment', slugDir + '/../valid/claude-md-baseline.json', 'baseline_path_invalid'],
+    ['dot segment', slugDir + '/./claude-md-baseline.json', 'baseline_path_invalid'],
+    ['relative path', 'pact-sessions/valid/claude-md-baseline.json', 'baseline_path_invalid'],
+    ['backslash spelling', derived.split('/').join('\\'), 'baseline_path_invalid'],
+    ['trailing separator', derived + '/', 'baseline_path_invalid'],
+    ['NUL suffix', derived + '\0', 'baseline_path_invalid'],
+  ];
+  for (const [label, forgedPath, reason] of forged) {
+    refuse(label + ' (expectedBaselinePath)', { expectedBaselinePath: forgedPath }, reason);
+    refuse(label + ' (baselinePath)', { baselinePath: forgedPath }, reason);
+  }
+  // A symlink at the independently derived baseline is refused, never followed.
+  fs.mkdirSync(slugDir, { recursive: true, mode: 0o700 });
+  const victim = path.join(root, 'baseline-victim.json');
+  fs.writeFileSync(victim, '{"victim":"untouched"}\n', { mode: 0o640 });
+  fs.symlinkSync(victim, derived);
+  refuse('derived baseline symlink', { expectedBaselinePath: derived }, 'baseline_symlink_refused');
+  refuse('derived baseline symlink without claim', {}, 'baseline_symlink_refused');
+  assert.equal(fs.lstatSync(derived).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(victim, 'utf8'), '{"victim":"untouched"}\n');
+  fs.unlinkSync(derived);
+  // A non-regular file at the derived baseline is refused.
+  fs.mkdirSync(derived);
+  refuse('derived baseline directory', {}, 'baseline_not_regular_file');
+  fs.rmdirSync(derived);
+  // A nested claim through a symlink leaf points at another parent and cannot match; it is never read or followed.
+  const claimParent = path.join(root, 'claim-parent');
+  fs.mkdirSync(claimParent);
+  const claimLink = path.join(claimParent, 'claude-md-baseline.json');
+  fs.symlinkSync(victim, claimLink);
+  refuse('symlinked baseline claim elsewhere', { baselinePath: claimLink }, 'baseline_path_mismatch');
+  assert.equal(fs.lstatSync(claimLink).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(victim, 'utf8'), '{"victim":"untouched"}\n');
+  // Symlinked pact-sessions parent or slug parent is refused without touching the outside directory.
+  const symSessions = projectTarget(root, 'symsess');
+  const outsideSessions = path.join(root, 'outside-sessions');
+  fs.mkdirSync(outsideSessions);
+  fs.symlinkSync(outsideSessions, path.join(symSessions.stateRoot, 'pact-sessions'));
+  const parentRefusal = ensureSafeTarget(safeInputs(symSessions));
+  assert.equal(parentRefusal.ok, false);
+  assert.equal(parentRefusal.reason, 'baseline_parent_unsafe');
+  assert.deepEqual(fs.readdirSync(outsideSessions), []);
+  const symSlug = projectTarget(root, 'symslug');
+  const realSessions = path.join(symSlug.stateRoot, 'pact-sessions');
+  fs.mkdirSync(realSessions, { mode: 0o700 });
+  const outsideSlug = path.join(root, 'outside-slug');
+  fs.mkdirSync(outsideSlug);
+  fs.symlinkSync(outsideSlug, path.join(realSessions, 'symslug'));
+  const slugRefusal = ensureSafeTarget(safeInputs(symSlug));
+  assert.equal(slugRefusal.ok, false);
+  assert.equal(slugRefusal.reason, 'baseline_parent_unsafe');
+  assert.deepEqual(fs.readdirSync(outsideSlug), []);
+  // Native /tmp lexical alias in the state root and resolver claim resolves to one physical baseline.
+  const aliasRoot = fs.mkdtempSync('/tmp/pact-guard-baseline-alias-');
+  t.after(() => fs.rmSync(aliasRoot, { recursive: true, force: true }));
+  const physicalAliasRoot = fs.realpathSync(aliasRoot);
+  const aliasProject = path.join(physicalAliasRoot, 'alias-project');
+  fs.mkdirSync(path.join(aliasProject, '.claude'), { recursive: true });
+  const aliasDoc = path.join(aliasProject, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(aliasDoc, '# alias project\n');
+  const aliasStateRaw = path.join(aliasRoot, 'state');
+  fs.mkdirSync(aliasStateRaw);
+  const aliasStatePhysical = fs.realpathSync(aliasStateRaw);
+  const aliasClaim = path.join(aliasStateRaw, 'pact-sessions', 'alias-project', 'claude-md-baseline.json');
+  const aliasResult = ensureSafeTarget({
+    target: { path: aliasDoc, base: aliasProject, realpath: aliasDoc, exists: true, canonicalProjectRoot: aliasProject },
+    resolverSource: RESOLVER, trustedCwd: aliasProject, projectDir: aliasProject, stateRoot: aliasStateRaw,
+    homeDir: path.join(root, 'unused-home'), expectedBaselinePath: aliasClaim, baselinePath: aliasClaim,
+  });
+  assert.equal(aliasResult.ok, true, JSON.stringify(aliasResult));
+  assert.equal(aliasResult.canonicalBaselinePath, path.join(aliasStatePhysical, 'pact-sessions', 'alias-project', 'claude-md-baseline.json'));
+});
+
+test('pinned_project_slug_differential_matches_vendor_baseline_derivation', (t) => {
+  const root = fs.realpathSync(scratch(t));
+  const stateRoot = path.join(root, 'state');
+  fs.mkdirSync(stateRoot, { mode: 0o700 });
+  const names = ['plain-project', 'my  project!!', '项目—café😀', '...', '__under-score__', 'dots.and.dots', 'tab\tname', 'emoji😀😀x', 'a/b'.replace('/', '-')];
+  const projects = names.map((name, index) => {
+    const lexical = path.join(root, 'projects', name);
+    fs.mkdirSync(path.join(lexical, '.claude'), { recursive: true });
+    const real = fs.realpathSync(lexical);
+    const doc = path.join(real, '.claude', 'CLAUDE.md');
+    fs.writeFileSync(doc, '# Host ' + index + '\n');
+    return { name, lexical, real, doc };
+  });
+  const aliasProject = path.join(root, 'alias-for-unicode');
+  fs.symlinkSync(projects[2].real, aliasProject, 'dir');
+  const hooks = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
+  const oracleScript = [
+    'import json, sys',
+    'from shared.pact_context import project_slug, _build_session_path',
+    'out = []',
+    'for project in json.loads(sys.argv[1]):',
+    '    slug = project_slug(project)',
+    '    baseline = _build_session_path(slug, "probe-session").parent / "claude-md-baseline.json"',
+    '    out.append({"slug": baseline.parent.name, "baseline": str(baseline.resolve(strict=False))})',
+    'print(json.dumps(out))',
+  ].join('\n');
+  const oracle = spawnSync('python3', ['-c', oracleScript, JSON.stringify(projects.map((p) => p.real))], {
+    encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: stateRoot, PYTHONPATH: hooks },
+  });
+  assert.equal(oracle.status, 0, 'vendor oracle failed: ' + oracle.stderr);
+  const expected = JSON.parse(oracle.stdout);
+  const verify = (project, lexicalCwd) => {
+    const result = ensureSafeTarget({
+      target: { path: project.doc, base: project.real, realpath: project.doc, exists: true, canonicalProjectRoot: project.real },
+      resolverSource: RESOLVER, trustedCwd: lexicalCwd, projectDir: lexicalCwd, stateRoot, homeDir: path.join(root, 'unused-home'),
+    });
+    assert.equal(result.ok, true, project.name + ': ' + JSON.stringify(result));
+    const index = projects.findIndex((p) => p.real === project.real);
+    const pinned = expected[index];
+    assert.equal(path.basename(path.dirname(result.canonicalBaselinePath)), pinned.slug, project.name + ' slug parity');
+    assert.equal(result.canonicalBaselinePath, pinned.baseline, project.name + ' baseline parity');
+  };
+  for (const project of projects) verify(project, project.real);
+  verify(projects[2], aliasProject);
 });
 
 test('sec_r2_01_ensure_safe_target_returns_canonical_target_for_symlink_and_tmp_aliases', (t) => {
@@ -1131,6 +1280,40 @@ test('orphan_reclaim_guard_fails_closed_without_stealing_dead_lock', (t) => {
   assert.ok(waited.attempts >= 2);
   assert.equal(fs.readFileSync(lockFile, 'utf8'), deadBytes, 'dead-owner bytes preserved while guard orphan is unknown');
   assert.equal(fs.existsSync(orphanGuard), true, 'unknown reclaim guard is not deleted');
+  // O2 operator-facing diagnosis: bounded canonical paths, explicit manual-only recovery.
+  assert.equal(waited.lockPath, fs.realpathSync(lockFile));
+  assert.equal(waited.guardPath, fs.realpathSync(lockFile) + '.reclaim');
+  assert.equal(waited.diagnostic.kind, 'reclaim_guard_present');
+  assert.equal(waited.diagnostic.lockPath, waited.lockPath);
+  assert.equal(waited.diagnostic.guardPath, waited.guardPath);
+  assert.equal(waited.diagnostic.automaticRecovery, false);
+  assert.equal(waited.diagnostic.operatorAction, 'verify_no_active_reclaimer_then_remove_leftover_reclaim_guard');
+  assert.ok(waited.diagnostic.manualRecovery.includes(orphanGuard), 'manual instruction names the actual leftover guard');
+  assert.match(waited.diagnostic.manualRecovery, /no stale-lock reclaim process is active/i);
+  assert.match(waited.diagnostic.manualRecovery, /remove only the leftover reclaim guard/i);
+  assert.match(waited.diagnostic.manualRecovery, /did not automatically remove or recover/i);
+  assert.match(waited.diagnostic.manualRecovery, /retry startup/i);
+  assert.equal(JSON.stringify(waited).includes('dead-owner'), false, 'lock payload token never crosses the diagnostic boundary');
+  // A plain live-owner timeout is not a reclaim-guard diagnosis.
+  const liveRoot = path.join(root, 'live-state');
+  const liveHolder = acquireOwnershipLock({ stateRoot: liveRoot, targetPath, timeoutMs: 1000, pollMs: 20 });
+  assert.equal(liveHolder.ok, true, JSON.stringify(liveHolder));
+  const liveTimeout = acquireOwnershipLock({ stateRoot: liveRoot, targetPath, timeoutMs: 120, pollMs: 20 });
+  assert.equal(liveTimeout.ok, false);
+  assert.equal(liveTimeout.reason, 'held_by_live_owner');
+  assert.equal('diagnostic' in liveTimeout, false);
+  assert.equal('guardPath' in liveTimeout, false);
+  assert.equal(liveHolder.release().released, true);
+  // Only an operator who verified no active reclaimer removes the orphan guard;
+  // the existing dead-owner lock is then reclaimed normally by the next startup.
+  fs.unlinkSync(orphanGuard);
+  const recovered = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 1000, pollMs: 20, startIdentityOf: () => 'orphan-test-owner-start' });
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.notEqual(recovered.token, 'dead-owner');
+  assert.equal(fs.existsSync(orphanGuard), false, 'own reclaim guard is cleaned up after the reclaim attempt');
+  assert.equal(recovered.release().released, true);
+  assert.equal(fs.existsSync(lockFile), false, 'operator recovery leaves no stale lock behind');
+  assert.deepEqual(fs.readdirSync(lockDir), []);
 });
 
 test('merge_preserves_latest_host_bytes_and_A_exact: narrow byte-exact block replacement', () => {

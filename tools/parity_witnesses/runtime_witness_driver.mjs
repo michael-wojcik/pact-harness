@@ -7,12 +7,55 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// Bounded structured progress to stderr only. stdout remains one JSON trace.
+// Fixed-volume per-run/arm/evaluate/worker-teardown lines let the parent
+// runner and test fixtures distinguish forward progress from a wedged worker.
+const PROGRESS_PREFIX = 'PACT_RUNTIME_PROGRESS ';
+const progressStart = performance.now();
+let progressSeq = 0;
+function progress(event, fields = {}) {
+  const record = { event, seq: ++progressSeq, pid: process.pid, elapsedMs: Math.round(performance.now() - progressStart), ...fields };
+  try { process.stderr.write(PROGRESS_PREFIX + JSON.stringify(record) + '\n'); } catch { /* stderr closed */ }
+  return record;
+}
+const WORKER_EXIT_WAIT_MS = 5000;
+const WORKER_SIGKILL_WAIT_MS = 5000;
+const SOCKET_REMOVAL_WAIT_MS = 2000;
+function waitForChildExit(child, timeoutMs) {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve({ exitObserved: true, exitCode: child.exitCode, signal: child.signalCode, waitedMs: 0 });
+      return;
+    }
+    let settled = false;
+    const finish = (exitObserved) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitObserved, exitCode: child.exitCode, signal: child.signalCode, waitedMs: Math.round(performance.now() - started) });
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once('exit', () => finish(true));
+  });
+}
+async function waitForSocketRemoval(socketPath, timeoutMs) {
+  if (!socketPath) return { checked: false, removed: true, waitedMs: 0 };
+  const started = performance.now();
+  while (fs.existsSync(socketPath)) {
+    if (performance.now() - started >= timeoutMs) return { checked: true, removed: false, waitedMs: Math.round(performance.now() - started) };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return { checked: true, removed: true, waitedMs: Math.round(performance.now() - started) };
+}
+
 const [mode, scratchArg, wtArg, legacyToolsArg] = process.argv.slice(2);
 if (!['f01', 'd7'].includes(mode) || !scratchArg || !wtArg) {
   throw new Error('usage: runtime_witness_driver.mjs <f01|d7> <scratch> <worktree> [archived-old-tools-mjs-for-f01]');
 }
 const scratch = path.resolve(scratchArg);
 const WT = path.resolve(wtArg);
+progress('run-start', { mode, scratch: path.basename(scratch), worktree: WT });
 const modUrl = (rel) => pathToFileURL(path.join(WT, rel)).href;
 const { wire, normalizeConfig, dependenciesFor } = await import(modUrl('adapters/dsh/index.js'));
 const decisions = await import(modUrl('adapters/dsh/lib/decisions.js'));
@@ -24,6 +67,7 @@ if (mode === 'f01') {
   legacyTools = await import(pathToFileURL(path.resolve(legacyToolsArg)).href);
   if (typeof legacyTools.normalizeToolResult !== 'function') throw new Error('archived old tools module has no normalizeToolResult export');
 }
+progress('imports-loaded', { mode });
 
 const pluginRoot = path.join(WT, 'vendor/pact-plugin/pact-plugin');
 const python = 'python3';
@@ -129,7 +173,8 @@ function makeContext() {
   return { ctx, handlers, logs };
 }
 
-async function setupBridge({ stateRoot, config }) {
+async function setupBridge({ stateRoot, config, scope = 'unscoped' }) {
+  progress('worker-create', { scope, stateRoot: path.relative(scratch, stateRoot) });
   const settings = normalizeConfig({
     python, pluginRoot, stateRoot, timeoutMs: 60000, ...config,
   });
@@ -151,10 +196,20 @@ async function setupBridge({ stateRoot, config }) {
   const deps = dependenciesFor(cap.ctx, worker);
   const baseEvaluate = deps.evaluate;
   const evaluations = [];
+  let evaluateSeq = 0;
   deps.evaluate = async (event) => {
-    const envelope = await baseEvaluate(event);
-    evaluations.push({ event: clone(event), envelope: clone(envelope) });
-    return envelope;
+    const seq = ++evaluateSeq;
+    const evalStarted = performance.now();
+    progress('worker-evaluate-begin', { scope, seq, kind: event?.kind ?? null });
+    try {
+      const envelope = await baseEvaluate(event);
+      evaluations.push({ event: clone(event), envelope: clone(envelope) });
+      progress('worker-evaluate-end', { scope, seq, ok: true, envelopeVersion: envelope?.v ?? null, elapsedMs: Math.round(performance.now() - evalStarted) });
+      return envelope;
+    } catch (error) {
+      progress('worker-evaluate-end', { scope, seq, ok: false, errorName: error?.name ?? 'Error', elapsedMs: Math.round(performance.now() - evalStarted) });
+      throw error;
+    }
   };
   wire(cap.ctx, settings, deps);
   const preFn = cap.handlers.get('tools/pre-execute')?.[0];
@@ -167,7 +222,39 @@ async function setupBridge({ stateRoot, config }) {
     settings, worker, deps, cap, evaluations,
     async pre(exec) { return preFn(exec, next); },
     async post(exec, result) { return postFn(exec, result, next); },
-    async stop() { try { await worker.stop(); } catch { /* already stopped */ } },
+    // HarnessWorker.stop() is a synchronous kill request whose contract returns
+    // undefined. Teardown is deterministic here: retain the child reference
+    // before stop() clears it, await its real exit event (SIGKILL only if the
+    // bounded graceful wait expires), then await removal of the private socket.
+    async stop() {
+      const child = worker.child;
+      const socketPath = worker.socketPath ?? null;
+      const pid = child?.pid ?? null;
+      const stopStarted = performance.now();
+      let stopError = null;
+      try { worker.stop(); } catch (error) { stopError = String(error?.message ?? error); try { child?.kill('SIGTERM'); } catch { /* already gone */ } }
+      let exit = child
+        ? await waitForChildExit(child, WORKER_EXIT_WAIT_MS)
+        : { exitObserved: true, exitCode: null, signal: null, waitedMs: 0, noChildHandle: true };
+      let forcedKill = false;
+      if (child && !exit.exitObserved) {
+        forcedKill = true;
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        exit = await waitForChildExit(child, WORKER_SIGKILL_WAIT_MS);
+      }
+      const socket = await waitForSocketRemoval(socketPath, SOCKET_REMOVAL_WAIT_MS);
+      const teardown = {
+        scope, pid, exitObserved: exit.exitObserved, exitCode: exit.exitCode ?? null, signal: exit.signal ?? null,
+        exitWaitMs: exit.waitedMs, forcedKill, stopError,
+        socketPath: socketPath ? path.relative(scratch, socketPath) : null,
+        socketChecked: socket.checked, socketRemoved: socket.removed, socketWaitMs: socket.waitedMs,
+        elapsedMs: Math.round(performance.now() - stopStarted),
+      };
+      progress('worker-teardown', teardown);
+      if (!teardown.exitObserved) throw new Error('worker did not exit after bounded SIGKILL wait: ' + scope + ' pid=' + pid);
+      if (!teardown.socketRemoved) throw new Error('worker private socket was not removed after exit: ' + scope);
+      return teardown;
+    },
   };
 }
 
@@ -198,7 +285,8 @@ async function recordCall(bridge, trace, call) {
 function envelopeError(env) { return env?.tool?.error ?? null; }
 function envelopeResult(env) { return env?.tool?.result ?? null; }
 
-async function runF01Arm(spec, index) {
+async function runF01Arm(spec, index, total) {
+  progress('arm-begin', { arm: spec.name, index: index + 1, total });
   // Short physical per-arm root: the worker socket is a UNIX socket inside
   // stateRoot, and the full descriptive arm name exceeds the path length bound.
   const armRoot = path.join(scratch, 'a' + String(index + 1).padStart(2, '0'));
@@ -206,7 +294,7 @@ async function runF01Arm(spec, index) {
   const stateRoot = path.join(armRoot, 'config');
   mkdirp(projectDir); mkdirp(stateRoot);
   const bridge = await setupBridge({
-    stateRoot, config: { mode: 'enforce', enforceGates: ['merge_guard_pre'], gates: {} },
+    stateRoot, scope: 'f01:' + spec.name, config: { mode: 'enforce', enforceGates: ['merge_guard_pre'], gates: {} },
   });
   const trace = {
     arm: spec.name, description: spec.description, command: spec.command, expectRetired: spec.expectRetired,
@@ -273,7 +361,7 @@ async function runF01Arm(spec, index) {
     return trace;
   } finally {
     trace.logs = clone(bridge.cap.logs);
-    await bridge.stop();
+    trace.teardown = await bridge.stop();
   }
 }
 
@@ -354,8 +442,17 @@ async function runF01() {
       ...bashPre, postResult: dtoVariant((dto) => { dto.kind = 'background'; }), expectRetired: false },
   ];
   const arms = [];
-  for (let index = 0; index < specs.length; index += 1) arms.push(await runF01Arm(specs[index], index));
+  for (let index = 0; index < specs.length; index += 1) {
+    const armStarted = performance.now();
+    const arm = await runF01Arm(specs[index], index, specs.length);
+    arms.push(arm);
+    progress('arm-complete', { arm: specs[index].name, index: index + 1, total: specs.length, elapsedMs: Math.round(performance.now() - armStarted), exitCode: arm.teardown?.exitCode ?? null, forcedKill: arm.teardown?.forcedKill ?? null });
+  }
+  progress('legacy-control-begin', { arm: 'archived-pre-fix-d5ae-normalizer' });
+  const legacyStarted = performance.now();
   const legacyNormalizerControl = await runLegacyNormalizerControl();
+  progress('legacy-control-complete', { arm: 'archived-pre-fix-d5ae-normalizer', elapsedMs: Math.round(performance.now() - legacyStarted), exitCode: legacyNormalizerControl.teardown?.exitCode ?? null });
+  progress('run-complete', { mode });
   return { mode: 'f01', environment: envInfo(), worktree: WT, scratch, arms, legacyNormalizerControl };
 }
 
@@ -374,7 +471,7 @@ async function runLegacyNormalizerControl() {
   const legacyPath = path.resolve(legacyToolsArg);
   const loadedSha256 = createHash('sha256').update(fs.readFileSync(legacyPath)).digest('hex');
   const bridge = await setupBridge({
-    stateRoot, config: { mode: 'enforce', enforceGates: ['merge_guard_pre'], gates: {} },
+    stateRoot, scope: 'f01:legacy-normalizer-control', config: { mode: 'enforce', enforceGates: ['merge_guard_pre'], gates: {} },
   });
   const nativeResult = installedForegroundBashResult(projectDir);
   const control = {
@@ -433,7 +530,7 @@ async function runLegacyNormalizerControl() {
     return control;
   } finally {
     control.logs = clone(bridge.cap.logs);
-    await bridge.stop();
+    control.teardown = await bridge.stop();
   }
 }
 
@@ -484,13 +581,15 @@ function stallOf(state) {
 }
 
 async function runStallScenario(modeName) {
+  const scenarioScope = 'd7:' + modeName;
+  progress('scenario-begin', { scope: scenarioScope });
   const root = path.join(scratch, 'stall-' + modeName);
   const stateRoot = path.join(root, 'config');
   const projectDir = path.join(root, 'project');
   seedStallFixture(stateRoot, projectDir);
   const statePath = path.join(stateRoot, 'pact-filler-state', LEARN_SESSION + '.json');
   const bridge = await setupBridge({
-    stateRoot,
+    stateRoot, scope: scenarioScope,
     config: { mode: 'shadow', enforceGates: [], gates: { acceptance_stall_launcher: modeName } },
   });
   const trace = { scenario: modeName, settings: { mode: bridge.settings.mode, gates: bridge.settings.gates, enforceGates: bridge.settings.enforceGates }, workerEnvExport: { CLAUDE_CONFIG_DIR: 'stateRoot' }, calls: [], logs: [], initialFixture: { team: STALL_TEAM, leadSession: LEARN_SESSION, pendingGateIds: ['101', '102', '103', '104', '105'], projectSlug: path.basename(projectDir) } };
@@ -499,6 +598,7 @@ async function runStallScenario(modeName) {
     // Call 6 is an extra persistence probe beyond the threshold: with no changed
     // pending set or user message the pinned launcher must keep denying with intent.
     for (let i = 1; i <= 6; i++) {
+      progress('call-begin', { scope: scenarioScope, call: i });
       const beforeState = readJson(statePath);
       const markEval = bridge.evaluations.length;
       const markLogs = bridge.cap.logs.length;
@@ -514,19 +614,27 @@ async function runStallScenario(modeName) {
         logs: clone(bridge.cap.logs.slice(markLogs)),
         stateBefore: beforeState, stateAfter: afterState, stallAfter: stallOf(afterState),
       });
+      progress('call-complete', { scope: scenarioScope, call: i, returned: result?.kind ?? null, error: error?.name ?? null });
     }
     return trace;
   } finally {
     trace.logs = clone(bridge.cap.logs);
-    await bridge.stop();
+    trace.teardown = await bridge.stop();
   }
 }
 
 async function runD7() {
+  const started = performance.now();
   const enforce = await runStallScenario('enforce');
+  progress('scenario-complete', { scope: 'd7:enforce', elapsedMs: Math.round(performance.now() - started), exitCode: enforce.teardown?.exitCode ?? null, forcedKill: enforce.teardown?.forcedKill ?? null });
+  const shadowStarted = performance.now();
   const shadow = await runStallScenario('shadow');
+  progress('scenario-complete', { scope: 'd7:shadow', elapsedMs: Math.round(performance.now() - shadowStarted), exitCode: shadow.teardown?.exitCode ?? null, forcedKill: shadow.teardown?.forcedKill ?? null });
+  progress('run-complete', { mode: 'd7' });
   return { mode: 'd7', environment: envInfo(), worktree: WT, scratch, scenarios: { enforce, shadow } };
 }
 
 const out = mode === 'f01' ? await runF01() : await runD7();
+// No process.exit(): with every real worker exited, socket removed and all
+// timers cleared above, Node drains stdout and exits naturally.
 process.stdout.write(JSON.stringify(out, null, 2) + '\n');

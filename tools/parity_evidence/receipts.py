@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -522,7 +523,7 @@ def audit_receipts(root: Path) -> dict:
 # The archived runner is deliberately a single self-contained source payload:
 # its exact executed bytes are what archive/scripts/<sha256> retains.
 PROBE_RUNNER = r'''#!/usr/bin/env python3
-import sys, os, json, subprocess, time, hashlib
+import sys, os, json, subprocess, time, hashlib, signal
 from pathlib import Path
 
 LANE, OLD_ID, WT, SCRATCH = sys.argv[1:5]
@@ -532,13 +533,97 @@ ENV_KEYS = sorted(os.environ.keys())
 COMMANDS = []
 RESULTS = {}
 
+# Each command owns a fresh session/process group.  The producer owns this
+# runner in an outer group; on SIGTERM we clean up the active command group
+# before exiting, and on a normal return no command-group member is left
+# alive.  Only after that gate may the producer remove the scratch tree.
+class OwnedProcessTimeout(RuntimeError):
+    def __init__(self, argv, timeout, stdout, stderr):
+        super().__init__("command %r timed out after %ss" % (list(argv), timeout))
+        self.argv, self.timeout, self.stdout, self.stderr = list(argv), timeout, stdout, stderr
+
+class ProcessCleanupError(RuntimeError):
+    pass
+
+class _OwnedTermination(BaseException):
+    pass
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+def _stop_owned_process(p, grace=0.5, hard_timeout=3.0):
+    pgid = p.pid
+    def send(sig):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+    def drained(seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            if p.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    try:
+                        p.wait(timeout=min(0.02, remaining))
+                    except subprocess.TimeoutExpired:
+                        pass
+                else:
+                    p.poll()
+            if p.poll() is not None and not _group_alive(pgid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    if p.poll() is not None and not _group_alive(pgid):
+        return True
+    send(signal.SIGTERM)
+    if drained(grace):
+        return True
+    send(signal.SIGKILL)
+    if drained(hard_timeout):
+        return True
+    raise ProcessCleanupError("process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss)" % (pgid, grace, hard_timeout))
+
+def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
+    p = subprocess.Popen(argv, cwd=str(cwd), env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    def partial(value):
+        if value is None: return ""
+        return value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        out, err = partial(exc.stdout), partial(exc.stderr)
+        try:
+            _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r timed out after %ss and process-tree cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+    except BaseException as exc:
+        try:
+            _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r was interrupted (%s) and process-tree cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+        raise
+    try:
+        _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
+    except ProcessCleanupError as cleanup:
+        raise ProcessCleanupError("command %r exited but process-tree cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
 def run(argv, timeout=90):
     started = time.monotonic()
     try:
-        p = subprocess.run(argv, cwd=str(PROJECT), env=ENV, text=True, errors="replace", capture_output=True, timeout=timeout)
+        p = _run_owned_process(argv, cwd=PROJECT, env=ENV, timeout=timeout)
         rc, out, err = p.returncode, p.stdout, p.stderr
-    except subprocess.TimeoutExpired as exc:
-        rc, out, err = 124, (exc.stdout or "") if isinstance(exc.stdout, str) else "", "TIMEOUT after %ss" % timeout
+    except OwnedProcessTimeout as exc:
+        rc, out, err = 124, exc.stdout, "TIMEOUT after %ss" % timeout
     c = {"argv": [str(x) for x in argv], "cwd": str(PROJECT), "exitCode": rc,
          "durationMs": int((time.monotonic() - started) * 1000)}
     COMMANDS.append(c)
@@ -783,18 +868,162 @@ def main():
                       "environment": env_now, "allCommandsExitZero": all_cmd_zero}, sort_keys=True))
     return 0 if passed else 1
 
-if __name__ == "__main__":
-    rc = 1
+def _main_exit_code():
+    # Normal probe outcomes stay exit 0; the JSON envelope carries pass/fail and
+    # measured divergences.  A cleanup failure is different: report it with a
+    # dedicated nonzero code so the producer preserves scratch instead of
+    # deleting a directory beside a possibly live inner writer.
     try:
-        rc = main()
+        main()
+    except ProcessCleanupError as exc:
+        import traceback
+        print(json.dumps({"runnerError": str(exc), "processCleanupFailed": True,
+                          "traceback": traceback.format_exc()[-2400:],
+                          "commands": COMMANDS, "results": RESULTS}))
+        return 86
     except Exception as exc:
         import traceback
-        print(json.dumps({"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:], "commands": COMMANDS, "results": RESULTS}))
-        rc = 70
-    sys.exit(0)
+        print(json.dumps({"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:],
+                          "commands": COMMANDS, "results": RESULTS}))
+        return 0
+    return 0
+
+if __name__ == "__main__":
+    # The producer sends SIGTERM to this outer group first.  Turn it into a
+    # Python unwind so run() can terminate and reap its active command group
+    # B before this runner exits; the producer only then removes scratch.
+    def _on_owned_termination(signum, frame):
+        raise _OwnedTermination()
+    signal.signal(signal.SIGTERM, _on_owned_termination)
+    sys.exit(_main_exit_code())
 '''
 RUNNER_BYTES = PROBE_RUNNER.encode("utf-8")
 RUNNER_SHA256 = hashlib.sha256(RUNNER_BYTES).hexdigest()
+# Kept in sync with the embedded _main_exit_code cleanup-failure return value.
+RUNNER_CLEANUP_FAILURE_EXIT = 86
+
+class OwnedProcessTimeout(RuntimeError):
+    """An owned producer child exceeded its bound; its tree was already reaped."""
+
+    def __init__(self, argv, timeout, stdout, stderr):
+        super().__init__("command %r timed out after %ss" % (list(argv), timeout))
+        self.argv, self.timeout, self.stdout, self.stderr = list(argv), timeout, stdout, stderr
+
+
+class ProcessCleanupError(RuntimeError):
+    """An owned tree could not be confirmed dead; scratch MUST NOT be removed."""
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _stop_owned_process(p: subprocess.Popen, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
+    """Terminate, kill if needed and reap the group/session owned by ``p``.
+
+    The leader is reaped while the group is polled.  A cleanup failure is
+    raised with the group id, never swallowed; callers keep scratch on disk
+    in that case so a still-live writer can never race a successful rmtree.
+    """
+    pgid = p.pid
+
+    def send(sig: int) -> None:
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+
+    def drained(seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while True:
+            if p.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    try:
+                        p.wait(timeout=min(0.02, remaining))
+                    except subprocess.TimeoutExpired:
+                        pass
+                else:
+                    p.poll()
+            if p.poll() is not None and not _group_alive(pgid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    if p.poll() is not None and not _group_alive(pgid):
+        return True
+    send(signal.SIGTERM)
+    if drained(grace):
+        return True
+    send(signal.SIGKILL)
+    if drained(hard_timeout):
+        return True
+    raise ProcessCleanupError("process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss)" % (pgid, grace, hard_timeout))
+
+
+def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: float,
+                       timeout_grace: float = 4.0, hard_timeout: float = 3.0) -> subprocess.CompletedProcess:
+    """Run one producer command in a new session and own its complete tree.
+
+    The archived runner puts each inner command in its own session and handles
+    SIGTERM by unwinding and reaping that inner group.  ``timeout_grace`` is
+    the outer bound for that handshake; SIGKILL of the outer group follows if
+    it does not complete.  A normal exit still checks the outer group for
+    lingering descendants before returning to scratch-owning code.
+    """
+    p = subprocess.Popen(argv, cwd=str(cwd), env=env, text=True, errors="replace",
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+    def partial(value) -> str:
+        if value is None:
+            return ""
+        return value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        out, err = partial(exc.stdout), partial(exc.stderr)
+        try:
+            _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r timed out after %ss and process-tree cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+    except BaseException as exc:
+        try:
+            _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r was interrupted (%s) and process-tree cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+        raise
+    try:
+        _stop_owned_process(p, grace=0.5, hard_timeout=hard_timeout)
+    except ProcessCleanupError as cleanup:
+        raise ProcessCleanupError("command %r exited but process-tree cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+@contextmanager
+def _scratch_directory(prefix: str):
+    """Own a scratch directory, removing it only if safe removal is allowed.
+
+    The caller sets ``preserve[0]`` when process-tree death could not be
+    confirmed.  In that case scratch is deliberately left on disk for
+    inspection; rmtree is never attempted beside a possibly live writer.
+    Removal errors on the safe path are ordinary exceptions and propagate.
+    """
+    path = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    preserve = [False]
+    try:
+        yield path, preserve
+    finally:
+        if not preserve[0]:
+            shutil.rmtree(path)
 
 
 def _sha_file(path: Path) -> str:
@@ -944,10 +1173,20 @@ def source_tree_fingerprint(worktree: Path | None = None) -> dict:
     """Public read-only final-code binding helper (includes per-path digests)."""
     return _source_tree_fingerprint(Path(worktree).resolve() if worktree is not None else ROOT)
 
-def _probe_env(worktree: Path, scratch: Path) -> dict:
+def _probe_env(worktree: Path, scratch: Path, *, isolate_external_tool_state: bool = False) -> dict:
+    """Build the explicit scratch-only environment for an actual probe run.
+
+    gh 2.108.0 was measured creating XDG_STATE_HOME/gh/device-id during its
+    real unauthenticated auth/api probes.  For non-L8 probes, setting
+    GH_TELEMETRY=false makes that real gh invocation perform no telemetry or
+    device-id state write while preserving its command, exit status, output
+    and GitHub readiness classification exactly; no fake gh is installed.
+    Retained L8 recorder bytes pin the original 13-key environment and never
+    receive this extra variable.
+    """
     plugin = worktree / "vendor/pact-plugin/pact-plugin"
     path = os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-    return {
+    env = {
         "HOME": str(scratch / "home"), "TMPDIR": str(scratch / "tmp"),
         "DSH_HOME": str(scratch / "dsh-home"), "PACT_HOME": str(scratch / "pact-home"),
         "CLAUDE_CONFIG_DIR": str(scratch / "claude-config"),
@@ -957,6 +1196,9 @@ def _probe_env(worktree: Path, scratch: Path) -> dict:
         "PYTHONPATH": str(worktree / "python/src") + os.pathsep + str(plugin / "hooks"),
         "PACT_PLUGIN_ROOT": str(plugin),
     }
+    if isolate_external_tool_state:
+        env["GH_TELEMETRY"] = "false"
+    return env
 
 def _make_scratch(scratch: Path) -> None:
     for name in ("home", "tmp", "dsh-home", "pact-home", "claude-config", "project",
@@ -983,7 +1225,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
     if runner_archive["sha256"] != RUNNER_SHA256:
         raise AssertionError("runner archive hash mismatch")
     archived_runner = root / runner_archive["archivePath"]
-    env = _probe_env(worktree, scratch := Path(""))
+    env = _probe_env(worktree, scratch := Path(""), isolate_external_tool_state=True)
     for lane, nums in NON_L8.items():
         for num in nums:
             old_id = "IVR-%s-%03d" % (lane, num)
@@ -1007,16 +1249,26 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
             rows = list(dict.fromkeys(old.get("rows") or []))
             raw_dir = root / "raw" / new_id
             raw_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="pact-parity-evidence-") as td:
-                scratch = Path(td).resolve()
+            with _scratch_directory("pact-parity-evidence-") as scratch_state:
+                scratch, preserve_scratch = scratch_state
                 _make_scratch(scratch)
-                env = _probe_env(worktree, scratch)
+                env = _probe_env(worktree, scratch, isolate_external_tool_state=True)
                 started = _now()
                 t0 = time.monotonic()
-                proc = subprocess.run([sys.executable, str(archived_runner), lane, old_id, str(worktree), str(scratch)],
-                                      cwd=str(scratch / "project"), env=env, text=True, errors="replace", capture_output=True, timeout=240)
+                try:
+                    proc = _run_owned_process([sys.executable, str(archived_runner), lane, old_id, str(worktree), str(scratch)],
+                                              cwd=scratch / "project", env=env, timeout=240)
+                except ProcessCleanupError as exc:
+                    preserve_scratch[0] = True
+                    raise ProcessCleanupError("%s; scratch preserved at %s because process-tree death was not confirmed" % (exc, scratch)) from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
+                if proc.returncode == RUNNER_CLEANUP_FAILURE_EXIT:
+                    # The archived runner could not confirm death of its inner
+                    # command group.  Do not turn that into an ordinary receipt
+                    # or remove scratch beside a possible live writer.
+                    preserve_scratch[0] = True
+                    raise ProcessCleanupError("archived runner reported that an inner process tree could not be cleaned up (exit %d): %s; scratch preserved at %s because process-tree death was not confirmed" % (proc.returncode, proc.stdout[-2000:], scratch))
                 (raw_dir / "runner-stdout.txt").write_text(proc.stdout, encoding="utf-8")
                 if proc.returncode != 0:
                     (raw_dir / "runner-stderr.txt").write_text(proc.stderr, encoding="utf-8")
@@ -1049,8 +1301,9 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                 if (raw_dir / "runner-stderr.txt").exists():
                     raw_artifacts.append({"path": "raw/%s/runner-stderr.txt" % new_id, "bytes": (raw_dir / "runner-stderr.txt").stat().st_size,
                                           "sha256": _sha_file(raw_dir / "runner-stderr.txt")})
-                env_decl = {"mode": "explicit minimal scratch environment (13 forwarded keys)", "cwd": actual_env.get("cwd"),
-                            "envWhitelist": sorted(actual_env.get("envKeys", [])), "liveStateTouched": False}
+                observed_env_keys = sorted(actual_env.get("envKeys", []))
+                env_decl = {"mode": "explicit minimal scratch environment (%d observed keys; non-L8 gh telemetry disabled)" % len(observed_env_keys), "cwd": actual_env.get("cwd"),
+                            "envWhitelist": observed_env_keys, "liveStateTouched": False}
                 inputs = {"freshRunOf": old_id, "oldReceiptPath": "verification/receipts/" + old_id + ".json",
                           "oldReceiptSha256": _sha_file(old_path), "oldSchemaVersion": old.get("schemaVersion"),
                           "oldEvidenceClass": old.get("evidenceClass"),
@@ -1062,6 +1315,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     "Fresh live-surface probe executed against this worktree's current modules and CLI; it is not a verbatim rerun of the frozen 2026-12-16 lane oracle.",
                     "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
                     "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
+                    "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
                 ]
                 receipt = build_receipt(
                     root, receipt_id=new_id, lane=lane, rows=rows, scope_claims=scopes,
@@ -1075,7 +1329,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     raw_artifacts=raw_artifacts,
                     controls={"positive": [{"check": k, "passed": bool(v)} for k, v in checks.items() if v],
                               "negative": [{"check": k, "failedAsObserved": True} for k, v in checks.items() if not v] or [{"description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.", "rawArtifact": "raw/%s/runner-stdout.txt" % new_id}]},
-                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/.", "scratchIsolated": True, "liveStateTouched": False},
+                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command group was reaped before scratch cleanup.", "scratchIsolated": True, "liveStateTouched": False, "processTreeSupervised": True},
                     sanitization={"credentialsPresent": False, "redactions": [], "environmentForwardedByWhitelist": True},
                     script=runner_archive,
                     replay_command="python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
@@ -1126,6 +1380,7 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
     # staging lifetime; fingerprint readers wait until the finally cleanup.
     stage_host = None
     stage = None
+    preserve_stage = [False]
     archived_probes = []
     try:
         stage_host = tempfile.mkdtemp(prefix=".parity-evidence-l8-stage-", dir=str(worktree))
@@ -1160,14 +1415,22 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
         for num in range(15, 20):
             old_id = "RCPT-L8-%03d" % num
             new_id = "EV-L8-%03d" % num
-            with tempfile.TemporaryDirectory(prefix="pact-parity-evidence-l8-") as td:
-                scratch = Path(td).resolve()
+            with _scratch_directory("pact-parity-evidence-l8-") as scratch_state:
+                scratch, preserve_scratch = scratch_state
                 _make_scratch(scratch)
                 env = _probe_env(worktree, scratch)
                 started = _now()
                 t0 = time.monotonic()
-                proc = subprocess.run([node_exe, str(stage / "scripts/record.mjs"), old_id], cwd=str(scratch / "project"), env=env,
-                                      text=True, errors="replace", capture_output=True, timeout=300)
+                # The unmodified recorder keeps its pinned 13-key environment.
+                # Producer ownership still applies: the node recorder and any
+                # ordinary descendants are reaped before scratch or stage removal.
+                try:
+                    proc = _run_owned_process([node_exe, str(stage / "scripts/record.mjs"), old_id],
+                                              cwd=scratch / "project", env=env, timeout=300)
+                except ProcessCleanupError as exc:
+                    preserve_scratch[0] = True
+                    preserve_stage[0] = True
+                    raise ProcessCleanupError("%s; scratch preserved at %s and recorder stage at %s because process-tree death was not confirmed" % (exc, scratch, stage)) from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
                 old_path = stage / "receipts" / (old_id + ".json")
@@ -1253,10 +1516,11 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                 made.append(receipt)
         return made
     finally:
-        if stage is not None and stage.exists():
-            shutil.rmtree(stage)
-        if stage_host is not None and Path(stage_host).exists():
-            shutil.rmtree(stage_host)
+        if not preserve_stage[0]:
+            if stage is not None and stage.exists():
+                shutil.rmtree(stage)
+            if stage_host is not None and Path(stage_host).exists():
+                shutil.rmtree(stage_host)
 
 OLD_UNRETAINED_L8_RECEIPTS = ["RCPT-L8-%03d" % n for n in (15, 16, 17, 18, 19, 20, 25, 27, 29)]
 AFFECTED_OLD_L8_ROWS = ["TASK-01-mirror-write-through", "TASK-02-metadata-merge", "LIF-01-stop-agent-taskstop", "LIF-02-wake-ledger", "LIF-03-adoption-reconcile"]

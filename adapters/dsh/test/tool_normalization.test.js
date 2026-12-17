@@ -905,3 +905,304 @@ test('pact_task_metadata_compatibility_has_no_forged_transition_or_wiring', () =
   // Only a real string task_id produces the compatibility taskId.
   assert.deepEqual(normalizeArguments('TaskUpdate', { task_id: 7, metadata, taskId: 'task-forged', owner: 'mallory' }, 'pact_task_metadata'), { task_id: 7, metadata });
 });
+test('malformed_or_exotic_raw_arguments_fail_closed_without_invoking_accessors', () => {
+  let getterCalls = 0;
+  const accessor = { description: 'safe sibling' };
+  Object.defineProperty(accessor, 'command', {
+    enumerable: true,
+    get() { getterCalls++; return 'git push --force origin main'; },
+  });
+  assert.deepEqual(normalizeArguments('Bash', accessor, 'bash'), {});
+  const accessorEvent = pre(execFor('bash', accessor), { value: { stdout: 'ok', stderr: '', exitCode: 0 } });
+  assert.deepEqual(accessorEvent.tool.input, {});
+  assert.equal(getterCalls, 0, 'normalization must never execute the accessor');
+
+  const inheritedOnly = Object.create({ command: 'git reset --hard' });
+  inheritedOnly.description = 'own only';
+  class RawArgs { constructor() { this.command = 'git clean -fdx'; } }
+  const arrayArgs = Object.assign(['git', 'status'], { command: 'git status' });
+  const symbolArgs = { command: 'git status' };
+  symbolArgs[Symbol('hidden')] = 'git push --force';
+  const hiddenArgs = { command: 'git status' };
+  Object.defineProperty(hiddenArgs, 'hidden', { value: 'git reset --hard', enumerable: false });
+  const throwingGet = {};
+  Object.defineProperty(throwingGet, 'command', {
+    enumerable: true,
+    get() { getterCalls++; throw new Error('getter must not run'); },
+  });
+  const throwingProto = new Proxy({ command: 'git status' }, {
+    getPrototypeOf() { throw new Error('prototype trap'); },
+  });
+  const throwingKeys = new Proxy({ command: 'git status' }, {
+    ownKeys() { throw new Error('ownKeys trap'); },
+  });
+  const throwingDescriptor = new Proxy({ command: 'git status' }, {
+    getOwnPropertyDescriptor() { throw new Error('descriptor trap'); },
+  });
+  for (const [label, raw] of [
+    ['inherited field', inheritedOnly], ['class instance', new RawArgs()], ['array', arrayArgs],
+    ['symbol key', symbolArgs], ['non-enumerable field', hiddenArgs], ['throwing getter', throwingGet],
+    ['prototype trap', throwingProto], ['ownKeys trap', throwingKeys], ['descriptor trap', throwingDescriptor],
+  ]) {
+    assert.deepEqual(normalizeArguments('Bash', raw, 'bash'), {}, label);
+    const event = pre(execFor('bash', raw), { value: { stdout: 'ok', stderr: '', exitCode: 0 } });
+    assert.deepEqual(event.tool.input, {}, label + ' through events.toolEvent');
+  }
+  assert.equal(getterCalls, 0, 'hostile getters are never evaluated on any path');
+
+  // Honest null-prototype records are accepted into an ordinary fresh object.
+  const nullProto = Object.create(null);
+  nullProto.command = 'git status';
+  nullProto.description = 'clean';
+  const normalizedNull = normalizeArguments('Bash', nullProto, 'bash');
+  assert.deepEqual(normalizedNull, { command: 'git status', description: 'clean' });
+  assert.equal(Object.getPrototypeOf(normalizedNull), Object.prototype);
+  assert.notEqual(normalizedNull, nullProto);
+
+  // Own prototype-named data keys stay ordinary own fields and cannot pollute.
+  const ownNames = { command: 'echo ok' };
+  Object.defineProperty(ownNames, '__proto__', {
+    value: { polluted: true }, enumerable: true, writable: true, configurable: true,
+  });
+  ownNames.constructor = 'own-constructor-sentinel';
+  const copied = normalizeArguments('Bash', ownNames, 'bash');
+  assert.equal(Object.getPrototypeOf(copied), Object.prototype);
+  assert.equal(Object.hasOwn(copied, '__proto__'), true);
+  assert.deepEqual(copied['__proto__'], { polluted: true });
+  assert.equal(copied.constructor, 'own-constructor-sentinel');
+  assert.equal(({}).polluted, undefined);
+  assert.equal(ownNames.command, 'echo ok');
+});
+
+test('apply_patch_plan_never_invokes_accessors_and_rejects_exotic_raw_records', () => {
+  let getterCalls = 0;
+  const payload = patch('*** Add File: src/ok.js', '+export const ok = true;');
+  const accessor = {};
+  Object.defineProperty(accessor, 'input', {
+    enumerable: true,
+    get() { getterCalls++; return payload; },
+  });
+  assert.deepEqual(inspectPatchTargets('apply_patch', accessor), {
+    kind: 'limited', reason: 'unsupported_native_payload', targetCount: 0,
+  });
+  const projected = normalizeArguments('Edit', accessor, 'apply_patch');
+  assert.equal(Object.hasOwn(projected, 'file_path'), false);
+  assert.equal(getterCalls, 0);
+
+  const inherited = Object.assign(Object.create({ input: payload }), {});
+  assert.equal(inspectPatchTargets('apply_patch', inherited).reason, 'unsupported_native_payload');
+  const arrayArgs = Object.assign([], { input: payload });
+  assert.equal(inspectPatchTargets('apply_patch', arrayArgs).reason, 'unsupported_native_payload');
+  const symbolExtra = { input: payload };
+  symbolExtra[Symbol('forged')] = true;
+  assert.equal(inspectPatchTargets('apply_patch', symbolExtra).reason, 'conflicting_native_fields');
+  const hiddenExtra = { input: payload };
+  Object.defineProperty(hiddenExtra, 'hidden', { value: true, enumerable: false });
+  assert.equal(inspectPatchTargets('apply_patch', hiddenExtra).reason, 'conflicting_native_fields');
+  const hostileInput = {};
+  Object.defineProperty(hostileInput, 'input', {
+    enumerable: true,
+    get() { getterCalls++; throw new Error('getter must not run'); },
+  });
+  assert.equal(inspectPatchTargets('apply_patch', hostileInput).reason, 'unsupported_native_payload');
+  const proxyTrap = new Proxy({ input: payload }, {
+    getOwnPropertyDescriptor() { throw new Error('descriptor trap'); },
+  });
+  assert.equal(inspectPatchTargets('apply_patch', proxyTrap).reason, 'unsupported_native_payload');
+
+  const honestNullProto = Object.assign(Object.create(null), { input: payload });
+  assert.deepEqual(inspectPatchTargets('apply_patch', honestNullProto), {
+    kind: 'single', file_path: 'src/ok.js', targetCount: 1,
+  });
+  const projectedNull = normalizeArguments('Edit', honestNullProto, 'apply_patch');
+  assert.equal(projectedNull.file_path, 'src/ok.js');
+  assert.equal(projectedNull.input, payload);
+  assert.equal(getterCalls, 0);
+});
+
+test('terminal_affirmative_requires_trustable_original_arguments_and_never_invokes_getters', () => {
+  const dto = {
+    kind: 'foreground', viewport: 'Merged pull request #9', waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null }, truncated: false,
+  };
+  const flat = { stdout: 'Merged pull request #9', stderr: '', interrupted: false };
+  const viaEvent = (args) => pre(execFor('terminal_send', args), { isError: false, value: structuredClone(dto) });
+  let getterCalls = 0;
+
+  // Honest null-prototype args are accepted both directly and through toolEvent.
+  const nullProto = Object.assign(Object.create(null), { sessionId: 't1', text: 'gh pr merge 9' });
+  assert.deepEqual(normalizeToolResult('Bash', nullProto, dto, 'terminal_send'), flat);
+  assert.deepEqual(normalizeToolResult('Bash', Object.assign(Object.create(null), { text: 'gh pr merge 9', submit: true }), dto, 'terminal_send'), flat);
+  const nullEvent = viaEvent(nullProto);
+  assert.deepEqual(nullEvent.tool.result, flat);
+  assert.deepEqual(nullEvent.tool.input, { sessionId: 't1', text: 'gh pr merge 9', command: 'gh pr merge 9' });
+  const explicitSubmitEvent = viaEvent({ sessionId: 't1', text: 'gh pr merge 9', submit: true });
+  assert.deepEqual(explicitSubmitEvent.tool.result, flat);
+  const falseSubmitEvent = viaEvent({ sessionId: 't1', text: 'gh pr merge 9', submit: false });
+  assert.equal(falseSubmitEvent.tool.result.value.kind, 'foreground', 'explicit own submit false stays wrapped through toolEvent');
+
+  // Own prototype-named argument keys remain own data fields on the fresh snapshot.
+  const ownNames = { text: 'gh pr merge 9', submit: true };
+  Object.defineProperty(ownNames, '__proto__', {
+    value: { polluted: true }, enumerable: true, writable: true, configurable: true,
+  });
+  ownNames.constructor = 'own-constructor-sentinel';
+  assert.deepEqual(normalizeToolResult('Bash', ownNames, dto, 'terminal_send'), flat);
+  const ownNamesEvent = viaEvent(ownNames);
+  assert.deepEqual(ownNamesEvent.tool.result, flat);
+  assert.equal(Object.getPrototypeOf(ownNamesEvent.tool.input), Object.prototype);
+  assert.equal(Object.hasOwn(ownNamesEvent.tool.input, '__proto__'), true);
+  assert.deepEqual(ownNamesEvent.tool.input['__proto__'], { polluted: true });
+  assert.equal(ownNamesEvent.tool.input.constructor, 'own-constructor-sentinel');
+  assert.equal(({}).polluted, undefined);
+
+  const accessorText = { submit: true };
+  Object.defineProperty(accessorText, 'text', {
+    enumerable: true, get() { getterCalls++; return 'gh pr merge 9'; },
+  });
+  const accessorSubmit = { text: 'gh pr merge 9' };
+  Object.defineProperty(accessorSubmit, 'submit', {
+    enumerable: true, get() { getterCalls++; return true; },
+  });
+  const throwingText = { submit: true };
+  Object.defineProperty(throwingText, 'text', {
+    enumerable: true, get() { getterCalls++; throw new Error('getter must not run'); },
+  });
+  const inheritedOnly = Object.create({ text: 'gh pr merge 9', submit: true });
+  const inheritedSubmit = Object.create({ submit: true });
+  inheritedSubmit.text = 'gh pr merge 9';
+  class RawArgs { constructor() { this.text = 'gh pr merge 9'; this.submit = true; } }
+  const symbolArgs = { text: 'gh pr merge 9', submit: true };
+  symbolArgs[Symbol('extra')] = true;
+  const hiddenArgs = { text: 'gh pr merge 9', submit: true };
+  Object.defineProperty(hiddenArgs, 'hidden', { value: true, enumerable: false });
+  const arrayArgs = Object.assign([], { text: 'gh pr merge 9', submit: true });
+  const proxyArgs = new Proxy({ text: 'gh pr merge 9', submit: true }, {
+    ownKeys() { throw new Error('ownKeys trap'); },
+  });
+  const negatives = [
+    ['accessor text', accessorText], ['accessor submit', accessorSubmit], ['throwing text getter', throwingText],
+    ['inherited-only custom prototype', inheritedOnly], ['inherited submit', inheritedSubmit],
+    ['class instance', new RawArgs()], ['symbol key', symbolArgs], ['non-enumerable key', hiddenArgs],
+    ['array with named props', arrayArgs], ['proxy trap', proxyArgs], ['hostile function', () => {}],
+    ['undefined arguments', undefined], ['null arguments', null], ['primitive arguments', 9],
+    ['missing text', { sessionId: 't1' }], ['null text', { text: null, submit: true }],
+    ['numeric text', { text: 9, submit: true }], ['empty record', {}],
+    ['own submit undefined', { text: 'gh pr merge 9', submit: undefined }],
+  ];
+  for (const [label, args] of negatives) {
+    const direct = normalizeToolResult('Bash', args, dto, 'terminal_send');
+    assert.equal(direct.value, dto, label + ' direct keeps raw wrapper');
+    const event = viaEvent(args);
+    assert.equal(event.tool.result.value.kind, 'foreground', label + ' through events.toolEvent');
+    assert.equal(event.tool.result.interrupted, undefined, label + ' never synthesizes success');
+  }
+  assert.equal(getterCalls, 0, 'no raw argument accessor was executed');
+  assert.equal(dto.sessionStatus.exitCode, 0);
+});
+
+test('native_bash_dto_admission_rejects_accessors_exotic_records_and_proxies_without_throw', () => {
+  const base = {
+    kind: 'foreground', cwd: '/tmp/project', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'ok', truncated: false }, stderr: { text: '', truncated: false },
+  };
+  const snapshot = structuredClone(base);
+  let getterCalls = 0;
+  const variants = [];
+
+  const topStdoutAccessor = structuredClone(base);
+  delete topStdoutAccessor.stdout;
+  Object.defineProperty(topStdoutAccessor, 'stdout', {
+    enumerable: true, get() { getterCalls++; return { text: 'ok', truncated: false }; },
+  });
+  variants.push(['top stdout accessor', topStdoutAccessor]);
+
+  const textAccessorStream = { truncated: false };
+  Object.defineProperty(textAccessorStream, 'text', {
+    enumerable: true, get() { getterCalls++; return 'ok'; },
+  });
+  variants.push(['nested text accessor', { ...structuredClone(base), stdout: textAccessorStream }]);
+
+  const truncatedAccessorStream = { text: 'ok' };
+  Object.defineProperty(truncatedAccessorStream, 'truncated', {
+    enumerable: true, get() { getterCalls++; return false; },
+  });
+  variants.push(['nested truncated accessor', { ...structuredClone(base), stdout: truncatedAccessorStream }]);
+
+  const spillAccessorStream = { text: 'ok', truncated: false };
+  Object.defineProperty(spillAccessorStream, 'spillPath', {
+    enumerable: true, get() { getterCalls++; return '/tmp/spill'; },
+  });
+  variants.push(['nested spillPath accessor', { ...structuredClone(base), stdout: spillAccessorStream }]);
+
+  const protoStream = Object.assign(Object.create({ text: 'ok', truncated: false }), {});
+  variants.push(['nested custom prototype', { ...structuredClone(base), stdout: protoStream }]);
+  class OutputStream { constructor() { this.text = 'ok'; this.truncated = false; } }
+  variants.push(['nested class instance', { ...structuredClone(base), stdout: new OutputStream() }]);
+  variants.push(['nested array with props', { ...structuredClone(base), stdout: Object.assign([], { text: 'ok', truncated: false }) }]);
+  const symbolStream = { text: 'ok', truncated: false };
+  symbolStream[Symbol('extra')] = true;
+  variants.push(['nested symbol key', { ...structuredClone(base), stdout: symbolStream }]);
+  const hiddenStream = { text: 'ok', truncated: false };
+  Object.defineProperty(hiddenStream, 'hidden', { value: true, enumerable: false });
+  variants.push(['nested non-enumerable key', { ...structuredClone(base), stdout: hiddenStream }]);
+  variants.push(['nested unknown key', { ...structuredClone(base), stdout: { text: 'ok', truncated: false, extra: true } }]);
+
+  const sandboxAccessor = structuredClone(base);
+  Object.defineProperty(sandboxAccessor, 'sandbox', {
+    enumerable: true, get() { getterCalls++; return { mode: 'workspace-write', denied: false }; },
+  });
+  variants.push(['sandbox accessor', sandboxAccessor]);
+  const stoppedAccessor = structuredClone(base);
+  Object.defineProperty(stoppedAccessor, 'stopped', {
+    enumerable: true, get() { getterCalls++; return 'backgrounded'; },
+  });
+  variants.push(['stopped accessor', stoppedAccessor]);
+
+  const customProtoDto = Object.assign(Object.create({ kind: 'foreground' }), structuredClone(base));
+  variants.push(['top custom prototype', customProtoDto]);
+  class RawDto { constructor() { Object.assign(this, structuredClone(base)); } }
+  variants.push(['top class instance', new RawDto()]);
+  const symbolDto = structuredClone(base);
+  symbolDto[Symbol('extra')] = true;
+  variants.push(['top symbol key', symbolDto]);
+  const hiddenDto = structuredClone(base);
+  Object.defineProperty(hiddenDto, 'hidden', { value: true, enumerable: false });
+  variants.push(['top non-enumerable key', hiddenDto]);
+  variants.push(['top unknown key', { ...structuredClone(base), extra: true }]);
+
+  for (const [label, value] of variants) {
+    const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, value, 'bash');
+    assert.deepEqual(Object.keys(normalized), ['value'], label + ' direct wrapper');
+    assert.equal(normalized.value, value, label + ' direct keeps exact raw value');
+    const event = pre(execFor('bash', { command: 'echo ok' }), { isError: false, value });
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' event wrapper');
+    assert.equal(event.tool.result.value, value, label + ' event keeps exact raw value');
+  }
+  assert.equal(getterCalls, 0, 'native DTO accessors are never executed');
+  assert.deepEqual(base, snapshot, 'honest base fixture remains unchanged');
+
+  // Honest null-prototype and frozen records are still accepted.
+  const nullStream = Object.assign(Object.create(null), { text: 'ok', truncated: false });
+  const nullDto = Object.assign(Object.create(null), { ...structuredClone(base), stdout: nullStream });
+  assert.deepEqual(normalizeToolResult('Bash', {}, nullDto, 'bash'), { stdout: 'ok', stderr: '', interrupted: false });
+  const frozen = Object.freeze({
+    ...structuredClone(base),
+    stdout: Object.freeze({ text: 'ok', truncated: false }),
+    stderr: Object.freeze({ text: '', truncated: false }),
+  });
+  assert.deepEqual(normalizeToolResult('Bash', {}, frozen, 'bash'), { stdout: 'ok', stderr: '', interrupted: false });
+
+  // Proxy trap failures fail closed to the untouched raw value without throwing.
+  for (const trap of ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor']) {
+    const hostile = new Proxy(structuredClone(base), { [trap]() { throw new Error(trap + ' trap'); } });
+    const normalized = normalizeToolResult('Bash', { command: 'echo ok' }, hostile, 'bash');
+    assert.deepEqual(Object.keys(normalized), ['value']);
+    assert.equal(normalized.value, hostile);
+    const event = pre(execFor('bash', { command: 'echo ok' }), { isError: false, value: hostile });
+    assert.deepEqual(Object.keys(event.tool.result), ['value']);
+    assert.equal(event.tool.result.value, hostile);
+  }
+  assert.equal(getterCalls, 0);
+});

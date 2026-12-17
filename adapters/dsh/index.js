@@ -1082,10 +1082,26 @@ async function loadProjectMemoryGuard(deps) {
   return projectMemoryGuardModulePromise;
 }
 
-function guardUnavailableError(code, reason) {
+function guardUnavailableError(code, reason, lockDiagnostic = null) {
   const error = new Error(String(reason ?? code));
   error.pactGuardCode = String(code || 'project_memory_guard_unavailable');
+  if (lockDiagnostic) error.pactLockDiagnostic = lockDiagnostic;
   return error;
+}
+
+// O2: translate only the guard's bounded reclaim-guard diagnostic. Missing,
+// malformed, or differently-kinded diagnostics are not invented here; the
+// original fail-closed LOCK_TIMEOUT/reason still propagates in all cases.
+function reclaimGuardLockDiagnostic(acquired) {
+  if (!acquired || acquired.ok !== false || acquired.code !== 'LOCK_TIMEOUT' || acquired.reason !== 'stale_reclaim_in_progress') return null;
+  const source = acquired.diagnostic;
+  if (!source || typeof source !== 'object' || Array.isArray(source) || source.kind !== 'reclaim_guard_present' || source.automaticRecovery !== false) return null;
+  const lockPath = boundedGuardField(source.lockPath, 1024);
+  const guardPath = boundedGuardField(source.guardPath, 1024);
+  const operatorAction = boundedGuardField(source.operatorAction, 128);
+  const manualRecovery = boundedGuardField(source.manualRecovery, 1400);
+  if (!lockPath || !guardPath || operatorAction !== 'verify_no_active_reclaimer_then_remove_leftover_reclaim_guard' || !manualRecovery) return null;
+  return { kind: 'reclaim_guard_present', lockPath, guardPath, automaticRecovery: false, operatorAction, manualRecovery };
 }
 
 function boundedGuardField(value, max = 512) {
@@ -1234,7 +1250,6 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
         stateRoot,
         homeDir: deps?.home ?? os.homedir(),
         expectedBaselinePath: rpc.baselinePath,
-        baselinePath: rpc.baselinePath,
       });
     } catch (error) {
       throw guardUnavailableError('target_validation_failed', error?.message ?? String(error));
@@ -1242,9 +1257,21 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
     if (!targetCheck || targetCheck.ok !== true || targetCheck.safe !== true) {
       throw guardUnavailableError(targetCheck?.reason || 'target_unsafe', targetCheck?.reason || 'project memory target failed safety validation');
     }
-    targetPath = targetCheck.path || rpc.target.path;
-    const baselinePath = rpc.baselinePath;
-    const expectedBase = rpc.target.base ?? targetCheck.base ?? targetPath;
+    // Consume ONLY the guard's independently derived canonical paths. RPC
+    // target/baseline claims were assertions inside ensureSafeTarget and are
+    // never used as read/write locations, lock identities, or session slugs.
+    const canonicalTargetPath = targetCheck.path;
+    const canonicalBaselinePath = targetCheck.canonicalBaselinePath;
+    const confirmedBase = targetCheck.base;
+    if (typeof canonicalTargetPath !== 'string' || !path.isAbsolute(canonicalTargetPath) || canonicalTargetPath.includes('\0')
+      || typeof canonicalBaselinePath !== 'string' || !path.isAbsolute(canonicalBaselinePath) || canonicalBaselinePath.includes('\0')
+      || typeof confirmedBase !== 'string' || !path.isAbsolute(confirmedBase) || confirmedBase.includes('\0')
+      || canonicalBaselinePath === canonicalTargetPath) {
+      throw guardUnavailableError('target_validation_failed', 'guard did not return canonical target, baseline, and base paths');
+    }
+    targetPath = canonicalTargetPath;
+    const baselinePath = canonicalBaselinePath;
+    const expectedBase = confirmedBase;
     let acquired;
     try {
       acquired = guard.acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 5000, pollMs: 50 });
@@ -1252,7 +1279,11 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
       throw guardUnavailableError('lock_failed', error?.message ?? String(error));
     }
     if (!acquired || acquired.ok !== true || typeof acquired.release !== 'function') {
-      throw guardUnavailableError(acquired?.code || 'LOCK_UNAVAILABLE', acquired?.reason || acquired?.code || 'could not acquire the project-memory ownership lock');
+      throw guardUnavailableError(
+        acquired?.code || 'LOCK_UNAVAILABLE',
+        acquired?.reason || acquired?.code || 'could not acquire the project-memory ownership lock',
+        reclaimGuardLockDiagnostic(acquired),
+      );
     }
     lock = acquired;
     let document = null;
@@ -1512,6 +1543,7 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
     if (stage !== 'preflight') throw error;
     const cause = error?.pactGuardCode || 'project_memory_guard_unavailable';
     const reason = boundedGuardField(error?.message ?? String(error), 768);
+    const lockDiagnostic = error?.pactLockDiagnostic ? reclaimGuardLockDiagnostic({ ok: false, code: cause, reason, diagnostic: error.pactLockDiagnostic }) : null;
     structuredGuardWarning(logger, 'pact-dsh: PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE', {
       code: 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE',
       boundary: 'agent/created',
@@ -1522,9 +1554,14 @@ async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) 
       target: targetPath ? boundedGuardField(targetPath, 1024) : null,
       upstreamHookSkipped: true,
       projectMemoryChanged: false,
+      ...(lockDiagnostic ? { diagnostic: lockDiagnostic } : {}),
     });
     const unavailableText = decisions.boundAdvisoryText(
-      'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE (' + cause + '): the project-memory ownership guard could not be established, so the ownership-mutating session initialization hook was skipped and no project memory was changed. ' + reason + ' Use a healthy checkout/state root before retrying startup.',
+      'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE (' + cause + '): the project-memory ownership guard could not be established, so the ownership-mutating session initialization hook was skipped and no project memory was changed. ' + reason
+      + (lockDiagnostic
+        ? ' A stale-lock reclaim guard was observed at ' + lockDiagnostic.guardPath + ' beside the canonical lock ' + lockDiagnostic.lockPath + ', preventing lock acquisition. Recovery is manual only: ' + lockDiagnostic.manualRecovery
+        : '')
+      + ' Use a healthy checkout/state root before retrying startup.',
       decisions.ADVISORY_TEXT_MAX_CHARS,
     );
     return {

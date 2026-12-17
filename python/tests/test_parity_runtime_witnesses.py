@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -52,11 +56,15 @@ def traces():
             argv = [node, str(WT / "tools/parity_witnesses/runtime_witness_driver.mjs"), mode, str(scratch), str(WT)]
             if mode == "f01":
                 argv.append(str(old_copy))
-            proc = subprocess.run(
-                argv, cwd=str(WT), env=env, capture_output=True, text=True, timeout=180,
+            outcome = rw.supervise_process(
+                argv, cwd=str(WT), env=env, relay_stderr=False,
+                inactivity_s=rw.DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s=rw.DEFAULT_HARD_CEILING_S,
             )
-            assert proc.returncode == 0, proc.stderr[-3000:]
-            out[mode] = json.loads(proc.stdout)
+            assert outcome["status"] == "ok", (outcome["status"], outcome["timeoutReason"], outcome["termination"], outcome["diagnosticTails"]["stderrText"][-3000:])
+            assert outcome["returncode"] == 0, outcome["diagnosticTails"]["stderrText"][-3000:]
+            assert outcome["progressEventCount"] > 0 and outcome["termination"]["readersJoined"] is True
+            out[mode] = json.loads(outcome["stdout"].decode("utf-8"))
+            out[mode + "_watchdog"] = rw.watchdog_diagnostic(outcome, mode)
         yield out
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -480,15 +488,19 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
         pytest.skip("node runtime required for runtime-witness runner test")
     root = Path(tempfile.mkdtemp(prefix="rwe.", dir="/tmp")).resolve()
     try:
-        proc = subprocess.run(
+        outcome = rw.supervise_process(
             [sys.executable, str(WT / "tools/parity_witnesses/runtime_witness_runner.py"), "--worktree", str(WT), "--evidence-root", str(root), "--tag", "PYTEST"],
-            cwd=str(WT), capture_output=True, text=True, timeout=240,
+            cwd=str(WT), relay_stderr=False,
+            inactivity_s=rw.DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s=rw.DEFAULT_HARD_CEILING_S,
         )
-        assert proc.returncode == 0, (proc.stdout[-3000:] + "\n" + proc.stderr[-3000:])
+        stdout_text = outcome["stdout"].decode("utf-8")
+        stderr_text = outcome["stderr"].decode("utf-8")
+        assert outcome["status"] == "ok", (outcome["status"], outcome["timeoutReason"], outcome["termination"], stderr_text[-3000:])
+        assert outcome["returncode"] == 0, (stdout_text[-3000:] + "\n" + stderr_text[-3000:], outcome["termination"])
         audit = json.loads((root / "audit.json").read_text())
         assert audit["pass"] is True
         assert audit["receiptsAudited"] == 2
-        summary = json.loads(proc.stdout[proc.stdout.rindex("{\n  \"evidenceRoot\""):])
+        summary = json.loads(stdout_text[stdout_text.rindex("{\n  \"evidenceRoot\""):])
         assert summary["audit"]["pass"] is True
         assert all(r["comparison"] == "match" and r["failed"] == [] for r in summary["receipts"])
         for suffix in ("EV-RUNTIME-F01-ARMS-PYTEST", "EV-RUNTIME-D7-CALLS-PYTEST"):
@@ -496,6 +508,16 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
             rec = json.loads(path.read_text())
             assert rec["receiptId"] == suffix
             assert rec["comparison"]["result"] == "match"
+            assert rec["stateDiff"]["scratchUnderTmpOnly"] is True
+            assert rw.validate_scratch_containment(rec["stateDiff"]) is True
+            assert rec["observed"]["runtimeWatchdog"]["status"] == "ok"
+            assert rec["observed"]["runtimeWatchdog"]["progressEventCount"] > 0
+            assert rec["observed"]["runtimeWatchdog"]["termination"]["groupGone"] is True
+            assert rec["observed"]["runtimeWatchdog"]["termination"]["residualGroupFound"] is False
+            assert not Path(rec["environment"]["scratchRoot"]).exists(), "runner must remove its supervision scratch"
+            assert rec["observed"]["rawStderrArtifact"].endswith(".stderr.txt")
+            raw_stderr = next(a for a in rec["rawArtifacts"] if a["path"] == rec["observed"]["rawStderrArtifact"])
+            assert raw_stderr["bytes"] > 0
             if suffix.startswith("EV-RUNTIME-F01"):
                 legacy_meta = rec["tool"]["legacyPreFixNormalizer"]
                 assert legacy_meta["sha256"] == rw.LEGACY_TOOLS_SHA256
@@ -514,3 +536,232 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
         assert audit["archiveVerification"]["objectCount"] == 3
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_pid_gone(pid, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _pid_alive(pid)
+
+
+def _kill_owned_pid_if_alive(pid):
+    if pid and _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_supervisor_inactivity_resets_on_real_forward_progress():
+    child = "\n".join([
+        "import sys, time",
+        "for i in range(6):",
+        "    print('tick-%d' % i, flush=True)",
+        "    print('PACT_RUNTIME_PROGRESS {\"event\":\"fixture-tick\",\"seq\":%d}' % i, file=sys.stderr, flush=True)",
+        "    time.sleep(0.15)",
+    ])
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", child], cwd=str(WT), env=None,
+        inactivity_s=0.60, hard_ceiling_s=5.0, grace_s=0.2, kill_reap_s=2.0,
+        relay_stderr=False,
+    )
+    assert outcome["status"] == "ok", outcome["diagnosticTails"]
+    assert outcome["timedOut"] is False and outcome["timeoutReason"] is None
+    assert outcome["returncode"] == 0
+    # The child remains active for ~0.9s, well beyond the 0.6s no-output
+    # threshold, yet each observed tick resets inactivity and it completes.
+    assert outcome["durationMs"] >= 750, outcome["durationMs"]
+    assert outcome["progressEventCount"] == 6
+    assert outcome["lastProgress"]["event"] == "fixture-tick"
+    assert outcome["lastProgress"]["seq"] == 5
+    assert outcome["stdout"].decode("utf-8").splitlines()[-1] == "tick-5"
+    assert outcome["termination"]["termSent"] is False
+    assert outcome["termination"]["killSent"] is False
+    assert outcome["termination"]["groupGone"] is True
+    assert outcome["termination"]["residualGroupFound"] is False
+    assert outcome["termination"]["reaped"] is True
+    assert not _pid_alive(outcome["rootPid"])
+
+
+def test_supervisor_inactivity_wedge_kills_tree_and_preserves_diagnostic(tmp_path):
+    stuck_grandchild = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    root = "\n".join([
+        "import signal, subprocess, sys, time",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        "desc = subprocess.Popen([sys.executable, '-c', " + repr(stuck_grandchild) + "], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+        "print('DESCENDANT_PID=%d' % desc.pid, flush=True)",
+        "print('PACT_RUNTIME_PROGRESS {\"event\":\"fixture-stuck\",\"phase\":\"waiting\"}', file=sys.stderr, flush=True)",
+        "print('DIAGNOSTIC_STDERR_MARKER', file=sys.stderr, flush=True)",
+        "time.sleep(30)",
+    ])
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", root], cwd=str(WT), env=None,
+        inactivity_s=0.50, hard_ceiling_s=5.0, grace_s=0.25, kill_reap_s=2.0,
+        relay_stderr=False,
+    )
+    root_pid = outcome["rootPid"]
+    match = re.search(r"DESCENDANT_PID=(\d+)", outcome["stdout"].decode("utf-8"))
+    descendant_pid = int(match.group(1)) if match else None
+    try:
+        assert match and descendant_pid != root_pid
+        assert outcome["status"] == "timeout", outcome["termination"]
+        assert outcome["timedOut"] is True and outcome["timeoutReason"] == "inactivity"
+        term = outcome["termination"]
+        assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
+        assert term["groupGone"] is True and term["reaped"] is True and term["readersJoined"] is True
+        assert term["residualGroupFound"] is False
+        # Root and detached session grandchild both ignored SIGTERM; neither
+        # survives the bounded escalation or lingers as an orphan.
+        assert _wait_pid_gone(root_pid) and _wait_pid_gone(descendant_pid)
+        assert descendant_pid in term["treeSnapshot"]["pids"]
+        assert term["treeSnapshot"]["groups"] == sorted({root_pid, descendant_pid})
+        assert outcome["durationMs"] < 8000
+        assert outcome["progressEventCount"] == 1
+        assert outcome["lastProgress"]["event"] == "fixture-stuck"
+        assert "DESCENDANT_PID=" in outcome["diagnosticTails"]["stdoutText"]
+        assert "DIAGNOSTIC_STDERR_MARKER" in outcome["diagnosticTails"]["stderrText"]
+        diagnostic = rw.watchdog_diagnostic(outcome, "inactivity-fixture")
+        target = tmp_path / "watchdog.json"
+        target.write_text(json.dumps(diagnostic, indent=2), encoding="utf-8")
+        restored = json.loads(target.read_text(encoding="utf-8"))
+        assert restored["status"] == "timeout" and restored["timeoutReason"] == "inactivity"
+        assert restored["termination"]["killSent"] is True
+        assert "DESCENDANT_PID=" in restored["diagnosticTails"]["stdoutText"]
+        assert "DIAGNOSTIC_STDERR_MARKER" in restored["diagnosticTails"]["stderrText"]
+        assert restored["progressEventCount"] == 1
+    finally:
+        _kill_owned_pid_if_alive(root_pid)
+        _kill_owned_pid_if_alive(descendant_pid)
+
+
+def test_supervisor_fixed_hard_ceiling_bounds_talkative_wedge():
+    talker = "\n".join([
+        "import sys, time",
+        "i = 0",
+        "while True:",
+        "    print('talk-%d' % i, flush=True)",
+        "    i += 1",
+        "    time.sleep(0.05)",
+    ])
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", talker], cwd=str(WT), env=None,
+        inactivity_s=0.5, hard_ceiling_s=0.70, grace_s=0.2, kill_reap_s=2.0,
+        relay_stderr=False,
+    )
+    try:
+        # Output keeps resetting inactivity, but the fixed absolute ceiling
+        # still bounds the run and terminates it.
+        assert outcome["status"] == "timeout", outcome["termination"]
+        assert outcome["timedOut"] is True and outcome["timeoutReason"] == "hard_ceiling"
+        assert outcome["returncode"] is not None
+        assert outcome["durationMs"] >= 600 and outcome["durationMs"] < 5000, outcome["durationMs"]
+        assert outcome["stdout"].startswith(b"talk-0")
+        assert outcome["termination"]["termSent"] is True and outcome["termination"]["groupGone"] is True
+        assert outcome["termination"]["readersJoined"] is True
+        assert not _pid_alive(outcome["rootPid"])
+    finally:
+        _kill_owned_pid_if_alive(outcome["rootPid"])
+
+
+def test_supervisor_reports_and_cleans_residual_children_after_leader_exit():
+    child_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    parent = "\n".join([
+        "import subprocess, sys",
+        "child = subprocess.Popen([sys.executable, '-c', " + repr(child_code) + "])",
+        "print(child.pid, flush=True)",
+    ])
+    outcome = rw.supervise_process(
+        [sys.executable, "-u", "-c", parent], cwd=str(WT), env=None,
+        inactivity_s=5.0, hard_ceiling_s=10.0, grace_s=0.25, kill_reap_s=2.0,
+        residual_wait_s=0.1, relay_stderr=False,
+    )
+    match = re.search(r"(\d+)", outcome["stdout"].decode("utf-8"))
+    child_pid = int(match.group(1)) if match else None
+    try:
+        assert match and child_pid != outcome["rootPid"]
+        assert outcome["returncode"] == 0
+        assert outcome["status"] == "residual_children", outcome["termination"]
+        assert outcome["termination"]["residualGroupFound"] is True
+        assert outcome["termination"]["killSent"] is True
+        assert outcome["termination"]["residualGroupCleaned"] is True
+        assert _wait_pid_gone(child_pid)
+    finally:
+        _kill_owned_pid_if_alive(outcome["rootPid"])
+        _kill_owned_pid_if_alive(child_pid)
+
+
+def test_run_driver_timeout_preserves_raw_partial_and_watchdog_diagnostic(tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("node runtime required for runtime-witness watchdog test")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    receipts._make_scratch(scratch)
+    root = tmp_path / "evidence"
+    root.mkdir()
+    stuck_driver = (
+        b"process.stdout.write('PARTIAL_TRACE_BEFORE_WEDGE'); "
+        b"process.stderr.write('PACT_RUNTIME_PROGRESS {\"event\":\"fixture-stuck\",\"seq\":1}'); "
+        b"setInterval(() => {}, 1000);"
+    )
+    root_pid = None
+    try:
+        with pytest.raises(rw.RuntimeWatchdogError) as caught:
+            rw.run_driver(
+                WT, scratch, stuck_driver, "d7", root,
+                inactivity_s=0.30, hard_ceiling_s=3.0, grace_s=0.25, kill_reap_s=2.0,
+                relay_stderr=False,
+            )
+        error = caught.value
+        root_pid = error.outcome["rootPid"]
+        assert error.outcome["status"] == "timeout" and error.outcome["timeoutReason"] == "inactivity"
+        assert error.outcome["termination"]["groupGone"] is True
+        assert _wait_pid_gone(root_pid)
+        assert (root / "raw/d7-calls.trace.json").read_bytes() == b"PARTIAL_TRACE_BEFORE_WEDGE"
+        raw_err = (root / "raw/d7-calls.stderr.txt").read_bytes()
+        assert b"PACT_RUNTIME_PROGRESS " in raw_err and b"fixture-stuck" in raw_err
+        diagnostic = json.loads((root / "raw/d7-calls.watchdog.json").read_text(encoding="utf-8"))
+        assert diagnostic["event"] == "runtime-witness-watchdog" and diagnostic["mode"] == "d7"
+        assert diagnostic["status"] == "timeout" and diagnostic["timeoutReason"] == "inactivity"
+        assert diagnostic["diagnosticTails"]["stdoutText"] == "PARTIAL_TRACE_BEFORE_WEDGE"
+        assert "fixture-stuck" in diagnostic["diagnosticTails"]["stderrText"]
+        assert diagnostic["progressEventCount"] >= 1
+        assert diagnostic["termination"]["groupGone"] is True
+        assert "diagnostic preserved" in str(error)
+        assert not (root / "receipts").exists(), "a wedged run must never emit a receipt"
+    finally:
+        _kill_owned_pid_if_alive(root_pid)
+
+
+def test_scratch_containment_is_truthful_and_rejects_wrong_root_mutation():
+    scratch = Path(tempfile.mkdtemp(prefix="rwc.", dir="/tmp")).resolve()
+    try:
+        containment = rw.scratch_containment(scratch)
+        assert containment["canonicalTmpRoot"] == str(Path("/tmp").resolve())
+        assert containment["resolvedScratchRoot"] == str(scratch)
+        assert containment["scratchUnderTmpOnly"] is True
+        assert rw.scratch_is_tmp_confined(scratch) is True
+        record = {"scratchRoot": str(scratch), **{k: containment[k] for k in ("canonicalTmpRoot", "resolvedScratchRoot", "scratchUnderTmpOnly")}}
+        assert rw.validate_scratch_containment(record) is True
+        for outside in ("/var/tmp/rw-outside-tmp", "/Users/mj/Sites/pact-harness"):
+            assert rw.scratch_is_tmp_confined(outside) is False
+        mutated_wrong_root = dict(record, scratchRoot="/var/tmp/rw-outside-tmp")
+        with pytest.raises(ValueError):
+            rw.validate_scratch_containment(mutated_wrong_root)
+        mutated_false_claim = dict(record, scratchUnderTmpOnly=False)
+        with pytest.raises(ValueError):
+            rw.validate_scratch_containment(mutated_false_claim)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

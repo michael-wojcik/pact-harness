@@ -18,10 +18,12 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 SELF_WORKTREE = Path(__file__).resolve().parents[2]
@@ -50,6 +52,60 @@ GUIDANCE_MIDDLE = (
     "and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. "
     "Stop reason: "
 )
+# Load-aware supervision of real-worker witnesses (Round-5 r04 B1):
+# inactivity resets only on observed child output (including bounded driver
+# progress), while a fixed absolute ceiling bounds even a talkative wedge.
+DEFAULT_INACTIVITY_TIMEOUT_S = 180.0
+DEFAULT_HARD_CEILING_S = 1200.0
+GRACEFUL_TERMINATE_S = 5.0
+KILL_REAP_S = 5.0
+RESIDUAL_CHILD_WAIT_S = 0.5
+READER_JOIN_S = 5.0
+MAX_CAPTURE_BYTES = 64 * 1024 * 1024
+PROGRESS_PREFIX = "PACT_RUNTIME_PROGRESS "
+TMP_ROOT = Path("/tmp").resolve()
+
+
+class RuntimeWatchdogError(RuntimeError):
+    """The supervised real-worker driver timed out or left residual work."""
+
+    def __init__(self, message, outcome, diagnostic):
+        super().__init__(message)
+        self.outcome = outcome
+        self.diagnostic = diagnostic
+
+
+def scratch_containment(scratch):
+    """Truthful containment claim using the canonical target of /tmp.
+
+    On macOS mkdtemp(dir='/tmp') resolves to /private/tmp. Comparing its
+    canonical path with Path('/tmp').resolve() is the actual filesystem claim;
+    a lexical startswith('/tmp/') is false in that case.
+    """
+    raw = Path(scratch)
+    canonical_tmp = TMP_ROOT
+    resolved = raw.resolve()
+    return {
+        "scratchRoot": str(raw),
+        "canonicalTmpRoot": str(canonical_tmp),
+        "resolvedScratchRoot": str(resolved),
+        "scratchUnderTmpOnly": resolved.is_relative_to(canonical_tmp) and resolved != canonical_tmp,
+    }
+
+
+def scratch_is_tmp_confined(scratch):
+    return scratch_containment(scratch)["scratchUnderTmpOnly"]
+
+
+def validate_scratch_containment(record):
+    """Fail closed when an in-memory state_diff makes a false containment claim."""
+    expected = scratch_containment(record.get("scratchRoot", ""))
+    if not expected["scratchUnderTmpOnly"]:
+        raise ValueError("scratch root is not confined under canonical /tmp: " + str(record.get("scratchRoot")))
+    for key in ("canonicalTmpRoot", "resolvedScratchRoot", "scratchUnderTmpOnly"):
+        if record.get(key) != expected[key]:
+            raise ValueError("scratch containment metadata mismatch for " + key)
+    return True
 
 
 def utc_now() -> str:
@@ -805,6 +861,293 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
     return preds, observed
 
 
+def _process_snapshot():
+    """One bounded ps snapshot; empty on failure (watchdog still kills root group)."""
+    ps_bin = shutil.which("ps") or "/bin/ps"
+    try:
+        proc = subprocess.run([ps_bin, "-axo", "pid=,ppid=,pgid=,stat="], capture_output=True, text=True, timeout=5)
+        if proc.returncode != 0:
+            return []
+    except Exception:
+        return []
+    rows = []
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "pgid": int(parts[2]), "state": parts[3]})
+        except ValueError:
+            continue
+    return rows
+
+
+def _descendant_targets(root_pid):
+    """Snapshot root's descendants (including detached grandchildren) before killing it."""
+    rows = _process_snapshot()
+    by_parent = {}
+    pgid_by_pid = {}
+    for row in rows:
+        by_parent.setdefault(row["ppid"], []).append(row["pid"])
+        pgid_by_pid[row["pid"]] = row["pgid"]
+    seen = set()
+    stack = [root_pid]
+    while stack:
+        parent = stack.pop()
+        for child in by_parent.get(parent, []):
+            if child != root_pid and child not in seen:
+                seen.add(child)
+                stack.append(child)
+    groups = {root_pid}
+    for pid in [root_pid, *seen]:
+        pg = pgid_by_pid.get(pid)
+        if pg and pg > 1 and pg != os.getpgrp():
+            groups.add(pg)
+    return seen, groups
+
+
+def _signal_targets(groups, pids, sig):
+    """Signal only this supervisor's process tree; never our own group/parent."""
+    own_group = os.getpgrp()
+    dispatched = False
+    for pg in sorted(groups):
+        if pg <= 1 or pg == own_group:
+            continue
+        try:
+            os.killpg(pg, sig)
+            dispatched = True
+        except (ProcessLookupError, PermissionError):
+            pass
+    for pid in sorted(pids):
+        if pid <= 1 or pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, sig)
+            dispatched = True
+        except (ProcessLookupError, PermissionError):
+            pass
+    return dispatched
+
+
+def _targets_alive(proc, root_pid, groups, pids):
+    """True while root is unreaped or a non-zombie target remains (incl. detached groups)."""
+    if proc.poll() is None:
+        return True
+    rows = _process_snapshot()
+    for row in rows:
+        if row["state"].startswith("Z"):
+            continue
+        if row["pid"] == root_pid or row["pid"] in pids or row["pgid"] in groups:
+            return True
+    return False
+
+
+def _wait_until_gone(proc, root_pid, groups, pids, timeout_s):
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        if not _targets_alive(proc, root_pid, groups, pids):
+            return True
+        now = time.monotonic()
+        if now >= deadline:
+            return not _targets_alive(proc, root_pid, groups, pids)
+        time.sleep(min(0.02, max(0.0, deadline - now)))
+
+
+def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s=DEFAULT_HARD_CEILING_S, grace_s=GRACEFUL_TERMINATE_S, kill_reap_s=KILL_REAP_S, residual_wait_s=RESIDUAL_CHILD_WAIT_S, relay_stderr=False, max_capture_bytes=MAX_CAPTURE_BYTES):
+    """Run one child session with progress-aware inactivity and hard ceiling.
+
+    Actual pipe bytes (stdout, stderr/progress) reset inactivity, never the
+    supervisor's own clock. A wedge gets SIGTERM to its whole tree snapshot,
+    bounded grace, then SIGKILL and a bounded reap. A normally exiting leader
+    that leaves group members is also reported/cleaned (never silently ok)."""
+    started = time.monotonic()
+    proc = subprocess.Popen(list(argv), cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    root_pid = proc.pid
+    lock = threading.Lock()
+    captured = {"stdout": bytearray(), "stderr": bytearray(), "stdoutTruncated": False, "stderrTruncated": False}
+    activity = {"last": started, "stream": None}
+    progress = {"count": 0, "last": None, "rejectedLines": 0}
+
+    def record_progress_line(line):
+        if not line.startswith(PROGRESS_PREFIX.encode("utf-8")):
+            return
+        try:
+            payload = json.loads(line[len(PROGRESS_PREFIX):].decode("utf-8"))
+        except Exception:
+            payload = None
+        with lock:
+            if isinstance(payload, dict):
+                progress["count"] += 1
+                progress["last"] = payload
+            else:
+                progress["rejectedLines"] += 1
+
+    def drain(stream, name):
+        buffer = bytearray()
+        pending = b""
+        progress_buffer = b""
+        try:
+            while True:
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    break
+                now = time.monotonic()
+                with lock:
+                    activity["last"] = now
+                    activity["stream"] = name
+                    remaining = max_capture_bytes - len(buffer)
+                    if remaining > 0:
+                        buffer.extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        captured[name + "Truncated"] = True
+                if name == "stderr":
+                    progress_buffer += chunk
+                    while b"\n" in progress_buffer:
+                        line, progress_buffer = progress_buffer.split(b"\n", 1)
+                        record_progress_line(line)
+                    if len(progress_buffer) > 65536:
+                        progress_buffer = progress_buffer[-65536:]
+                    if relay_stderr:
+                        try:
+                            target = getattr(sys.stderr, "buffer", None) or sys.stderr
+                            target.write(chunk)
+                            target.flush()
+                        except Exception:
+                            pass
+            if progress_buffer:
+                record_progress_line(progress_buffer)
+        except Exception as error:
+            with lock:
+                captured[name + "ReadError"] = type(error).__name__
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            with lock:
+                captured[name] = bytearray(buffer)
+
+    readers = [
+        threading.Thread(target=drain, args=(proc.stdout, "stdout"), daemon=True, name="rw-stdout"),
+        threading.Thread(target=drain, args=(proc.stderr, "stderr"), daemon=True, name="rw-stderr"),
+    ]
+    for reader in readers:
+        reader.start()
+
+    reason = None
+    while True:
+        if proc.poll() is not None:
+            break
+        now = time.monotonic()
+        with lock:
+            idle_age = now - activity["last"]
+            overflow = captured["stdoutTruncated"] or captured["stderrTruncated"]
+        if now - started >= hard_ceiling_s:
+            reason = "hard_ceiling"
+            break
+        if idle_age >= inactivity_s:
+            reason = "inactivity"
+            break
+        if overflow:
+            reason = "output_limit"
+            break
+        time.sleep(0.02)
+
+    tracked_groups = {root_pid}
+    tracked_pids = {root_pid}
+    termination = {"termSent": False, "killSent": False, "forcedKill": False, "residualGroupFound": False, "groupGone": None, "reaped": False}
+    status = "ok"
+    if reason is not None:
+        # Snapshot the full descendant tree BEFORE signalling the leader:
+        # grandchildren may have their own session/process group.
+        descendants, descendant_groups = _descendant_targets(root_pid)
+        tracked_pids.update(descendants)
+        tracked_groups.update(descendant_groups)
+        termination["treeSnapshot"] = {"groups": sorted(tracked_groups), "pids": sorted(tracked_pids)}
+        termination["termSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGTERM)
+        gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, grace_s)
+        if not gone:
+            termination["killSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGKILL)
+            termination["forcedKill"] = termination["killSent"]
+            gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, kill_reap_s)
+        termination["groupGone"] = gone
+        termination["reaped"] = proc.poll() is not None
+        if not gone or not termination["reaped"]:
+            status = "termination_failed"
+        elif reason == "output_limit":
+            status = "output_limit"
+        else:
+            status = "timeout"
+    else:
+        # Normal exit: Node must have awaited its real workers. Give the OS a
+        # short grace for group disappearance; otherwise surface + clean leaks.
+        residual = _targets_alive(proc, root_pid, tracked_groups, tracked_pids)
+        if residual:
+            gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, residual_wait_s)
+            if not gone:
+                termination["residualGroupFound"] = True
+                termination["termSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGTERM)
+                gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, grace_s)
+                if not gone:
+                    termination["killSent"] = _signal_targets(tracked_groups, tracked_pids, signal.SIGKILL)
+                    termination["forcedKill"] = termination["killSent"]
+                    gone = _wait_until_gone(proc, root_pid, tracked_groups, tracked_pids, kill_reap_s)
+                termination["groupGone"] = gone
+                termination["residualGroupCleaned"] = gone
+                status = "residual_children" if gone else "termination_failed"
+            else:
+                termination["groupGone"] = True
+        else:
+            termination["groupGone"] = True
+        termination["reaped"] = proc.poll() is not None
+
+    for reader in readers:
+        reader.join(timeout=READER_JOIN_S)
+    termination["readersJoined"] = all(not reader.is_alive() for reader in readers)
+    if not termination["readersJoined"] and status == "ok":
+        status = "capture_incomplete"
+    now = time.monotonic()
+    with lock:
+        stdout = bytes(captured["stdout"])
+        stderr = bytes(captured["stderr"])
+        stdout_truncated = bool(captured["stdoutTruncated"])
+        stderr_truncated = bool(captured["stderrTruncated"])
+        capture_errors = {k: v for k, v in captured.items() if k.endswith("ReadError")}
+        last_age = now - activity["last"]
+        last_stream = activity["stream"]
+        progress_summary = {"eventCount": progress["count"], "last": progress["last"], "rejectedLines": progress["rejectedLines"]}
+    return {
+        "argv": [str(a) for a in argv], "cwd": str(cwd), "rootPid": root_pid, "pgid": root_pid,
+        "status": status, "timeoutReason": reason, "timedOut": reason in ("inactivity", "hard_ceiling"),
+        "returncode": proc.poll(), "durationMs": int(round((now - started) * 1000)),
+        "inactivityTimeoutMs": int(round(inactivity_s * 1000)), "hardCeilingMs": int(round(hard_ceiling_s * 1000)),
+        "gracefulTerminateMs": int(round(grace_s * 1000)), "killReapMs": int(round(kill_reap_s * 1000)),
+        "stdout": stdout, "stderr": stderr, "stdoutTruncated": stdout_truncated, "stderrTruncated": stderr_truncated, "captureErrors": capture_errors,
+        "lastActivityAgeMs": int(round(last_age * 1000)), "lastActivityStream": last_stream,
+        "progressEventCount": progress_summary["eventCount"], "lastProgress": progress_summary["last"], "rejectedProgressLines": progress_summary["rejectedLines"],
+        "termination": termination,
+        "diagnosticTails": {
+            "stdoutText": stdout[-4000:].decode("utf-8", "replace"),
+            "stderrText": stderr[-4000:].decode("utf-8", "replace"),
+        },
+    }
+
+
+def watchdog_diagnostic(outcome, mode):
+    """JSON-serializable, hashable-on-disk diagnostic for a timed-out/leaky run."""
+    return {
+        "schemaVersion": 1, "event": "runtime-witness-watchdog", "mode": mode,
+        "status": outcome["status"], "timeoutReason": outcome["timeoutReason"], "timedOut": outcome["timedOut"],
+        "rootPid": outcome["rootPid"], "returncode": outcome["returncode"], "durationMs": outcome["durationMs"],
+        "inactivityTimeoutMs": outcome["inactivityTimeoutMs"], "hardCeilingMs": outcome["hardCeilingMs"],
+        "lastActivityAgeMs": outcome["lastActivityAgeMs"], "lastActivityStream": outcome["lastActivityStream"],
+        "progressEventCount": outcome["progressEventCount"], "lastProgress": outcome["lastProgress"], "rejectedProgressLines": outcome["rejectedProgressLines"],
+        "termination": outcome["termination"], "stdoutBytes": len(outcome["stdout"]), "stderrBytes": len(outcome["stderr"]),
+        "stdoutTruncated": outcome["stdoutTruncated"], "stderrTruncated": outcome["stderrTruncated"], "captureErrors": outcome["captureErrors"],
+        "diagnosticTails": outcome["diagnosticTails"],
+    }
+
+
 def make_archive_cmd(evidence_root: Path, worktree: Path, tag: str) -> str:
     script = RUNNER_LOGICAL
     # Replay deliberately targets a fresh sibling root so append-only official
@@ -814,7 +1157,7 @@ def make_archive_cmd(evidence_root: Path, worktree: Path, tag: str) -> str:
             f"--worktree {worktree} --evidence-root {replay_root}" + (f" --tag {tag}" if tag else ""))
 
 
-def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, root: Path, legacy_tools_path: Path | None = None) -> dict:
+def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, root: Path, legacy_tools_path: Path | None = None, *, inactivity_s: float = DEFAULT_INACTIVITY_TIMEOUT_S, hard_ceiling_s: float = DEFAULT_HARD_CEILING_S, grace_s: float = GRACEFUL_TERMINATE_S, kill_reap_s: float = KILL_REAP_S, relay_stderr: bool = True) -> dict:
     scratch_copy = scratch / "runtime_witness_driver.mjs"
     scratch_copy.write_bytes(driver_bytes)
     os.chmod(scratch_copy, 0o644)
@@ -827,18 +1170,36 @@ def run_driver(worktree: Path, scratch: Path, driver_bytes: bytes, mode: str, ro
         if legacy_tools_path is None:
             raise RuntimeError("f01 requires the archived old normalizer scratch copy")
         argv.append(str(legacy_tools_path))
-    started = time.monotonic()
-    proc = subprocess.run(argv, cwd=str(worktree), env=env, capture_output=True, timeout=240)
-    duration_ms = int(round((time.monotonic() - started) * 1000))
+    outcome = supervise_process(
+        argv, cwd=str(worktree), env=env, inactivity_s=inactivity_s, hard_ceiling_s=hard_ceiling_s,
+        grace_s=grace_s, kill_reap_s=kill_reap_s, relay_stderr=relay_stderr,
+    )
     base = "f01-arms" if mode == "f01" else "d7-calls"
     trace_rel = f"raw/{base}.trace.json"
     err_rel = f"raw/{base}.stderr.txt"
+    watchdog_rel = f"raw/{base}.watchdog.json"
     (root / "raw").mkdir(parents=True, exist_ok=True)
-    (root / trace_rel).write_bytes(proc.stdout)
-    (root / err_rel).write_bytes(proc.stderr)
+    # Partial stdout and the complete structured progress/stderr tail are
+    # preserved even when the watchdog terminates a wedged run.
+    (root / trace_rel).write_bytes(outcome["stdout"])
+    (root / err_rel).write_bytes(outcome["stderr"])
+    diag = watchdog_diagnostic(outcome, mode)
+    if outcome["status"] != "ok":
+        (root / watchdog_rel).write_text(json.dumps(diag, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        raise RuntimeWatchdogError(
+            f"driver {mode} supervised run status={outcome['status']} reason={outcome['timeoutReason']}; "
+            f"durationMs={outcome['durationMs']} lastActivityAgeMs={outcome['lastActivityAgeMs']} "
+            f"progressEvents={outcome['progressEventCount']}; diagnostic preserved at {watchdog_rel} "
+            f"and partial raw at {trace_rel}/{err_rel}",
+            outcome, diag,
+        )
+    if outcome["stdoutTruncated"] or outcome["stderrTruncated"] or outcome["captureErrors"]:
+        (root / watchdog_rel).write_text(json.dumps(diag, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        raise RuntimeWatchdogError(f"driver {mode} capture was incomplete; diagnostic preserved at {watchdog_rel}", outcome, diag)
     return {
-        "argv": argv, "cwd": str(worktree), "exitCode": proc.returncode, "durationMs": duration_ms,
-        "stdout": proc.stdout, "stderr": proc.stderr, "traceRel": trace_rel, "stderrRel": err_rel,
+        "argv": argv, "cwd": str(worktree), "exitCode": outcome["returncode"], "durationMs": outcome["durationMs"],
+        "stdout": outcome["stdout"], "stderr": outcome["stderr"], "traceRel": trace_rel, "stderrRel": err_rel,
+        "watchdog": diag,
     }
 
 
@@ -870,6 +1231,9 @@ def main(argv=None) -> int:
             raise SystemExit(f"append-only receipt already exists ({dest}); choose a fresh evidence root or tag for replay")
     root.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="rw.", dir="/tmp")).resolve()
+    containment = scratch_containment(scratch)
+    if not containment["scratchUnderTmpOnly"]:
+        raise RuntimeError("runtime witness scratch is not confined under canonical /tmp: " + str(scratch))
     try:
         receipts._make_scratch(scratch)
         runner_info = archive.archive_script(Path(__file__).resolve(), root, source_path=RUNNER_LOGICAL)
@@ -967,7 +1331,8 @@ def main(argv=None) -> int:
                 positive = ["AskUserQuestion merge approval mints pinned token; positive post inject and approved pre allow", "installed foreground Bash DTO {value:DTO} success is normalized to flat {stdout,stderr,interrupted:false} and retires immediately; next identical pre denied", "same installed DTO used in archived control is flattened by current landed normalizeToolResult, unlike old wrapper", "truthful affirmative terminal_send completion fixture (session_exit, exited numeric exitCode 0 signal null, boolean truncated, success viewport, submit omitted defaults to submitted) at latest landed tools.js normalizes its viewport to flat Bash success and retires immediately; next identical pre denied", "compound merge-success then notify failure with typed CommandFailedError/is_interrupt:false retires immediately"]
                 negative = ["conflict/failed merge keeps token active; next identical pre allowed", "unrelated typed non-interrupt failed Bash call keeps full token active; next identical merge pre allowed while base remains", "known interruption (AbortError + aborted signal) keeps token despite success-looking text", "unknown interruption (typed null -> legacy fail-closed true) keeps token despite success-looking text", "terminal_send with success-looking viewport but sessionStatus exited nonzero (exitCode 1, signal null) stays wrapped {value:<native>} and keeps token active", "terminal_send with success-looking viewport but waitReason inferred_idle and sessionStatus running stays wrapped and keeps token active", "terminal_send with success-looking viewport but waitReason timeout and sessionStatus running stays wrapped and keeps token active", "terminal_send with success-looking viewport, waitReason timeout, and sessionStatus exited exitCode 0 signal null stays wrapped and keeps token active because the wait did not affirmatively finish normally", "terminal_send with success-looking viewport, waitReason session_exit, exited numeric exitCode 0 but non-null signal SIGTERM stays wrapped and keeps token active", "terminal_send with the exact affirmative exited-zero/session_exit DTO but explicit input submit:false stays wrapped {value:<native>} and keeps token active; real worker input still carries submit:false", "contradictory terminal_send waitReason session_exit with sessionStatus still running (malformed negative control) stays wrapped and keeps token active", "installed rc.3 background terminal_send keeps token", "synthetic unknown non-foreground kind promoted (not emitted by installed rc.3 terminal tool) stays wrapped and keeps token", "AskUserQuestion Cancel never mints token", "installed DTO mutated to exitCode 1 stays wrapped {value:DTO}, keeps token", "installed DTO mutated to string exitCode '0' stays wrapped, keeps token", "installed DTO with missing stderr stays wrapped, keeps token", "installed DTO with signal SIGTERM stays wrapped, keeps token", "installed DTO with timedOut true stays wrapped, keeps token", "installed DTO with aborted true stays wrapped, keeps token", "installed DTO with bare-string stdout stays wrapped, keeps token", "installed DTO with bare-string stderr stays wrapped, keeps token", "installed DTO with kind background stays wrapped, keeps token", "archived pre-fix d5ae normalizer on real installed DTO outputs {value:DTO}; real downstream pinned post leaves token active and next merge pre consumes terminal use (witness discriminates regression)"]
                 state_diff = {
-                    "liveHostStateTouched": False, "scratchRoot": str(scratch), "scratchUnderTmpOnly": str(scratch).startswith("/tmp/"),
+                    "liveHostStateTouched": False, "scratchRoot": str(scratch),
+                    "canonicalTmpRoot": containment["canonicalTmpRoot"], "resolvedScratchRoot": containment["resolvedScratchRoot"], "scratchUnderTmpOnly": containment["scratchUnderTmpOnly"],
                     "tokenTransitionsScopedToPerArmStateRoot": [{ "arm": s["arm"], "rolesByStage": s["tokensByStage"]} for s in observed.get("arms", [])],
                     "pinnedTokenHistoryNote": "Pinned merge_guard leaves .use-N and .consumed history files; active iff a base (un-suffixed) merge-authorized token exists. Ask-cancel was never minted, not retired.",
                 }
@@ -1013,7 +1378,8 @@ def main(argv=None) -> int:
                 positive = ["enforce calls 1-2 allowed; calls 3-4 deny without turn_stop; calls 5-6 deny with v2 turn_stop continue:false, strict deny shape and exact bounded stop-now guidance", "real worker returned v2 only when turn_stop present; ordinary calls stayed v1", "turn_stop_requested structured warning logged only at calls 5-6 in enforce with shadowed:false", "shadow calls 3-6 logged the pinned would-deny reasons and calls 5-6 logged turn_stop_requested shadowed:true while never steering"]
                 negative = ["shadow control calls 1-6 all returned next sentinel; no deny/guidance steered the caller despite identical state counts/stopped latch and v2 intent at calls 5-6", "calls 1-2 had no acceptance_stall_launcher directive and advanced count to 1,2", "calls 3-4 v1 envelopes contained no turn_stop and returned unmodified pinned denial reason (turn goes on)", "no turn_stop_requested log before call 5 in either mode", "no unsupported continue/stopReason/concludeTurn keys added to supported deny"]
                 state_diff = {
-                    "liveHostStateTouched": False, "scratchRoot": str(scratch), "scratchUnderTmpOnly": str(scratch).startswith("/tmp/"),
+                    "liveHostStateTouched": False, "scratchRoot": str(scratch),
+                    "canonicalTmpRoot": containment["canonicalTmpRoot"], "resolvedScratchRoot": containment["resolvedScratchRoot"], "scratchUnderTmpOnly": containment["scratchUnderTmpOnly"],
                     "stallStateSequences": observed.get("scenarios", {}),
                     "note": "Only scratch stall-state files under each scenario stateRoot/pact-filler-state/"+LEAD_SESSION+".json changed (counts/stopped latch/signature/owners); no live state.",
                 }
@@ -1027,6 +1393,11 @@ def main(argv=None) -> int:
                     "This receipt is runtime evidence for the listed aspect of D7/F-05/A11/A14 and only the real-bridge half of EXT-F05. It does not claim pure helper unit coverage, all four capability-skew cases, or installed-host graceful turn ending.",
                 ]
                 observed_extra = {}
+            # Recompute (never trust) the containment claim from the actual
+            # canonical scratch path before any receipt is built.
+            validate_scratch_containment(state_diff)
+            limitations.append("Runtime supervision (Round-5 reliability): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; the raw stderr artifact retains it and stdout remains one JSON trace. The runner supervises Node in its own session/process group, resets inactivity only on observed child output, enforces a fixed hard ceiling, terminates the tree gracefully then forcibly on timeout, and refuses ok status if the driver leaves residual processes. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
+            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "fail closed and clean actual residual process group"}
             fails = [k for k, v in preds.items() if not v]
             all_ok = bool(preds) and not fails
             rid = f01_id if mode == "f01" else d7_id
@@ -1038,7 +1409,7 @@ def main(argv=None) -> int:
                 "predicateResults": dict(sorted(preds.items())),
             }
             observed_full = dict(observed)
-            observed_full.update({"environment": observed_env, "worktree": trace.get("worktree"), "scratch": trace.get("scratch"), "rawTraceArtifact": run["traceRel"], "rawStderrArtifact": run["stderrRel"]})
+            observed_full.update({"environment": observed_env, "worktree": trace.get("worktree"), "scratch": trace.get("scratch"), "rawTraceArtifact": run["traceRel"], "rawStderrArtifact": run["stderrRel"], "runtimeWatchdog": run["watchdog"]})
             observed_full.update(observed_extra)
             raw = raw_entries(root, run)
             receipt = receipts.build_receipt(

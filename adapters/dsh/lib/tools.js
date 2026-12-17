@@ -158,23 +158,52 @@ export function inspectPatchTargets(native, args) {
   if (native !== 'apply_patch') {
     return limitedPatch('not_apply_patch', 0);
   }
-  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+  // Read only own data descriptors: never invoke an accessor, never accept an
+  // array/custom prototype, and never trust an inherited payload field.
+  let ownKeys;
+  try {
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+      return limitedPatch('unsupported_native_payload', 0);
+    }
+    const proto = Object.getPrototypeOf(args);
+    if (proto !== Object.prototype && proto !== null) {
+      return limitedPatch('unsupported_native_payload', 0);
+    }
+    ownKeys = Reflect.ownKeys(args);
+  } catch {
     return limitedPatch('unsupported_native_payload', 0);
   }
-  const ownKeys = Reflect.ownKeys(args);
   if (ownKeys.some((key) => typeof key !== 'string' || !INSTALLED_APPLY_PATCH_KEYS.has(key))) {
     return limitedPatch('conflicting_native_fields', 0);
   }
-  if (!ownKeys.includes('input') || typeof args.input !== 'string') {
+  let inputDescriptor;
+  try {
+    inputDescriptor = ownKeys.includes('input')
+      ? Object.getOwnPropertyDescriptor(args, 'input') : undefined;
+  } catch {
+    return limitedPatch('unsupported_native_payload', 0);
+  }
+  if (!inputDescriptor
+    || !Object.prototype.hasOwnProperty.call(inputDescriptor, 'value')
+    || inputDescriptor.enumerable !== true
+    || typeof inputDescriptor.value !== 'string') {
     return limitedPatch('unsupported_native_payload', 0);
   }
   for (const escalationKey of ['sandbox_permissions', 'justification']) {
-    if (ownKeys.includes(escalationKey) && args[escalationKey] !== undefined
-      && typeof args[escalationKey] !== 'string') {
+    if (!ownKeys.includes(escalationKey)) continue;
+    let descriptor;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(args, escalationKey);
+    } catch {
+      return limitedPatch('unsupported_native_payload', 0);
+    }
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')
+      || descriptor.enumerable !== true
+      || (descriptor.value !== undefined && typeof descriptor.value !== 'string')) {
       return limitedPatch('unsupported_native_payload', 0);
     }
   }
-  const text = args.input;
+  const text = inputDescriptor.value;
   if (text.includes('\u0000')) return limitedPatch('malformed_patch', 0);
   const lines = text.split(/\r?\n/);
   // Conservative canonical envelope: no heredoc wrapper, no outer whitespace,
@@ -489,8 +518,59 @@ function normalizeTaskArguments(args, native) {
  * tool name -- never from the presence of a `text` field -- so a Bash call can
  * never be mistaken for a terminal command.
  */
+/**
+ * Read an honest plain-JSON record from its own descriptors without invoking
+ * getters/setters. Admission requires Object.prototype or null prototype and
+ * only own enumerable string-key data properties; arrays, custom prototypes,
+ * class instances, accessors, symbol keys and non-enumerable properties are
+ * rejected wholesale. The returned Map holds descriptor values, so callers
+ * never read the original object through ordinary property access.
+ * Never throws on hostile input: descriptor/prototype traps fail closed.
+ */
+function readPlainJsonFields(value) {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const fields = new Map();
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') return null;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor
+        || !Object.prototype.hasOwnProperty.call(descriptor, 'value')
+        || descriptor.enumerable !== true) return null;
+      fields.set(key, descriptor.value);
+    }
+    return fields;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Snapshot a strict plain-JSON record into a fresh ordinary object. Own
+ * prototype-named keys (for example __proto__ or constructor) are installed
+ * with defineProperty so they remain ordinary own data fields. Returns null
+ * when the raw record is malformed or carries accessor/inherited surprises.
+ */
+function snapshotPlainJsonRecord(value) {
+  const fields = readPlainJsonFields(value);
+  if (!fields) return null;
+  const out = {};
+  for (const [key, fieldValue] of fields) {
+    Object.defineProperty(out, key, {
+      value: fieldValue, enumerable: true, writable: true, configurable: true,
+    });
+  }
+  return out;
+}
+
 export function normalizeArguments(canonical, rawArgs, native) {
-  const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
+  // Malformed arguments fail closed to an empty hook-facing snapshot. A raw
+  // array/custom prototype/accessor/symbol/non-enumerable record is never
+  // spread (which would invoke getters or copy inherited/exotic fields), and
+  // an invalid raw record can never masquerade as installed terminal input.
+  const args = snapshotPlainJsonRecord(rawArgs) ?? {};
   if (canonical === 'Skill' && native === 'skill') {
     // Installed skill takes only name; args.skill is never model input. Delete
     // any forged skill first, then derive it solely from the actual short name.
@@ -556,48 +636,39 @@ export function filePathOf(args) {
  * success shape only for a foreground run that returned a viewport.
  */
 export function normalizeToolResult(canonical, input, value, native) {
-  if (canonical === 'AskUserQuestion') {
-    const answers = answersByQuestion(input, value);
-    if (answers) return { answers };
-  }
-  // A terminal_send result describes a wait outcome, not a Bash response. Only
-  // an installed foreground DTO proving an exited-zero/signal-free session and
-  // submitted input is an affirmative success the Bash post hooks can read:
-  // merge_guard_post.py retires a consumed merge token on stdout + interrupted:false.
-  // Running, inferred-idle, timed-out, stdin-read, nonzero/signaled, malformed,
-  // unknown-field, background, promoted, and staged (submit:false) results keep
-  // the {value} wrapper so no uncertain dispatch is treated as a completed run.
-  if (canonical === 'Bash' && native === 'terminal_send') {
-    if (isAffirmativeInstalledTerminalSend(value, input)) {
-      return { stdout: value.viewport, stderr: '', interrupted: false };
+  try {
+    if (canonical === 'AskUserQuestion') {
+      const answers = answersByQuestion(input, value);
+      if (answers) return { answers };
+    }
+    // A terminal_send result describes a wait outcome, not a Bash response.
+    // Only an installed foreground DTO proving an exited-zero/signal-free
+    // session AND original trustable raw arguments with own string text and
+    // submit omitted or own literal true are an affirmative Bash success.
+    if (canonical === 'Bash' && native === 'terminal_send') {
+      const viewport = installedTerminalSuccessViewport(value, input);
+      if (viewport !== null) return { stdout: viewport, stderr: '', interrupted: false };
+      return { value };
+    }
+    // Native Bash completed-success admission is descriptor-only too: two
+    // strict plain-JSON forms are accepted for the native bash tool only:
+    //   1. the installed host's nested foreground DTO
+    //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
+    //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
+    //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
+    //   2. the legacy synthetic flat {stdout:string, stderr:string,
+    //      exitCode:0} fixture (no own kind field).
+    // Inherited, accessor, symbol-keyed, non-enumerable, exotic-prototype or
+    // malformed records never flatten and never execute a getter; uncertain
+    // results keep the raw { value } wrapper so approval tokens are not retired.
+    if (canonical === 'Bash' && native === 'bash') {
+      const normalized = normalizeNativeBashSuccess(value);
+      if (normalized) return normalized;
     }
     return { value };
+  } catch {
+    return { value };
   }
-  // Native Bash completed-success shape (F-01/A05 + F-RC-01). Two strict
-  // forms are accepted for the native bash tool only:
-  //   1. the installed host's nested foreground DTO
-  //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
-  //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
-  //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
-  //   2. the original synthetic flat {stdout:string, stderr:string,
-  //      exitCode:0} fixture.
-  // Both require a genuinely completed, non-interrupted, non-timed-out,
-  // successful result. Background/promoted/pending/malformed/unknown fields
-  // keep the { value } wrapper so no uncertain shape is mistaken for
-  // completion and a merge token is never retired by a dispatched-not-finished
-  // or failed command.
-  if (canonical === 'Bash' && native === 'bash' && value !== null
-    && typeof value === 'object' && !Array.isArray(value)) {
-    if (isInstalledForegroundBashSuccess(value)) {
-      return { stdout: value.stdout.text, stderr: value.stderr.text, interrupted: false };
-    }
-    if (!Object.prototype.hasOwnProperty.call(value, 'kind')
-      && typeof value.stdout === 'string' && typeof value.stderr === 'string'
-      && value.exitCode === 0 && !hasRecognizedInterrupt(value)) {
-      return { stdout: value.stdout, stderr: value.stderr, interrupted: false };
-    }
-  }
-  return { value };
 }
 
 const INSTALLED_BASH_KEYS = new Set([
@@ -609,47 +680,70 @@ const INSTALLED_SANDBOX_KEYS = new Set([
   'mode', 'denied', 'enforcement', 'runnerFailed', 'remote',
 ]);
 
-function isPlainRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+function hasOnlyFields(fields, allowed) {
+  for (const key of fields.keys()) if (!allowed.has(key)) return false;
+  return true;
 }
 
-function hasOnlyKeys(value, allowed) {
-  return Object.keys(value).every((key) => allowed.has(key));
-}
-
-function isInstalledOutputStream(value) {
-  return isPlainRecord(value)
-    && hasOnlyKeys(value, INSTALLED_STREAM_KEYS)
-    && typeof value.text === 'string'
-    && typeof value.truncated === 'boolean'
-    && (!Object.prototype.hasOwnProperty.call(value, 'spillPath')
-      || typeof value.spillPath === 'string');
+/** Return the descriptor map for a strict installed output stream, else null. */
+function installedOutputStream(value) {
+  const fields = readPlainJsonFields(value);
+  if (!fields || !hasOnlyFields(fields, INSTALLED_STREAM_KEYS)) return null;
+  if (typeof fields.get('text') !== 'string' || typeof fields.get('truncated') !== 'boolean') return null;
+  if (fields.has('spillPath') && typeof fields.get('spillPath') !== 'string') return null;
+  return fields;
 }
 
 function isInstalledSandbox(value) {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, INSTALLED_SANDBOX_KEYS)) return false;
-  if (typeof value.mode !== 'string' || typeof value.denied !== 'boolean') return false;
-  for (const key of ['enforcement']) {
-    if (Object.prototype.hasOwnProperty.call(value, key) && typeof value[key] !== 'string') return false;
-  }
+  const fields = readPlainJsonFields(value);
+  if (!fields || !hasOnlyFields(fields, INSTALLED_SANDBOX_KEYS)) return false;
+  if (typeof fields.get('mode') !== 'string' || typeof fields.get('denied') !== 'boolean') return false;
+  if (fields.has('enforcement') && typeof fields.get('enforcement') !== 'string') return false;
   for (const key of ['runnerFailed', 'remote']) {
-    if (Object.prototype.hasOwnProperty.call(value, key) && typeof value[key] !== 'boolean') return false;
+    if (fields.has(key) && typeof fields.get(key) !== 'boolean') return false;
   }
   return true;
 }
 
-function isInstalledForegroundBashSuccess(value) {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, INSTALLED_BASH_KEYS)) return false;
-  if (value.kind !== 'foreground') return false;
-  if (typeof value.cwd !== 'string') return false;
-  if (typeof value.exitCode !== 'number' || value.exitCode !== 0 || !Number.isFinite(value.exitCode)) return false;
-  if (value.signal !== null) return false;
-  if (value.timedOut !== false || value.aborted !== false) return false;
-  if (typeof value.timeoutMs !== 'number' || !Number.isFinite(value.timeoutMs) || value.timeoutMs < 0) return false;
-  if (!isInstalledOutputStream(value.stdout) || !isInstalledOutputStream(value.stderr)) return false;
-  if (Object.prototype.hasOwnProperty.call(value, 'stopped') && typeof value.stopped !== 'string') return false;
-  if (Object.prototype.hasOwnProperty.call(value, 'sandbox') && !isInstalledSandbox(value.sandbox)) return false;
-  return true;
+/** Map an already-descriptor-read installed Bash foreground DTO to flat, else null. */
+function installedForegroundBashSuccess(fields) {
+  if (!fields || !hasOnlyFields(fields, INSTALLED_BASH_KEYS)) return null;
+  if (fields.get('kind') !== 'foreground') return null;
+  if (typeof fields.get('cwd') !== 'string') return null;
+  const exitCode = fields.get('exitCode');
+  if (typeof exitCode !== 'number' || exitCode !== 0 || !Number.isFinite(exitCode)) return null;
+  if (fields.get('signal') !== null) return null;
+  if (fields.get('timedOut') !== false || fields.get('aborted') !== false) return null;
+  const timeoutMs = fields.get('timeoutMs');
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) return null;
+  const stdout = installedOutputStream(fields.get('stdout'));
+  const stderr = installedOutputStream(fields.get('stderr'));
+  if (!stdout || !stderr) return null;
+  if (fields.has('stopped') && typeof fields.get('stopped') !== 'string') return null;
+  if (fields.has('sandbox') && !isInstalledSandbox(fields.get('sandbox'))) return null;
+  return { stdout: stdout.get('text'), stderr: stderr.get('text'), interrupted: false };
+}
+
+function hasRecognizedInterruptFields(fields) {
+  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted', 'timedOut']) {
+    if (fields.has(key) && fields.get(key) !== undefined && fields.get(key) !== false) return true;
+  }
+  if (fields.has('signal')) {
+    const signal = fields.get('signal');
+    if (signal !== undefined && signal !== null && signal !== '') return true;
+  }
+  return false;
+}
+
+function normalizeNativeBashSuccess(value) {
+  const fields = readPlainJsonFields(value);
+  if (!fields) return null;
+  const installed = installedForegroundBashSuccess(fields);
+  if (installed) return installed;
+  if (fields.has('kind')) return null;
+  if (typeof fields.get('stdout') !== 'string' || typeof fields.get('stderr') !== 'string') return null;
+  if (fields.get('exitCode') !== 0 || hasRecognizedInterruptFields(fields)) return null;
+  return { stdout: fields.get('stdout'), stderr: fields.get('stderr'), interrupted: false };
 }
 
 const INSTALLED_TERMINAL_FOREGROUND_KEYS = Object.freeze([
@@ -659,70 +753,38 @@ const INSTALLED_TERMINAL_EXITED_STATUS_KEYS = Object.freeze([
   'kind', 'exitCode', 'signal',
 ]);
 
-function isPlainJsonRecord(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
-function hasExactOwnKeys(value, expected) {
-  try {
-    const own = Reflect.ownKeys(value);
-    if (own.length !== expected.length) return false;
-    return own.every((key) => typeof key === 'string' && expected.includes(key));
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * Affirmative terminal input requires the original arguments to be a strict
+ * plain-JSON record with own string text and submit either absent or own
+ * literal true. Missing/null/array/custom-prototype/accessor raw arguments
+ * never qualify; normalized {} cannot impersonate an omitted-submit call.
+ */
 function terminalInputSubmitted(input) {
-  try {
-    if (!isPlainJsonRecord(input)) return false;
-    if (Object.prototype.hasOwnProperty.call(input, 'submit')) return input.submit === true;
-    // An omitted own key qualifies only when no inherited submit value leaks in.
-    return input.submit === undefined;
-  } catch {
-    return false;
-  }
+  const fields = readPlainJsonFields(input);
+  if (!fields || typeof fields.get('text') !== 'string') return false;
+  if (!fields.has('submit')) return true;
+  return fields.get('submit') === true;
 }
 
-function isAffirmativeInstalledTerminalSend(value, input) {
-  try {
-    if (!isPlainJsonRecord(value)
-      || !hasExactOwnKeys(value, INSTALLED_TERMINAL_FOREGROUND_KEYS)) return false;
-    if (value.kind !== 'foreground') return false;
-    if (typeof value.viewport !== 'string' || typeof value.truncated !== 'boolean') return false;
-    if (value.waitReason !== 'session_exit') return false;
-    const status = value.sessionStatus;
-    if (!isPlainJsonRecord(status)
-      || !hasExactOwnKeys(status, INSTALLED_TERMINAL_EXITED_STATUS_KEYS)) return false;
-    if (status.kind !== 'exited') return false;
-    // Installed schema: exited requires integer|null exitCode and string|null signal.
-    // Only a numeric integer zero with a null signal is an affirmative completion.
-    if (!Number.isInteger(status.exitCode) || status.exitCode !== 0) return false;
-    if (status.signal !== null) return false;
-    return terminalInputSubmitted(input);
-  } catch {
-    return false;
-  }
-}
-
-function hasRecognizedInterrupt(value) {
-  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted', 'timedOut']) {
-    if (Object.prototype.hasOwnProperty.call(value, key)
-      && value[key] !== undefined && value[key] !== false) {
-      return true;
-    }
-  }
-  if (Object.prototype.hasOwnProperty.call(value, 'signal')
-    && value.signal !== undefined && value.signal !== null && value.signal !== '') {
-    return true;
-  }
-  return false;
+/** Return the viewport string for an affirmative terminal success, else null. */
+function installedTerminalSuccessViewport(value, input) {
+  const fields = readPlainJsonFields(value);
+  if (!fields || fields.size !== INSTALLED_TERMINAL_FOREGROUND_KEYS.length) return null;
+  for (const key of INSTALLED_TERMINAL_FOREGROUND_KEYS) if (!fields.has(key)) return null;
+  if (fields.get('kind') !== 'foreground') return null;
+  const viewport = fields.get('viewport');
+  if (typeof viewport !== 'string' || typeof fields.get('truncated') !== 'boolean') return null;
+  if (fields.get('waitReason') !== 'session_exit') return null;
+  const status = readPlainJsonFields(fields.get('sessionStatus'));
+  if (!status || status.size !== INSTALLED_TERMINAL_EXITED_STATUS_KEYS.length
+    || !INSTALLED_TERMINAL_EXITED_STATUS_KEYS.every((key) => status.has(key))) return null;
+  if (status.get('kind') !== 'exited') return null;
+  // Installed schema: exited requires integer|null exitCode and string|null signal.
+  // Only numeric integer zero with null signal is an affirmative completion.
+  if (!Number.isInteger(status.get('exitCode')) || status.get('exitCode') !== 0) return null;
+  if (status.get('signal') !== null) return null;
+  if (!terminalInputSubmitted(input)) return null;
+  return viewport;
 }
 
 function answersByQuestion(input, value) {

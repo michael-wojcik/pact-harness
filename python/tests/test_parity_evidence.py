@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1712,3 +1713,296 @@ def test_source_fingerprint_never_excludes_staging_named_untracked_source(tmp_pa
     assert edited["sha256"] not in {before["sha256"], after["sha256"]}
     assert edited["fileCount"] == before["fileCount"] + 1
     assert rel in {item["path"] for item in edited["files"]}
+
+
+# --- Round-5 ownership regressions: real descendants, not mocked success ---
+
+_STUBBORN_WRITER_SOURCE = """import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pid_path, tick_path = sys.argv[1:3]
+with open(pid_path, "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+i = 0
+while True:
+    i += 1
+    with open(tick_path, "w", encoding="utf-8") as handle:
+        handle.write(str(i))
+    time.sleep(0.01)
+"""
+
+_STUBBORN_PARENT_SOURCE = """import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path, "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(60)
+"""
+
+_LINGERING_PARENT_SOURCE = """import os, subprocess, sys, time
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path, "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.monotonic() + 5.0
+while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
+    time.sleep(0.005)
+print("parent-finished", flush=True)
+"""
+
+
+def _owned_tree_scripts(base: Path) -> dict[str, Path]:
+    base.mkdir(parents=True, exist_ok=True)
+    scripts = {}
+    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE)):
+        script = base / name
+        script.write_text(source, encoding="utf-8")
+        scripts[name] = script
+    return scripts
+
+
+def _owned_tree_args(scripts: dict[str, Path], parent_name: str, pid_path: Path, tick_path: Path, parent_pid_path: Path) -> list[str]:
+    return [sys.executable, str(scripts[parent_name]), str(pid_path), str(tick_path), str(scripts["stubborn_writer.py"]), str(parent_pid_path)]
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_dead(pid: int, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not _pid_alive(pid)
+
+
+def _force_cleanup_owned_pidfiles(*pid_paths: Path) -> None:
+    for pid_path in pid_paths:
+        try:
+            os.kill(int(pid_path.read_text(encoding="utf-8")), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+
+def _archived_runner_ownership_namespace(scratch: Path) -> dict:
+    namespace = {"__name__": "parity_runner_ownership_test"}
+    saved = list(sys.argv)
+    sys.argv = ["<runner-ownership-test>", "TEST", "IVR", ".", str(scratch)]
+    try:
+        exec(compile(receipts.RUNNER_BYTES, "<archived-runner-ownership-test>", "exec"), namespace)
+    finally:
+        sys.argv = saved
+    namespace["ENV"] = dict(os.environ)
+    return namespace
+
+
+def test_archived_runner_reaps_stubborn_descendant_tree_on_timeout_and_normal_exit(tmp_path):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    timeout_pid, timeout_tick, timeout_parent_pid = tmp_path / "timeout-child.pid", scratch / "timeout-ticks.txt", tmp_path / "timeout-parent.pid"
+    linger_pid, linger_tick, linger_parent_pid = tmp_path / "linger-child.pid", scratch / "linger-ticks.txt", tmp_path / "linger-parent.pid"
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["PROJECT"] = scratch
+        started = time.monotonic()
+        rc, out, err = namespace["run"](_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), timeout=1.0)
+        elapsed = time.monotonic() - started
+        child_pid = int(timeout_pid.read_text(encoding="utf-8"))
+        parent_pid = int(timeout_parent_pid.read_text(encoding="utf-8"))
+        assert rc == 124 and err == "TIMEOUT after 1.0s" and out == ""
+        assert namespace["COMMANDS"][-1]["exitCode"] == 124
+        assert 1.0 <= elapsed < 8.0
+        assert not _pid_alive(child_pid) and not _pid_alive(parent_pid)
+        tick_before = timeout_tick.read_text(encoding="utf-8")
+        time.sleep(0.12)
+        assert timeout_tick.read_text(encoding="utf-8") == tick_before
+
+        rc2, out2, err2 = namespace["run"](_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), timeout=10.0)
+        assert rc2 == 0 and "parent-finished" in out2 and err2 == ""
+        assert namespace["COMMANDS"][-1]["exitCode"] == 0
+        lingering_pid = int(linger_pid.read_text(encoding="utf-8"))
+        lingering_parent = int(linger_parent_pid.read_text(encoding="utf-8"))
+        assert not _pid_alive(lingering_pid) and not _pid_alive(lingering_parent)
+        linger_before = linger_tick.read_text(encoding="utf-8")
+        time.sleep(0.12)
+        assert linger_tick.read_text(encoding="utf-8") == linger_before
+    finally:
+        _force_cleanup_owned_pidfiles(timeout_pid, timeout_parent_pid, linger_pid, linger_parent_pid)
+
+
+def test_unconfirmed_process_death_is_never_masked_and_preserves_producer_scratch(tmp_path, monkeypatch):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    pid_path, tick_path, parent_pid_path = tmp_path / "child.pid", tmp_path / "ticks.txt", tmp_path / "parent.pid"
+    # The ordinary scratch context removes its directory only on the safe path.
+    with receipts._scratch_directory("pact-parity-evidence-selftest-") as (ordinary, preserve):
+        (ordinary / "marker.txt").write_text("safe cleanup\n", encoding="utf-8")
+        assert preserve == [False]
+    assert not ordinary.exists()
+    # A real unlink/rmtree error is not swallowed by the context manager.
+    real_rmtree = receipts.shutil.rmtree
+    failed_path = []
+    def failing_rmtree(path, *args, **kwargs):
+        failed_path.append(Path(path))
+        raise OSError("simulated scratch removal failure")
+    try:
+        monkeypatch.setattr(receipts.shutil, "rmtree", failing_rmtree)
+        with pytest.raises(OSError, match="simulated scratch removal failure"):
+            with receipts._scratch_directory("pact-parity-evidence-selftest-") as (unremovable, preserve):
+                (unremovable / "marker.txt").write_text("must not be reported removed\n", encoding="utf-8")
+        assert len(failed_path) == 1 and failed_path[0].exists()
+    finally:
+        monkeypatch.setattr(receipts.shutil, "rmtree", real_rmtree)
+        for leftover in failed_path:
+            if leftover.exists():
+                real_rmtree(leftover)
+    assert failed_path and not failed_path[0].exists()
+    # Explicit preservation leaves both scratch and its writer-visible marker.
+    with receipts._scratch_directory("pact-parity-evidence-selftest-") as (kept, preserve):
+        (kept / "live-writer-marker.txt").write_text("preserved\n", encoding="utf-8")
+        preserve[0] = True
+    try:
+        assert kept.is_dir() and (kept / "live-writer-marker.txt").read_text(encoding="utf-8") == "preserved\n"
+    finally:
+        shutil.rmtree(kept)
+    # Force the ownership probe to report live members after real TERM/KILL.
+    real_group_alive = receipts._group_alive
+    try:
+        monkeypatch.setattr(receipts, "_group_alive", lambda pgid: True)
+        with pytest.raises(receipts.ProcessCleanupError) as caught:
+            receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=0.5, timeout_grace=0.02, hard_timeout=0.03)
+        message = str(caught.value)
+        assert "timed out after 0.5s" in message and "process-tree cleanup failed" in message
+        assert not isinstance(caught.value, receipts.OwnedProcessTimeout)
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        monkeypatch.setattr(receipts, "_group_alive", real_group_alive)
+        _force_cleanup_owned_pidfiles(pid_path, parent_pid_path)
+    # A producer reporting unconfirmed death must not let the scratch context
+    # run rmtree; the original ProcessCleanupError propagates with the path.
+    preserved = None
+    try:
+        def unconfirmed(*args, **kwargs):
+            raise receipts.ProcessCleanupError("simulated unconfirmed descendant death")
+        monkeypatch.setattr(receipts, "_run_owned_process", unconfirmed)
+        with pytest.raises(receipts.ProcessCleanupError) as caught:
+            receipts._run_non_l8(tmp_path / "archiveroot", ROOT, _frozen_evidence(), {}, {})
+        text = str(caught.value)
+        assert "simulated unconfirmed descendant death" in text and "scratch preserved at " in text and "process-tree death was not confirmed" in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because process-tree death", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (tmp_path / "archiveroot" / "receipts").exists()
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+
+
+def test_inner_cleanup_failure_exit_code_and_producer_preserve_scratch(tmp_path, monkeypatch, capsys):
+    # Exercise the actual embedded runner entrypoint: a cleanup failure must not
+    # look like an ordinary probe result, or the producer would delete scratch.
+    scratch = tmp_path / "runner-scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    namespace["main"] = lambda: namespace["run"]([sys.executable, "-c", "pass"], timeout=5.0) and None
+    def unconfirmed_inner(*args, **kwargs):
+        raise namespace["ProcessCleanupError"]("simulated unreaped inner descendant")
+    namespace["_stop_owned_process"] = unconfirmed_inner
+    assert namespace["_main_exit_code"]() == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["processCleanupFailed"] is True
+    assert "process-tree cleanup failed" in payload["runnerError"]
+    assert payload["commands"] == []  # cleanup failure aborts before a success is recorded
+
+    # Producer handling of that dedicated exit code preserves both scratch and
+    # the original failure; it emits no receipt and never runs rmtree.
+    root = tmp_path / "producer-cleanup-failure"
+    preserved = None
+    try:
+        def inner_failed(argv, **kwargs):
+            return receipts.subprocess.CompletedProcess(argv, receipts.RUNNER_CLEANUP_FAILURE_EXIT,
+                                                       "{\"runnerError\":\"simulated unreaped inner descendant\"}\n", "")
+        monkeypatch.setattr(receipts, "_run_owned_process", inner_failed)
+        with pytest.raises(receipts.ProcessCleanupError) as caught:
+            receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        text = str(caught.value)
+        assert "could not be cleaned up (exit 86)" in text and "simulated unreaped inner descendant" in text
+        assert "scratch preserved at " in text and "process-tree death was not confirmed" in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because process-tree death", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+
+
+def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_no_scratch(fresh_root):
+    manifest = _read_json(fresh_root / "manifest.json")
+    assert manifest["frozenEvidenceInput"]["mode"] == "verified_fixture_extraction"
+    paths = sorted((fresh_root / "receipts").glob("EV-L*.json"))
+    assert len(paths) == 68
+    non_l8 = l8 = 0
+    for receipt_path in paths:
+        rec = _read_json(receipt_path)
+        keys = rec["environment"]["envWhitelist"]
+        observed = rec["observed"]["environment"]
+        assert keys == sorted(keys) == observed["envKeys"]
+        cwd = Path(observed["cwd"])
+        assert cwd.name == "project" and not cwd.parent.exists(), "producer scratch leaked: " + str(cwd.parent)
+        if rec["lane"] == "L8":
+            l8 += 1
+            assert len(keys) == 13 and "GH_TELEMETRY" not in keys
+            assert "processTreeSupervised" not in rec["stateDiff"]
+            assert all("non-L8 probes set GH_TELEMETRY" not in item for item in rec["limitations"])
+        else:
+            non_l8 += 1
+            assert "GH_TELEMETRY" in keys and "non-L8 gh telemetry disabled" in rec["environment"]["mode"]
+            assert any("set GH_TELEMETRY=false for real gh readiness invocations only" in item for item in rec["limitations"])
+            assert rec["stateDiff"]["processTreeSupervised"] is True
+            raw = _read_json(fresh_root / "raw" / rec["receiptId"] / "runner-stdout.txt")
+            assert raw["environment"]["envKeys"] == keys and "GH_TELEMETRY" in raw["environment"]["envKeys"]
+            # The assertion is about supervision and truthful recorded state, not
+            # forcing every live probe to pass. In a synthetic git snapshot the
+            # doctor pins can legitimately diverge; raw and normalized must agree.
+            assert raw["allCommandsExitZero"] == all(c["exitCode"] == 0 for c in raw["commands"])
+            assert raw["passed"] is (rec["comparison"]["result"] == "match")
+    assert (non_l8, l8) == (63, 5)
+    # The retained recorder output for the intentional EV-L8-016 divergence
+    # remains the measured outcome, not a forced global pass.
+    failure = _receipt(fresh_root, "EV-L8-016")
+    assert failure["comparison"]["result"] == "divergence" and failure["commands"][0]["exitCode"] == 1
+
+
+def test_producer_owned_process_reaps_stubborn_tree_on_timeout_and_normal_lingering_exit(tmp_path):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    timeout_pid, timeout_tick, timeout_parent_pid = tmp_path / "child.pid", tmp_path / "timeout-ticks.txt", tmp_path / "parent.pid"
+    linger_pid, linger_tick, linger_parent_pid = tmp_path / "linger-child.pid", tmp_path / "linger-ticks.txt", tmp_path / "linger-parent.pid"
+    try:
+        with pytest.raises(receipts.OwnedProcessTimeout) as caught:
+            receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=1.0, timeout_grace=0.15, hard_timeout=1.0)
+        assert caught.value.timeout == 1.0
+        child_pid = int(timeout_pid.read_text(encoding="utf-8"))
+        parent_pid = int(timeout_parent_pid.read_text(encoding="utf-8"))
+        assert not _pid_alive(child_pid) and not _pid_alive(parent_pid)
+        tick_before = timeout_tick.read_text(encoding="utf-8")
+        time.sleep(0.12)
+        assert timeout_tick.read_text(encoding="utf-8") == tick_before
+
+        completed = receipts._run_owned_process(_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=10.0, timeout_grace=0.15, hard_timeout=1.0)
+        assert completed.returncode == 0 and "parent-finished" in completed.stdout and completed.stderr == ""
+        lingering_pid = int(linger_pid.read_text(encoding="utf-8"))
+        lingering_parent = int(linger_parent_pid.read_text(encoding="utf-8"))
+        assert not _pid_alive(lingering_pid) and not _pid_alive(lingering_parent)
+        linger_before = linger_tick.read_text(encoding="utf-8")
+        time.sleep(0.12)
+        assert linger_tick.read_text(encoding="utf-8") == linger_before
+    finally:
+        _force_cleanup_owned_pidfiles(timeout_pid, timeout_parent_pid, linger_pid, linger_parent_pid)

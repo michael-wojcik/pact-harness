@@ -841,6 +841,102 @@ export function deriveTrustedProjectScope({ trustedCwd, projectDir } = {}) {
   }
 }
 
+// Mirrors pinned shared.pact_context.project_slug/_build_session_path: the
+// slug is the resolved project directory basename with every run of characters
+// outside [A-Za-z0-9_-] replaced by one underscore. Root keeps the empty slug
+// (Python Path('/').name == ''); an empty slug does not add a path segment.
+function pinnedProjectSlug(projectDir) {
+  if (typeof projectDir !== 'string' || projectDir.length === 0 || projectDir.includes('\0')) {
+    return { ok: false, reason: 'baseline_path_unresolvable', detail: 'project directory is not a canonical path' };
+  }
+  if (typeof projectDir.isWellFormed === 'function' && !projectDir.isWellFormed()) {
+    // A lone surrogate cannot be compared or encoded unambiguously against
+    // the pinned Python path/Unicode operations; fail closed instead of guessing.
+    return { ok: false, reason: 'baseline_path_unresolvable', detail: 'project directory contains ill-formed Unicode' };
+  }
+  if (projectDir !== path.resolve(projectDir) || (projectDir.endsWith(path.sep) && projectDir !== path.sep)) {
+    return { ok: false, reason: 'baseline_path_unresolvable', detail: 'project directory is not canonical' };
+  }
+  const name = path.basename(projectDir);
+  const safeSlug = name.length === 0 ? '' : name.replace(/[^A-Za-z0-9_-]+/gu, '_');
+  return { ok: true, safeSlug };
+}
+
+function deriveCanonicalBaselinePath(canonicalStateRoot, canonicalProjectDir) {
+  if (typeof canonicalStateRoot !== 'string' || !path.isAbsolute(canonicalStateRoot) || canonicalStateRoot.includes('\0')
+      || typeof canonicalStateRoot.isWellFormed === 'function' && !canonicalStateRoot.isWellFormed()) {
+    return { ok: false, reason: 'baseline_path_unresolvable', detail: 'canonical state root is unavailable' };
+  }
+  const slug = pinnedProjectSlug(canonicalProjectDir);
+  if (!slug.ok) return slug;
+  const sessionsDir = path.join(canonicalStateRoot, 'pact-sessions');
+  const slugDir = slug.safeSlug ? path.join(sessionsDir, slug.safeSlug) : sessionsDir;
+  const baselinePath = path.join(slugDir, BASELINE_FILENAME);
+  if ((slug.safeSlug && !isWithin(slugDir, sessionsDir)) || !isWithin(baselinePath, canonicalStateRoot)) {
+    return { ok: false, reason: 'baseline_outside_state_root', detail: 'derived baseline escaped the canonical state root' };
+  }
+  // Validate every existing directory component from the canonical state root
+  // down to the slug directory without following a symlink. A missing
+  // component proves the baseline does not exist yet (nothing is created here).
+  const directories = [canonicalStateRoot, sessionsDir];
+  if (slug.safeSlug) directories.push(slugDir);
+  for (const directory of directories) {
+    let entry;
+    try { entry = lstatOrNull(directory); }
+    catch (error) { return { ok: false, reason: 'baseline_path_unresolvable', detail: String(error && error.message ? error.message : error) }; }
+    if (entry === null) return { ok: true, path: baselinePath, slug: slug.safeSlug, parent: slugDir, existed: false };
+    if (entry.isSymbolicLink()) return { ok: false, reason: 'baseline_parent_unsafe', detail: 'baseline directory is a symlink: ' + directory };
+    if (!entry.isDirectory() || !sameUid(entry)) return { ok: false, reason: 'baseline_parent_unsafe', detail: 'baseline directory is not an owned real directory: ' + directory };
+    try {
+      const physical = fs.realpathSync(directory);
+      if (physical !== directory) return { ok: false, reason: 'baseline_parent_unsafe', detail: 'baseline directory is not canonical: ' + directory };
+    } catch (error) { return { ok: false, reason: 'baseline_path_unresolvable', detail: String(error && error.message ? error.message : error) }; }
+  }
+  let leaf;
+  try { leaf = lstatOrNull(baselinePath); }
+  catch (error) { return { ok: false, reason: 'baseline_path_unresolvable', detail: String(error && error.message ? error.message : error) }; }
+  if (leaf === null) return { ok: true, path: baselinePath, slug: slug.safeSlug, parent: slugDir, existed: false };
+  if (leaf.isSymbolicLink()) return { ok: false, reason: 'baseline_symlink_refused', detail: 'baseline file is a symlink: ' + baselinePath };
+  if (!leaf.isFile()) return { ok: false, reason: 'baseline_not_regular_file', detail: 'baseline file is not a regular file: ' + baselinePath };
+  if (!sameUid(leaf)) return { ok: false, reason: 'baseline_owner_mismatch', detail: 'baseline file is not owned by this user: ' + baselinePath };
+  return { ok: true, path: baselinePath, slug: slug.safeSlug, parent: slugDir, existed: true };
+}
+
+// Compare an RPC assertion to the independently derived baseline path. Only the
+// assertion's existing parent is canonicalised (never its leaf), so a symlink
+// claim cannot resolve onto a legitimate baseline. Lexical aliases of the same
+// canonical parent (for example /tmp -> /private/tmp) do match the derivation.
+function verifyBaselineClaim(value, derivedPath) {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0') || value.includes('\\')
+      || !path.isAbsolute(value) || value === path.sep || value.endsWith(path.sep) || value !== path.resolve(value)) {
+    return { ok: false, reason: 'baseline_path_invalid', detail: 'resolver baseline assertion is not a normalized absolute file path' };
+  }
+  const parts = value.split(path.sep);
+  if (parts[0] !== '' || parts.length < 2) return { ok: false, reason: 'baseline_path_invalid', detail: 'resolver baseline assertion is not an absolute path' };
+  for (const part of parts.slice(1)) {
+    if (!part || part === '.' || part === '..' || part.includes('\\')) return { ok: false, reason: 'baseline_path_invalid', detail: 'resolver baseline assertion contains a traversal or empty component' };
+  }
+  if (parts[parts.length - 1] !== BASELINE_FILENAME) return { ok: false, reason: 'baseline_path_invalid', detail: 'resolver baseline assertion must name ' + BASELINE_FILENAME };
+  const parent = path.dirname(value);
+  let canonicalParent;
+  try {
+    let ancestor = parent;
+    const tail = [];
+    while (lstatOrNull(ancestor) === null) {
+      const next = path.dirname(ancestor);
+      if (next === ancestor) break;
+      tail.unshift(path.basename(ancestor));
+      ancestor = next;
+    }
+    const realAncestor = fs.realpathSync(ancestor);
+    if (!fs.statSync(realAncestor).isDirectory()) throw new Error('baseline assertion parent is not a directory');
+    canonicalParent = path.join(realAncestor, ...tail);
+  } catch (error) { return { ok: false, reason: 'baseline_path_unresolvable', detail: String(error && error.message ? error.message : error) }; }
+  const canonicalClaim = path.join(canonicalParent, BASELINE_FILENAME);
+  if (canonicalClaim !== derivedPath) return { ok: false, reason: 'baseline_path_mismatch', detail: 'resolver baseline assertion differs from the independently derived session baseline' };
+  return { ok: true };
+}
+
 /**
  * Verify the resolver RPC target before any write. The target must be one of
  * the canonical project documents under its declared containment base.
@@ -951,26 +1047,19 @@ export function ensureSafeTarget({
     if (typeof target.exists === 'boolean' && target.exists !== (targetStat !== null)) {
       return safeFailure('target_existence_mismatch', 'resolver exists flag differs from filesystem');
     }
-    const baselineCandidate = expectedBaselinePath || baselinePath;
-    if (baselineCandidate !== undefined) {
-      const rawBaseline = absolutePath(baselineCandidate, 'baselinePath');
-      // stateRoot may be addressed through a canonical alias (for example /tmp -> /private/tmp).
-      // Compare canonical paths for the baseline file's nearest existing ancestor plus its tail.
-      let baselineCanonical = path.resolve(rawBaseline);
-      try {
-        let ancestor = baselineCanonical;
-        const tail = [];
-        while (lstatOrNull(ancestor) === null) {
-          const parent = path.dirname(ancestor);
-          if (parent === ancestor) break;
-          tail.unshift(path.basename(ancestor));
-          ancestor = parent;
-        }
-        const canonicalAncestor = fs.realpathSync(ancestor);
-        baselineCanonical = path.join(canonicalAncestor, ...tail);
-      } catch { return safeFailure('baseline_path_unresolvable', rawBaseline); }
-      if (!isWithin(baselineCanonical, canonicalStateRoot)) return safeFailure('baseline_outside_state_root', rawBaseline);
+    // The baseline location is independently derived from the canonical state
+    // root and the pinned slug rule for the trusted project directory. The RPC
+    // baseline claim(s) are assertions only: they can reject a mismatch but can
+    // never choose or override where the bridge reads or writes a baseline.
+    const derivedBaseline = deriveCanonicalBaselinePath(canonicalStateRoot, scope.projectDir);
+    if (!derivedBaseline.ok) return safeFailure(derivedBaseline.reason, derivedBaseline.detail);
+    const baselineClaims = [{ label: 'expectedBaselinePath', value: expectedBaselinePath }, { label: 'baselinePath', value: baselinePath }];
+    for (const claim of baselineClaims) {
+      if (claim.value === undefined) continue;
+      const verified = verifyBaselineClaim(claim.value, derivedBaseline.path);
+      if (!verified.ok) return safeFailure(verified.reason, verified.detail);
     }
+    if (derivedBaseline.path === canonicalTarget) return safeFailure('baseline_path_mismatch', 'derived baseline collides with the project document');
     // Return the same physical canonical target the lock uses. rawPath may be
     // a symlinked-dir alias; callers must never use that alias as identity.
     let lockCanonicalTarget;
@@ -982,6 +1071,7 @@ export function ensureSafeTarget({
     return {
       ok: true, safe: true, reason: 'ok', path: canonicalTarget, canonicalTarget, base: baseReal, realpath: canonicalTarget,
       canonicalProjectRoot: rootReal, parentRealpath: parentReal, existed: targetStat !== null, projectKind: scope.kind,
+      canonicalBaselinePath: derivedBaseline.path,
     };
   } catch (error) {
     return safeFailure('target_validation_error', String(error && error.message ? error.message : error));
@@ -1038,6 +1128,38 @@ function storedLockStaleness(stored, { isPidAlive = pidAlive, startIdentityOf = 
   return { stale: false, reason: alive === null ? 'holder_liveness_unknown' : 'held_by_live_or_reused_owner' };
 }
 
+// Lock diagnostics cross a log/warning boundary, so keep every field bounded
+// and single-line. The paths are canonical hash-named lock metadata only:
+// never tokens, document contents, or user-global paths.
+function boundedLockDiagnosticText(value, maxLength = 1024) {
+  const cleaned = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ');
+  return cleaned.length <= maxLength ? cleaned : cleaned.slice(0, maxLength - 1) + '\u2026';
+}
+
+// O2: an existing .reclaim sidecar is never deleted, followed, or reclaimed
+// without proof. If its presence keeps this acquisition from progressing to
+// timeout, return a bounded canonical diagnostic with truthful manual recovery.
+// LOCK_TIMEOUT and reason stale_reclaim_in_progress remain the public code/reason.
+function lockTimeoutResult(lockFile, lastReason, attempts, observedGuardFile) {
+  const lockPath = boundedLockDiagnosticText(lockFile);
+  if (lastReason !== 'stale_reclaim_in_progress' || !observedGuardFile) {
+    return { ok: false, code: 'LOCK_TIMEOUT', reason: lastReason, attempts };
+  }
+  const guardPath = boundedLockDiagnosticText(observedGuardFile);
+  const manualRecovery = 'Verify that no stale-lock reclaim process is active for this lock, then remove only the leftover reclaim guard file at ' + guardPath + ' and retry startup. The adapter did not automatically remove or recover the lock or guard; manual verification and removal are required if no reclaim process is active.';
+  return {
+    ok: false, code: 'LOCK_TIMEOUT', reason: lastReason, attempts, lockPath, guardPath,
+    diagnostic: {
+      kind: 'reclaim_guard_present',
+      lockPath,
+      guardPath,
+      automaticRecovery: false,
+      operatorAction: 'verify_no_active_reclaimer_then_remove_leftover_reclaim_guard',
+      manualRecovery,
+    },
+  };
+}
+
 /**
  * Cross-process cooperative lock under <stateRoot>/project-memory-locks.
  * Bounded synchronous acquire. A lock held by a live/unknown/malformed owner is
@@ -1087,6 +1209,7 @@ export function acquireOwnershipLock({
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow | cloexec;
   let attempts = 0;
   let lastReason = 'lock_busy';
+  let lastReclaimGuardFile = null;
   while (true) {
     attempts += 1;
     let fd;
@@ -1184,6 +1307,7 @@ export function acquireOwnershipLock({
             if (guardFd !== undefined) { try { fs.closeSync(guardFd); } catch { /* closed */ } guardFd = undefined; }
             if (guardError && guardError.code === 'EEXIST') {
               lastReason = 'stale_reclaim_in_progress';
+              lastReclaimGuardFile = guardFile;
             } else if (guardError && guardError.code === 'ELOOP') {
               return { ok: false, code: 'LOCK_UNSAFE', reason: 'symlinked reclaim guard', attempts };
             } else {
@@ -1224,7 +1348,7 @@ export function acquireOwnershipLock({
       }
       const remaining = deadline - now();
       if (remaining <= 0) {
-        return { ok: false, code: 'LOCK_TIMEOUT', reason: lastReason, attempts };
+        return lockTimeoutResult(lockFile, lastReason, attempts, lastReclaimGuardFile);
       }
       sleep(Math.min(poll, remaining));
     }

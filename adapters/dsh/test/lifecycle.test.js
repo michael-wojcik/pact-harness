@@ -65,7 +65,13 @@ function depsFor(evaluate, ctx, extra = {}) {
     },
   };
   const projectMemoryGuard = {
-    ensureSafeTarget: ({ target }) => ({ ok: true, safe: true, path: target.path, base: target.base }),
+    ensureSafeTarget: ({ target }) => ({
+      ok: true,
+      safe: true,
+      path: target.path,
+      base: target.base,
+      canonicalBaselinePath: path.join(target.base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+    }),
     acquireOwnershipLock: () => ({ ok: true, release() {} }),
     parseManagedOwnership: () => ({ ok: false, state: 'absent' }),
     verifyLiveForeignOwner: () => ({ ok: false, reason: 'no managed block in this fixture' }),

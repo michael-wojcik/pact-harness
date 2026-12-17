@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -681,4 +682,188 @@ test('real_pinned_resolver_paired_checkouts_share_foreign_owner_evidence', async
       await worker.stop();
     }
   }
+});
+
+test('forged_resolver_baseline_claims_cannot_overwrite_document_artifacts_or_baseline', async (t) => {
+  const cases = [
+    {
+      name: 'project document masquerading as baseline', expectedReason: 'baseline_path_invalid',
+      forge: (fx, rpc) => { rpc.baselinePath = fx.target; },
+      watch: (fx) => [fx.target],
+    },
+    {
+      name: 'unrelated task artifact', expectedReason: 'baseline_path_invalid',
+      forge: (fx, rpc) => { rpc.baselinePath = path.join(fx.stateRoot, 'tasks', 'other-team', 'task-99.json'); },
+      watch: (fx) => [path.join(fx.stateRoot, 'tasks', 'other-team', 'task-99.json')],
+    },
+    {
+      name: 'sibling project baseline', expectedReason: 'baseline_path_mismatch',
+      forge: (fx, rpc) => { rpc.baselinePath = path.join(fx.stateRoot, 'pact-sessions', 'other-project', 'claude-md-baseline.json'); },
+      watch: (fx) => [path.join(fx.stateRoot, 'pact-sessions', 'other-project', 'claude-md-baseline.json')],
+    },
+    {
+      name: 'traversal spelling of baseline', expectedReason: 'baseline_path_invalid',
+      forge: (fx, rpc) => { rpc.baselinePath = fx.baselinePath.replace(/claude-md-baseline\.json$/, '../project/claude-md-baseline.json'); },
+      watch: () => [],
+    },
+  ];
+  for (const entry of cases) {
+    const fx = scratch(t);
+    const seed = seedManaged(fx, { owner: OWNER_A, mode: 0o640 });
+    const baselineBefore = fs.readFileSync(fx.baselinePath, 'utf8');
+    const watched = entry.watch(fx).map((artifact) => {
+      fs.mkdirSync(path.dirname(artifact), { recursive: true, mode: 0o700 });
+      if (!fs.existsSync(artifact)) fs.writeFileSync(artifact, '{"hostArtifact":"keep-bytes"}\n', { mode: 0o640 });
+      return { artifact, bytes: fs.readFileSync(artifact), mode: fs.statSync(artifact).mode & 0o777 };
+    });
+    // For the sibling case ensure the forged target is an existing victim baseline file.
+    if (entry.name === 'sibling project baseline') {
+      const artifact = watched[0].artifact;
+      fs.writeFileSync(artifact, watched[0].bytes, { mode: 0o640 });
+      watched[0] = { artifact, bytes: fs.readFileSync(artifact), mode: fs.statSync(artifact).mode & 0o777 };
+    }
+    const calls = [];
+    const h = makeHarness(t, {
+      fx,
+      worker: { resolveProjectMemory: async () => { const rpc = rpcFor(fx, OWNER_B); entry.forge(fx, rpc); return rpc; } },
+      evaluate: upstreamFor(fx, OWNER_B, { calls }),
+    });
+    await h.emit();
+    assert.equal(calls.length, 0, entry.name + ': ownership-mutating upstream skipped');
+    assert.equal(fs.readFileSync(fx.target, 'utf8'), seed.document, entry.name + ': managed document untouched');
+    assert.equal(fs.readFileSync(fx.baselinePath, 'utf8'), baselineBefore, entry.name + ': canonical baseline untouched');
+    assert.equal(fs.statSync(fx.target).mode & 0o777, 0o640, entry.name + ': document mode untouched');
+    for (const { artifact, bytes, mode } of watched) {
+      assert.deepEqual(fs.readFileSync(artifact), bytes, entry.name + ': ' + artifact + ' untouched');
+      assert.equal(fs.statSync(artifact).mode & 0o777, mode, entry.name + ': victim mode untouched');
+    }
+    assert.deepEqual(fs.existsSync(path.join(fx.sessionsRoot, OWNER_B.sid)), false, entry.name + ': no B session artifact written');
+    const lockDir = path.join(fs.realpathSync(fx.stateRoot), 'project-memory-locks');
+    assert.equal(fs.existsSync(lockDir), false, entry.name + ': refused before any lock directory or lock was created');
+    const payload = warningPayload(h.ctx.warnings, 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE');
+    assert.equal(payload.cause, entry.expectedReason, entry.name + ': ' + JSON.stringify(payload));
+    assert.equal(payload.upstreamHookSkipped, true);
+    assert.equal(payload.projectMemoryChanged, false);
+    assert.equal('diagnostic' in payload, false);
+    const notice = h.texts().find((value) => value.startsWith('PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE'));
+    assert.ok(notice, entry.name + ': visible warning notice');
+    assert.match(notice, new RegExp(entry.expectedReason));
+    assert.equal(h.ctx.warnings.some((w) => w.includes('PACT_PROJECT_MEMORY_CONFLICT')), false);
+  }
+  // A symlinked canonical baseline is refused before lock/read; victim and link stay intact.
+  const fx = scratch(t);
+  const seed = seedManaged(fx, { owner: OWNER_A });
+  const victim = path.join(fx.root, 'forged-baseline-victim.json');
+  const victimBytes = '{"victim":"baseline"}\n';
+  fs.writeFileSync(victim, victimBytes, { mode: 0o644 });
+  fs.unlinkSync(fx.baselinePath);
+  fs.symlinkSync(victim, fx.baselinePath);
+  const calls = [];
+  const h = makeHarness(t, { fx, evaluate: upstreamFor(fx, OWNER_B, { calls }) });
+  await h.emit();
+  assert.equal(calls.length, 0);
+  assert.equal(fs.readFileSync(fx.target, 'utf8'), seed.document);
+  assert.equal(fs.readFileSync(victim, 'utf8'), victimBytes);
+  assert.equal(fs.lstatSync(fx.baselinePath).isSymbolicLink(), true);
+  const refused = warningPayload(h.ctx.warnings, 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE');
+  assert.equal(refused.cause, 'baseline_symlink_refused');
+  assert.equal(refused.projectMemoryChanged, false);
+});
+
+test('orphan_reclaim_guard_blocks_with_bounded_manual_diagnostic_then_operator_recovery_succeeds', async (t) => {
+  const fx = scratch(t);
+  const seed = seedManaged(fx, { owner: OWNER_A, mode: 0o640 });
+  const baselineBefore = fs.readFileSync(fx.baselinePath, 'utf8');
+  const canonicalTarget = fs.realpathSync(fx.target);
+  const canonicalState = fs.realpathSync(fx.stateRoot);
+  const lockDir = path.join(canonicalState, 'project-memory-locks');
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(lockDir, 0o700);
+  const lockFile = path.join(lockDir, crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock');
+  const dead = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(dead.status, 0);
+  const privateDeadToken = 'dead-owner-token-must-not-leak';
+  const deadBytes = JSON.stringify({
+    token: privateDeadToken, pid: dead.pid, start: 'previous-process-start', identityKind: 'process-start',
+    targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z',
+  }) + '\n';
+  fs.writeFileSync(lockFile, deadBytes, { mode: 0o600 });
+  const orphanGuard = lockFile + '.reclaim';
+  fs.writeFileSync(orphanGuard, '', { mode: 0o600 });
+  const boundedGuard = {
+    ...guard,
+    acquireOwnershipLock: (args) => guard.acquireOwnershipLock({ ...args, timeoutMs: 240, pollMs: 20 }),
+  };
+  const calls = [];
+  const h = makeHarness(t, { fx, guard: boundedGuard, evaluate: upstreamFor(fx, OWNER_B, { calls }) });
+  await h.emit();
+  assert.equal(calls.length, 0, 'mutating upstream skipped while reclaim guard is unproven');
+  assert.equal(fs.readFileSync(fx.target, 'utf8'), seed.document, 'managed document untouched');
+  assert.equal(fs.readFileSync(fx.baselinePath, 'utf8'), baselineBefore, 'baseline untouched');
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), deadBytes, 'stale lock bytes and owner token preserved');
+  assert.equal(fs.existsSync(orphanGuard), true, 'unknown reclaim guard preserved');
+  assert.equal(fs.statSync(orphanGuard).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(orphanGuard, 'utf8'), '', 'guard not tampered with');
+  assert.deepEqual(fs.readdirSync(lockDir).sort(), [path.basename(lockFile), path.basename(orphanGuard)].sort(), 'no leaked staging files');
+  assert.equal(fs.existsSync(path.join(fx.sessionsRoot, OWNER_B.sid)), false, 'no B artifacts produced');
+  const payload = warningPayload(h.ctx.warnings, 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE');
+  assert.equal(payload.code, 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE');
+  assert.equal(payload.boundary, 'agent/created');
+  assert.equal(payload.cause, 'LOCK_TIMEOUT');
+  assert.equal(payload.reason, 'stale_reclaim_in_progress');
+  assert.equal(payload.upstreamHookSkipped, true);
+  assert.equal(payload.projectMemoryChanged, false);
+  assert.ok(payload.diagnostic, 'structured manual-recovery diagnostic present: ' + JSON.stringify(payload));
+  assert.equal(payload.diagnostic.kind, 'reclaim_guard_present');
+  assert.equal(payload.diagnostic.lockPath, fs.realpathSync(lockFile));
+  assert.equal(payload.diagnostic.guardPath, fs.realpathSync(lockFile) + '.reclaim');
+  assert.equal(payload.diagnostic.automaticRecovery, false);
+  assert.equal(payload.diagnostic.operatorAction, 'verify_no_active_reclaimer_then_remove_leftover_reclaim_guard');
+  assert.ok(payload.diagnostic.manualRecovery.includes(orphanGuard));
+  assert.match(payload.diagnostic.manualRecovery, /no stale-lock reclaim process is active/i);
+  assert.match(payload.diagnostic.manualRecovery, /remove only the leftover reclaim guard/i);
+  assert.match(payload.diagnostic.manualRecovery, /did not automatically remove or recover/i);
+  assert.match(payload.diagnostic.manualRecovery, /retry startup/i);
+  assert.equal(h.ctx.warnings.join('\n').includes(privateDeadToken), false, 'dead owner token never logged');
+  const notice = h.texts().find((value) => value.startsWith('PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE'));
+  assert.ok(notice, 'operator notice is user visible');
+  assert.match(notice, /PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE \(LOCK_TIMEOUT\)/);
+  assert.ok(notice.includes(payload.diagnostic.guardPath));
+  assert.ok(notice.includes(payload.diagnostic.lockPath));
+  assert.match(notice, /Recovery is manual only/i);
+  assert.match(notice, /no stale-lock reclaim process is active/i);
+  assert.match(notice, /remove only the leftover reclaim guard/i);
+  assert.match(notice, /did not automatically remove or recover/i);
+  assert.match(notice, /retry startup/i);
+  assert.equal(notice.includes(privateDeadToken), false, 'dead owner token never reaches the notice');
+  assert.equal(h.ctx.warnings.some((w) => w.includes('PACT_PROJECT_MEMORY_CONFLICT')), false);
+  // Operator verifies no reclaimer is active and removes only the leftover guard.
+  // The adapter recovers on the next healthy startup without manual lock deletion.
+  fs.unlinkSync(orphanGuard);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), deadBytes, 'operator did not touch the stale lock');
+  const callsAfter = [];
+  const h2 = makeHarness(t, { fx, guard: boundedGuard, evaluate: upstreamFor(fx, OWNER_B, { calls: callsAfter }) });
+  await h2.emit();
+  assert.equal(callsAfter.length, 1, 'healthy startup resumes after operator recovery: ' + JSON.stringify(h2.ctx.warnings));
+  const finalDoc = fs.readFileSync(fx.target, 'utf8');
+  assert.equal(finalDoc, seed.document, 'A exact block and host bytes preserved across dead lock reclaim and B startup');
+  const parsed = guard.parseManagedOwnership(finalDoc);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.block, seed.block);
+  assert.equal(parsed.team, OWNER_A.team);
+  assert.equal(parsed.sessionId, OWNER_A.sid);
+  assert.equal(fs.statSync(fx.target).mode & 0o777, 0o640);
+  const baseline = JSON.parse(fs.readFileSync(fx.baselinePath, 'utf8'));
+  assert.equal(baseline.hash, guard.sha256Hex(finalDoc));
+  assert.equal(baseline.path, fx.target);
+  assert.equal(baseline.base, fs.realpathSync(fx.project));
+  assert.equal(fs.statSync(fx.baselinePath).mode & 0o777, 0o600);
+  const conflict = warningPayload(h2.ctx.warnings, 'PACT_PROJECT_MEMORY_CONFLICT');
+  assert.equal(conflict.action, 'preserved_foreign_owner');
+  assert.deepEqual(conflict.preservedOwner, { team: OWNER_A.team, sessionId: OWNER_A.sid });
+  assert.equal(h2.ctx.warnings.some((w) => w.includes('PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE')), false);
+  assert.ok(fs.existsSync(path.join(fx.sessionsRoot, OWNER_B.sid, 'session-journal.jsonl')), 'B artifacts were produced under its recovered lock');
+  assert.equal(fs.existsSync(orphanGuard), false, 'own reclaim guard cleaned up');
+  assert.deepEqual(fs.readdirSync(lockDir), [], 'lock directory empty after release');
+  assert.equal(fs.readFileSync(fx.target, 'utf8').includes(privateDeadToken), false);
 });

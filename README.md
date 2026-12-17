@@ -183,23 +183,24 @@ session. Both have `parity: proven` in the
 `merge_guard_pre` reads that key too, but its parity is not inferred from key
 identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
-enforced and the adapter lifecycle behavior is proven by landed tests. Round-4
-terminal-result normalization and evidence/test-isolation changes invalidated
-the earlier official receipts and bindings. The final official Round-4
-`EV-RUNTIME-F01-ARMS` receipt was emitted and audited on the exact frozen
-Round-4 source tree: schemaVersion 2, `comparison.result: match`, all 801
-emitted predicates true and its full corrected arm matrix of 27 unique arms
-matched pinned-hook expectations, bound to that source. The runtime-witness
-suite exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus
+enforced and the adapter lifecycle behavior is proven by landed tests. Round-5
+descriptor-only argument admission, owned-process cleanup, progress-aware runtime
+supervision and reclaim-guard safety changes invalidated earlier official receipts
+and bindings. Current proof is the final official Round-5
+`EV-RUNTIME-F01-ARMS` receipt only when emitted and audited on the exact frozen
+Round-5 source tree: schemaVersion 2, `comparison.result: match`, all 801
+emitted predicates true and its full arm matrix of 27 unique arms matched
+pinned-hook expectations, bound to that source. Missing, stale, unaudited or
+mismatching evidence supplies no current proof. The runtime-witness suite
+exercises 27 arms and 801 predicates: the affirmative installed terminal arm plus
 exactly seven uncertain terminal arms, each carrying a success-looking viewport and
 preserving the wrapped raw DTO and active real token; the exact seven arm shapes
-and the broader direct-test negatives are listed below. These are final measured
-facts from the official emitted receipt. The Round-3 official receipt and
-earlier Round-2, Round-1 `rc.3` and flat-only receipts are superseded
+and the broader direct-test negatives are listed below. These are the deterministic
+measures a matching official receipt verifies. The Round-4 official, Round-3
+official, Round-2, Round-1 `rc.3` and flat-only receipts are superseded
 historical evidence and cannot retain eligibility. The receipt runs
 the real adapter wire through the real `HarnessWorker` and pinned pre/post hooks
-against fresh-state synthetic DSH-shaped envelopes and covers the full corrected
-arm matrix.
+against fresh-state synthetic DSH-shaped envelopes and covers the full arm matrix.
 
 A successful guarded merge retires the token immediately (the next identical
 call is denied); a compound command whose guarded merge succeeded and whose later
@@ -216,6 +217,18 @@ missing or mistyped stream fields, and unknown fields stay wrapped. `truncated` 
 a boolean metadata flag, so a verified completed DTO may carry either boolean
 value; it is not an interruption signal.
 
+Raw argument admission is descriptor-only plain JSON: a non-array object with
+`Object.prototype` or a `null` prototype may expose only own enumerable string-key
+data descriptors. Custom-prototype or class instances, symbols, non-enumerable
+fields, accessors and proxy/exotic inputs fail closed without invoking getters or
+throwing. Malformed raw arguments normalize to `{}` and cannot impersonate an
+omitted terminal submit; recognized fields are snapshotted with prototype-named
+keys installed as own data properties, without prototype pollution, and raw native
+values remain untouched. Result admission is likewise descriptor-only plain JSON
+for installed Bash and terminal DTOs: inherited, accessor, symbol-keyed,
+non-enumerable, exotic-prototype or malformed results never flatten and never
+execute a getter, leaving the raw `{ value }` wrapper.
+
 The `terminal_send` command projection and result retirement are separate
 contracts. Canonical Bash args always delete raw `command` and derive
 `tool_input.command` from the native string `text` alone, including
@@ -226,11 +239,13 @@ DTO and an affirmative native input: a plain object with exactly `kind`, `viewpo
 `viewport`; boolean `truncated`; `waitReason: "session_exit"`; a plain
 `sessionStatus` with exactly `kind`, `exitCode`, `signal`; and
 `sessionStatus.kind: "exited"`, integer zero `exitCode` and `signal: null`.
-The native input must be a plain object that has either own `submit === true` or
-no own `submit` property at all (lookup yields `undefined`, so the installed
-default `true` submits); a present own `submit: undefined`, inherited value,
-`false` or any other value is not affirmative. Only then does the foreground
-viewport become the canonical Bash stdout shape.
+The native input must be a trustable original plain JSON record read
+descriptor-only from raw arguments, with own string `text` and either own
+`submit === true` or no own `submit` property at all (lookup yields `undefined`,
+so the installed default `true` submits); a present own `submit: undefined`,
+inherited value, `false`, any other value or untrusted accessor/proxy/exotic raw
+arguments is not affirmative. Only then does the foreground viewport become the
+canonical Bash stdout shape.
 
 The exactly seven uncertain terminal arms in the runtime-witness suite are:
 (a) exited with nonzero `exitCode: 1`; (b) still-running `inferred_idle`;
@@ -254,12 +269,13 @@ un-normalized shapes keep it active; approval mints it and cancellation does not
 This is deterministic evidence from the real bridge, worker and pinned hooks, not a
 live GitHub merge or a claim of installed-host model behaviour.
 
-The matrix row keeps its actual enforced/proven mode and final promotion
-`eligible: true` status because the official emitted and audited Round-4 receipt
-meets schemaVersion 2, every emitted predicate, the full corrected 27-arm matrix
-and exact-source binding. Any schema, predicate, missing arm or missing/stale
-binding mismatch rolls eligibility back. Owned tests, local candidate counts or
-superseded receipts alone never supply that eligibility. Every other gate remains `shadow` and
+The matrix row keeps its actual enforced/proven mode and records `eligible: true`
+only when that final official emitted and audited Round-5 receipt meets
+schemaVersion 2, every emitted predicate, the full 27-arm matrix and exact-source
+binding. Missing, stale, unaudited or mismatching evidence, or any schema,
+predicate or missing-arm mismatch, rolls eligibility back. Owned tests, local
+candidate counts or superseded receipts alone never supply that eligibility.
+Every other gate remains `shadow` and
 promotion-ineligible for the reasons recorded per row in the matrices; a matching
 deterministic runtime receipt does not promote a gate whose host control channel
 remains an external limit.
