@@ -401,15 +401,21 @@ def test_provenance_fresh_l8_five_run_archived_final_recorder(fresh_root):
         assert rec["script"]["archivePath"] == "archive/scripts/" + final
         assert rec["script"]["path"].endswith("probes/l8-tasks-handoff-wake/scripts/record.mjs")
         assert stat.S_IMODE((fresh_root / rec["script"]["archivePath"]).stat().st_mode) == 0o444
-        assert rec["comparison"]["result"] == "match"
+        expected_result = "divergence" if num == "016" else "match"
+        assert rec["comparison"]["result"] == expected_result
         assert rec["commands"] and rec["commands"][0]["argv"][-1] == old_id
         assert rec["commands"][0]["argv"][1].endswith("/l8-work/scripts/record.mjs")
-        assert rec["commands"][0]["exitCode"] == 0 and isinstance(rec["commands"][0]["durationMs"], (int, float))
+        assert rec["commands"][0]["exitCode"] == (1 if num == "016" else 0)
+        assert isinstance(rec["commands"][0]["durationMs"], (int, float))
+        if num == "016":
+            assert rec["comparison"]["predicateResults"] == {"recorderAllChecksPassed": False, "recorderCommandExitedZero": False}
+        else:
+            assert rec["comparison"]["predicateResults"] == {"recorderAllChecksPassed": True, "recorderCommandExitedZero": True}
         assert case in rec["rows"]
         assert rec["rows"] == _read_json(_frozen_evidence() / "probes" / "l8-tasks-handoff-wake" / "receipts" / (old_id + ".json"))["rows"]
         assert ext_fresh[rid]["scriptSha256"] == final and ext_fresh[rid]["archivePath"] == "archive/scripts/" + final
         assert ext_fresh[rid]["freshExecuted"] is True and ext_fresh[rid]["archiveMode"] == "0444"
-        assert ext_fresh[rid]["supersedes"] == old_id and ext_fresh[rid]["comparisonResult"] == "match"
+        assert ext_fresh[rid]["supersedes"] == old_id and ext_fresh[rid]["comparisonResult"] == expected_result
         raw_stdout = fresh_root / "raw" / rid / "stdout.txt"
         raw_diff = fresh_root / "raw" / rid / "state-diff.txt"
         assert raw_stdout.is_file() and raw_stdout.read_text(encoding="utf-8").strip()
@@ -424,6 +430,95 @@ def test_provenance_fresh_l8_five_run_archived_final_recorder(fresh_root):
     assert final in {o["name"] for o in verified["objects"]}
     assert verified["receiptReferenceCount"] == 68
     assert all(ref["archivePresent"] and ref["archiveSha256"] == ref["sha256"] for ref in verified["receiptReferences"])
+
+
+def test_l8_016_divergence_is_truthful_and_bounded_to_two_legacy_projection_checks(fresh_root):
+    """The frozen recorder's failure is reported, not masked; its two
+    no-phantom-field alias checks are the only checks that fail.
+
+    The installed safe DTO projection now returns only the task fields the
+    in-process bridge consumes.  The historical recorder still expects old
+    phantom keys (owner/task_id/status on create, keep on claim) and records
+    a nonzero exit.  The receipt must preserve that outcome verbatim in raw
+    evidence and expose it as a divergence, never as a passing match."""
+    rec = _receipt(fresh_root, "EV-L8-016")
+    old = _read_json(_frozen_evidence() / "probes" / "l8-tasks-handoff-wake" / "receipts" / "RCPT-L8-016.json")
+    raw_dir = fresh_root / "raw" / "EV-L8-016"
+    recorder_raw = json.loads((raw_dir / "recorder-stdout.txt").read_text(encoding="utf-8"))
+    assert recorder_raw["receiptId"] == "RCPT-L8-016" and recorder_raw["result"] == "divergence"
+    assert recorder_raw["exit"] == 1 and recorder_raw["threw"] is None
+    checks = recorder_raw["checks"]
+    assert isinstance(checks, list) and len(checks) == 32
+    outcomes = {}
+    for item in checks:
+        name, sep, verdict = item.rpartition(":")
+        assert sep and name and verdict in ("true", "false"), item
+        assert name not in outcomes, name
+        outcomes[name] = verdict == "true"
+    failed = {name for name, passed in outcomes.items() if not passed}
+    assert failed == {"create-aliases", "update-claim-aliases-and-drops-unapplied"}
+    assert len(outcomes) == 32 and sum(outcomes.values()) == 30
+    for still_valid in ("registration", "exact-1MiB-accepted-and-stored",
+                        "patch-over-1MiB-rejected-unchanged", "merged-over-1MiB-rejected-unchanged",
+                        "canonical-task_id-wins-stale-taskId", "non-task-tool-untouched"):
+        assert outcomes[still_valid] is True, still_valid
+    # The historical frozen receipt recorded a match under the old projection
+    # and stays untouched.  The fresh run honestly records divergence: the
+    # raw fresh comparison (including its terse summary) stays in observed,
+    # while only the top-level normalized summary explains the failure.
+    assert old["comparison"]["result"] == "match"
+    assert old["comparison"]["summary"] == "All 32 deterministic metadata/alias checks passed."
+    observed_fresh = rec["observed"]["recorderComparison"]
+    assert observed_fresh["result"] == recorder_raw["result"] == "divergence"
+    assert observed_fresh["summary"] == "Inspect failed checks for exact divergence."
+    assert observed_fresh["normalisationsApplied"] == old["comparison"]["normalisationsApplied"]
+    assert rec["comparison"]["result"] == "divergence"
+    assert rec["comparison"]["predicateResults"] == {"recorderAllChecksPassed": False, "recorderCommandExitedZero": False}
+    assert len(rec["commands"]) == 1 and rec["commands"][0]["exitCode"] == 1
+    assert rec["commands"][0]["argv"][-1] == "RCPT-L8-016"
+    summary = rec["comparison"]["summary"]
+    assert "reported divergence (exit 1)" in summary and "30 of 32 checks passed" in summary
+    assert "failed checks: create-aliases, update-claim-aliases-and-drops-unapplied" in summary
+    assert "preserved without normalization" in summary
+    raw_paths = {item["path"] for item in rec["rawArtifacts"]}
+    assert {"raw/EV-L8-016/stdout.txt", "raw/EV-L8-016/recorder-stdout.txt", "raw/EV-L8-016/state-diff.txt"} <= raw_paths
+    assert receipts.validate_receipt(rec, fresh_root) == []
+    # Raw observed alias outputs independently prove why those two legacy
+    # projection checks fail while all current task behavior checks pass.
+    raw_observed = json.loads((raw_dir / "stdout.txt").read_text(encoding="utf-8"))
+    assert raw_observed["aliasOutputs"] == rec["observed"]["aliasOutputs"]
+    aliases = raw_observed["aliasOutputs"]
+    assert aliases["createOut"] == {"subject": "s", "description": "d", "blocked_by": ["b1"], "addBlockedBy": ["b1"]}
+    assert aliases["claimOut"] == {"task_id": "t1", "action": "claim", "blocked_by": ["b1"], "taskId": "t1", "status": "in_progress"}
+    for phantom in ("owner", "task_id", "status", "id"):
+        assert phantom not in aliases["createOut"]
+    assert "keep" not in aliases["claimOut"]
+    assert raw_observed["nearLimit"] == {"ok": True, "storedBytes": 1048576}
+    assert all(value["ok"] is False for value in raw_observed["negativeControls"].values())
+    # The other four retained-recorder runs remain ordinary matches with
+    # every frozen check true; their original summaries are not rewritten.
+    for suffix in ("015", "017", "018", "019"):
+        rid = "EV-L8-" + suffix
+        other = _receipt(fresh_root, rid)
+        old_other = _read_json(_frozen_evidence() / "probes" / "l8-tasks-handoff-wake" / "receipts" / ("RCPT-L8-" + suffix + ".json"))
+        assert other["comparison"]["result"] == "match"
+        assert other["comparison"]["predicateResults"] == {"recorderAllChecksPassed": True, "recorderCommandExitedZero": True}
+        assert other["comparison"]["summary"] == old_other["comparison"]["summary"]
+        assert other["commands"][0]["exitCode"] == 0
+        other_raw = json.loads((fresh_root / "raw" / rid / "recorder-stdout.txt").read_text(encoding="utf-8"))
+        assert other_raw["result"] == "match" and other_raw["exit"] == 0 and other_raw["threw"] is None
+        assert other_raw["checks"] and all(item.endswith(":true") for item in other_raw["checks"])
+    # Audit maps all 68 actual comparison outcomes; the one divergence above
+    # is retained rather than hidden while pass stays true.
+    audit = _read_json(fresh_root / "audit.json")
+    actual_results = {}
+    for path in sorted((fresh_root / "receipts").glob("EV-*.json")):
+        result = json.loads(path.read_text(encoding="utf-8"))["comparison"]["result"]
+        actual_results[result] = actual_results.get(result, 0) + 1
+    assert audit["comparisonResults"] == actual_results
+    assert sum(actual_results.values()) == 68 and actual_results["match"] >= 4 and actual_results.get("divergence", 0) >= 1
+    assert audit["pass"] is True and audit["audit_pass"] is True and audit["schema_errors"] == 0
+    assert audit["errors"] == [] and audit["warnings"] == [] and audit["warningCount"] == 0
 
 
 def test_provenance_external_limit_distinguishes_retained_rev1_from_three_absent_revisions(fresh_root):

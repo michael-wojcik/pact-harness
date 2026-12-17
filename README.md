@@ -182,35 +182,39 @@ session. Both have `parity: proven` in the
 
 `merge_guard_pre` reads that key too, but its parity is not inferred from key
 identity: a merge approval is one-use and its retirement happens in
-`merge_guard_post` after the guarded tool result. The controlling fresh
-final-code runtime receipt is `EV-RUNTIME-F01-ARMS` under
-`docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/`
-(schemaVersion 2, `comparison.result: match` on the frozen post-correction
-tree). It runs the real adapter wire through the real worker and pinned pre/post
-hooks against fresh-state synthetic DSH-shaped envelopes. A successful guarded
-merge retires the token immediately (the next identical call is denied); a
-compound command whose guarded merge succeeded and whose later leg failed as a
-typed non-interruption (`is_interrupt: false`) also retires. The installed DSH
-foreground Bash result is a nested DTO: `stdout` and `stderr` are
-`{text, truncated}` objects inside a verified completed foreground result.
-Only a strict verified installed foreground success DTO (and the earlier
-synthetic flat success shape) is projected at the adapter boundary to the flat
-`{stdout, stderr, interrupted: false}` hook-facing result the pinned post-hook
-reads; the native result stays untouched. Nonzero or non-numeric exit codes,
-a present signal, timeout/abort/interruption, missing or mistyped stream fields,
-and unknown fields stay wrapped. `truncated` is a boolean metadata flag, so a
-verified completed DTO may carry either boolean value; it is not an
-interruption signal. A foreground `terminal_send` canonicalized to
-Bash follows the same retirement path. Conflict/non-merge failure, known
-interruption, unknown interruption (fail-closed `is_interrupt: true`),
+`merge_guard_post` after the guarded tool result. Its default runtime mode is
+enforced and its final promotion is proven and eligible: the final runtime receipt
+`EV-RUNTIME-F01-ARMS` (schemaVersion 2, `comparison.result: match` on the final
+frozen Round-2 tree) runs the real adapter wire through the real `HarnessWorker`
+and pinned pre/post hooks against fresh-state synthetic DSH-shaped envelopes and
+covers the full corrected arm matrix. The earlier flat-only runtime generation and
+the Round-1 `rc.3` generation are superseded historical evidence and cannot retain
+eligibility. A successful guarded merge retires the token immediately (the next
+identical call is denied); a compound command whose guarded merge succeeded and
+whose later leg failed as a typed non-interruption (`is_interrupt: false`) also
+retires. The installed DSH foreground Bash result is a nested DTO: `stdout` and
+`stderr` are `{text, truncated}` objects inside a verified completed foreground
+result. Only a strict verified installed foreground success DTO is projected at
+the adapter boundary to the flat `{stdout, stderr, interrupted: false}`
+hook-facing result the pinned post-hook reads; the native result stays untouched.
+The earlier synthetic flat success shape is retained only as a legacy pinned-worker
+compatibility fixture and is not a claim that the installed host emits that shape.
+Nonzero or non-numeric exit codes, a present signal, timeout/abort/interruption,
+missing or mistyped stream fields, and unknown fields stay wrapped. `truncated` is
+a boolean metadata flag, so a verified completed DTO may carry either boolean
+value; it is not an interruption signal. A foreground `terminal_send`
+canonicalized to Bash follows the same retirement path. Conflict/non-merge failure,
+known interruption, unknown interruption (fail-closed `is_interrupt: true`),
 background or promoted terminal calls, and un-normalized shapes keep the token
-active; approval mints it and cancellation does not. The earlier flat-only
-runtime generation is superseded historical evidence and cannot retain
-eligibility. This is deterministic evidence from the real bridge, worker and
-pinned hooks, not a live GitHub merge or a claim of installed-host model
-behaviour, and eligibility is contingent on the issued final receipt meeting
-its schema and full corrected arm matrix. Every other refusing gate remains
-shadow/ineligible until the mapping is proven.
+active; approval mints it and cancellation does not. This is deterministic
+evidence from the real bridge, worker and pinned hooks, not a live GitHub merge or
+a claim of installed-host model behaviour. The row keeps its actual
+enforced/proven mode and final eligible status because the final receipt meets its
+schema and full corrected arm matrix on the frozen Round-2 tree; any mismatch
+rolls eligibility back. Every other gate remains `shadow` and promotion-ineligible
+for the reasons recorded per row in the matrices; a matching deterministic runtime
+receipt does not promote a gate whose host control channel remains an external
+limit.
 
 ## Measured decisions
 

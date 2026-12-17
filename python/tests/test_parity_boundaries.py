@@ -402,28 +402,65 @@ def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_r
     assert boundaries.EXPECTED_ASAR_SHA256 == "caff416a44872491d48cc7262b440cf116c1dba18608e34d370f2e1472876988"
     assert boundaries.EXPECTED_ASAR_BYTES == 246212513
     f07_observed = _json(root / "receipts/EV-BOUND-F07.json")["observed"]
+    f07_obs = f07_observed["observation"]
     repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
               "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
-    assert "strict host PreToolDecision" in f07_observed["observation"]["enforcement"]
+    # Round-two receipts must label these as controlled synthetic canonical
+    # adapter-wire/real-worker controls, never as installed-host invocations.
+    assert "NOT a live installed-host tool invocation or file edit" in f07_obs["boundary"]
+    assert "controlled synthetic" in f07_obs["boundary"] and "real adapter wire and real pinned Python worker" in f07_obs["boundary"]
+    assert f07_obs["controlKind"].startswith("controlled synthetic canonical apply_patch inputs")
+    assert f07_obs["liveInstalledHostToolInvocation"] is False and f07_obs["liveFileEdits"] is False
+    dto = f07_obs["installedRc3ApplyPatchDto"]
+    assert dto["authoritativeInput"] == "input: string (patch grammar)"
+    assert dto["optionalNonAddressingEscalation"] == ["sandbox_permissions", "justification"]
+    assert "conflicting_native_fields" in dto["additionalOwnKeys"] and "no file_path" in dto["additionalOwnKeys"]
+    assert "unsupported_native_payload" in dto["invalidShape"]
+    assert "strict host PreToolDecision" in f07_obs["enforcement"]
+    assert "legitimate sandbox_permissions and justification" in f07_obs["enforcement"]
+    assert f07_obs["limitedRepairGuidance"] == repair
     assert repair in f07_observed["warningText"] and "worktree guard refused it before execution" in f07_observed["warningText"]
     assert '"worktreeGuardMode":"enforce"' in f07_observed["warningText"]
-    assert f07_observed["observation"]["modelVisibleDenialText"] == _json(root / "boundaries/host-contract-report.json")["f07"]["modelVisibleDenialText"]
-    assert all(c["evaluatedKinds"] == [] for c in f07_observed["observation"]["adapterCases"] if c["purePlan"]["kind"] == "limited")
+    assert f07_obs["modelVisibleDenialText"] == _json(root / "boundaries/host-contract-report.json")["f07"]["modelVisibleDenialText"]
+    adapter_cases = f07_obs["adapterCases"]
+    assert len(adapter_cases) == 14
+    assert all(c["evaluatedKinds"] == [] and c["normalizedInput"] is None and c["hostDecision"]["kind"] == "deny"
+               and "NOT a live installed-host tool invocation or file edit" not in c["name"]
+               for c in adapter_cases if c["category"] == "limited-enforced")
+    allowed_cases = [c for c in adapter_cases if c["category"] == "allowed-single"]
+    assert [c["name"] for c in allowed_cases] == ["single-add", "single-update", "legitimate-escalation"]
+    assert allowed_cases[2]["normalizedInput"]["sandbox_permissions"] == "workspace-write"
+    assert allowed_cases[2]["normalizedInput"]["justification"] == "write the fix"
     # The receipt carries both the enforced refusals and the separately controlled
     # shadow/off warnings. It must not claim shadow/off enforced anything.
-    scope = f07_observed["observation"]["enforcementScope"]
+    scope = f07_obs["enforcementScope"]
     assert "shadow" in scope.lower() and "off" in scope.lower() and "separately" in scope.lower()
-    shadow_off = f07_observed["observation"]["nonEnforcedControls"]
-    assert [c["name"] for c in shadow_off] == ["limited-shadow", "limited-off"]
-    for case, mode in zip(shadow_off, ("shadow", "off")):
-        assert case["hostDecision"] == {"kind": "allow"} and case["canonical"] == "Edit"
-        assert case["normalizedInput"] == {"patch": case["normalizedInput"]["patch"]}
+    assert "not refused" in scope and "not claimed to prevent execution" in scope
+    shadow_off = f07_obs["nonEnforcedControls"]
+    assert [c["name"] for c in shadow_off] == ["multi-target-shadow", "hostile-dual-key-shadow", "multi-target-off", "hostile-dual-key-off"]
+    for case in shadow_off:
+        mode = case["guardMode"]
+        assert mode in ("shadow", "off") and case["hostDecision"] == {"kind": "allow"} and case["canonical"] == "Edit"
+        assert set(case["normalizedInput"]) == ({"input"} if case["variant"] == "multi-target" else {"input", "patch"})
+        assert "file_path" not in case["normalizedInput"] and case["normalizedInput"] == case["rawArgsAfter"]
         assert case["evaluatedKinds"] == ["tool.pre"] and case["envelopeDirectiveKinds"] == ["silent"]
         assert case["warnings"][0]["worktreeGuardMode"] == mode and len(case["warningLines"]) == 1
-        assert "refused it before execution" not in case["warningLines"][0]
-    assert f07_observed["observation"]["shadowOffWarningText"] in f07_observed["warningText"]
+        assert "refused it before execution" not in case["warningLines"][0] and "PACT would have refused" not in case["warningLines"][0]
+    assert f07_obs["shadowOffWarningText"] in f07_observed["warningText"]
     assert "separately controlled shadow and off modes" in f07_observed["externalLimit"]
     assert "not refused" in f07_observed["externalLimit"] and "reaches the real worker boundary" in f07_observed["externalLimit"]
+    assert "not a live installed-host tool invocation or filesystem edit" in f07_observed["externalLimit"]
+    # F04/F05 receipts carry the same truthful boundary labels as the host report.
+    f04_observed = _json(root / "receipts/EV-BOUND-F04.json")["observed"]
+    assert f04_observed["observation"]["installedJobProducerKinds"] == ["bash", "pwsh", "pty-send", "workflow"]
+    assert f04_observed["observation"]["pinnedLeadCountableTypes"] == ["shell"]
+    assert "not a live host ctx.jobs observation" in f04_observed["observation"]["boundary"]
+    assert f04_observed["observation"]["reachability"]["livePactPluginContextJobsService"] == "not-observed"
+    assert f04_observed["observation"]["reachability"]["liveLlmTurnSteering"] == "not-observed"
+    f05_observed = _json(root / "receipts/EV-BOUND-F05.json")["observed"]
+    assert f05_observed["observation"]["liveInstalledHostInvocation"] is False
+    assert "NOT a live installed-host invocation" in f05_observed["observation"]["boundary"]
+    assert "PACT_TURN_STOP_GUIDANCE" in f05_observed["warningText"]
     ext = _json(root / "receipts/EV-BOUND-EVIDENCE.json")["observed"]
     assert ext["externalLimit"].startswith("closed_documented_external_limit:")
     assert "not" in ext["warningText"].lower() and "fabricat" in ext["warningText"].lower()
@@ -478,6 +515,14 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     # Real worker F05: strict host keys at call 5 only; visible stop guidance.
     f05 = report["f05"]
     assert f05["pass"] is True and f05["realWorkerProcess"] is True and len(f05["calls"]) == 5
+    # Direct ctx.emit of a synthetic uppercase Write fixture is a controlled
+    # adapter-wire/real-worker event, NOT an installed-host tool invocation.
+    assert f05["liveInstalledHostInvocation"] is False and f05["controlledSyntheticToolName"] == "Write"
+    assert "controlled synthetic canonical tools/pre-execute" in f05["boundary"] and "NOT a live installed-host invocation" in f05["boundary"]
+    assert "direct ctx.emit" in f05["controlKind"] and "real pinned-hook worker" in f05["controlKind"]
+    disclosure = f05["controlDisclosure"]
+    assert "does not invoke the installed DSH tool pipeline" in disclosure and "does not write a file" in disclosure
+    assert "does not claim an installed-host invocation or live host turn termination" in disclosure
     for call in f05["calls"][:4]:
         assert sorted(call["decision"]) == ["kind", "reason"]
         assert all(d.get("kind") != "turn_stop" for d in call["envelope"]["directives"])
@@ -490,86 +535,188 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert any(d.get("kind") == "deny" and d.get("rule") == "acceptance_stall_launcher" for d in last["envelope"]["directives"])
     assert any("pact-dsh: turn_stop_requested " in w and '"shadowed":false' in w for w in last["newWarnings"])
     assert "PACT_TURN_STOP_GUIDANCE" in f05["warningText"]
-    # Real worker F04: present vs absent optional jobs service; no fabricated success.
+    # Real worker F04: controlled installed-shaped job fixtures traverse the real
+    # adapter wire and real pinned-hook worker; no live ctx.jobs or LLM steering is claimed.
     f04 = report["f04"]
-    assert f04["pass"] is True
-    expected_jobs = [{"id": "job-running", "type": "terminal", "status": "running", "command": "npm test --watch"},
-                     {"id": "job-stopping", "type": "agent", "status": "stopping", "command": "coder subagent"},
-                     {"id": "job-unknown-status", "type": "custom", "status": "queued", "command": "queued label"}]
+    assert f04["pass"] is True and len(f04["checks"]) == 23 and all(f04["checks"].values())
+    assert f04["installedJobProducerKinds"] == ["bash", "pwsh", "pty-send", "workflow"]
+    assert f04["hookFacingKinds"] == {"bash": "shell", "pwsh": "shell", "pty-send": "shell", "workflow": "workflow",
+                                      "shell": "shell", "subagent": "subagent", "monitor": "monitor", "MCP task": "MCP task",
+                                      "custom-job": "custom-job (raw; uncounted)"}
+    assert f04["pinnedLeadCountableTypes"] == ["shell"]
+    assert "not a live host ctx.jobs observation or live LLM turn steering" in f04["boundary"]
+    assert "plain ctx.get(\"jobs\")" in f04["controlKind"] and "real Python HarnessWorker" in f04["controlKind"]
+    expected_jobs = [
+        {"id": "bash-running", "type": "shell", "status": "running", "command": "npm test --watch"},
+        {"id": "pwsh-running", "type": "shell", "status": "running", "command": "pwsh -File build.ps1"},
+        {"id": "pty-send-running", "type": "shell", "status": "running", "command": "interactive pty session"},
+        {"id": "workflow-running", "type": "workflow", "status": "running", "command": "release workflow"},
+        {"id": "upstream-shell", "type": "shell", "status": "running", "command": "upstream shell command"},
+        {"id": "upstream-subagent", "type": "subagent", "status": "running", "command": "upstream subagent job"},
+        {"id": "upstream-monitor", "type": "monitor", "status": "running", "command": "upstream monitor job"},
+        {"id": "upstream-mcp-task", "type": "MCP task", "status": "running", "command": "upstream MCP task job"},
+        {"id": "unknown-custom", "type": "custom-job", "status": "running", "command": "unknown custom job"},
+        {"id": "bash-stopping", "type": "shell", "status": "stopping", "command": "stopping shell job"},
+        {"id": "bash-queued", "type": "shell", "status": "queued", "command": "unknown future status shell"},
+    ]
     assert f04["expectedMappedJobs"] == expected_jobs
     controls = f04["adapterControls"]
-    assert controls["present"]["evaluatedPayload"]["background_tasks"] == expected_jobs
-    assert controls["present"]["callerSeen"] == ["bbbbbbbb-0000-4000-8000-000000000202"]
-    assert sorted(controls["present"]["payloadOwnKeys"]) == ["background_tasks", "stop_hook_active"]
-    assert "session_crons" not in controls["present"]["evaluatedPayload"]
+    assert sorted(controls) == ["absent", "hanging", "invalidShape", "present", "rejecting", "unknownOnly", "workflowOnly"]
+    present = controls["present"]
+    assert present["evaluatedPayload"]["background_tasks"] == expected_jobs
+    assert present["callerSeen"] == ["bbbbbbbb-0000-4000-8000-000000000202"]
+    assert present["payloadOwnKeys"] == ["background_tasks", "stop_hook_active"]
+    assert "session_crons" not in present["evaluatedPayload"]
+    assert "PRIVATE_JOB_OUTPUT_SENTINEL" not in json.dumps(present["evaluatedPayload"])
+    assert all(set(job) == {"id", "type", "status", "command"} for job in present["backgroundTasks"])
+    assert present["envelopeDirectiveKinds"] == ["block"] and len(present["envelopeBlockReasons"]) == 1
+    reason = present["envelopeBlockReasons"][0]
+    assert reason.startswith("Background work is still running in this session")
+    for listed in ("bash-running", "pwsh-running", "pty-send-running", "upstream-shell"):
+        assert f"`{listed}`" in reason
+    for unlisted in ("workflow-running", "upstream-subagent", "upstream-monitor", "upstream-mcp-task", "unknown-custom", "bash-stopping", "bash-queued"):
+        assert f"`{unlisted}`" not in reason
+    assert present["steeredCount"] == 1 and present["steeredTexts"] == [{"role": "user", "text": reason}]
+    assert all(w.startswith("pact-dsh: CRON_COVERAGE_UNSUPPORTED ") for w in present["warnings"])
+    # Installed workflow maps to workflow but pinned LEAD_JOB_TYPES counts only shell.
+    workflow_only = controls["workflowOnly"]
+    only_job = [{"id": "workflow-only", "type": "workflow", "status": "running", "command": "release workflow"}]
+    assert workflow_only["evaluatedPayload"]["background_tasks"] == only_job and workflow_only["backgroundTasks"] == only_job
+    assert workflow_only["envelopeDirectiveKinds"] == ["silent"] and workflow_only["envelopeBlockReasons"] == []
+    assert workflow_only["steeredCount"] == 0 and workflow_only["steeredTexts"] == [] and workflow_only["wouldHaveRefusedWarning"] is False
+    # Unknown custom kind stays raw and uncounted by the pinned lead guard.
+    unknown_only = controls["unknownOnly"]
+    unknown_job = [{"id": "unknown-only", "type": "custom-job", "status": "running", "command": "custom background work"}]
+    assert unknown_only["evaluatedPayload"]["background_tasks"] == unknown_job and unknown_only["backgroundTasks"] == unknown_job
+    assert unknown_only["envelopeDirectiveKinds"] == ["silent"] and unknown_only["envelopeBlockReasons"] == []
+    assert unknown_only["steeredCount"] == 0 and unknown_only["steeredTexts"] == [] and unknown_only["wouldHaveRefusedWarning"] is False
     assert f04["reachability"]["livePactPluginContextJobsService"] == "not-observed"
     assert f04["reachability"]["liveLlmTurnSteering"] == "not-observed"
-    for name in ("absent", "rejecting", "invalidShape", "hanging"):
+    failure_reasons = {"absent": "jobs-service-unavailable", "rejecting": "jobs-list-threw: jobs offline",
+                       "invalidShape": "jobs-list-invalid-shape", "hanging": "jobs-list-timeout"}
+    for name, why in failure_reasons.items():
         case = controls[name]
-        assert "background_tasks" not in case["evaluatedPayload"]
-        assert any(d.get("code") == "JOBS_SERVICE_UNAVAILABLE" and d.get("boundary") == "agent/turn-stopping" for d in case["jobsDiagnostics"])
-        assert any("JOBS_SERVICE_UNAVAILABLE" in w for w in case["warnings"])
-        assert case["steeredCount"] == 0
-    assert controls["hanging"]["elapsedMs"] < 2500
-    assert any("jobs-list-timeout" == d.get("reason") for d in controls["hanging"]["jobsDiagnostics"])
-    assert "JOBS_SERVICE_UNAVAILABLE" in f04["warningText"]
-    # Real worker F07: single unambiguous targets normalize and reach the worker;
-    # limited multi/delete/move calls are refused by strict host deny under enforce
-    # before worker/ask, with model-visible repair guidance and structured warning.
+        diag = {"code": "JOBS_SERVICE_UNAVAILABLE", "boundary": "agent/turn-stopping", "reason": why}
+        line = "pact-dsh: JOBS_SERVICE_UNAVAILABLE " + json.dumps(diag, separators=(",", ":"))
+        assert case["jobsDiagnostics"] == [diag] and case["warnings"] == [line]
+        assert case["evaluatedPayload"] == {"stop_hook_active": False} and case["payloadOwnKeys"] == ["stop_hook_active"]
+        assert case["backgroundTasks"] is None and "background_tasks" not in case["evaluatedPayload"]
+        assert case["steeredCount"] == 0 and case["steeredTexts"] == [] and case["envelopeDirectiveKinds"] == ["silent"]
+        assert case["evaluatedKinds"] == ["turn.stop"] and case["workerWarnings"] == []
+    assert controls["absent"]["callerSeen"] == []
+    assert controls["hanging"]["callerSeen"] == ["bbbbbbbb-0000-4000-8000-000000000202"]
+    assert 900 <= controls["hanging"]["elapsedMs"] < 2500 and controls["rejecting"]["elapsedMs"] < 900
+    assert f04["warningText"].startswith("pact-dsh: JOBS_SERVICE_UNAVAILABLE ") and f04["workerWarnings"] == []
+    # Real worker F07 (round two): installed rc.3 apply_patch DTO authority is the
+    # input string payload plus optional non-addressing escalation. Tests drive
+    # controlled synthetic canonical events through the real wire/worker only.
     f07 = report["f07"]
     cases = {case["name"]: case for case in f07["cases"]}
-    assert f07["pass"] is True and all(f07["checks"].values())
+    assert f07["pass"] is True and len(f07["checks"]) == 22 and all(f07["checks"].values())
+    assert f07["liveInstalledHostToolInvocation"] is False and f07["liveFileEdits"] is False
+    assert "NOT a live installed-host tool invocation or file edit" in f07["boundary"]
+    assert "controlled synthetic" in f07["boundary"] and "real adapter wire and real pinned Python worker" in f07["boundary"]
+    assert f07["controlKind"].startswith("controlled synthetic canonical apply_patch inputs")
+    assert 'ctx.emit("tools/pre-execute")' in f07["controlKind"] and "real HarnessWorker" in f07["controlKind"]
+    dto = f07["installedRc3ApplyPatchDto"]
+    assert dto["authoritativeInput"] == "input: string (patch grammar)"
+    assert dto["optionalNonAddressingEscalation"] == ["sandbox_permissions", "justification"]
+    assert "conflicting_native_fields" in dto["additionalOwnKeys"] and "targetCount 0" in dto["additionalOwnKeys"]
+    assert "unsupported_native_payload" in dto["invalidShape"]
     repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
               "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
     assert f07["limitedRepairGuidance"] == repair
     assert "strict host PreToolDecision" in f07["enforcement"] and "worker is not called" in f07["enforcement"]
-    for name, path in (("single-add", "src/only.txt"), ("single-update", "src/existing.txt")):
+    assert "next() is not called" in f07["enforcement"] and "sandbox_permissions and justification" in f07["enforcement"]
+    single_add = "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+    single_update = "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch"
+    multi_add = "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+    outside_pwn = "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch"
+    allowed_specs = {
+        "single-add": ("src/only.txt", {"input": single_add}, ["file_path", "input"]),
+        "single-update": ("src/existing.txt", {"input": single_update}, ["file_path", "input"]),
+        "legitimate-escalation": ("src/existing.txt", {"input": single_update, "sandbox_permissions": "workspace-write", "justification": "write the fix"},
+                                   ["file_path", "input", "justification", "sandbox_permissions"]),
+    }
+    assert list(cases)[:3] == list(allowed_specs)
+    for name, (path, raw, normalized_keys) in allowed_specs.items():
         single = cases[name]
-        assert single["purePlan"] == {"kind": "single", "file_path": path, "targetCount": 1}
-        assert single["normalizedInput"]["file_path"] == path and set(single["normalizedInput"]) == {"patch", "file_path"}
+        assert single["category"] == "allowed-single" and single["purePlan"] == {"kind": "single", "file_path": path, "targetCount": 1}
+        assert single["normalizedInput"] == dict(raw, file_path=path) and single["normalizedInputKeys"] == normalized_keys
         assert single["canonical"] == "Edit" and single["hostDecision"] == {"kind": "allow"} and single["hostDecisionKeys"] == ["kind"]
-        assert single["patchDiagnostics"] == [] and single["warningLines"] == []
+        assert single["nextCalls"] == 1 and single["patchDiagnostics"] == [] and single["warningLines"] == []
         assert single["evaluatedKinds"] == ["tool.pre"] and single["envelopeDirectiveKinds"] == ["silent"]
-    for name, reason, count in (("multi-add-two-targets", "multiple_targets", 2), ("single-delete", "delete_not_supported", 1), ("move-and-update", "move_rename_or_copy_not_supported", 1)):
+        assert single["nativeNameAfter"] == "apply_patch" and single["nativeArgsUnchanged"] is True
+        assert single["nativeArgKeysBefore"] == single["nativeArgKeysAfter"] == list(raw) and single["rawArgsAfter"] == raw
+    # Extra escalation-only fields are preserved and do not become tracked paths.
+    assert cases["legitimate-escalation"]["normalizedInput"]["sandbox_permissions"] == "workspace-write"
+    assert cases["legitimate-escalation"]["normalizedInput"]["justification"] == "write the fix"
+    limited_specs = [
+        ("multi-add-two-targets", "multiple_targets", 2, {"input": multi_add}),
+        ("single-delete", "delete_not_supported", 1, {"input": "*** Begin Patch\n*** Delete File: src/old.txt\n*** End Patch"}),
+        ("move-and-update", "move_rename_or_copy_not_supported", 1,
+         {"input": "*** Begin Patch\n*** Update File: src/a.txt\n*** Move to: src/b.txt\n@@\n-x\n+y\n*** End Patch"}),
+        # Hostile dual-key: an outside path in authoritative input must never be
+        # rescued by an allowed-looking legacy patch key or a forged file_path.
+        ("hostile-dual-key-input-outside", "conflicting_native_fields", 0, {"input": outside_pwn, "patch": single_add}),
+        ("conflicting-forged-file-path", "conflicting_native_fields", 0, {"input": single_add, "file_path": "/outside/forged.txt"}),
+        ("conflicting-extra-raw-key", "conflicting_native_fields", 0, {"input": single_add, "note": "installed-unrecognized extra key"}),
+        ("conflicting-legacy-patch-only", "conflicting_native_fields", 0, {"patch": single_add}),
+        ("unsupported-missing-input", "unsupported_native_payload", 0, {}),
+        ("unsupported-nonstring-input-number", "unsupported_native_payload", 0, {"input": 7}),
+        ("unsupported-wrong-typed-sandbox", "unsupported_native_payload", 0, {"input": single_update, "sandbox_permissions": 7}),
+        ("unsupported-wrong-typed-justification", "unsupported_native_payload", 0, {"input": single_update, "justification": {"text": "write the fix"}}),
+    ]
+    assert list(cases)[3:] == [name for name, _, _, _ in limited_specs]
+    enforced_lines = []
+    for name, reason, count, raw in limited_specs:
         limited = cases[name]
-        assert limited["purePlan"] == {"kind": "limited", "reason": reason, "targetCount": count}
-        assert limited["normalizedInput"] is None and limited["canonical"] is None
+        assert limited["category"] == "limited-enforced" and limited["purePlan"] == {"kind": "limited", "reason": reason, "targetCount": count}
+        assert limited["normalizedInput"] is None and limited["normalizedInputKeys"] == [] and limited["canonical"] is None
         expected_reason = (f"PATCH_TRACKING_LIMITED ({reason}): this apply_patch call cannot be tracked as a single file target, "
                            "so the worktree guard refused it before execution. " + repair)
+        diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch", "reason": reason, "targetCount": count, "worktreeGuardMode": "enforce"}
         assert limited["hostDecision"] == {"kind": "deny", "reason": expected_reason} and limited["hostDecisionKeys"] == ["kind", "reason"]
-        assert limited["patchDiagnostics"] == [{"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch", "reason": reason, "targetCount": count, "worktreeGuardMode": "enforce"}]
-        line = "pact-dsh: PATCH_TRACKING_LIMITED " + limited["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]
-        assert len(limited["warningLines"]) == 1 and limited["warningLines"][0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
-        assert '"code":"PATCH_TRACKING_LIMITED"' in line and '"worktreeGuardMode":"enforce"' in line and '"reason":"' + reason + '"' in line
-        assert json.loads(limited["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == limited["patchDiagnostics"][0]
-        assert limited["evaluatedKinds"] == [] and limited["envelopeDirectiveKinds"] == []
-        assert expected_reason in f07["warningText"] and repair in f07["modelVisibleDenialText"]
-    assert all(c["nativeNameAfter"] == "apply_patch" and c["nativeArgsUnchanged"] and c["nativeArgsStillOnlyPatch"] for c in cases.values())
-    assert f07["logWarningText"] == "\n".join(cases[name]["warningLines"][0] for name in ("multi-add-two-targets", "single-delete", "move-and-update"))
-    assert "PATCH_TRACKING_LIMITED" in f07["warningText"] and "multiple_targets" in f07["warningText"] and repair in f07["warningText"]
-    # Shadow/off are separate real-worker controls. They are never refused, still
-    # emit no fabricated tracked path, and carry an honest mode-labelled warning.
+        assert limited["patchDiagnostics"] == [diag] and len(limited["warningLines"]) == 1
+        expected_line = "pact-dsh: PATCH_TRACKING_LIMITED " + json.dumps(diag, separators=(",", ":"))
+        assert limited["warningLines"] == [expected_line]
+        enforced_lines.append(expected_line)
+        assert limited["evaluatedKinds"] == [] and limited["envelopeDirectiveKinds"] == [] and limited["nextCalls"] == 0
+        assert expected_reason in f07["modelVisibleDenialText"] and repair in expected_reason
+        assert limited["nativeNameAfter"] == "apply_patch" and limited["nativeArgsUnchanged"] is True
+        assert limited["nativeArgKeysBefore"] == limited["nativeArgKeysAfter"] == list(raw) and limited["rawArgsAfter"] == raw
+    assert f07["logWarningText"] == "\n".join(enforced_lines)
+    # Shadow/off are separate real-worker controls. They are never refused, keep
+    # raw DTO keys/values with no partial tracked path, and warn with their mode.
     scope = f07["enforcementScope"]
     assert "separately" in scope.lower() and "not refused" in scope.lower() and "shadow" in scope and "off" in scope
     unenforced = f07["nonEnforcedControls"]
-    assert [case["name"] for case in unenforced] == ["limited-shadow", "limited-off"]
-    for case, mode in zip(unenforced, ("shadow", "off")):
-        assert case["guardMode"] == mode and case["purePlan"] == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2}
+    assert [case["name"] for case in unenforced] == ["multi-target-shadow", "hostile-dual-key-shadow", "multi-target-off", "hostile-dual-key-off"]
+    shadow_lines = []
+    for case in unenforced:
+        mode = case["guardMode"]
+        variant = case["variant"]
+        raw = {"input": multi_add} if variant == "multi-target" else {"input": outside_pwn, "patch": single_add}
+        reason, count = ("multiple_targets", 2) if variant == "multi-target" else ("conflicting_native_fields", 0)
+        assert mode in ("shadow", "off") and case["purePlan"] == {"kind": "limited", "reason": reason, "targetCount": count}
         assert case["hostDecision"] == {"kind": "allow"} and case["hostDecisionKind"] == "allow" and case["hostDecisionKeys"] == ["kind"]
-        assert set(case["normalizedInput"]) == {"patch"} and "file_path" not in case["normalizedInput"] and case["canonical"] == "Edit"
+        assert case["nextCalls"] == 1 and case["normalizedInput"] == raw and case["normalizedInputKeys"] == sorted(raw)
+        assert "file_path" not in case["normalizedInput"] and case["canonical"] == "Edit"
         expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
-                         "reason": "multiple_targets", "targetCount": 2, "worktreeGuardMode": mode}
-        assert case["warnings"] == [expected_diag] and len(case["warningLines"]) == 1
-        assert case["warningLines"][0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
-        assert json.loads(case["warningLines"][0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == expected_diag
-        assert "refused it before execution" not in case["warningLines"][0] and "worktree guard refused" not in case["warningLines"][0]
+                         "reason": reason, "targetCount": count, "worktreeGuardMode": mode}
+        line = "pact-dsh: PATCH_TRACKING_LIMITED " + json.dumps(expected_diag, separators=(",", ":"))
+        assert case["warnings"] == [expected_diag] and case["warningLines"] == [line]
+        assert "refused it before execution" not in line and "PACT would have refused" not in line
         assert case["evaluatedKinds"] == ["tool.pre"] and case["envelopeDirectiveKinds"] == ["silent"]
-        assert case["nativeNameAfter"] == "apply_patch" and case["nativeArgsUnchanged"] and case["nativeArgsStillOnlyPatch"]
-        assert case["warningLines"][0] in f07["warningText"]
-    assert f07["shadowOffWarningText"] == "\n".join(case["warningLines"][0] for case in unenforced)
+        assert case["nativeNameAfter"] == "apply_patch" and case["nativeArgsUnchanged"] is True
+        assert case["nativeArgKeysBefore"] == case["nativeArgKeysAfter"] == list(raw) and case["rawArgsAfter"] == raw
+        shadow_lines.append(line)
+    assert f07["shadowOffWarningText"] == "\n".join(shadow_lines)
     assert f07["logWarningText"] not in f07["shadowOffWarningText"] and f07["modelVisibleDenialText"] not in f07["shadowOffWarningText"]
-    assert f07["warningText"].index("Model-visible host denial reasons:") < f07["warningText"].index("Non-enforced (shadow/off) structured warnings")
-    assert f07["workerWarnings"] == []
+    expected_warning_text = f07["logWarningText"] + "\n\nModel-visible host denial reasons:\n" + f07["modelVisibleDenialText"] + "\n\nNon-enforced (shadow/off) structured warnings (honest, no enforcement claimed):\n" + f07["shadowOffWarningText"]
+    assert f07["warningText"] == expected_warning_text and f07["visibleDiagnosticLiteral"] == "PATCH_TRACKING_LIMITED"
+    assert f07["workerWarnings"] == [] and "legitimate sandbox_permissions and justification" in f07["enforcement"]
+    assert "one path per invocation" in f07["pinnedTrackerContract"]["note"]
     # D08: declaration-only event, discarded inputs, docs-only product-scope warning.
     d08 = report["d08"]
     assert d08["pass"] is True and d08["forwardedPayloadKeys"] == ["provider", "stopReason"]
@@ -647,17 +794,73 @@ def test_boundary_mutated_installed_types_fail_parser_even_with_rehashed_fixture
 
 
 def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad_pinned_hashes(boundary_run):
+    """Round-two adversarial controls: every reassuring overclaim must fail closed."""
     root, _ = boundary_run
     report = _json(root / "boundaries/host-contract-report.json")
     assert boundaries.validate_host_report(report, ROOT)["checks"]["f04"]
-    fabricated = copy.deepcopy(report)
-    fabricated["f04"]["reachability"]["livePactPluginContextJobsService"] = "observed-live"
-    with pytest.raises(boundaries.BoundaryContractError, match="directly observed|must not be claimed|not-observed"):
-        boundaries.validate_host_report(fabricated, ROOT)
-    fabricated_steer = copy.deepcopy(report)
-    fabricated_steer["f04"]["reachability"]["liveLlmTurnSteering"] = "observed-live"
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.validate_host_report(fabricated_steer, ROOT)
+
+    def bad(mutated):
+        with pytest.raises(boundaries.BoundaryContractError):
+            boundaries.validate_host_report(mutated, ROOT)
+
+    # F04: no fabricated live reachability, countable workflow/unknown kinds,
+    # empty success, leaked job output, skipped bound, or live-host relabeling.
+    forged = copy.deepcopy(report)
+    forged["f04"]["reachability"]["livePactPluginContextJobsService"] = "observed-live"
+    with pytest.raises(boundaries.BoundaryContractError, match="cannot be claimed"):
+        boundaries.validate_host_report(forged, ROOT)
+    forged = copy.deepcopy(report)
+    forged["f04"]["reachability"]["liveLlmTurnSteering"] = "observed-live"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["adapterControls"]["workflowOnly"]["steeredCount"] = 1
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["pinnedLeadCountableTypes"] = ["shell", "workflow"]
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["hookFacingKinds"]["custom-job"] = "shell"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["expectedMappedJobs"][8]["type"] = "shell"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["adapterControls"]["present"]["evaluatedPayload"]["background_tasks"][0]["output"] = "PRIVATE_JOB_OUTPUT_SENTINEL"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["adapterControls"]["workflowOnly"]["backgroundTasks"][0]["command"] = "forged workflow command"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["adapterControls"]["unknownOnly"]["backgroundTasks"][0]["type"] = "shell"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    absent = forged["f04"]["adapterControls"]["absent"]
+    absent["evaluatedPayload"]["background_tasks"] = []
+    absent["backgroundTasks"] = []
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["adapterControls"]["hanging"]["elapsedMs"] = 1
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["boundary"] = "live installed-host ctx.jobs observation"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["controlKind"] = "live host observation, no fixtures"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["workerWarnings"] = ["pact-dsh: unexpected"]
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f04"]["checks"]["installedWorkflowMapsToWorkflowPreserved"] = False
+    bad(forged)
+
+    # F05: direct synthetic event is not an installed-host invocation. Strict host
+    # keys and earlier-call turn-stop absence remain enforced.
+    for field, value in (("liveInstalledHostInvocation", True), ("controlledSyntheticToolName", "Bash"),
+                         ("boundary", "live installed-host tool invocation"), ("controlKind", "installed host pipeline")):
+        forged = copy.deepcopy(report)
+        forged["f05"][field] = value
+        bad(forged)
     grace = copy.deepcopy(report)
     grace["f05"]["calls"][4]["decision"]["concludeTurn"] = True
     with pytest.raises(boundaries.BoundaryContractError, match="strict deny keys"):
@@ -666,75 +869,154 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     early["f05"]["calls"][1]["envelope"]["directives"].append({"kind": "turn_stop", "continue": False, "stop_reason": "forged"})
     with pytest.raises(boundaries.BoundaryContractError, match="earlier call 2 unexpectedly had turn_stop"):
         boundaries.validate_host_report(early, ROOT)
-    partial = copy.deepcopy(report)
-    partial["f07"]["cases"][2]["normalizedInput"] = {"file_path": "src/a.txt", "patch": "forged"}
-    with pytest.raises(boundaries.BoundaryContractError, match="partial tracked path"):
-        boundaries.validate_host_report(partial, ROOT)
-    hidden_worker = copy.deepcopy(report)
-    hidden_worker["f07"]["cases"][2]["evaluatedKinds"] = ["tool.pre"]
-    with pytest.raises(boundaries.BoundaryContractError, match="still invoked worker/ask|still invoked the worker"):
-        boundaries.validate_host_report(hidden_worker, ROOT)
-    extra_deny_field = copy.deepcopy(report)
-    extra_deny_field["f07"]["cases"][2]["hostDecision"]["concludeTurn"] = True
-    with pytest.raises(boundaries.BoundaryContractError, match="strict host deny|host denial"):
-        boundaries.validate_host_report(extra_deny_field, ROOT)
-    no_guidance = copy.deepcopy(report)
-    no_guidance["f07"]["cases"][2]["hostDecision"]["reason"] = "PATCH_TRACKING_LIMITED (multiple_targets)"
-    with pytest.raises(boundaries.BoundaryContractError, match="repair guidance|denial"):
-        boundaries.validate_host_report(no_guidance, ROOT)
+    forged = copy.deepcopy(report)
+    forged["f05"]["calls"][4]["decision"]["reason"] = "hook asked to stop"
+    bad(forged)
+
+    # F07: truthful controlled-synthetic disclosure; installed rc.3 DTO authority.
+    for field, value in (("liveInstalledHostToolInvocation", True), ("liveFileEdits", True),
+                         ("boundary", "live installed-host invocation and file edit"),
+                         ("controlKind", "live host apply_patch invocation"),
+                         ("limitedRepairGuidance", "Split the edit."),
+                         ("enforcement", "strict host PreToolDecision only"),
+                         ("enforcementScope", "shadow and off are refused too"),
+                         ("workerWarnings", ["pact-dsh: unexpected"])):
+        forged = copy.deepcopy(report)
+        forged["f07"][field] = value
+        bad(forged)
+    for key, value in (("authoritativeInput", "patch: string"), ("optionalNonAddressingEscalation", ["file_path"]),
+                       ("additionalOwnKeys", "legacy patch is accepted"), ("invalidShape", "accepted")):
+        forged = copy.deepcopy(report)
+        forged["f07"]["installedRc3ApplyPatchDto"][key] = value
+        bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["pinnedTrackerContract"]["note"] = "multi-file tracking supported"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"].pop()
+    bad(forged)
+
+    # Allowed singles: fabricated denial, missing file_path, lost legitimate
+    # escalation fields, or extra invented file_path must not pass as normalized.
     single_denied = copy.deepcopy(report)
     single_denied["f07"]["cases"][0]["hostDecision"] = {"kind": "deny", "reason": "forged deny"}
-    with pytest.raises(boundaries.BoundaryContractError, match="host did not allow"):
+    with pytest.raises(boundaries.BoundaryContractError, match="allowed single must reach worker"):
         boundaries.validate_host_report(single_denied, ROOT)
-    # Shadow/off controls are honest warnings, not enforcement. Reject fabricated
-    # refusal, partial paths, mislabeled modes, enforcement wording or missing worker.
-    shadow_refused = copy.deepcopy(report)
-    shadow_refused["f07"]["nonEnforcedControls"][0]["hostDecision"] = {"kind": "deny", "reason": "forged refusal"}
-    with pytest.raises(boundaries.BoundaryContractError, match="falsely refused under non-enforced mode"):
-        boundaries.validate_host_report(shadow_refused, ROOT)
-    shadow_partial = copy.deepcopy(report)
-    shadow_partial["f07"]["nonEnforcedControls"][0]["normalizedInput"]["file_path"] = "src/a.txt"
-    with pytest.raises(boundaries.BoundaryContractError, match="fabricated a partial tracked path"):
-        boundaries.validate_host_report(shadow_partial, ROOT)
-    shadow_mislabeled = copy.deepcopy(report)
-    shadow_mislabeled["f07"]["nonEnforcedControls"][1]["warnings"][0]["worktreeGuardMode"] = "enforce"
-    with pytest.raises(boundaries.BoundaryContractError, match="warning lacks honest guard mode"):
-        boundaries.validate_host_report(shadow_mislabeled, ROOT)
-    shadow_fake_enforcement = copy.deepcopy(report)
-    shadow_fake_enforcement["f07"]["nonEnforcedControls"][0]["warningLines"][0] += " worktree guard refused it before execution"
-    with pytest.raises(boundaries.BoundaryContractError, match="warning log falsely claims enforcement"):
-        boundaries.validate_host_report(shadow_fake_enforcement, ROOT)
-    shadow_hidden_worker = copy.deepcopy(report)
-    shadow_hidden_worker["f07"]["nonEnforcedControls"][1]["evaluatedKinds"] = []
-    with pytest.raises(boundaries.BoundaryContractError, match="did not reach the real worker boundary"):
-        boundaries.validate_host_report(shadow_hidden_worker, ROOT)
-    shadow_missing_warning = copy.deepcopy(report)
-    shadow_missing_warning["f07"]["warningText"] = report["f07"]["warningText"].replace(report["f07"]["shadowOffWarningText"], "")
-    with pytest.raises(boundaries.BoundaryContractError, match="warningText omitted shadow/off honest warnings"):
-        boundaries.validate_host_report(shadow_missing_warning, ROOT)
+    forged = copy.deepcopy(report)
+    del forged["f07"]["cases"][0]["normalizedInput"]["file_path"]
+    forged["f07"]["cases"][0]["normalizedInputKeys"] = ["input"]
+    bad(forged)
+    forged = copy.deepcopy(report)
+    del forged["f07"]["cases"][2]["normalizedInput"]["sandbox_permissions"]
+    forged["f07"]["cases"][2]["normalizedInputKeys"] = ["file_path", "input", "justification"]
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][2]["normalizedInput"]["file_path"] = "/outside/forged.txt"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][0]["evaluatedKinds"] = []
+    bad(forged)
+
+    # Limited/conflicting DTO cases: cannot be allowed, reach worker/next, receive
+    # partial tracked paths, lose raw fidelity, or drop repair guidance.
+    for category, normalized_input in (("allow", None), ("deny-with-partial", {"input": "forged", "file_path": "src/a.txt"})):
+        forged = copy.deepcopy(report)
+        target = forged["f07"]["cases"][3]  # multi-target Add+Add under enforce
+        if category == "allow":
+            target["hostDecision"] = {"kind": "allow"}
+        else:
+            target["normalizedInput"] = normalized_input
+            target["normalizedInputKeys"] = ["file_path", "input"]
+        bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][3]["evaluatedKinds"] = ["tool.pre"]
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][3]["nextCalls"] = 1
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][3]["nativeArgsUnchanged"] = False
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][7]["rawArgsAfter"]["file_path"] = "/outside/other.txt"
+    bad(forged)
+
+    # The installed input DTO is authoritative: hostile dual-key input, forged
+    # file_path, extra raw key and legacy patch-only cannot be rescued/allowed.
+    hostile_cases = {name: idx for idx, name in enumerate(
+        ("single-add", "single-update", "legitimate-escalation", "multi-add-two-targets", "single-delete",
+         "move-and-update", "hostile-dual-key-input-outside", "conflicting-forged-file-path", "conflicting-extra-raw-key",
+         "conflicting-legacy-patch-only", "unsupported-missing-input", "unsupported-nonstring-input-number",
+         "unsupported-wrong-typed-sandbox", "unsupported-wrong-typed-justification"))}
+    for name in ("hostile-dual-key-input-outside", "conflicting-forged-file-path", "conflicting-extra-raw-key",
+                 "conflicting-legacy-patch-only", "unsupported-missing-input", "unsupported-nonstring-input-number",
+                 "unsupported-wrong-typed-sandbox", "unsupported-wrong-typed-justification"):
+        idx = hostile_cases[name]
+        forged = copy.deepcopy(report)
+        forged["f07"]["cases"][idx]["hostDecision"] = {"kind": "allow"}
+        bad(forged)
+        forged = copy.deepcopy(report)
+        forged["f07"]["cases"][idx]["purePlan"] = {"kind": "single", "file_path": "src/forced.txt", "targetCount": 1}
+        forged["f07"]["cases"][idx]["expectation"] = forged["f07"]["cases"][idx]["purePlan"]
+        bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][hostile_cases["conflicting-legacy-patch-only"]]["category"] = "allowed-single"
+    forged["f07"]["cases"][hostile_cases["conflicting-legacy-patch-only"]]["hostDecision"] = {"kind": "allow"}
+    bad(forged)
+    forged = copy.deepcopy(report)
+    target = forged["f07"]["cases"][7]  # forged file_path case
+    target["patchDiagnostics"][0]["reason"] = "multiple_targets"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["cases"][3]["hostDecision"]["concludeTurn"] = True
+    bad(forged)
+
+    # Shadow/off non-enforced controls: honest warnings, never refusal or a
+    # partial path, but they must still reach the real worker with raw DTO intact.
+    for mutation in ("refused", "partial", "mislabeled", "fake_enforcement", "hidden_worker", "missing_warning"):
+        forged = copy.deepcopy(report)
+        case = forged["f07"]["nonEnforcedControls"][0]
+        if mutation == "refused":
+            case["hostDecision"] = {"kind": "deny", "reason": "forged refusal"}
+        elif mutation == "partial":
+            case["normalizedInput"]["file_path"] = "src/a.txt"
+        elif mutation == "mislabeled":
+            case["guardMode"] = "enforce"
+        elif mutation == "fake_enforcement":
+            case["warningLines"][0] += " worktree guard refused it before execution"
+        elif mutation == "hidden_worker":
+            case["evaluatedKinds"] = []
+        elif mutation == "missing_warning":
+            forged["f07"]["warningText"] = report["f07"]["warningText"].replace(report["f07"]["shadowOffWarningText"], "")
+        bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["nonEnforcedControls"][1]["normalizedInput"]["sandbox_permissions"] = "workspace-write"
+    bad(forged)
+    forged = copy.deepcopy(report)
+    forged["f07"]["nonEnforcedControls"][3]["nativeArgKeysBefore"] = ["patch", "input"]
+    bad(forged)
+
+    # Installed/pinned hashes: wrong expected ASAR, forged report hash, missing
+    # or wrong pinned source including the newly bound background-guard hooks.
     with pytest.raises(boundaries.BoundaryContractError, match="installed ASAR hash differs"):
         boundaries.validate_host_report(report, ROOT, expected_asar="0" * 64)
     wrong_report_host = copy.deepcopy(report)
     wrong_report_host["installedHost"]["asarSha256"] = "1" * 64
     with pytest.raises(boundaries.BoundaryContractError, match="report hash differs from actual"):
         boundaries.validate_host_report(wrong_report_host, ROOT)
+    assert {"stop_background_gate.py", "shared/turn_end_jobs.py", "shared/turn_end_gate.py"} <= set(report["pinned"]["sources"])
+    for pinned_rel in ("stop_background_gate.py", "shared/turn_end_jobs.py", "shared/turn_end_gate.py"):
+        forged = copy.deepcopy(report)
+        forged["pinned"]["sources"][pinned_rel]["sha256"] = "0" * 64
+        bad(forged)
+        forged = copy.deepcopy(report)
+        del forged["pinned"]["sources"][pinned_rel]
+        bad(forged)
+    # D08 remains docs-only: no fabricated adapter runtime warning.
     fake_warning = copy.deepcopy(report)
     fake_warning["d08"]["warnings"] = ["pact-dsh: claimed runtime warning"]
     with pytest.raises(boundaries.BoundaryContractError, match="runtime warning status changed"):
         boundaries.validate_host_report(fake_warning, ROOT)
-    wrong_pinned = copy.deepcopy(report)
-    wrong_pinned["pinned"]["sources"]["track_files.py"]["sha256"] = "0" * 64
-    with pytest.raises(boundaries.BoundaryContractError, match="pinned source report hash mismatch"):
-        boundaries.validate_host_report(wrong_pinned, ROOT)
-    forged_expected = copy.deepcopy(report)
-    forged_expected["pinned"]["sources"]["validate_handoff.py"]["sha256"] = hashlib.sha256((HOOKS / "validate_handoff.py").read_bytes()).hexdigest() + "0"
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.extract_pinned_contracts(HOOKS, forged_expected["pinned"])
-    bad_hash = copy.deepcopy(report["installedHost"])
-    bad_hash["sources"][boundaries.INSTALLED_PREFIX + "dsh-jobs/src/index.ts"]["sha256"] = "f" * 64
-    with pytest.raises(boundaries.BoundaryContractError):
-        boundaries.extract_installed_contracts(bad_hash)
-    assert report["installedHost"]["sources"][boundaries.INSTALLED_PREFIX + "dsh-jobs/src/index.ts"]["sha256"] != "f" * 64
 
 
 def _assert_a23_absence_contract(validated: dict, provenance: dict) -> None:

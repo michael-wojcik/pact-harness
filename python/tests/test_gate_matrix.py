@@ -685,13 +685,24 @@ def _assert_receipt_identity(receipt: dict, receipt_id: str, lane: str, rows: li
 
 
 def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
+    """Final: actual enforced/proven/eligible row is bound to the fresh Round-2 receipt."""
     root = harness_root()
     row = matrix().by_id["merge_guard_pre"]
     assert (row.mode, row.parity, row.promotion.eligible, row.promotion.blocked_by) == (
         "enforce", "proven", True, ()
     )
     receipt_rel = f"{REM}/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
-    assert any(receipt_rel in witness for witness in row.witness), row.witness
+    assert any(receipt_rel in witness for witness in row.witness)
+    assert any("comparison.result: match on the final frozen Round-2 tree" in witness for witness in row.witness)
+    assert any(
+        "every emitted predicate true and its full corrected arm matrix has 20 unique arms" in witness
+        for witness in row.witness
+    )
+    assert any(
+        "the earlier synthetic flat success shape is retained only as a legacy pinned-worker compatibility arm, not an installed-host emission claim" in witness
+        for witness in row.witness
+    )
+    assert not any("pending fresh final" in witness or "pre-freeze" in witness for witness in row.witness)
     assert any("worker.test.js" in witness for witness in row.witness)
     assert any("approval.test.js" in witness for witness in row.witness)
     side_effects = "\n".join(row.side_effects)
@@ -710,11 +721,11 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
     assert "timeout/abort/truncation" not in side_effects
     witness_text = "\n".join(row.witness)
     for phrase in (
-        "The installed foreground Bash success is accepted only as its strict nested DTO",
+        "Installed foreground Bash success is accepted only as its strict nested DTO",
         "the native value is untouched",
         "timedOut/aborted true, malformed or unknown fields keep it",
-        "The earlier flat-DTO runtime generation is superseded historical evidence and does not retain eligibility",
-        "only if this issued final receipt meets its schema and corrected full arm matrix",
+        "The earlier flat-DTO and Round-1 rc.3 generations are superseded historical evidence and do not retain eligibility",
+        "The row keeps its actual enforce/proven mode and final eligible status because the final receipt is audited against its schema and full corrected arm matrix on the exact frozen Round-2 tree; failure rolls eligibility back",
     ):
         assert phrase in witness_text, phrase
     assert "truncation" not in witness_text
@@ -776,7 +787,7 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         assert phrase in negative, phrase
     assert "truncation" not in negative and "truncated" not in negative
     current = _final_fingerprint(root)
-    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"], "stale runtime receipt/code hash"
+    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"]
     assert receipt["baseline"]["sourceTreeFileCount"] == current["fileCount"]
     stale = json.loads(json.dumps(receipt))
     stale["baseline"]["sourceTreeSha256"] = "0" * 64
@@ -822,6 +833,7 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     boundary_rel = f"{REM}/receipts/EV-BOUND-F05.json"
     assert any(runtime_rel in witness for witness in row.witness)
     assert any(boundary_rel in witness for witness in row.witness)
+    assert not any("pending fresh final" in witness or "pre-freeze" in witness for witness in row.witness)
     assert any("W-APR-1" in witness for witness in row.witness)
     blockers = "\n".join(row.promotion.blocked_by)
     for phrase in (
@@ -871,10 +883,22 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     assert len(boundary_preds) > 0
     for phrase in ("host", "graceful"):
         assert phrase in json.dumps(boundary, ensure_ascii=False).lower(), phrase
+    current = _final_fingerprint(root)
+    assert receipt["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert receipt["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    assert any("final EV-BOUND-F05 on the frozen Round-2 tree" in item for item in row.promotion.blocked_by)
+    assert any(
+        "the final EV-RUNTIME-D7-CALLS receipt proves the deterministic threshold/reason" in item
+        for item in row.promotion.blocked_by
+    )
+    assert not any("pending fresh final" in item or "pre-freeze" in item for item in row.promotion.blocked_by)
 
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     block = gates.extract_docs_block(page)
-    assert block is not None and "EV-RUNTIME-D7-CALLS.json" in block and "EV-BOUND-F05.json" in block
+    assert block is not None
+    assert runtime_rel in block
+    assert boundary_rel in block
+    assert "pending fresh final" not in block and "pre-freeze" not in block
     claim_matrix = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     limit = claim_matrix["capabilities"]["control.turn.block"]["honestLimit"]
     for phrase in (
@@ -894,14 +918,20 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     assert (row.mode, row.parity, row.promotion.eligible) == ("shadow", "blocked", False)
     receipt_rel = f"{REM}/receipts/EV-BOUND-D08.json"
     assert any(receipt_rel in witness for witness in row.witness)
+    assert any("comparison.result: match on the frozen Round-2 tree" in witness for witness in row.witness)
+    assert not any("pending fresh final" in witness or "pre-freeze" in witness for witness in row.witness)
     assert any("W-APR-1" in witness for witness in row.witness)
     blockers = "\n".join(row.promotion.blocked_by)
     for phrase in (
         "product-scope external limit",
+        "final EV-BOUND-D08 on the frozen Round-2 tree",
+        "schemaVersion 2, comparison.result: match",
         "no DSH SubagentStop hook-control channel",
         "never supplied",
         "not promotable",
         "scoped UNSUPPORTED_VERIFIED",
+        "adapter emits no runtime warning",
+        "adapter emits no runtime warning and docs-only visibility is deliberate",
     ):
         assert phrase in blockers, phrase
     receipt = _fresh_receipt(receipt_rel)
@@ -924,7 +954,14 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
 
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     flat_page = re.sub(r"\s+", " ", page)
-    assert "EV-BOUND-D08" in flat_page and receipt_rel in flat_page
+    assert "EV-BOUND-D08" in flat_page
+    assert (
+        "The final boundary receipt " + tick + "EV-BOUND-D08" + tick + " under "
+        + tick + "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/" + tick
+        in flat_page
+    )
+    assert "schemaVersion 2, " + tick + "comparison.result: match" + tick + " on the frozen Round-2 tree" in flat_page
+    assert receipt_rel in flat_page
     assert "forwards only " + tick + "provider" + tick + " and " + tick + "stopReason" + tick in flat_page
     assert "emits no runtime warning" in flat_page
     unsupported = (root / "docs/platforms/unsupported.md").read_text(encoding="utf-8")

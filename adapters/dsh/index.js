@@ -1588,15 +1588,24 @@ function boundedTaskField(value, fallback = 'unknown') {
   return text;
 }
 
-// Installed DSH job kinds differ from the pinned hook vocabulary. Translate only
-// for the hook-facing turn.stop background_tasks frame (never mutate the host
-// JobView): bash jobs and background pty-send terminal jobs are shell work, and
-// workflow already uses its pinned name. Genuine upstream vocabulary (shell,
-// subagent, monitor, workflow, 'MCP task') passes through unchanged, as does an
-// unknown kind -- which the pinned counter then leaves uncounted rather than
-// inventing a countable kind.
+// Installed DSH rc.3 declares four built-in job producer kinds, and all four
+// differ from (or need checking against) the pinned hook vocabulary:
+// - tool-bash registers kind 'bash' for background commands;
+// - tool-pwsh registers kind 'pwsh' for run_in_background and foreground
+//   promotion;
+// - tool-terminal registers kind 'pty-send' for background terminal commands;
+// - tool-workflow registers kind 'workflow' for workflow jobs.
+// The pinned hooks count only their own allowlisted labels (the lead counts
+// 'shell'; own-process roles also count 'workflow'). Translate only for the
+// hook-facing turn.stop background_tasks frame (never mutate the host JobView):
+// the three shell-producing installed kinds bash, pwsh and pty-send become
+// 'shell', while workflow already uses its pinned name. Genuine upstream
+// vocabulary (shell, subagent, monitor, workflow, 'MCP task') passes through
+// unchanged, as does an unknown kind -- which the pinned counter then leaves
+// uncounted rather than inventing a countable kind.
 const INSTALLED_HOOK_JOB_KIND = Object.freeze({
   bash: 'shell',
+  pwsh: 'shell',
   'pty-send': 'shell',
   workflow: 'workflow',
 });

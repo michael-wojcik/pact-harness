@@ -1048,6 +1048,29 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                 made.append(receipt)
     return made
 
+def _recorder_check_projection(stdout: str) -> tuple[int, int, list[str]] | None:
+    """Read the frozen recorder's check booleans without changing its raw stdout."""
+    try:
+        payload = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    checks = payload.get("checks") if isinstance(payload, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return None
+    passed = 0
+    failed: list[str] = []
+    for item in checks:
+        if not isinstance(item, str):
+            return None
+        name, sep, verdict = item.rpartition(":")
+        if not sep or not name or verdict not in ("true", "false"):
+            return None
+        if verdict == "true":
+            passed += 1
+        else:
+            failed.append(name)
+    return passed, len(checks), failed
+
 def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[dict]:
     lane_src = frozen / "probes/l8-tasks-handoff-wake"
     src_record = lane_src / "scripts/record.mjs"
@@ -1136,6 +1159,21 @@ def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[di
                 old_result = old_comparison.get("result")
                 result = old_result if old_result in ("match", "divergence") else "divergence"
                 preds = {"recorderAllChecksPassed": old_result == "match", "recorderCommandExitedZero": proc.returncode == 0}
+                old_summary = str(old_comparison.get("summary", "L8 recorder returned no summary"))
+                comparison_summary = old_summary
+                check_projection = _recorder_check_projection(proc.stdout)
+                if result != "match" or proc.returncode != 0 or (check_projection is not None and check_projection[2]):
+                    if check_projection is None:
+                        comparison_summary = ("Frozen recorder reported %s (exit %d); its check names could not be parsed from stdout. "
+                                              "Raw stdout and the unnormalized result are retained." % (result, proc.returncode))
+                    else:
+                        passed_checks, total_checks, failed_checks = check_projection
+                        if failed_checks:
+                            check_detail = "%d of %d checks passed; failed checks: %s" % (passed_checks, total_checks, ", ".join(failed_checks))
+                        else:
+                            check_detail = "%d of %d checks passed; no failed check names were recorded" % (passed_checks, total_checks)
+                        comparison_summary = ("Frozen recorder reported %s (exit %d): %s. "
+                                              "Raw recorder result and outputs are preserved without normalization." % (result, proc.returncode, check_detail))
                 controls_old = old.get("controls") if isinstance(old.get("controls"), dict) else {}
                 controls = {"positive": controls_old.get("positive") if isinstance(controls_old.get("positive"), list) else ([controls_old["positive"]] if isinstance(controls_old.get("positive"), dict) else []),
                             "negative": controls_old.get("negative") if isinstance(controls_old.get("negative"), list) else ([controls_old["negative"]] if isinstance(controls_old.get("negative"), dict) else [])}
@@ -1160,7 +1198,7 @@ def _run_l8(root: Path, worktree: Path, frozen: Path, baseline: dict) -> list[di
                     inputs=inputs, oracle=old.get("oracle", {}),
                     commands=[{"argv": [node_exe, str(stage / "scripts/record.mjs"), old_id], "cwd": str(scratch / "project"), "exitCode": proc.returncode, "durationMs": duration}],
                     expected=old.get("expected", {}), observed=observed,
-                    comparison={"result": result, "summary": str(old_comparison.get("summary", "L8 recorder returned no summary")),
+                    comparison={"result": result, "summary": comparison_summary,
                                 "predicateResults": preds, "normalisationsApplied": old_comparison.get("normalisationsApplied", [])},
                     raw_artifacts=staged_artifacts, controls=controls,
                     state_diff={"summary": str(old.get("stateDiff", "scratch files only")), "scratchIsolated": True, "liveStateTouched": False},

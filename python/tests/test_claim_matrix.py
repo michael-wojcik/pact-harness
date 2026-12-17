@@ -985,6 +985,7 @@ def _assert_receipt_bound(receipt: dict, payload: dict, current: dict, expected_
 
 
 def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> None:
+    """Final: excluded sidecar is regenerated post-emission on the frozen Round-2 tree."""
     root = harness_root()
     payload = _correction_payload(root)
     assert payload["schemaVersion"] == 1
@@ -992,7 +993,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert payload["plan"] == {
         "path": "docs/plans/dsh-behavioral-parity-remediation.md",
-        "revision": 2,
+        "revision": 4,
     }
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1023,8 +1024,14 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     current = _final_fingerprint(root)
     binding = payload["codeBinding"]
     assert binding["receiptId"] == "EV-RUNTIME-F01-ARMS"
+    assert binding["verifiedAgainstCurrentFingerprint"] is True
     assert binding["sourceTreeSha256"] == current["sha256"]
     assert binding["fileCount"] == current["fileCount"]
+    binding_path = root / binding["path"]
+    binding_raw = binding_path.read_bytes()
+    assert hashlib.sha256(binding_raw).hexdigest() == binding["receiptSha256"]
+    runtime_receipt = json.loads(binding_raw)
+    _assert_receipt_bound(runtime_receipt, payload, current, "EV-RUNTIME-F01-ARMS")
 
     corrections = payload["corrections"]
     ids = [item["id"] for item in corrections]
@@ -1049,15 +1056,18 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
             relative, separator, function = named_test.partition("::")
             assert separator and function.startswith("test_")
             assert f"def {function}(" in (root / relative).read_text(encoding="utf-8"), named_test
-        for historical in correction["historicalReceipts"]:
-            assert historical["fresh"] is False and historical["finalCodeBound"] is False
-            assert (frozen_root / historical["path"]).is_file(), historical["path"]
+        for historical_ref in correction["historicalReceipts"]:
+            assert historical_ref["fresh"] is False and historical_ref["finalCodeBound"] is False
+            assert (frozen_root / historical_ref["path"]).is_file(), historical_ref["path"]
         for receipt_ref in correction["receipts"]:
             assert receipt_ref["fresh"] is True and receipt_ref["finalCodeBound"] is True
             receipt_path = root / receipt_ref["path"]
             assert receipt_path.is_file(), str(receipt_path)
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             _assert_receipt_bound(receipt, payload, current, receipt_ref["id"])
+            assert hashlib.sha256(receipt_path.read_bytes()).hexdigest() == receipt_ref["sha256"]
+            if "predicates" in receipt_ref:
+                assert receipt_ref["predicates"] == len(receipt["comparison"]["predicateResults"])
 
     by_correction = {item["id"]: item for item in corrections}
     assert len(by_correction["D2"]["receipts"]) >= 1
@@ -1068,9 +1078,102 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert any(ref["id"] == "EV-BOUND-F05" for ref in by_correction["D7"]["receipts"])
     assert any(ref["id"] == "EV-BOUND-D08" for ref in by_correction["D8"]["receipts"])
 
+    # The regenerated sidecar's final audit metadata must describe the actual
+    # official artifacts on disk, including the one honest L8 divergence.
+    evidence = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence"
+    final_audit = payload["finalEvidenceAudit"]
+    assert final_audit["evidenceRoot"] == "docs/review/dsh-parity-remediation-2026-12-17/evidence"
+    assert final_audit["canonicalSourceTreeSha256"] == current["sha256"]
+    artifacts = {
+        "manifest": final_audit["manifest"],
+        "audit": final_audit["audit"],
+        "runtimeWitnessAudit": final_audit["runtimeWitnessAudit"],
+        "dispositions": final_audit["dispositions"],
+        "provenance": final_audit["provenance"],
+    }
+    for key, artifact in artifacts.items():
+        raw = (root / artifact["path"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == artifact["sha256"], key
+        assert len(raw) == artifact["bytes"], key
+
+    manifest = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["baseline"]["sourceTreeSha256"] == current["sha256"]
+    assert manifest["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    assert manifest["baseline"]["head"] == binding["head"]
+    assert manifest["receiptCount"] == 68
+    assert manifest["freshEquivalentCount"] == 63 and manifest["freshL8Count"] == 5
+    assert manifest["ownedReceiptCount"] == 68 and manifest["additiveReceiptCount"] == 7
+    assert manifest["totalReceiptCount"] == len(manifest["receiptInventory"]["entries"]) == 75
+    declared = manifest["receipts"]
+    assert len(declared) == 68
+    assert Counter(item["comparisonResult"] for item in declared.values()) == {
+        "match": 67,
+        "divergence": 1,
+    }
+    assert declared["EV-L8-016"]["comparisonResult"] == "divergence"
+    for receipt_id, item in declared.items():
+        raw = (evidence / item["path"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == item["sha256"], receipt_id
+        assert len(raw) == item["bytes"], receipt_id
+    assert final_audit["manifest"]["ownedReceiptCount"] == 68
+    assert final_audit["manifest"]["additiveReceiptCount"] == 7
+    assert final_audit["manifest"]["totalReceiptCount"] == 75
+
+    audit = json.loads((evidence / "audit.json").read_text(encoding="utf-8"))
+    assert audit["pass"] is True and audit["audit_pass"] is True
+    assert audit["schema_errors"] == 0 and audit["errors"] == []
+    assert audit["receiptsAudited"] == 75
+    assert audit["comparisonResults"] == {"match": 74, "divergence": 1}
+    assert final_audit["audit"]["pass"] is True and final_audit["audit"]["schema_errors"] == 0
+    runtime_audit = json.loads((evidence / "runtime-witnesses/audit.json").read_text(encoding="utf-8"))
+    assert runtime_audit["pass"] is True and runtime_audit["schema_errors"] == 0
+    assert runtime_audit["receiptsAudited"] == 2
+    assert runtime_audit["comparisonResults"] == {"match": 2}
+    assert final_audit["runtimeWitnessAudit"]["pass"] is True
+
+    dispositions = json.loads((evidence / "dispositions.json").read_text(encoding="utf-8"))
+    assert dispositions["summary"]["allClosed"] is True
+    assert dispositions["summary"]["findingsTotal"] == dispositions["summary"]["closed"] == 4
+    assert dispositions["summary"]["closed_verified_not_a_defect"] == 4
+    assert dispositions["verdictsChanged"] is False and dispositions["verdict_dependency_count"] == 0
+    assert final_audit["dispositions"]["allClosed"] is True
+    assert final_audit["dispositions"]["closedVerifiedNotADefect"] == 4
+    provenance = json.loads((evidence / "provenance/ext-evidence.json").read_text(encoding="utf-8"))
+    assert provenance["oldVerdictsUpgraded"] == 0
+    assert provenance["affectedOldRowCount"] == 5
+    assert provenance["frozen_unchanged"] is True
+    assert provenance["externalEvidenceClosure"] == "closed_documented_external_limit"
+    assert final_audit["provenance"]["frozenUnchanged"] is True
+
+    # L8 fresh-equivalent truth: exactly one bounded measured divergence. The
+    # frozen recorder bytes are executed and retained raw; only the receipt's
+    # top-level summary states the measured failure detail, without a pass claim.
+    l8 = json.loads((evidence / "receipts/EV-L8-016.json").read_text(encoding="utf-8"))
+    assert l8["schemaVersion"] == 2 and l8["receiptId"] == "EV-L8-016" and l8["lane"] == "L8"
+    assert l8["comparison"]["result"] == "divergence"
+    assert l8["comparison"]["predicateResults"] == {
+        "recorderAllChecksPassed": False,
+        "recorderCommandExitedZero": False,
+    }
+    l8_summary = l8["comparison"]["summary"]
+    assert "reported divergence (exit 1): 30 of 32 checks passed" in l8_summary
+    assert "failed checks: create-aliases, update-claim-aliases-and-drops-unapplied" in l8_summary
+    assert "Raw recorder result and outputs are preserved without normalization" in l8_summary
+    assert l8["commands"][0]["exitCode"] == 1
+    assert l8["rawArtifacts"], "the raw frozen recorder outputs must be retained"
+    for artifact in l8["rawArtifacts"]:
+        raw = (evidence / artifact["path"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == artifact["sha256"], artifact["path"]
+        assert len(raw) == artifact["bytes"], artifact["path"]
+    stdout_artifacts = [a for a in l8["rawArtifacts"] if a["path"].endswith("recorder-stdout.txt")]
+    assert len(stdout_artifacts) == 1
+    raw_stdout = (evidence / stdout_artifacts[0]["path"]).read_text(encoding="utf-8")
+    assert "create-aliases" in raw_stdout and "update-claim-aliases-and-drops-unapplied" in raw_stdout
+    assert raw_stdout != l8_summary
+
 
 def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
-    """Negative control: a receipt from other code loses its binding."""
+    """Positive current binding; stale, fabricated or inconsistent hashes fail closed."""
     root = harness_root()
     payload = _correction_payload(root)
     current = _final_fingerprint(root)
@@ -1081,6 +1184,10 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
     stale["baseline"]["sourceTreeSha256"] = "0" * 64
     with pytest.raises(AssertionError, match="stale receipt/code hash"):
         _assert_receipt_bound(stale, payload, current, "EV-RUNTIME-F01-ARMS")
+    forged_binding = deepcopy(payload)
+    forged_binding["codeBinding"]["sourceTreeSha256"] = "0" * 64
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_receipt_bound(real, forged_binding, current, "EV-RUNTIME-F01-ARMS")
     mutated_code = {**current, "sha256": "f" * 64}
     with pytest.raises(AssertionError, match="stale receipt/code hash"):
         _assert_receipt_bound(real, payload, mutated_code, "EV-RUNTIME-F01-ARMS")

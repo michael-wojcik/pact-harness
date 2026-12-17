@@ -160,29 +160,33 @@ test('list_rejection_throw_nonarray_and_timeout_are_diagnosed', async (t) => {
 });
 
 test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', async (t) => {
+  const rawJobs = [
+    // Installed DSH rc.3 job producers: tool-bash emits 'bash', tool-pwsh emits
+    // 'pwsh', tool-terminal emits 'pty-send', and tool-workflow emits 'workflow'.
+    { id: 'run', kind: 'bash', label: 'run build\nwith controls\u0007', owner: RAW_SID, status: 'running', output: 'SECRET OUTPUT' },
+    { id: 'pwsh', kind: 'pwsh', label: 'pwsh build with controls\u0007', owner: RAW_SID, status: 'running', output: { total: 0, earliest: 0 } },
+    { id: 'stop', kind: 'pty-send', label: 'stopping', owner: RAW_SID, status: 'stopping' },
+    { id: 'weird', kind: 'workflow', label: 'odd', owner: RAW_SID, status: 'mystery-state' },
+    { id: 'blank', kind: 'bash', label: 'blank', owner: RAW_SID, status: '' },
+    { id: 'done', kind: 'bash', label: 'done', owner: RAW_SID, status: 'completed' },
+    { id: 'killed', kind: 'pty-send', label: 'killed', owner: RAW_SID, status: 'killed' },
+    { id: 'failed', kind: 'bash', label: 'failed', owner: RAW_SID, status: 'failed' },
+    { id: 'foreign', kind: 'bash', label: 'foreign', owner: 'session-other', status: 'running' },
+    // Genuine upstream canonical vocabulary (hook-frame fixture): unchanged.
+    { id: 'upstream-shell', kind: 'shell', label: 'upstream shell', owner: RAW_SID, status: 'running' },
+    { id: 'upstream-subagent', kind: 'subagent', label: 'upstream subagent', owner: RAW_SID, status: 'running' },
+    { id: 'upstream-monitor', kind: 'monitor', label: 'upstream monitor', owner: RAW_SID, status: 'running' },
+    { id: 'upstream-mcp', kind: 'MCP task', label: 'upstream mcp', owner: RAW_SID, status: 'running' },
+    // Unknown/custom kind is reported raw and stays uncounted by pinned hooks.
+    { id: 'unknown-kind', kind: 'custom-job', label: 'custom', owner: RAW_SID, status: 'running' },
+    { id: 'long', kind: 'bash', label: 'x'.repeat(800), owner: RAW_SID, status: 'running' },
+    null, 'not-a-job', ['array'],
+  ];
+  const rawSnapshot = structuredClone(rawJobs);
   const jobs = {
     async list(sessionId) {
       assert.equal(sessionId, RAW_SID);
-      return [
-        // Installed DSH job kinds: Bash emits 'bash', background terminal emits 'pty-send'.
-        { id: 'run', kind: 'bash', label: 'run build\nwith controls\u0007', owner: RAW_SID, status: 'running', output: 'SECRET OUTPUT' },
-        { id: 'stop', kind: 'pty-send', label: 'stopping', owner: RAW_SID, status: 'stopping' },
-        { id: 'weird', kind: 'workflow', label: 'odd', owner: RAW_SID, status: 'mystery-state' },
-        { id: 'blank', kind: 'bash', label: 'blank', owner: RAW_SID, status: '' },
-        { id: 'done', kind: 'bash', label: 'done', owner: RAW_SID, status: 'completed' },
-        { id: 'killed', kind: 'pty-send', label: 'killed', owner: RAW_SID, status: 'killed' },
-        { id: 'failed', kind: 'bash', label: 'failed', owner: RAW_SID, status: 'failed' },
-        { id: 'foreign', kind: 'bash', label: 'foreign', owner: 'session-other', status: 'running' },
-        // Genuine upstream canonical vocabulary (hook-frame fixture): unchanged.
-        { id: 'upstream-shell', kind: 'shell', label: 'upstream shell', owner: RAW_SID, status: 'running' },
-        { id: 'upstream-subagent', kind: 'subagent', label: 'upstream subagent', owner: RAW_SID, status: 'running' },
-        { id: 'upstream-monitor', kind: 'monitor', label: 'upstream monitor', owner: RAW_SID, status: 'running' },
-        { id: 'upstream-mcp', kind: 'MCP task', label: 'upstream mcp', owner: RAW_SID, status: 'running' },
-        // Unknown/custom kind is reported raw and stays uncounted by pinned hooks.
-        { id: 'unknown-kind', kind: 'custom-job', label: 'custom', owner: RAW_SID, status: 'running' },
-        { id: 'long', kind: 'bash', label: 'x'.repeat(800), owner: RAW_SID, status: 'running' },
-        null, 'not-a-job', ['array'],
-      ];
+      return rawJobs;
     },
   };
   const h = makeHarness(t, { services: { jobs }, envelope: empty() });
@@ -192,6 +196,7 @@ test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', asyn
   assert.equal(payload.stop_hook_active, false);
   assert.deepEqual(payload.background_tasks.map((j) => [j.id, j.status, j.type]), [
     ['run', 'running', 'shell'],
+    ['pwsh', 'running', 'shell'],
     ['stop', 'stopping', 'shell'],
     ['weird', 'mystery-state', 'workflow'],
     ['blank', 'unknown', 'shell'],
@@ -204,13 +209,17 @@ test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', asyn
   ]);
   assert.deepEqual(Object.keys(payload.background_tasks[0]).sort(), ['command', 'id', 'status', 'type']);
   assert.equal(payload.background_tasks[0].command, 'run build with controls');
+  assert.equal(payload.background_tasks[1].command, 'pwsh build with controls');
   assert.equal(JSON.stringify(payload).includes('SECRET OUTPUT'), false);
   assert.equal(payload.background_tasks.at(-1).command.length, 512);
   assert.ok(payload.background_tasks.at(-1).command.endsWith('…'));
   // No synthesized schedule data, and the cron coverage limit is visible once.
   assert.equal(Object.prototype.hasOwnProperty.call(payload, 'session_crons'), false);
   assert.equal(h.warnings.filter((w) => w.includes('CRON_COVERAGE_UNSUPPORTED')).length, 1);
-  assert.ok(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED') && w.includes('"activeJobs":10')));
+  assert.ok(h.warnings.some((w) => w.includes('CRON_COVERAGE_UNSUPPORTED') && w.includes('"activeJobs":11')));
+  // Mapping is hook-facing only: every raw host JobView (including pwsh and its
+  // output object) is untouched.
+  assert.deepEqual(rawJobs, rawSnapshot);
 });
 
 test('host_session_crons_preserved_and_payload_not_mutated', async (t) => {
@@ -415,12 +424,15 @@ test('test_turn_stopping_real_worker_pinned_hook', { skip: !realEngineAvailable(
   assert.equal(steered.length, 1);
 });
 
-test('installed_bash_and_pty_send_reach_real_pinned_guard_unknown_kind_and_upstream_shell', { skip: !realEngineAvailable() }, async (t) => {
+test('installed_bash_pwsh_pty_send_and_workflow_reach_real_pinned_guard_with_controls', { skip: !realEngineAvailable() }, async (t) => {
   const variants = [
-    // Installed job kinds: bash and background pty-send map to hook shell and reach
-    // the real pinned stop_background_gate, which refuses and steers once.
+    // Installed job kinds: bash, pwsh and background pty-send map to hook shell
+    // and reach the real pinned stop_background_gate, which refuses and steers once.
     { label: 'installed bash', kind: 'bash', expectedType: 'shell', refused: true },
+    { label: 'installed pwsh', kind: 'pwsh', expectedType: 'shell', refused: true },
     { label: 'installed pty-send', kind: 'pty-send', expectedType: 'shell', refused: true },
+    // Installed workflow retains its pinned name; the lead counts only shell.
+    { label: 'installed workflow', kind: 'workflow', expectedType: 'workflow', refused: false },
     // Genuine upstream canonical shell frame: preserved unchanged and countable.
     { label: 'upstream canonical shell frame', kind: 'shell', expectedType: 'shell', refused: true },
     // Unknown kind is kept raw, stays uncounted by the pinned vocabulary, no steer.
@@ -451,7 +463,7 @@ test('installed_bash_and_pty_send_reach_real_pinned_guard_unknown_kind_and_upstr
       const jobId = 'real-job-' + variant.kind.replace(/[^a-z-]/g, '');
       const ctx = fakeCtx({
         jobs: { list: async (sessionId) => sessionId === RAW_SID ? [{
-          id: jobId, kind: variant.kind, label: 'long running build', owner: RAW_SID, status: 'running', output: 'private log',
+          id: jobId, kind: variant.kind, label: 'long running build', owner: RAW_SID, status: 'running', output: { total: 0, earliest: 0 },
         }] : [] },
       });
       const warnings = [];
@@ -481,6 +493,13 @@ test('installed_bash_and_pty_send_reach_real_pinned_guard_unknown_kind_and_upstr
         assert.equal(steered.length, 0, variant.label + ' must not be counted or steered by the pinned guard');
         assert.equal(warnings.some((line) => /PACT would have refused/.test(line)), false, variant.label);
       }
+      // Emitting again in the same turn must not steer a second time for refused
+      // jobs (adapter guard sends stop_hook_active=true); an uncounted job never
+      // steers and never records the guard.
+      await ctx.emit('agent/turn-stopping', { agent, turn: 'real-kind-turn-' + variant.kind });
+      assert.equal(seen.length, 2, variant.label + ' second emission');
+      assert.equal(seen[1].payload.stop_hook_active, variant.refused, variant.label + ' stop_hook_active');
+      assert.equal(steered.length, variant.refused ? 1 : 0, variant.label + ' steer count after repeat');
     } finally {
       try { await worker.stop(); } catch {}
       fs.rmSync(root, { recursive: true, force: true });

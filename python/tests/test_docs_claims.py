@@ -586,7 +586,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
     readme = _page("README.md")
     page = _page("docs/platforms/dsh.md")
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 3)")
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 4)")
     plan_required = (
         "Installed DSH is evidence only; its version and observed behavior are recorded by fresh receipts emitted on the frozen final tree, never assumed from an earlier run's pin.",
         "strict verified installed foreground success DTO",
@@ -600,7 +600,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "clear the cache only if it still holds that exact rejected promise",
         "A resumed session that writes a later session_start after an earlier session_end is live and preserved while its PID is alive",
         "it is not race-free recovery",
-        "baseline count/state are explicitly best-effort coherence metadata",
+        "baseline count/state are recomputed from the final merged document with pinned-parser parity",
         "`PYTHONPATH` must contain the worktree's absolute `python/src`",
         "state.pact",
         "env -u CLAUDE_CONFIG_DIR",
@@ -609,6 +609,20 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "verified_fixture_extraction",
         "real_read_only_worktree",
         "only that explicit real mode can report a boolean `frozen_unchanged`",
+        "conflicting_native_fields",
+        "hostile dual-key bypass",
+        "live installed-host jobs and live LLM steering remain UNOBSERVED",
+        "the final `EV-RUNTIME-F01-ARMS` receipt on the frozen Round-2 tree reports `comparison.result: match`",
+        "any schema, predicate or arm mismatch would roll eligibility back",
+        "Final `EV-BOUND-D08` proves the unchanged product-scope host boundary",
+        "live installed-host jobs and live LLM steering remain UNOBSERVED external limits",
+        "Honest L8 fresh-equivalent divergence",
+        "67 receipts with `comparison.result: match` and exactly one bounded `divergence`",
+        "not an all-68-match ledger",
+        "32 checks total, 30 passed",
+        "The raw frozen recorder output is retained untouched",
+        "Only the top-level `comparison.summary` is replaced to report measured truth",
+        "no all-pass claim was fabricated",
     )
     assert _missing(plan, plan_required) == []
     assert _missing(plan.replace("not a live git worktree", "the same as a live git worktree"), ["not a live git worktree and not proof that any analysis checkout is clean"]) != []
@@ -619,15 +633,26 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "earlier flat-only", "superseded", "cannot retain eligibility",
         "Only a strict verified installed foreground success DTO",
         "the native result stays untouched",
-        "eligibility is contingent on the issued final receipt meeting its schema and full corrected arm matrix",
+        "enforced and its final promotion is proven and eligible",
+        "comparison.result: match` on the final",
+        "full corrected arm matrix",
+        "final eligible status because the final receipt meets its",
+        "schema and full corrected arm matrix on the frozen Round-2 tree",
+        "legacy pinned-worker compatibility fixture",
+        "`is_interrupt: false`",
+        "real `HarnessWorker`",
+        "rolls eligibility back",
     ]) == []
     dsh_required = (
         "a later `session_start` after an older `session_end` means the resumed owner is live while its PID is alive",
         "the historical end does not authorize takeover",
         "A symlink or non-regular journal leaf",
         "recovery is not race-free",
-        "its baseline count and state are best-effort coherence hints",
-        "not a claim of bit-for-bit parity with pinned `_pin_state` count classification",
+        "never carries forward a stale prior count or state",
+        "Baseline pin",
+        "pinned-parser parity",
+        "bullet rows and fenced headings are not pins",
+        "honest `no_markers`/`not_found`",
         "The adapter protocol boundary validates every harness response",
         "An invalid envelope contributes no directive at all",
         "bounded structured `ENVELOPE_REJECTED` warning",
@@ -655,7 +680,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "TURN_STOP_REASON_MAX_CHARS: int = 2000" in directives
     assert "if len(self.stop_reason) > TURN_STOP_REASON_MAX_CHARS:" in directives
     # Negative controls: the superseded claims are not merely absent by accident.
-    wrong_readme = readme.replace("either boolean value", "`truncated: true` forces the wrapped result")
+    wrong_readme = re.sub(r"either\s+boolean\s+value", "`truncated: true` forces the wrapped result", readme, count=1)
     assert _missing(wrong_readme, ["either boolean value"]) != []
     wrong_plan = plan.replace("Authored provenance comes from the raw payload", "Prefer the first authored non-placeholder reason")
     assert _missing(wrong_plan, ["Authored provenance comes from the raw payload"]) != []
@@ -671,25 +696,46 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "either boolean value" in " ".join(merge["witness"])
     worktree = by_gate["worktree_guard"]
     assert (worktree["mode"], worktree["parity"], worktree["promotion"]["eligible"]) == ("shadow", "blocked", False)
-    assert worktree["witness"][2].startswith("Round-1 F07 adapter fail-closed boundary")
+    assert worktree["witness"][2].startswith("Round-2 F07 adapter fail-closed boundary")
     assert "PATCH_TRACKING_LIMITED" in worktree["witness"][2] and "never pick the first target" in worktree["witness"][2]
+    assert "conflicting_native_fields" in worktree["witness"][2]
+    assert "synthetic legacy {patch} fixture is never accepted as an installed DTO" in worktree["witness"][2]
+    assert "hostile dual-key bypass carrying both valid input and forged patch/file_path is denied before worker/ask/next" in worktree["witness"][2]
+    assert "The final real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json (schemaVersion 2, comparison.result: match" in worktree["witness"][2]
+    assert "pending re-emission" not in worktree["witness"][2]
     assert "shadow or off" in worktree["sideEffects"][0] and "still shadow, parity blocked, promotion ineligible" in worktree["sideEffects"][0]
     assert "separate boundary control" in worktree["promotion"]["blockedBy"][-1]
     stall = by_gate["acceptance_stall_launcher"]
     assert (stall["mode"], stall["parity"], stall["promotion"]["eligible"]) == ("shadow", "blocked", False)
     assert "strictly valid envelope v2 with exactly one turn_stop" in stall["sideEffects"][1]
-    assert "strictly validated single v2 turn_stop" in stall["promotion"]["blockedBy"][1]
-    assert "does not witness an installed live host/model turn" in stall["promotion"]["blockedBy"][1]
+    assert "final EV-BOUND-F05 on the frozen Round-2 tree" in stall["promotion"]["blockedBy"][0]
+    assert "comparison.result: match" in stall["promotion"]["blockedBy"][0]
+    assert "closed_documented_external_limit" in stall["promotion"]["blockedBy"][0]
+    assert "Final runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json (schemaVersion 2, comparison.result: match" in stall["witness"][0]
+    assert "Final boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 (schemaVersion 2, comparison.result: match" in stall["witness"][1]
+    assert "the final EV-RUNTIME-D7-CALLS receipt proves the deterministic threshold/reason" in stall["promotion"]["blockedBy"][1]
+    assert "pending" not in " ".join(stall["witness"]).lower()
+    assert "cannot witness an installed live host/model turn actually ending" in stall["promotion"]["blockedBy"][1]
+    assert "keeps the gate ineligible" in stall["promotion"]["blockedBy"][1]
     claims = json.loads((root / "docs/conformance/claim-matrix.json").read_text(encoding="utf-8"))
     block = claims["capabilities"]["control.turn.block"]
     assert "second stop is rejected at construction and decode" in block["honestLimit"]
     assert "up to 1952 code points unchanged" in block["honestLimit"]
     assert "Authored provenance comes from the raw payload" in block["honestLimit"]
     assert "no hook authored any reason" in block["honestLimit"]
-    assert "EV-RUNTIME-D7-CALLS" in block["witnesses"][2] and "1952" in block["witnesses"][2]
+    assert "EV-RUNTIME-D7-CALLS" in block["honestLimit"] and "1952" in block["honestLimit"]
+    assert "The final EV-RUNTIME-D7-CALLS runtime receipt on the frozen Round-2 tree" in block["honestLimit"]
+    assert "The EXT-F05 external limit is established by the final EV-BOUND-F05 boundary receipt" in block["honestLimit"]
+    assert "pending fresh final" not in block["honestLimit"]
     veto = claims["capabilities"]["control.tool.veto"]
-    assert "truncation" not in veto["witnesses"][3].lower()
-    assert "boolean truncated flag is accepted stream metadata with either boolean value; it is not an interruption signal" in veto["witnesses"][3]
+    assert "truncation" not in veto["honestLimit"].lower()
+    assert "The final real-worker + pinned runtime receipt EV-RUNTIME-F01-ARMS on the frozen Round-2 tree reports comparison.result: match" in veto["honestLimit"]
+    assert "supplies final F-01 eligibility for merge_guard_pre in its actual enforced/proven mode" in veto["honestLimit"]
+    assert "pending fresh final" not in veto["honestLimit"]
+    stop = claims["capabilities"]["event.agent.stop"]
+    assert "final EV-BOUND-D08 boundary receipt on the frozen Round-2 tree (schemaVersion 2, comparison.result: match" in stop["honestLimit"]
+    assert "cannot retain eligibility" in stop["honestLimit"] and "pending fresh final" not in stop["honestLimit"]
+    assert stop["witnesses"] == [entry for entry in stop["witnesses"] if not entry.startswith("EV-BOUND-D08 ")]
     bindings = json.loads((root / "docs/conformance/witness-bindings.json").read_text(encoding="utf-8"))
     for name, capability in claims["capabilities"].items():
         assert bindings["capabilities"][name]["witnesses"] == capability["witnesses"], name

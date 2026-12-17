@@ -61,6 +61,9 @@ PINNED_EXPECTED_SHA256 = {
     "validate_handoff.py": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca",
     "acceptance_stall_gate.py": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf",
     "acceptance_stall_launcher.py": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252",
+    "stop_background_gate.py": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080",
+    "shared/turn_end_jobs.py": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0",
+    "shared/turn_end_gate.py": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60",
 }
 CLAUDE_CODE_HOOK_TOKENS = [
     "SubagentStop", "transcript_path", "last_assistant_message",
@@ -421,6 +424,8 @@ def validate_pinned_sources(hooks_root: Path, pinned: Any) -> dict[str, dict[str
     hooks_root = Path(hooks_root).resolve()
     _require(isinstance(pinned, dict) and isinstance(pinned.get("sources"), dict), "pinned source report missing")
     reported = pinned["sources"]
+    _require(set(reported) == set(PINNED_EXPECTED_SHA256),
+             "pinned source inventory differs from the pinned v4.9.5 citation set")
     validated: dict[str, dict[str, Any]] = {}
     for name, expected in PINNED_EXPECTED_SHA256.items():
         meta = reported.get(name)
@@ -521,6 +526,38 @@ def extract_pinned_contracts(hooks_root: Path, pinned: Any) -> dict[str, Any]:
     launcher = _lines(texts["acceptance_stall_launcher.py"])
     launcher_import = _find(launcher, "import acceptance_stall_gate", "acceptance_stall_launcher import")
     launcher_main = _find(launcher, "sys.exit(acceptance_stall_gate.main())", "acceptance_stall_launcher main")
+
+    sg = _lines(texts["stop_background_gate.py"])
+    sg_filter = _find(sg, "def _job_filter():", "stop_background_gate._job_filter")
+    sg_filter_region = _snippet(sg, sg_filter, _find(sg, "return module", "stop_background_gate._job_filter return"))
+    _contains_all(sg_filter_region["text"], ['"shared", "turn_end_jobs.py"', "spec.loader.exec_module(module)"], "stop_background_gate job filter loader")
+    sg_main = _find(sg, "def main() -> None:", "stop_background_gate.main")
+    sg_main_end = _find(sg, "if __name__ == \"__main__\":", "stop_background_gate main guard")
+    sg_main_region = _snippet(sg, sg_main, sg_main_end - 1)
+    _contains_all(sg_main_region["text"], ['input_data.get("hook_event_name") != "Stop"', "if not jobs.running_jobs(input_data):",
+                                          "verdict = turn_end_gate.evaluate(input_data)", "if verdict is not None and verdict.blocks:",
+                                          'print(json.dumps({"decision": "block", "reason": verdict.reason}))', "turn_end_gate.mark_told(verdict)"],
+                  "stop_background_gate.main")
+
+    tj = _lines(texts["shared/turn_end_jobs.py"])
+    tj_lead = _find(tj, 'LEAD_JOB_TYPES = frozenset({"shell"})', "turn_end_jobs.LEAD_JOB_TYPES")
+    tj_own = _find(tj, 'OWN_PROCESS_JOB_TYPES = frozenset({"shell", "subagent", "monitor", "workflow", "MCP task"})', "turn_end_jobs.OWN_PROCESS_JOB_TYPES")
+    tj_any = _find(tj, "ANY_JOB_TYPES = LEAD_JOB_TYPES | OWN_PROCESS_JOB_TYPES | IN_PROCESS_TEAMMATE_JOB_TYPES", "turn_end_jobs.ANY_JOB_TYPES")
+    tj_def = _find(tj, "def running_jobs(input_data, job_types=ANY_JOB_TYPES) -> list:", "turn_end_jobs.running_jobs")
+    tj_region = _snippet(tj, tj_def, len(tj) - 1)
+    _contains_all(tj_region["text"], ['entries = input_data.get("background_tasks")', "if not isinstance(entries, list):", 'e.get("status") == "running"',
+                                      'isinstance(e.get("id"), str)', 'and e["id"]', 'and e.get("type") in job_types'], "turn_end_jobs.running_jobs")
+
+    gt = _lines(texts["shared/turn_end_gate.py"])
+    gt_max = _find(gt, "MAX_LISTED_JOBS = 5", "turn_end_gate.MAX_LISTED_JOBS")
+    gt_text = _find(gt, "LEAD_BLOCK_TEXT = (", "turn_end_gate.LEAD_BLOCK_TEXT")
+    gt_text_region = _snippet(gt, gt_text, _next_contains(gt, gt_text, "Each job is reported once.", "turn_end_gate LEAD_BLOCK_TEXT body"))
+    _contains_all(gt_text_region["text"], ["Background work is still running in this session and nothing is", "scheduled to wake you: {jobs}.", "Each job is reported once."], "turn_end_gate lead block text")
+    gt_eval = _find(gt, 'def evaluate(input_data: Any) -> "Verdict | None":', "turn_end_gate.evaluate")
+    gt_roles = _find(gt, "def _job_types_for(role: str, event: Any) -> frozenset:", "turn_end_gate._job_types_for")
+    gt_lead_branch = _next_contains(gt, gt_roles, "if role == ROLE_LEAD:", "turn_end_gate lead role branch")
+    gt_lead_counted = _next_contains(gt, gt_lead_branch, "return turn_end_jobs.LEAD_JOB_TYPES", "turn_end_gate lead counted types")
+    _require(gt_lead_counted - gt_lead_branch <= 2, "turn_end_gate lead branch no longer selects LEAD_JOB_TYPES directly")
     return {
         "hooksManifest": hooks_commands,
         "trackFiles": {
@@ -547,6 +584,19 @@ def extract_pinned_contracts(hooks_root: Path, pinned: Any) -> dict[str, Any]:
             "deny": stall_region,
             "launcherImport": _citation(launcher, launcher_import),
             "launcherMain": _citation(launcher, launcher_main),
+        },
+        "backgroundGuard": {
+            "loader": sg_filter_region,
+            "main": sg_main_region,
+            "leadJobTypes": _citation(tj, tj_lead),
+            "ownProcessJobTypes": _citation(tj, tj_own),
+            "anyJobTypes": _citation(tj, tj_any),
+            "runningJobs": tj_region,
+            "maxListedJobs": _citation(gt, gt_max),
+            "leadBlockText": gt_text_region,
+            "evaluate": _citation(gt, gt_eval),
+            "leadCountedTypesBranch": _snippet(gt, gt_roles, gt_lead_counted),
+            "contract": "Pinned stop_background_gate.py counts type 'shell' for the lead role; installed DSH jobs projected to hook-facing shell are countable, while installed workflow projects to 'workflow' and is not counted for this lead guard.",
         },
     }
 
@@ -908,6 +958,19 @@ def _require_true_checks(checks: Any, label: str, required: list[str]) -> dict[s
 def _validate_f05(f05: Any) -> dict[str, bool]:
     _require(isinstance(f05, dict) and f05.get("pass") is True, "EXT-F05 control report did not pass")
     _require(f05.get("realWorkerProcess") is True, "EXT-F05 did not use a real worker process")
+    _require(f05.get("liveInstalledHostInvocation") is False,
+             "EXT-F05 must disclose that it does not invoke the live installed host")
+    _require(f05.get("controlledSyntheticToolName") == "Write",
+             "EXT-F05 must label its controlled synthetic canonical Write input")
+    _require("NOT a live installed-host invocation" in str(f05.get("boundary", ""))
+             and "controlled synthetic" in str(f05.get("boundary", "")),
+             "EXT-F05 boundary label must distinguish controlled synthetic wire input from live host invocation")
+    _require("direct ctx.emit" in str(f05.get("controlKind", "")) and "real pinned" in str(f05.get("controlKind", "")),
+             "EXT-F05 controlKind must disclose direct synthetic ctx.emit plus real adapter/worker evaluation")
+    disclosure = str(f05.get("controlDisclosure", ""))
+    _require("does not invoke the installed DSH tool pipeline" in disclosure and "does not write a file" in disclosure
+             and "does not claim an installed-host invocation" in disclosure,
+             "EXT-F05 control disclosure must disclaim installed-host invocation, pipeline execution and file writes")
     checks = _require_true_checks(f05.get("checks"), "EXT-F05", [
         "realWorkerEnvelopeVersion2", "call5EnvelopeHasDenyAndTurnStop", "call5HostKindDeny",
         "strictHostKeysOnly", "noUnsupportedHostFields", "visibleGuidancePresent",
@@ -956,162 +1019,255 @@ def _validate_f05(f05: Any) -> dict[str, bool]:
 def _validate_f04(f04: Any) -> dict[str, bool]:
     _require(isinstance(f04, dict) and f04.get("pass") is True, "EXT-F04 control report did not pass")
     checks = _require_true_checks(f04.get("checks"), "EXT-F04", [
-        "presentListsCallerSessionExactly", "presentMapsOnlyActiveOwnedJobsInOrder",
-        "presentTerminalAndForeignAndUnownedExcluded", "presentDoesNotSynthesizeSessionCrons",
-        "absentHasVisibleWarningAndNoEmptySuccess", "rejectingFailsVisible", "invalidShapeFailsVisible",
-        "hangingIsBoundedTimeoutWarning", "realWorkerSawTurnStopEvent",
+        "presentListsCallerSessionExactly", "presentMapsInstalledAndUpstreamKindsExactly",
+        "installedBashMapsToPinnedShell", "installedPwshMapsToPinnedShell",
+        "installedPtySendMapsToPinnedShell", "installedWorkflowMapsToWorkflowPreserved",
+        "upstreamVocabularyPreservedUnchanged", "unknownKindKeptRawNoFabricatedCountableKind",
+        "activeStoppingAndUnknownStatusesPreserved", "terminalForeignAndUnownedExcluded",
+        "mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak", "noSessionCronsSynthesized",
+        "presentEnvelopeCarriesPinnedBlockDirective", "realPinnedWorkerSteersOnceForMappedShellKinds",
+        "pinnedSteerNamesCountableMappedShellLabels", "installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard",
+        "unknownOnlyStaysRawButUncountedByPinnedGuard", "absentHasVisibleWarningAndNoEmptySuccess",
+        "rejectingFailsVisible", "invalidShapeFailsVisible", "hangingIsBoundedTimeoutWarning",
+        "realWorkerSawTurnStopForEveryCase", "everyCaseSteeredAtMostOnce",
     ])
+    boundary = str(f04.get("boundary", ""))
+    _require("not a live host ctx.jobs observation or live LLM turn steering" in boundary
+             and "real adapter wire and real pinned-hook worker" in boundary and "controlled installed-shaped jobs fixtures" in boundary,
+             "EXT-F04 boundary label must disclose controlled fixtures through the real wire/worker, not a live host or LLM observation")
+    _require('plain ctx.get("jobs") services' in str(f04.get("controlKind", "")) and "real Python HarnessWorker" in str(f04.get("controlKind", "")),
+             "EXT-F04 controlKind must disclose plain fixture services and the real Python worker")
+    _require(f04.get("installedJobProducerKinds") == ["bash", "pwsh", "pty-send", "workflow"],
+             "EXT-F04 installed built-in job producer kinds drifted")
+    _require(f04.get("pinnedLeadCountableTypes") == ["shell"], "EXT-F04 pinned lead-countable job types must be shell only")
+    _require(f04.get("hookFacingKinds") == {
+        "bash": "shell", "pwsh": "shell", "pty-send": "shell", "workflow": "workflow",
+        "shell": "shell", "subagent": "subagent", "monitor": "monitor", "MCP task": "MCP task",
+        "custom-job": "custom-job (raw; uncounted)",
+    }, "EXT-F04 hook-facing job-kind projection drifted")
+    static = str(f04.get("installedStatic", ""))
+    _require(all(s in static for s in ("optional", "JobRegistry.list(caller?: SessionId): JobView[]", "producer-supplied one-line label",
+                                      "bash, pwsh, pty-send, workflow", "LEAD_JOB_TYPES counts only shell", "not counted/steered here")),
+             "EXT-F04 installed static optional-service and lead-countable boundary disclosure drifted")
     reach = f04.get("reachability")
     _require(isinstance(reach, dict), "EXT-F04 reachability declaration missing")
     _require(reach.get("livePactPluginContextJobsService") == "not-observed" and reach.get("liveLlmTurnSteering") == "not-observed",
-             "EXT-F04 live jobs service or LLM steering reachability was not directly observed and must not be claimed")
+             "EXT-F04 live jobs service or LLM steering reachability was not directly observed and cannot be claimed")
+    _require("cannot inspect the live PACT profile Cordis context or steer a live LLM turn" in str(reach.get("reason", "")),
+             "EXT-F04 reachability reason must disclose the boundary honestly")
     controls = f04.get("adapterControls")
-    _require(isinstance(controls, dict) and all(k in controls for k in ("absent", "present", "rejecting", "invalidShape", "hanging")),
-             "EXT-F04 adapter control cases incomplete")
-    present = controls["present"]
+    names = ("absent", "present", "workflowOnly", "unknownOnly", "rejecting", "invalidShape", "hanging")
+    _require(isinstance(controls, dict) and set(controls) == set(names), "EXT-F04 adapter control case set drifted")
     session = "bbbbbbbb-0000-4000-8000-000000000202"
-    _require(present.get("callerSeen") == [session], "EXT-F04 list did not receive exactly the caller session id")
     expected_jobs = [
-        {"id": "job-running", "type": "terminal", "status": "running", "command": "npm test --watch"},
-        {"id": "job-stopping", "type": "agent", "status": "stopping", "command": "coder subagent"},
-        {"id": "job-unknown-status", "type": "custom", "status": "queued", "command": "queued label"},
+        {"id": "bash-running", "type": "shell", "status": "running", "command": "npm test --watch"},
+        {"id": "pwsh-running", "type": "shell", "status": "running", "command": "pwsh -File build.ps1"},
+        {"id": "pty-send-running", "type": "shell", "status": "running", "command": "interactive pty session"},
+        {"id": "workflow-running", "type": "workflow", "status": "running", "command": "release workflow"},
+        {"id": "upstream-shell", "type": "shell", "status": "running", "command": "upstream shell command"},
+        {"id": "upstream-subagent", "type": "subagent", "status": "running", "command": "upstream subagent job"},
+        {"id": "upstream-monitor", "type": "monitor", "status": "running", "command": "upstream monitor job"},
+        {"id": "upstream-mcp-task", "type": "MCP task", "status": "running", "command": "upstream MCP task job"},
+        {"id": "unknown-custom", "type": "custom-job", "status": "running", "command": "unknown custom job"},
+        {"id": "bash-stopping", "type": "shell", "status": "stopping", "command": "stopping shell job"},
+        {"id": "bash-queued", "type": "shell", "status": "queued", "command": "unknown future status shell"},
     ]
     _require(f04.get("expectedMappedJobs") == expected_jobs, "EXT-F04 expected canonical job mapping drifted")
-    payload = present.get("evaluatedPayload", {})
-    _require(payload.get("background_tasks") == expected_jobs, "EXT-F04 mapped background_tasks differs from expected canonical shape")
-    _require("session_crons" not in payload and "session_crons" not in present.get("payloadOwnKeys", []),
-             "EXT-F04 fabricated session_crons without schedule coverage")
-    _require(sorted(present.get("payloadOwnKeys", [])) == ["background_tasks", "stop_hook_active"],
-             "EXT-F04 present payload keys unexpected")
-    _require(present.get("steeredCount") == 0, "EXT-F04 present control unexpectedly steered live turn")
-    for name in ("absent", "rejecting", "invalidShape", "hanging"):
+    case_kind = "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker"
+    for name in names:
         case = controls[name]
-        _require("background_tasks" not in case.get("evaluatedPayload", {}), f"EXT-F04 {name} fabricated empty success")
-        _require(case.get("steeredCount") == 0, f"EXT-F04 {name} unexpectedly steered live turn")
-        diags = case.get("jobsDiagnostics") or []
-        _require(any(d.get("code") == "JOBS_SERVICE_UNAVAILABLE" and d.get("boundary") == "agent/turn-stopping" for d in diags),
-                 f"EXT-F04 {name} lacks visible JOBS_SERVICE_UNAVAILABLE diagnostic")
-        _require(any("JOBS_SERVICE_UNAVAILABLE" in w for w in case.get("warnings", [])), f"EXT-F04 {name} warning log missing")
-    reasons = {c["jobsDiagnostics"][0]["reason"]: c for c in (controls[n] for n in ("absent", "rejecting", "invalidShape", "hanging"))}
-    _require("jobs-service-unavailable" in reasons, "EXT-F04 absent reason drifted")
-    _require(any(r.startswith("jobs-list-threw:") for r in reasons), "EXT-F04 rejecting reason not visible")
-    _require("jobs-list-invalid-shape" in reasons, "EXT-F04 invalid shape reason not visible")
-    _require("jobs-list-timeout" in reasons, "EXT-F04 hang was not bounded to typed timeout")
-    _require(controls["hanging"].get("elapsedMs", 99999) < 2500, "EXT-F04 hang wait exceeded bounded timeout envelope")
-    _require("JOBS_SERVICE_UNAVAILABLE" in str(f04.get("warningText")), "EXT-F04 visible warning text missing")
+        _require(isinstance(case, dict) and case.get("name") == name and case.get("controlKind") == case_kind, f"EXT-F04 {name} fixture labelling drifted")
+        elapsed = case.get("elapsedMs")
+        _require(isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool) and 0 <= elapsed < 2500, f"EXT-F04 {name} runtime out of bounded envelope")
+        _require(case.get("evaluatedKinds") == ["turn.stop"], f"EXT-F04 {name} did not reach real worker turn.stop")
+        _require(case.get("workerWarnings") == [] and case.get("wouldHaveRefusedWarning") is False and case.get("listenerReturnsUndefined") is True,
+                 f"EXT-F04 {name} unexpected worker/refusal/listener state")
+    present = controls["present"]
+    _require(present.get("callerSeen") == [session] and present.get("jobsDiagnostics") == [], "EXT-F04 list did not receive exactly caller session id or had unexpected diagnostics")
+    expected_payload = {"stop_hook_active": False, "background_tasks": expected_jobs}
+    _require(present.get("evaluatedPayload") == expected_payload and present.get("backgroundTasks") == expected_jobs,
+             "EXT-F04 present mapped payload differs from expected canonical projection")
+    _require(present.get("payloadOwnKeys") == ["background_tasks", "stop_hook_active"], "EXT-F04 present payload keys unexpected or session_crons fabricated")
+    verdicts = present.get("envelopeBlockReasons") or []
+    _require(present.get("envelopeDirectiveKinds") == ["block"] and len(verdicts) == 1 and isinstance(verdicts[0], str), "EXT-F04 present did not produce the pinned block directive")
+    reason = verdicts[0]
+    tick = chr(96)
+    _require("Background work is still running in this session and nothing is scheduled to wake you:" in reason, "EXT-F04 block reason is not the pinned lead turn-end guard message")
+    for job_id, body in (("bash-running", " (shell): npm test --watch"), ("pwsh-running", " (shell): pwsh -File build.ps1"),
+                         ("pty-send-running", " (shell): interactive pty session"), ("upstream-shell", " (shell): upstream shell command")):
+        _require(tick + job_id + tick + body in reason, f"EXT-F04 pinned steer omitted countable mapped shell job {job_id}")
+    for excluded in ("workflow-running", "upstream-subagent", "upstream-monitor", "upstream-mcp-task", "unknown-custom", "bash-stopping", "bash-queued"):
+        _require(tick + excluded + tick not in reason, f"EXT-F04 lead pinned guard unexpectedly counted uncounted job {excluded}")
+    steered = present.get("steeredTexts")
+    _require(present.get("steeredCount") == 1 and isinstance(steered, list) and len(steered) == 1 and steered[0].get("role") == "user" and steered[0].get("text") == reason,
+             "EXT-F04 pinned worker did not steer exactly once with the guard reason")
+    _require(all(str(x).startswith("pact-dsh: CRON_COVERAGE_UNSUPPORTED ") for x in present.get("warnings", [])), "EXT-F04 present emitted unexpected non-schedule warning")
+    wf_jobs = [{"id": "workflow-only", "type": "workflow", "status": "running", "command": "release workflow"}]
+    wf = controls["workflowOnly"]
+    _require(wf.get("callerSeen") == [session] and wf.get("jobsDiagnostics") == [] and wf.get("backgroundTasks") == wf_jobs
+             and wf.get("evaluatedPayload") == {"stop_hook_active": False, "background_tasks": wf_jobs} and wf.get("payloadOwnKeys") == ["background_tasks", "stop_hook_active"],
+             "EXT-F04 installed workflow projection drifted or was fabricated as another kind")
+    _require(wf.get("steeredCount") == 0 and wf.get("steeredTexts") == [] and wf.get("envelopeDirectiveKinds") == ["silent"] and wf.get("envelopeBlockReasons") == [],
+             "EXT-F04 workflow-only lead control must not claim the lead pinned guard counted or steered workflow")
+    unk_jobs = [{"id": "unknown-only", "type": "custom-job", "status": "running", "command": "custom background work"}]
+    unk = controls["unknownOnly"]
+    _require(unk.get("callerSeen") == [session] and unk.get("jobsDiagnostics") == [] and unk.get("backgroundTasks") == unk_jobs
+             and unk.get("evaluatedPayload") == {"stop_hook_active": False, "background_tasks": unk_jobs} and unk.get("payloadOwnKeys") == ["background_tasks", "stop_hook_active"],
+             "EXT-F04 unknown custom kind must stay raw and uncounted")
+    _require(unk.get("steeredCount") == 0 and unk.get("steeredTexts") == [] and unk.get("envelopeDirectiveKinds") == ["silent"] and unk.get("envelopeBlockReasons") == [],
+             "EXT-F04 unknown raw kind must not claim a fabricated countable guard match")
+    failures = {"absent": ("jobs-service-unavailable", []), "rejecting": ("jobs-list-threw: jobs offline", [session]),
+                "invalidShape": ("jobs-list-invalid-shape", [session]), "hanging": ("jobs-list-timeout", [session])}
+    warning_lines = {}
+    for name, (reason_text, seen) in failures.items():
+        case = controls[name]
+        diag = {"code": "JOBS_SERVICE_UNAVAILABLE", "boundary": "agent/turn-stopping", "reason": reason_text}
+        line = "pact-dsh: JOBS_SERVICE_UNAVAILABLE " + json.dumps(diag, separators=(",", ":"))
+        warning_lines[name] = line
+        _require(case.get("callerSeen") == seen and case.get("jobsDiagnostics") == [diag], f"EXT-F04 {name} lacks visible typed JOBS_SERVICE_UNAVAILABLE diagnostic")
+        _require(case.get("warnings") == [line], f"EXT-F04 {name} visible warning log missing or differs from typed diagnostic")
+        _require(case.get("evaluatedPayload") == {"stop_hook_active": False} and case.get("payloadOwnKeys") == ["stop_hook_active"], f"EXT-F04 {name} fabricated background_tasks empty success")
+        _require(case.get("backgroundTasks") is None and case.get("steeredCount") == 0 and case.get("steeredTexts") == []
+                 and case.get("envelopeDirectiveKinds") == ["silent"] and case.get("envelopeBlockReasons") == [], f"EXT-F04 {name} fabricated mapped jobs or steering on unavailable service")
+    _require(controls["hanging"].get("elapsedMs", 0) >= 900, "EXT-F04 hang control did not exercise the bounded wait")
+    _require(f04.get("warningText") == warning_lines["absent"] and f04.get("workerWarnings") == [], "EXT-F04 visible warning text or worker warnings drifted")
     return checks
 
 
 def _validate_f07(f07: Any) -> dict[str, bool]:
     _require(isinstance(f07, dict) and f07.get("pass") is True, "EXT-F07 control report did not pass")
     checks = _require_true_checks(f07.get("checks"), "EXT-F07", [
-        "singleAddTrackedForOneTarget", "singleUpdateTrackedForOneTarget", "multiTargetLimitedWithWarning",
-        "multiTargetNoPartialFilePath", "deleteAndMoveLimitedNoPartialTracking",
-        "nativeToolNameAndArgumentsUntouched", "everyLimitedCaseWarned",
-        "singleTargetWorkerSawToolPreEvents", "limitedCasesRefusedBeforeWorkerOrAsk",
-        "limitedCasesStrictHostDenyWithRepairGuidance", "limitedDiagnosticEnforcementVisible",
-        "shadowOffWarningsHonest", "shadowOffNotRefusedReachesWorker", "shadowOffNoPartialPathOrMutation",
+        "allInstalledDtoCasesMatchExpectedPlans", "singleAddInputDtoTracksExactlyOneTarget", "singleUpdateInputDtoTracksExactlyOneTarget",
+        "legitimateEscalationAllowedAndTargetTracked", "everyAllowedSingleReachesWorkerAndNext", "everyAllowedSingleNormalizesOnlyItsDtoPlusOneFilePath",
+        "multiAddLimitedMultipleTargetsCountTwo", "deleteLimitedDeleteNotSupportedCountOne", "moveLimitedMoveRenameNotSupportedCountOne",
+        "hostileDualKeyInputOutsideLimitedConflictingNoTarget", "forgedFilePathExtraKeyLimitedConflictingNoTarget", "extraRawKeyLimitedConflictingNoTarget",
+        "legacyPatchOnlyPayloadLimitedConflictingNoTarget", "missingAndNonstringInputLimitedUnsupportedPayload", "wrongTypedEscalationLimitedUnsupportedPayload",
+        "everyLimitedCaseEnforcedStrictHostDenyBeforeWorkerAndNext", "strictDenialReasonsCarryVisibleLiteralAndRepairGuidance",
+        "everyLimitedCaseEmitsOneExactStructuredEnforcementWarning", "everyCasePreservesNativeNameRawArgumentsAndKeys",
+        "shadowOffWarningsHonestModeLabelledNonEnforcement", "shadowOffNotRefusedReachesRealWorkerAndNext", "shadowOffNoPartialFilePathOrNativeMutation",
     ])
-    cases = {c.get("name"): c for c in f07.get("cases", []) if isinstance(c, dict)}
-    _require(set(cases) == {"single-add", "single-update", "multi-add-two-targets", "single-delete", "move-and-update"},
-             "EXT-F07 case set drifted")
-    for name, path in (("single-add", "src/only.txt"), ("single-update", "src/existing.txt")):
-        c = cases[name]
-        _require(c.get("purePlan") == {"kind": "single", "file_path": path, "targetCount": 1}, f"EXT-F07 {name} not single-target")
-        normalized = c.get("normalizedInput")
-        _require(isinstance(normalized, dict) and normalized.get("file_path") == path and set(normalized) == {"patch", "file_path"},
-                 f"EXT-F07 {name} hook-facing file_path missing or extra normalized keys")
-        _require(c.get("canonical") == "Edit", f"EXT-F07 {name} did not normalize to canonical Edit")
-        _require(c.get("patchDiagnostics") == [] and c.get("warningLines") == [], f"EXT-F07 {name} unexpectedly warned")
-        _require(c.get("hostDecision") == {"kind": "allow"} and c.get("hostDecisionKind") == "allow"
-                 and c.get("hostDecisionKeys") == ["kind"], f"EXT-F07 {name} host did not allow unambiguous single target")
-        _require(c.get("evaluatedKinds") == ["tool.pre"] and isinstance(c.get("envelopeDirectiveKinds"), list)
-                 and len(c["envelopeDirectiveKinds"]) > 0, f"EXT-F07 {name} real worker did not observe the single-target tool.pre event")
-    repair = ("Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; "
-              "do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.")
-    _require(repair in str(f07.get("limitedRepairGuidance", "")), "EXT-F07 repair guidance missing from probe report")
-    limited_expect = {
-        "multi-add-two-targets": ("multiple_targets", 2),
-        "single-delete": ("delete_not_supported", 1),
-        "move-and-update": ("move_rename_or_copy_not_supported", 1),
+    _require(f07.get("liveInstalledHostToolInvocation") is False and f07.get("liveFileEdits") is False,
+             "EXT-F07 must disclose controlled adapter-wire/worker fixtures, not a live installed-host invocation or file edit")
+    boundary = str(f07.get("boundary", ""))
+    _require(all(x in boundary for x in ("NOT a live installed-host tool invocation or file edit", "controlled synthetic", "real adapter wire and real pinned Python worker")),
+             "EXT-F07 boundary label must disclose controlled synthetic inputs through real wire/worker")
+    ck = str(f07.get("controlKind", ""))
+    _require('ctx.emit("tools/pre-execute")' in ck and "real adapter wire listener" in ck and "real HarnessWorker" in ck, "EXT-F07 controlKind label drifted")
+    dto = f07.get("installedRc3ApplyPatchDto")
+    _require(isinstance(dto, dict) and "input: string" in str(dto.get("authoritativeInput", ""))
+             and dto.get("optionalNonAddressingEscalation") == ["sandbox_permissions", "justification"]
+             and "conflicting_native_fields" in str(dto.get("additionalOwnKeys", "")) and "no file_path" in str(dto.get("additionalOwnKeys", ""))
+             and "unsupported_native_payload" in str(dto.get("invalidShape", "")), "EXT-F07 installed rc.3 apply_patch DTO disclosure drifted")
+    repair = "Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+    _require(f07.get("limitedRepairGuidance") == repair, "EXT-F07 model-visible repair guidance drifted")
+    enforcement = str(f07.get("enforcement", ""))
+    _require(all(x in enforcement for x in ("strict host PreToolDecision", "worker is not called", "next() is not called", "sandbox_permissions and justification")),
+             "EXT-F07 enforcement disclosure incomplete")
+    scope = str(f07.get("enforcementScope", ""))
+    _require(all(x in scope for x in ("shadow", "off", "not refused", "raw args untouched", "not claimed to prevent execution")),
+             "EXT-F07 enforcement scope must disclose shadow/off non-enforcement honestly")
+    tracker = f07.get("pinnedTrackerContract")
+    _require(isinstance(tracker, dict) and "extract_file_path(tool_input)" in str(tracker.get("track_files", "")) and "one path" in str(tracker.get("track_files", ""))
+             and "input_data.tool_input.file_path" in str(tracker.get("file_tracker", "")) and "one path per invocation" in str(tracker.get("note", "")),
+             "EXT-F07 pinned single-path tracker contract citation drifted")
+    cases = f07.get("cases")
+    _require(isinstance(cases, list) and len(cases) == 14, "EXT-F07 expected 14 installed-DTO cases")
+    allowed_expected = {
+        "single-add": ("src/only.txt", {"input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"}, ["file_path", "input"]),
+        "single-update": ("src/existing.txt", {"input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch"}, ["file_path", "input"]),
+        "legitimate-escalation": ("src/existing.txt", {"input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch", "sandbox_permissions": "workspace-write", "justification": "write the fix"}, ["file_path", "input", "justification", "sandbox_permissions"]),
     }
-    for name, (reason, count) in limited_expect.items():
-        c = cases[name]
-        _require(c.get("purePlan") == {"kind": "limited", "reason": reason, "targetCount": count},
-                 f"EXT-F07 {name} limited plan drifted")
-        _require(c.get("normalizedInput") is None and c.get("canonical") is None,
-                 f"EXT-F07 {name} exposed a partial tracked path or normalized limited patch")
-        _require(c.get("hostDecisionKeys") == ["kind", "reason"] and c.get("hostDecisionKind") == "deny", f"EXT-F07 {name} not refused by strict host deny")
-        expected_reason = (f"PATCH_TRACKING_LIMITED ({reason}): this apply_patch call cannot be tracked as a single file target, "
-                           "so the worktree guard refused it before execution. " + repair)
-        _require(c.get("hostDecision") == {"kind": "deny", "reason": expected_reason},
-                 f"EXT-F07 {name} host denial lacks exact model-visible PATCH_TRACKING_LIMITED repair guidance")
-        _require(c.get("evaluatedKinds") == [] and c.get("envelopeDirectiveKinds") == [],
-                 f"EXT-F07 {name} enforced refusal still invoked worker/ask or pinned hooks")
-        expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
-                         "reason": reason, "targetCount": count, "worktreeGuardMode": "enforce"}
-        _require(c.get("patchDiagnostics") == [expected_diag], f"EXT-F07 {name} structured warning diagnostic drifted")
-        lines = c.get("warningLines")
-        _require(isinstance(lines, list) and len(lines) == 1 and lines[0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
-                 and '"code":"PATCH_TRACKING_LIMITED"' in lines[0] and '"worktreeGuardMode":"enforce"' in lines[0]
-                 and '"reason":"' + reason + '"' in lines[0], f"EXT-F07 {name} visible structured warning log missing")
-    for name, c in cases.items():
-        _require(c.get("nativeNameAfter") == "apply_patch" and c.get("nativeArgsUnchanged") is True and c.get("nativeArgsStillOnlyPatch") is True,
-                 f"EXT-F07 {name} mutated native tool input")
-    limited = [cases[n] for n in limited_expect]
-    combined_warning = f07.get("warningText")
-    _require(isinstance(combined_warning, str) and "PATCH_TRACKING_LIMITED" in combined_warning and "multiple_targets" in combined_warning
-             and '"worktreeGuardMode":"enforce"' in combined_warning and repair in combined_warning
-             and "worktree guard refused it before execution" in combined_warning, "EXT-F07 visible warning/model denial text missing")
-    log_text = "\n".join(c["warningLines"][0] for c in limited)
-    denial_text = "\n".join(c["hostDecision"]["reason"] for c in limited)
-    _require(f07.get("logWarningText") == log_text, "EXT-F07 aggregate warning log drifted from per-case logs")
-    _require(f07.get("modelVisibleDenialText") == denial_text, "EXT-F07 aggregate model-visible denial text drifted")
-    _require(all(c["hostDecision"]["reason"] in combined_warning for c in limited), "EXT-F07 warningText omitted a model-visible denial reason")
-    enforcement = f07.get("enforcement")
-    _require(isinstance(enforcement, str) and "strict host PreToolDecision" in enforcement and "worker is not called" in enforcement,
-             "EXT-F07 enforcement boundary disclosure missing")
-    _require("shadow" in str(f07.get("enforcementScope", "")).lower() and "off" in str(f07.get("enforcementScope", "")).lower(),
-             "EXT-F07 non-enforced shadow/off scope disclosure missing")
-    # Shadow/off controls must be honest: NOT refused, still reach the real worker
-    # boundary, emit exactly one warning labelled with their own guard mode, and
-    # never leak a fabricated file_path or claim enforcement occurred.
-    unenforced = f07.get("nonEnforcedControls")
-    _require(isinstance(unenforced, list) and len(unenforced) == 2, "EXT-F07 shadow/off controls missing")
-    unenforced_by_name = {c.get("name"): c for c in unenforced if isinstance(c, dict)}
-    _require(set(unenforced_by_name) == {"limited-shadow", "limited-off"}, "EXT-F07 shadow/off case names drifted")
-    shadow_off_lines = []
-    for name, guard_mode in (("limited-shadow", "shadow"), ("limited-off", "off")):
-        c = unenforced_by_name[name]
-        _require(c.get("guardMode") == guard_mode and c.get("purePlan") == {"kind": "limited", "reason": "multiple_targets", "targetCount": 2},
-                 f"EXT-F07 {name} guard mode or limited plan drifted")
-        _require(c.get("hostDecision") == {"kind": "allow"} and c.get("hostDecisionKind") == "allow" and c.get("hostDecisionKeys") == ["kind"],
-                 f"EXT-F07 {name} falsely refused under non-enforced mode")
-        normalized = c.get("normalizedInput")
-        _require(isinstance(normalized, dict) and set(normalized) == {"patch"} and "file_path" not in normalized and c.get("canonical") == "Edit",
-                 f"EXT-F07 {name} fabricated a partial tracked path or discarded worker normalization")
-        expected_diag = {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch",
-                         "reason": "multiple_targets", "targetCount": 2, "worktreeGuardMode": guard_mode}
-        _require(c.get("warnings") == [expected_diag], f"EXT-F07 {name} structured warning lacks honest guard mode")
-        lines = c.get("warningLines")
-        _require(isinstance(lines, list) and len(lines) == 1 and lines[0].startswith("pact-dsh: PATCH_TRACKING_LIMITED {")
-                 and '"worktreeGuardMode":"' + guard_mode + '"' in lines[0] and '"code":"PATCH_TRACKING_LIMITED"' in lines[0],
-                 f"EXT-F07 {name} warning log missing or mislabeled")
-        _require("refused it before execution" not in lines[0] and "worktree guard refused" not in lines[0],
-                 f"EXT-F07 {name} warning log falsely claims enforcement")
-        _require(json.loads(lines[0][len("pact-dsh: PATCH_TRACKING_LIMITED "):]) == expected_diag,
-                 f"EXT-F07 {name} warning line/object mismatch")
-        _require(c.get("nativeNameAfter") == "apply_patch" and c.get("nativeArgsUnchanged") is True and c.get("nativeArgsStillOnlyPatch") is True,
-                 f"EXT-F07 {name} mutated native patch call")
-        _require(c.get("evaluatedKinds") == ["tool.pre"] and isinstance(c.get("envelopeDirectiveKinds"), list) and len(c["envelopeDirectiveKinds"]) > 0,
-                 f"EXT-F07 {name} did not reach the real worker boundary")
-        shadow_off_lines.append(lines[0])
-    _require(f07.get("shadowOffWarningText") == "\n".join(shadow_off_lines), "EXT-F07 shadow/off warning text aggregate drifted")
-    _require(all(line in combined_warning for line in shadow_off_lines), "EXT-F07 warningText omitted shadow/off honest warnings")
-    _require("does not inherit that refusal" in str(f07.get("enforcementScope", "")) or "not refused" in str(f07.get("enforcementScope", "")).lower() or "separately" in str(f07.get("enforcementScope", "")).lower(), "EXT-F07 enforcementScope lacks non-enforcement disclosure")
-    _require("single file_path" in f07.get("pinnedTrackerContract", {}).get("track_files", "") or
-             "one file_path string" in f07.get("pinnedTrackerContract", {}).get("track_files", ""),
-             "EXT-F07 pinned tracker single-path contract missing")
+    limited_expected = [
+        ("multi-add-two-targets", "multiple_targets", 2), ("single-delete", "delete_not_supported", 1), ("move-and-update", "move_rename_or_copy_not_supported", 1),
+        ("hostile-dual-key-input-outside", "conflicting_native_fields", 0), ("conflicting-forged-file-path", "conflicting_native_fields", 0),
+        ("conflicting-extra-raw-key", "conflicting_native_fields", 0), ("conflicting-legacy-patch-only", "conflicting_native_fields", 0),
+        ("unsupported-missing-input", "unsupported_native_payload", 0), ("unsupported-nonstring-input-number", "unsupported_native_payload", 0),
+        ("unsupported-wrong-typed-sandbox", "unsupported_native_payload", 0), ("unsupported-wrong-typed-justification", "unsupported_native_payload", 0),
+    ]
+    by_name = {}
+    for case in cases:
+        _require(isinstance(case, dict) and isinstance(case.get("name"), str) and case["name"] not in by_name, "EXT-F07 duplicate or malformed case")
+        by_name[case["name"]] = case
+    _require(list(by_name) == list(allowed_expected) + [n for n, _, _ in limited_expected], "EXT-F07 case names/order drifted")
+    def diag(key: str, reason_text: str, count: int, mode: str) -> dict[str, Any]:
+        return {"code": "PATCH_TRACKING_LIMITED", "boundary": "tools/pre-execute", "native": "apply_patch", "reason": reason_text, "targetCount": count, "worktreeGuardMode": mode}
+    def line_for(key: Any) -> str:
+        return "pact-dsh: PATCH_TRACKING_LIMITED " + json.dumps(key, separators=(",", ":"))
+    for name, (path, raw, keys) in allowed_expected.items():
+        c = by_name[name]
+        _require(c.get("category") == "allowed-single" and c.get("purePlan") == {"kind": "single", "file_path": path, "targetCount": 1}
+                 and c.get("expectation") == c.get("purePlan"), f"EXT-F07 {name} single-target plan drifted")
+        _require(c.get("hostDecision") == {"kind": "allow"} and c.get("hostDecisionKeys") == ["kind"] and c.get("hostDecisionKind") == "allow" and c.get("nextCalls") == 1,
+                 f"EXT-F07 {name} allowed single must reach worker and next exactly once")
+        _require(c.get("rawArgsAfter") == raw and c.get("nativeArgsUnchanged") is True and c.get("nativeArgKeysBefore") == c.get("nativeArgKeysAfter") and list(c.get("nativeArgKeysBefore") or []) == list(raw) and c.get("nativeNameAfter") == "apply_patch",
+                 f"EXT-F07 {name} native raw DTO was mutated")
+        _require(c.get("normalizedInput") == dict(raw, file_path=path) and c.get("normalizedInputKeys") == keys and c.get("canonical") == "Edit",
+                 f"EXT-F07 {name} normalized worker input must be installed DTO plus exactly one extracted file_path")
+        _require(c.get("evaluatedKinds") == ["tool.pre"] and c.get("envelopeDirectiveKinds") == ["silent"] and c.get("patchDiagnostics") == [] and c.get("warningLines") == [],
+                 f"EXT-F07 {name} reached unexpected worker outcome or diagnostics")
+    limited_lines = []
+    denial_reasons = []
+    for name, reason_text, count in limited_expected:
+        c = by_name[name]
+        expected_plan = {"kind": "limited", "reason": reason_text, "targetCount": count}
+        expected_diag = diag("PATCH_TRACKING_LIMITED", reason_text, count, "enforce")
+        expected_reason = f"PATCH_TRACKING_LIMITED ({reason_text}): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. " + repair
+        expected_line = line_for(expected_diag)
+        limited_lines.append(expected_line)
+        denial_reasons.append(expected_reason)
+        _require(c.get("category") == "limited-enforced" and c.get("purePlan") == expected_plan and c.get("expectation") == expected_plan, f"EXT-F07 {name} limited plan reason/count drifted")
+        _require(c.get("hostDecision") == {"kind": "deny", "reason": expected_reason} and c.get("hostDecisionKeys") == ["kind", "reason"] and c.get("hostDecisionKind") == "deny",
+                 f"EXT-F07 {name} must receive strict host deny with PATCH_TRACKING_LIMITED and repair guidance")
+        _require(c.get("nextCalls") == 0 and c.get("normalizedInput") is None and c.get("normalizedInputKeys") == [] and c.get("canonical") is None
+                 and c.get("evaluatedKinds") == [] and c.get("envelopeDirectiveKinds") == [], f"EXT-F07 {name} refused patch reached worker/next")
+        _require(c.get("patchDiagnostics") == [expected_diag] and c.get("warningLines") == [expected_line], f"EXT-F07 {name} lacks one exact structured enforcement warning")
+        raw = c.get("rawArgsAfter")
+        _require(isinstance(raw, dict) and c.get("nativeArgsUnchanged") is True and c.get("nativeArgKeysBefore") == c.get("nativeArgKeysAfter") and c.get("nativeNameAfter") == "apply_patch",
+                 f"EXT-F07 {name} native raw arguments mutated during refusal")
+    raw_inputs = {
+        "multi-add-two-targets": {"input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"},
+        "single-delete": {"input": "*** Begin Patch\n*** Delete File: src/old.txt\n*** End Patch"},
+        "move-and-update": {"input": "*** Begin Patch\n*** Update File: src/a.txt\n*** Move to: src/b.txt\n@@\n-x\n+y\n*** End Patch"},
+        "hostile-dual-key-input-outside": {"input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch", "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"},
+        "conflicting-forged-file-path": {"input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch", "file_path": "/outside/forged.txt"},
+        "conflicting-extra-raw-key": {"input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch", "note": "installed-unrecognized extra key"},
+        "conflicting-legacy-patch-only": {"patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"},
+        "unsupported-missing-input": {},
+        "unsupported-nonstring-input-number": {"input": 7},
+        "unsupported-wrong-typed-sandbox": {"input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch", "sandbox_permissions": 7},
+        "unsupported-wrong-typed-justification": {"input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch", "justification": {"text": "write the fix"}},
+    }
+    for name, raw in raw_inputs.items():
+        _require(by_name[name].get("rawArgsAfter") == raw and by_name[name].get("nativeArgKeysBefore") == list(raw) and by_name[name].get("nativeArgKeysAfter") == list(raw),
+                 f"EXT-F07 {name} controlled DTO differs from expected raw installed-shaped arguments")
+    non = f07.get("nonEnforcedControls")
+    _require(isinstance(non, list) and len(non) == 4, "EXT-F07 expected four shadow/off controls")
+    specs = [("multi-target-shadow", "multi-target", "shadow", "multiple_targets", 2, ["input"]), ("hostile-dual-key-shadow", "hostile-dual-key", "shadow", "conflicting_native_fields", 0, ["input", "patch"]),
+             ("multi-target-off", "multi-target", "off", "multiple_targets", 2, ["input"]), ("hostile-dual-key-off", "hostile-dual-key", "off", "conflicting_native_fields", 0, ["input", "patch"])]
+    shadow_lines = []
+    for case, spec in zip(non, specs):
+        name, variant, mode, reason_text, count, keys = spec
+        expected_diag = diag("PATCH_TRACKING_LIMITED", reason_text, count, mode)
+        expected_line = line_for(expected_diag)
+        shadow_lines.append(expected_line)
+        _require(case.get("name") == name and case.get("variant") == variant and case.get("guardMode") == mode, f"EXT-F07 {name} shadow/off label drifted")
+        _require(case.get("purePlan") == {"kind": "limited", "reason": reason_text, "targetCount": count} and case.get("expectedNormalizedKeys") == keys, f"EXT-F07 {name} plan drifted")
+        _require(case.get("hostDecision") == {"kind": "allow"} and case.get("hostDecisionKeys") == ["kind"] and case.get("hostDecisionKind") == "allow" and case.get("nextCalls") == 1
+                 and case.get("evaluatedKinds") == ["tool.pre"] and case.get("envelopeDirectiveKinds") == ["silent"], f"EXT-F07 {name} non-enforced limited patch must not claim refusal and must reach worker/next")
+        _require(case.get("warnings") == [expected_diag] and case.get("warningLines") == [expected_line] and all(not any(x in l for x in ("refused it before execution", "PACT would have refused")) for l in case.get("warningLines", [])),
+                 f"EXT-F07 {name} warning must be exact mode-labelled honest non-enforcement diagnostic")
+        raw = raw_inputs["multi-add-two-targets"] if variant == "multi-target" else raw_inputs["hostile-dual-key-input-outside"]
+        _require(case.get("rawArgsAfter") == raw and case.get("nativeArgsUnchanged") is True and case.get("nativeArgKeysBefore") == case.get("nativeArgKeysAfter") and case.get("nativeNameAfter") == "apply_patch",
+                 f"EXT-F07 {name} native raw arguments mutated")
+        _require(case.get("normalizedInput") == raw and case.get("normalizedInputKeys") == keys and case.get("canonical") == "Edit", f"EXT-F07 {name} claimed a partial file_path or changed worker input")
+    log_text = "\n".join(limited_lines)
+    denial_text = "\n".join(denial_reasons)
+    shadow_text = "\n".join(shadow_lines)
+    warning_text = log_text + "\n\nModel-visible host denial reasons:\n" + denial_text + "\n\nNon-enforced (shadow/off) structured warnings (honest, no enforcement claimed):\n" + shadow_text
+    _require(f07.get("logWarningText") == log_text and f07.get("modelVisibleDenialText") == denial_text and f07.get("shadowOffWarningText") == shadow_text,
+             "EXT-F07 aggregate warning/denial/shadow text drifted")
+    _require(f07.get("warningText") == warning_text and f07.get("visibleDiagnosticLiteral") == "PATCH_TRACKING_LIMITED" and f07.get("workerWarnings") == [],
+             "EXT-F07 visible diagnostic aggregate drifted or unexpected warnings occurred")
     return checks
 
 
@@ -1388,6 +1544,11 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
 
     host_expected_obs = {"environment": {"cwd": os.getcwd(), "envKeys": sorted(os.environ.keys())}}
     f05_observation = {
+        "boundary": f05["boundary"],
+        "controlKind": f05["controlKind"],
+        "liveInstalledHostInvocation": f05.get("liveInstalledHostInvocation"),
+        "controlledSyntheticToolName": f05.get("controlledSyntheticToolName"),
+        "controlDisclosure": f05.get("controlDisclosure"),
         "installedPreToolDecisionKinds": installed["contracts"]["preToolDecisionKinds"],
         "installedPreToolDecisionRegion": installed["contracts"]["preToolDecision"],
         "installedSuccessConcludesTurnContractRegion": installed["contracts"]["toolExecutionSuccess"],
@@ -1403,7 +1564,7 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "controls": f05["checks"],
     }
     emit("f05", "EV-BOUND-F05", ["EXT-F05"], [{"rowId": "EXT-F05", "aspect": "installed-host-pretool-decision",
-          "statement": "Installed DSH PreToolDecision only allows allow/deny/cancel/ask; deny materializes failed canonical result and concludeTurn is only on ToolExecutionSuccess. Real worker pinned acceptance stall call5 plus adapter host listener returns strict deny reason with visible PACT_TURN_STOP_GUIDANCE. No host-enforced graceful ending is claimed."}],
+          "statement": "Installed DSH PreToolDecision only allows allow/deny/cancel/ask; deny materializes failed canonical result and concludeTurn is only on ToolExecutionSuccess. A controlled synthetic canonical uppercase Write tools/pre-execute event is passed directly to ctx.emit on the real adapter wire listener with a real pinned-hook worker; this is not a live installed-host invocation. Pinned acceptance stall call5 returns a strict deny reason carrying visible PACT_TURN_STOP_GUIDANCE and a structured warning. No host-enforced graceful ending is claimed."}],
          oracle={"installedTypesAndPipeline": "hashed read-only installed ASAR sources", "pinnedHook": "acceptance_stall_gate.py + acceptance_stall_launcher.py hashes",
                  "realWorker": "HarnessWorker real pinned launcher dispatch + adapter wire tools/pre-execute listener", "checks": f05["checks"]},
          expected={"hostDecisionKeys": ["kind", "reason"], "kind": "deny", "guidance": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop now instead of retrying or calling more tools. Stop reason: ...",
@@ -1421,6 +1582,12 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
          script=script_host, cmds=commands, tool=tool_meta)
 
     f04_observation = {
+        "boundary": f04["boundary"],
+        "controlKind": f04["controlKind"],
+        "installedJobProducerKinds": f04["installedJobProducerKinds"],
+        "hookFacingKinds": f04["hookFacingKinds"],
+        "pinnedLeadCountableTypes": f04["pinnedLeadCountableTypes"],
+        "installedStatic": f04["installedStatic"],
         "installedJobsServiceContract": installed["jobs"],
         "adapterControls": f04["adapterControls"],
         "expectedMappedJobs": f04["expectedMappedJobs"],
@@ -1428,24 +1595,34 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "controls": f04["checks"],
     }
     emit("f04", "EV-BOUND-F04", ["EXT-F04"], [{"rowId": "EXT-F04", "aspect": "optional-jobs-service-boundary",
-          "statement": "Installed host exposes optional ctx.jobs JobRegistry.list(caller) with JobView fields id/kind/label/owner/status/output. Real worker adapter control maps only active caller-owned jobs to canonical background_tasks; absent, rejecting, invalid or hanging service yields visible JOBS_SERVICE_UNAVAILABLE and no fabricated empty success. Live PACT plugin context reachability and live LLM steering are not observed."}],
-         oracle={"installedJobsTypes": [installed["sourceHashes"] and "dsh-jobs/src/index.ts", "dsh-jobs/src/view.ts"], "realWorker": "HarnessWorker turn.stop events + adapter wire agent/turn-stopping listener",
-                 "jobsService": "plain deterministic fixture services in isolated scratch, not live host injection", "checks": f04["checks"]},
+          "statement": "Installed host exposes optional ctx.jobs JobRegistry.list(caller) with JobView fields id/kind/label/owner/status/output and built-in producer kinds bash, pwsh, pty-send and workflow. In controlled real-adapter-wire plus real pinned-HookWorker fixtures, only active caller-owned jobs map to canonical background_tasks with id/type/status/command. Installed bash, pwsh and pty-send map to pinned hook type shell; installed workflow maps to workflow; upstream types shell/subagent/monitor/MCP task are preserved; unknown kinds stay raw. Pinned lead turn-end guard LEAD_JOB_TYPES counts only shell, so controlled bash/pwsh/pty-send/upstream-shell jobs reach it and trigger exactly one steer, while a controlled workflow-only or unknown-only lead turn is silent and not claimed countable. Absent, rejecting, invalid or hanging service yields visible JOBS_SERVICE_UNAVAILABLE and no fabricated empty success. Live PACT plugin context reachability and live LLM steering are not observed."}],
+         oracle={"installedJobsTypes": [installed["sourceHashes"] and "dsh-jobs/src/index.ts", "dsh-jobs/src/view.ts"], "realWorker": "real Python HarnessWorker turn.stop events + adapter wire agent/turn-stopping listener",
+                 "jobsService": "controlled installed-shaped JobView fixtures injected as plain ctx.get('jobs') fixture services in isolated scratch through the real adapter wire and real pinned-hook worker; not live host injection", "checks": f04["checks"]},
          expected={"activeOwnedOnly": f04["expectedMappedJobs"], "terminalStatusesExcluded": ["completed", "killed", "failed"], "absentService": "JOBS_SERVICE_UNAVAILABLE warning and no background_tasks",
-                   "boundWaitMs": 1000, "noSessionCronsFabrication": True},
+                   "installedProducerKinds": ["bash", "pwsh", "pty-send", "workflow"], "pinnedLeadCountableTypes": ["shell"],
+                   "workflowOnlyLeadControl": "maps workflow to workflow, pinned lead guard does not count or steer it in this control",
+                   "unknownKind": "kept raw and uncounted", "boundWaitMs": 1000, "noSessionCronsFabrication": True},
          observed={**host_expected_obs, "kind": "dsh-parity-optional-jobs-service-boundary-f04", "sourceHashes": source_hashes,
                    "command": " ".join(commands[0]["argv"][:3]) + " <fresh-scratch> " + PINNED_PYTHON, "timestamp": ts, "observation": f04_observation,
                    "discardedInputs": ["No live PACT plugin context was inspected for a jobs service; reachability remains not-observed", "No live LLM turn was steered; fixture agent.steer only", "Unowned jobs are not forwarded"],
-                   "warningText": f04["warningText"], "externalLimit": "ctx.jobs is optional per profile. Static installed service proof plus deterministic present/absent real-worker adapter controls do not claim live PACT plugin context reachability or live LLM steering."},
+                   "warningText": f04["warningText"], "externalLimit": "ctx.jobs is optional per profile. Installed static service proof plus controlled installed-shaped job fixtures through the real adapter wire and real pinned worker do not claim live PACT plugin context reachability or live LLM steering. bash/pwsh/pty-send map to pinned shell and reach the lead guard in controls; workflow maps to workflow but is not counted/steered by the lead guard; unknown kinds stay raw and uncounted."},
          predicate_results={**f04["checks"], "liveReachabilityNotClaimed": True, "installedHostHashesVerified": True, "pinnedSourceHashesVerified": True, "adapterFilesHashesVerified": True},
          raw_artifacts=[report_art], negative=["absent service produces visible warning and no empty background_tasks", "rejecting list, invalid shape and hanging list fail visible", "fabricated live jobs reachability rejected by validator"],
-         positive=["present fixture lists caller session and maps only active owned jobs in order", "real worker sees turn.stop lifecycle event for present and absent controls"],
-         limitations=["The jobs service in controls is an installed-shaped fixture supplied to the adapter wire listener, not a live runtime service observed through a live PACT profile.",
-                      "Live LLM turn steering and actual host job reachability were not directly measured and are explicitly recorded not-observed.",
+         positive=["present fixture lists caller session and maps only active owned jobs in order across installed bash/pwsh/pty-send/workflow and upstream canonical kinds", "pinned lead guard counts mapped shell jobs bash/pwsh/pty-send and upstream shell and steers once", "workflow-only and unknown-only lead fixtures remain uncounted and silent", "real worker sees turn.stop lifecycle event for every control; absent/rejecting/invalid/hanging services warn visibly with bounded wait"],
+         limitations=["The jobs service in controls is an installed-shaped fixture injected as a plain ctx.get('jobs') service through the real adapter wire and real Python worker, not a live runtime service observed through a live PACT profile.",
+                      "Live LLM turn steering and actual host ctx.jobs reachability were not directly measured and are explicitly recorded not-observed; agent.steer is a scratch fixture.",
+                      "Installed workflow maps to workflow but pinned lead LEAD_JOB_TYPES counts only shell; this evidence does not claim workflow-only jobs steer the lead guard. Teammate OWN_PROCESS guard behavior is not measured here.",
                       "No live profile or session state was touched."],
          script=script_host, cmds=commands, tool=tool_meta)
 
     f07_observation = {
+        "boundary": f07["boundary"],
+        "controlKind": f07["controlKind"],
+        "liveInstalledHostToolInvocation": f07.get("liveInstalledHostToolInvocation"),
+        "liveFileEdits": f07.get("liveFileEdits"),
+        "installedRc3ApplyPatchDto": f07.get("installedRc3ApplyPatchDto"),
+        "pinnedTrackerContract": f07.get("pinnedTrackerContract"),
+        "pinnedBackgroundGuard": pinned_contracts.get("backgroundGuard"),
         "pinnedTrackerSinglePathContract": pinned_contracts["trackFiles"],
         "pinnedFileTrackerSinglePathContract": pinned_contracts["fileTracker"],
         "pinnedTrackers": {"track_files": validated["pinned"], "file_tracker": validated["pinned"]},
@@ -1455,27 +1632,29 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "nonEnforcedControls": f07.get("nonEnforcedControls"), "shadowOffWarningText": f07.get("shadowOffWarningText"),
         "logWarningText": f07.get("logWarningText"), "modelVisibleDenialText": f07.get("modelVisibleDenialText"), "controls": f07["checks"],
     }
-    f07_external_limit = ("Pinned PostToolUse trackers accept one file_path per call. Host adapter normalizes single unambiguous canonical Edit targets. "
-                          "Under worktree_guard enforce, limited multi/delete/move native apply_patch calls are refused before execution with model-visible PATCH_TRACKING_LIMITED repair guidance. "
-                          "Under separately controlled shadow and off modes, the same limited patch is not refused: it reaches the real worker boundary and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. "
-                          "This is not an automatic multi-file tracker implementation.")
+    f07_external_limit = ("Pinned PostToolUse trackers accept one file_path per call. Installed rc.3 apply_patch DTO authority is the input string patch payload; only optional non-addressing sandbox_permissions and justification may accompany it. ANY other own key, including legacy patch or forged file_path, is conflicting_native_fields with targetCount 0 and no file_path; missing/nonstring input or wrong-typed escalation is unsupported_native_payload. "
+                          "Host adapter normalizes a single unambiguous installed input Add/Update target to canonical Edit plus one file_path. Under worktree_guard enforce, every limited or unsupported installed DTO is refused before the worker/ask path with a strict host deny carrying model-visible PATCH_TRACKING_LIMITED repair guidance. "
+                          "Under separately controlled shadow and off modes, the same limited or hostile DTO is not refused: it reaches the real worker boundary with raw arguments untouched and no partial tracked path, and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. "
+                          "Controls are synthetic canonical tool.pre events through the real adapter wire and real pinned worker, not a live installed-host tool invocation or filesystem edit. This is not an automatic multi-file tracker implementation.")
     emit("f07", "EV-BOUND-F07", ["EXT-F07"], [{"rowId": "EXT-F07", "aspect": "pinned-tracker-single-path-multi-target-boundary",
-          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Real worker adapter apply_patch controls normalize a single unambiguous Add/Update target for tracking. Under worktree_guard enforce, multi/delete/move limited targets are refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited patches reach the real worker boundary with only an honest mode-labelled warning and still no partial tracked path. Native patch is not executed by this evidence."}],
-         oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json", "realWorker": "HarnessWorker tool.pre + adapter wire tools/pre-execute controls in enforce, shadow and off modes", "checks": f07["checks"]},
-         expected={"single-add": "src/only.txt normalized to canonical Edit args.file_path; host allow; real worker observes tool.pre", "single-update": "src/existing.txt normalized to canonical Edit args.file_path; host allow; real worker observes tool.pre",
-                   "multiTargets": "limited multiple_targets count 2 under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracked path",
-                   "deleteAndMove": "limited delete/move under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracking",
-                   "shadowAndOff": "separately wired worktree_guard shadow/off -> host allow, real worker tool.pre observed, normalized input only patch, one honest warning labelled with that guard mode and no enforcement wording"},
+          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.3 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence."}],
+         oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json + pinned stop_background_gate/turn_end guard sources", "realWorker": "real Python HarnessWorker tool.pre through adapter wire tools/pre-execute controlled synthetic canonical events in enforce, shadow and off modes", "checks": f07["checks"]},
+         expected={"single-add": "installed {input} Add File single target -> normalized canonical Edit args.file_path src/only.txt; host allow; real worker observes tool.pre", "single-update": "installed {input} Update File single target -> normalized canonical Edit args.file_path src/existing.txt; host allow; real worker observes tool.pre",
+                   "legitimateEscalation": "installed input DTO plus optional sandbox_permissions and justification strings -> host allow, worker input keeps raw DTO fields plus one file_path",
+                   "multiTargets": "installed input Add+Add limited multiple_targets count 2 under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracked path",
+                   "deleteAndMove": "installed input delete/move under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracking",
+                   "hostileAndMalformedDto": "conflicting_native_fields (hostile dual-key input outside + patch, forged file_path, extra raw key, legacy patch-only) and unsupported_native_payload (missing/nonstring input, wrong-typed sandbox_permissions/justification) -> strict deny under enforce, no worker/ask",
+                   "shadowAndOff": "separately wired worktree_guard shadow/off -> host allow, real worker tool.pre observed, normalized input retains raw DTO keys only with no partial file_path, one honest warning labelled with that guard mode and no enforcement wording"},
          observed={**host_expected_obs, "kind": "dsh-parity-pinned-tracker-single-path-boundary-f07", "sourceHashes": source_hashes,
                    "command": " ".join(commands[0]["argv"][:3]) + " <fresh-scratch> " + PINNED_PYTHON, "timestamp": ts, "observation": f07_observation,
-                   "discardedInputs": ["Native apply_patch call is only normalized/observed in adapter; no filesystem patch executed", "Limited multi/delete/move targets are refused under enforce before worker/ask and are not partially tracked", "Shadow/off limited controls are not refused and are not tracked; only their honest mode-labelled warning is evidence"],
+                   "discardedInputs": ["No live installed-host tool invocation or filesystem patch execution occurred; synthetic canonical tool.pre events were passed to the real adapter wire listener and real pinned worker", "Every enforced limited/unsupported installed DTO is refused before worker/ask and is not partially tracked; hostile extra keys never contribute a tracked path", "Shadow/off limited controls are not refused and are not tracked; raw DTO keys/values remain intact without a synthesized partial file_path, and only their honest mode-labelled warning and worker observation are evidence"],
                    "warningText": f07["warningText"], "externalLimit": f07_external_limit},
          predicate_results={**f07["checks"], "pinnedManifestHashVerified": True, "adapterFilesHashesVerified": True, "installedHostHashesVerified": True},
-         raw_artifacts=[report_art], negative=["multi target yields strict host deny PATCH_TRACKING_LIMITED + repair guidance, structured warning, no worker/ask call and no partial file_path", "delete and move limited targets likewise refused with warning and guidance", "shadow/off controls are not refused but still emit no partial file_path and only honest mode-labelled warnings", "wrong pinned source hash rejected", "native tool name/args mutation rejected"],
-         positive=["single Add/Update allowed and normalized to single tracked path without warning; real worker saw tool.pre for both single cases", "real worker was not invoked for any enforced limited case", "separately controlled shadow/off limited calls reached the real worker, were allowed without enforcement claims, and warned with their own guard mode"],
-         limitations=["Adapter normalization, host denial or allow return and real worker hook dispatch were observed in scratch; no patch was applied to a project tree.",
-                      "Enforce is the only mode that refused limited patches in these controls. Separate shadow/off controls demonstrate honest warning-only behavior without enforcement or partial tracking; they are not counted as enforcement.",
-                      "PATCH_TRACKING_LIMITED + repair guidance is visible to the model in the enforced deny reason and to operators in structured mode-labelled warning logs/docs; it is not an automatic multi-file tracker implementation."],
+         raw_artifacts=[report_art], negative=["multi target installed input yields strict host deny PATCH_TRACKING_LIMITED + repair guidance, structured warning, no worker/ask call and no partial file_path", "installed input delete/move likewise refused with warning and guidance", "hostile dual-key input outside + allowed patch, forged file_path, extra raw key, legacy patch-only, missing/nonstring input and wrong-typed escalation all denied under enforce with raw arguments untouched", "shadow/off hostile or multi-target DTOs are not refused but still emit no partial file_path and only honest mode-labelled warnings", "wrong pinned source hash rejected", "native tool name/args mutation rejected"],
+         positive=["installed input Add/Update allowed and normalized to single tracked path without warning; real worker saw tool.pre for both single cases", "legitimate sandbox_permissions and justification strings preserved and still allowed with one tracked path", "real worker was not invoked for any enforced limited or hostile/malformed installed DTO", "separately controlled shadow/off limited DTOs reached the real worker, were allowed without enforcement claims, retained raw DTO arguments only and warned with their own guard mode"],
+         limitations=["Adapter normalization, host denial or allow return and real worker hook dispatch were observed on controlled synthetic canonical tool.pre events in scratch; no installed host pipeline ran the tool and no patch was applied to a project tree.",
+                      "Enforce is the only mode that refused limited or malformed installed DTO controls. Separate shadow/off controls demonstrate honest warning-only behavior without enforcement or partial tracking; they are not counted as enforcement.",
+                      "PATCH_TRACKING_LIMITED + repair guidance is visible to the model in the enforced deny reason and to operators in structured mode-labelled warning logs/docs; shadow/off warnings truthfully report non-enforcement. This is not an automatic multi-file tracker implementation."],
          script=script_host, cmds=commands, tool=tool_meta)
 
     d08_observation = {
