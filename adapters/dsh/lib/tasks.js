@@ -27,6 +27,15 @@ import {
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
+// A mirrored task is one filename component: the canonical id plus '.json'.
+// state_paths caps a leaf at 255 bytes, so the canonical id is capped at 250.
+// NAME_PATTERN admits only ASCII, making its character and UTF-8 byte counts
+// identical. This bound belongs to the task-ID domain itself, so every public
+// boundary refuses an overlong id with the same TypeError before touching the
+// filesystem instead of letting lstat/open surface ENAMETOOLONG.
+const TASK_FILE_SUFFIX = '.json';
+const MAX_TASK_ID_LENGTH = 250;
+
 // Keys that must never be assigned through a computed property: a plain
 // `target['__proto__'] = value` swaps the object's prototype instead of adding
 // a key, losing the metadata and changing behaviour for every later read.
@@ -75,25 +84,50 @@ export function tasksDirectory(stateRoot, teamName) {
 
 /**
  * Trim and validate a task id exactly once at the boundary of every mirror
- * operation. Only a real string with a NAME_PATTERN stem after trimming is a
- * task id: padded valid ids address the same canonical file and payload id,
- * while non-strings, empty/whitespace ids, separators, NUL and traversal fail
+ * operation. Only a real string with a NAME_PATTERN stem after trimming, no
+ * longer than MAX_TASK_ID_LENGTH characters, is a task id: padded valid ids
+ * address the same canonical file and payload id, while non-strings,
+ * empty/whitespace ids, separators, NUL, traversal and overlong ids fail
  * closed before any filesystem call. Internal helpers below receive this
  * already-normalized id and never re-interpret the raw caller value.
  */
-function normalizeTaskId(taskId) {
-  if (typeof taskId !== 'string') {
-    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
-  }
+function canonicalTaskIdOrNull(taskId) {
+  if (typeof taskId !== 'string') return null;
   const id = taskId.trim();
-  if (!NAME_PATTERN.test(id)) {
+  if (id.length > MAX_TASK_ID_LENGTH || !NAME_PATTERN.test(id)) return null;
+  return id;
+}
+
+function normalizeTaskId(taskId) {
+  const id = canonicalTaskIdOrNull(taskId);
+  if (id === null) {
     throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
   }
   return id;
 }
 
+/**
+ * Normalize the two dependency-reference arrays without touching writeScopes.
+ *
+ * A dependency reference names another task in this same mirrored team, so
+ * it must satisfy the direct task-ID domain after trimming. Valid string refs
+ * canonicalize to that id in their original order (including duplicates).
+ * Invalid, non-string and overlong entries are omitted deterministically:
+ * they are never string-coerced, mirrored as refs or used to derive inverse
+ * `blocks` edges, and a corrupt nested value cannot cause a raw fs error.
+ */
+function normalizeDependencyReferences(value) {
+  if (!Array.isArray(value)) return [];
+  const refs = [];
+  for (const entry of value) {
+    const ref = canonicalTaskIdOrNull(entry);
+    if (ref !== null) refs.push(ref);
+  }
+  return refs;
+}
+
 function taskFilePathForId(stateRoot, teamName, id) {
-  return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
+  return path.join(tasksDirectory(stateRoot, teamName), id + TASK_FILE_SUFFIX);
 }
 
 /**
@@ -121,7 +155,7 @@ function readTaskById(stateRoot, teamName, id, logger) {
   let file;
   try {
     file = taskFilePathForId(stateRoot, teamName, id);
-    const text = readStateText(stateRoot, ['tasks', teamName, id + '.json']);
+    const text = readStateText(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX]);
     if (text === null) return {};
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -181,9 +215,9 @@ function derivedBlocks(stateRoot, teamName, id, logger) {
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const siblingId = name.slice(0, -'.json'.length);
-    if (!NAME_PATTERN.test(siblingId) || siblingId === id) continue;
+    if (siblingId.length > MAX_TASK_ID_LENGTH || !NAME_PATTERN.test(siblingId) || siblingId === id) continue;
     const sibling = readTaskById(stateRoot, teamName, siblingId, logger);
-    const blockedBy = Array.isArray(sibling.blockedBy) ? sibling.blockedBy.map(String) : [];
+    const blockedBy = normalizeDependencyReferences(sibling.blockedBy);
     if (blockedBy.includes(id)) blocks.push(siblingId);
   }
   blocks.sort();
@@ -291,6 +325,10 @@ function writeTaskById(stateRoot, teamName, id, task, options) {
   // The mirrored record carries the same canonical id as its filename even
   // when the caller handed us a padded valid id.
   payload.id = id;
+  // Direct writes bypass canonicalTask, and a merge may carry a legacy value
+  // from disk. Normalize blockedBy here too so padded refs are written in
+  // canonical form and invalid/non-string/overlong entries are never mirrored.
+  payload.blockedBy = normalizeDependencyReferences(payload.blockedBy);
   payload.blocks = derivedBlocks(stateRoot, teamName, id);
   const depth = metadataDepth(payload.metadata);
   if (depth > MAX_METADATA_DEPTH) {
@@ -310,7 +348,7 @@ function writeTaskById(stateRoot, teamName, id, task, options) {
   // and atomically renames. A refused write creates/tightens nothing unsafe.
   // Its default name is cryptographically random, so no caller-supplied or
   // predictable temporary suffix can be pre-planted by another process.
-  writeStateFileAtomic(stateRoot, ['tasks', teamName, id + '.json'], JSON.stringify(payload, null, 2) + '\n', {
+  writeStateFileAtomic(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX], JSON.stringify(payload, null, 2) + '\n', {
     mode: FILE_MODE,
   });
   return file;
@@ -342,7 +380,7 @@ function removeTaskById(stateRoot, teamName, id) {
     // The confined remover refuses symlinked components/leaf without following
     // or unlinking the victim; cleanup is a quiet no-op on any refusal. The
     // board is the source of truth, so a stale mirror waits for a later repair.
-    removeStateFile(stateRoot, ['tasks', teamName, id + '.json']);
+    removeStateFile(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX]);
   } catch {
     // An unsafe id never produced a file, so there is nothing to remove.
   }
@@ -387,8 +425,8 @@ export function canonicalTask(source, metadata) {
     description: String(source?.description ?? ''),
     status: String(source?.status ?? 'pending'),
     owner: ownerNameOf(source),
-    blockedBy: list(source?.blockedBy),
-    blocks: list(source?.blocks),
+    blockedBy: normalizeDependencyReferences(source?.blockedBy),
+    blocks: normalizeDependencyReferences(source?.blocks),
     writeScopes: list(source?.writeScopes),
     revision: Number.isFinite(source?.revision) ? source.revision : 0,
     metadata: { ...meta },

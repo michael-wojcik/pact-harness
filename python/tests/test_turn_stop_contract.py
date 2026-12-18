@@ -11,6 +11,7 @@ from pact_harness.contract import (
     DIRECTIVE_CAPABILITIES,
     ENVELOPE_VERSIONS,
     TURN_STOP_CAPABILITY,
+    TURN_STOP_GATE_MAX_CHARS,
     TURN_STOP_REASON_MAX_CHARS,
     Directive,
     EnvelopeMeta,
@@ -55,6 +56,7 @@ def test_v1_bytes_unchanged() -> None:
     assert TURN_STOP_CAPABILITY == "turn_stop"
     assert DIRECTIVE_CAPABILITIES == {1: frozenset(), 2: frozenset({"turn_stop"})}
     assert TURN_STOP_REASON_MAX_CHARS == 2000
+    assert TURN_STOP_GATE_MAX_CHARS == 200
     legacy_bytes = json.dumps(LEGACY_WIRE, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     envelope = envelope_for(meta(), (Directive.deny("blocked", rule="dispatch_gate"),))
     assert type(envelope) is EnvelopeV1
@@ -141,7 +143,14 @@ def test_turn_stop_field_validation() -> None:
         {"kind": "turn_stop", "continue": False, "stop_reason": "x" * 2001},
         {"kind": "turn_stop", "continue": False, "stop_reason": "x", "extra": 1},
         {"kind": "turn_stop", "continue": False, "stop_reason": "x", "reason": "not allowed"},
-        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": "dispatch_gate"},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": ""},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": "   \t\n"},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": 7},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": ["dispatch_gate"]},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": {"name": "dispatch_gate"}},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": True},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": "g" * 201},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": "\U0001f600" * 201},
     ]
     for raw in malformed:
         with pytest.raises(ContractError):
@@ -152,9 +161,31 @@ def test_turn_stop_field_validation() -> None:
     # Unknown dataclass keyword is a TypeError; known non-turn_stop fields fail cleanly.
     with pytest.raises(TypeError):
         Directive(kind="turn_stop", continue_=False, stop_reason="x", extra=1)
-    for field_name in ("reason", "gate"):
+    for field_name in ("reason",):
         with pytest.raises(ContractError, match="do not belong to kind"):
             Directive(kind="turn_stop", continue_=False, stop_reason="x", **{field_name: "x"})
+    # An absent/null attribution is schema-valid legacy output; a present gate
+    # is an optional additive non-blank code-point-bounded hook name.
+    plain = Directive.turn_stop("x")
+    assert plain.gate is None
+    assert "gate" not in plain.to_dict()
+    assert Directive.from_dict({"kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": None}) == plain
+    attributed = Directive.turn_stop("x", gate="acceptance_stall_launcher")
+    assert attributed.gate == "acceptance_stall_launcher"
+    assert attributed.to_dict() == {
+        "kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": "acceptance_stall_launcher"
+    }
+    assert Directive.from_dict(attributed.to_dict()) == attributed
+    for bound_gate in ("g" * TURN_STOP_GATE_MAX_CHARS, "\U0001f600" * TURN_STOP_GATE_MAX_CHARS):
+        bounded = Directive.turn_stop("x", gate=bound_gate)
+        assert bounded.gate == bound_gate
+        assert len(bounded.gate) == TURN_STOP_GATE_MAX_CHARS
+        wire = EnvelopeV2(meta=meta(), directives=(bounded,)).to_dict()
+        assert wire["directives"][0]["gate"] == bound_gate
+        assert loads_envelope(json.dumps(wire, ensure_ascii=False)) == EnvelopeV2(meta=meta(), directives=(bounded,))
+    for bad_gate in ("", "  \t\n", "g" * 201, "\U0001f600" * 201, 7, True, ["g"], {"gate": "g"}):
+        with pytest.raises(ContractError):
+            Directive.turn_stop("x", gate=bad_gate)
     # Constructor-only constraints.
     with pytest.raises(ContractError, match="continue"):
         Directive.turn_stop("x", continue_=True)
@@ -164,6 +195,10 @@ def test_turn_stop_field_validation() -> None:
         Directive.turn_stop("x" * 2001)
     with pytest.raises(ContractError, match="do not belong to kind"):
         Directive(kind="allow", continue_=False, stop_reason="x")
+    # The optional attribution is exclusive to turn_stop, not a general deny
+    # or legacy-carrier field.
+    with pytest.raises(ContractError, match="do not belong to kind"):
+        Directive.from_dict({"kind": "deny", "reason": "no" , "gate": "dispatch_gate"})
     # v2 rejects an unknown directive kind explicitly.
     with pytest.raises(ContractError, match="is not one of"):
         Directive.from_dict({"kind": "future_kind"})
@@ -197,9 +232,21 @@ def test_v2_rejects_malformed_turn_stop_on_wire() -> None:
         {"kind": "turn_stop", "continue": False, "stop_reason": "x" * 2001},
         {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "extra": True},
         {"kind": "turn_stop", "continue": False},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": ""},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": "   "},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": 12},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": ["hook"]},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": "g" * 201},
+        {"kind": "turn_stop", "continue": False, "stop_reason": "ok", "gate": "\U0001f600" * 201},
     ):
         with pytest.raises(ContractError):
             envelope_from_dict({**base, "directives": [directive]})
+    # A wire stop carrying valid attribution is accepted and survives codec.
+    attributed_wire = {**base, "directives": [{**base["directives"][0], "gate": "acceptance_stall_launcher"}]}
+    decoded = envelope_from_dict(attributed_wire)
+    assert decoded.directives[0].gate == "acceptance_stall_launcher"
+    assert loads_envelope(json.dumps(attributed_wire)) == decoded
+    assert decoded.to_dict() == attributed_wire
     # Unknown top-level fields are still rejected in v2.
     with pytest.raises(ContractError, match="unknown field"):
         envelope_from_dict({**base, "extra": 1})

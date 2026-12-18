@@ -227,6 +227,9 @@ export const DIRECTIVE_KINDS = Object.freeze([
 /** Policy bound for turn_stop.stop_reason (mirrors the Python contract). */
 export const TURN_STOP_REASON_MAX_CHARS = 2000;
 
+/** Policy bound for the optional origin gate named by turn_stop (R17b B-1). */
+export const TURN_STOP_GATE_MAX_CHARS = 200;
+
 /** Policy bound for one additive advisory rendering. */
 export const ADVISORY_TEXT_MAX_CHARS = 4000;
 
@@ -237,7 +240,6 @@ const ENVELOPE_VERSIONS = Object.freeze({
   2: Object.freeze({ directives: Object.freeze([TURN_STOP_CAPABILITY]) }),
 });
 const ENVELOPE_KEYS = new Set(['v', 'directives', 'meta']);
-const TURN_STOP_KEYS = new Set(['kind', 'continue', 'stop_reason']);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -281,7 +283,7 @@ const DIRECTIVE_KIND_FIELDS = Object.freeze({
   compact_instructions: new Set(['text']),
   silent: new Set(),
   hook_error: new Set(['hook', 'stage', 'message', 'fatal']),
-  turn_stop: new Set(['continue', 'stop_reason']),
+  turn_stop: new Set(['continue', 'stop_reason', 'gate']),
 });
 const DIRECTIVE_KIND_REQUIRED = Object.freeze({
   deny: new Set(['reason']),
@@ -410,6 +412,17 @@ function validateDirective(directive, label) {
     if (codePointLength(directive.stop_reason) > TURN_STOP_REASON_MAX_CHARS) {
       return `${label}.stop_reason must be a non-empty string of at most ${TURN_STOP_REASON_MAX_CHARS} characters`;
     }
+    // Attribution is additive on v2 turn_stop only (R17b B-1). It is optional
+    // for legacy wire compatibility, but when present it is strict and
+    // bounded; runtime policy never infers it from another directive.
+    if (directive.gate !== undefined && directive.gate !== null) {
+      if (directive.gate.trim().length === 0) {
+        return `${label}.gate must not be blank`;
+      }
+      if (codePointLength(directive.gate) > TURN_STOP_GATE_MAX_CHARS) {
+        return `${label}.gate must be a non-empty string of at most ${TURN_STOP_GATE_MAX_CHARS} characters`;
+      }
+    }
   }
   return null;
 }
@@ -457,26 +470,35 @@ export function validateEnvelope(envelope) {
 
 /**
  * Typed turn-stop intent for a validated v2 envelope, else null.
- * Exposes only {continue:false, stopReason}; callers never trust raw input.
+ * Exposes only {continue:false, stopReason, gate}; gate is the validated
+ * attribution carried by this directive, or null when a legacy stop did not
+ * name an origin. Callers never trust raw input and never infer attribution
+ * from a refusal, joined meta.hook, or the stop reason text.
  */
 export function turnStopOf(envelope) {
   const checked = validateEnvelope(envelope);
   if (!checked.ok || checked.v !== 2) return null;
   const directive = checked.directives.find((item) => item.kind === 'turn_stop');
   if (!directive) return null;
-  return { continue: false, stopReason: directive.stop_reason };
+  return {
+    continue: false,
+    stopReason: directive.stop_reason,
+    gate: typeof directive.gate === 'string' ? directive.gate : null,
+  };
 }
 
-/** Stable, sanitized hook/gate attribution for turn-stop diagnostics. */
+/**
+ * Stable, sanitized hook/gate attribution for turn-stop diagnostics.
+ * Only the validated turn_stop directive's own gate attests origin. A legacy
+ * unattributed stop yields gate:null even when a refusal or fallback is given.
+ */
 export function turnStopAttribution(envelope, fallback = {}) {
   const meta = isPlainObject(envelope?.meta) ? envelope.meta : {};
   const hook = boundAdvisoryText(meta.hook ?? fallback.hook ?? 'unknown', 200);
-  const directives = Array.isArray(envelope?.directives) ? envelope.directives : [];
-  const refusal = directives.find((item) => item?.kind === 'deny' || item?.kind === 'block');
-  const gate = boundAdvisoryText(
-    fallback.gate ?? refusal?.gate ?? refusal?.rule ?? directiveGate(refusal) ?? hook,
-    200,
-  );
+  const stop = turnStopOf(envelope);
+  const gate = stop?.gate === null || stop?.gate === undefined
+    ? null
+    : boundAdvisoryText(stop.gate, TURN_STOP_GATE_MAX_CHARS);
   return { hook, gate };
 }
 

@@ -995,8 +995,8 @@ def _assert_final_sidecar_binding(
     actual_f01_sha: str,
     runtime_receipt: dict,
     *,
-    plan_revision: int = 18,
-    audit_round: str = "round16",
+    plan_revision: int = 19,
+    audit_round: str = "round17",
 ) -> None:
     """Validate a truthful final sidecar against the exact current source.
 
@@ -1036,7 +1036,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 18)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 19)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1086,11 +1086,12 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
         # Round-10 evidence). Its metadata is never treated as current proof,
         # and the actual on-disk official receipt must independently be
         # well-formed and fail binding to the live working tree. Revisions 14
-        # and 15 retain their own historical records: 14 is Round-12 and 15 is
-        # Round-13. A revision-15 snapshot is current only through final_bound
-        # above; otherwise it is deliberately recognized as superseded after
-        # Round-14 tracked edits, never promoted or rewritten.
-        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 17: ("round15", 345)}.get(payload["plan"]["revision"])
+        # through 18 retain their own historical records: 14 is Round-12, 15
+        # is Round-13, 16 is Round-14, 17 is Round-15 and 18 is Round-16.
+        # Revision 19 is the current Round-17 contract. Any snapshot is current
+        # only through final_bound above; otherwise it is deliberately
+        # recognized as superseded, never promoted or rewritten.
+        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 16: ("round14", 345), 17: ("round15", 345), 18: ("round16", 345)}.get(payload["plan"]["revision"])
         assert historical_round is not None and payload["plan"]["path"] == "docs/plans/dsh-behavioral-parity-remediation.md"
         round_name, expected_files = historical_round
         assert final_audit_run == f"final-{round_name}-{binding['sourceTreeSha256'][:8]}"
@@ -1122,10 +1123,15 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     corrections = payload["corrections"]
     ids = [item["id"] for item in corrections]
     assert ids == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
+    # The fresh Round-17 F05 contract has 18 predicates (two positive origin-
+    # attribution controls); the historical Round-16 receipt/sidecar remains
+    # 16. Recognize the current on-disk generation by its strict live-source
+    # binding, never by weakening or skipping the receipt validation.
+    actual_f01_is_live_bound = runtime_receipt["baseline"]["sourceTreeSha256"] == current["sha256"]
     actual_predicate_counts = {
         "EV-RUNTIME-F01-ARMS": 801,
         "EV-RUNTIME-D7-CALLS": 209,
-        "EV-BOUND-F05": 16,
+        "EV-BOUND-F05": 18 if final_bound or actual_f01_is_live_bound else 16,
         "EV-BOUND-D08": 11,
     }
     for correction in corrections:
@@ -1364,7 +1370,7 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
 def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings() -> None:
     """Regression for the P1 final-bound contract mismatch (F-R13-SEC-01).
 
-    Round-16 controls with plan revision 18 and audit run final-round16-;
+    Round-17 controls with plan revision 19 and audit run final-round17-;
     explicit historical arguments keep the superseded Round-13 contract
     (revision 15, audit run final-round13-) regression-checked. The candidate
     here is only an in-memory copy; the excluded sidecar and official receipts
@@ -1400,15 +1406,15 @@ def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings
         audit_round="round13",
     )
 
-    # Current contract defaults must track Revision 18 / Round 16. This is a
+    # Current contract defaults must track Revision 19 / Round 17. This is a
     # genuinely shaped in-memory candidate bound to the actual on-disk receipt;
     # it never claims that receipt is the final Round-16 official emission.
     current_candidate = deepcopy(candidate)
-    current_candidate["plan"]["revision"] = 18
-    current_candidate["finalEvidenceAudit"]["run"] = f"final-round16-{current['sha256'][:8]}"
+    current_candidate["plan"]["revision"] = 19
+    current_candidate["finalEvidenceAudit"]["run"] = f"final-round17-{current['sha256'][:8]}"
     _assert_final_sidecar_binding(current_candidate, current, actual_sha, runtime_receipt)
     old_default = deepcopy(current_candidate)
-    old_default["plan"]["revision"] = 17
+    old_default["plan"]["revision"] = 18
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(old_default, current, actual_sha, runtime_receipt)
 

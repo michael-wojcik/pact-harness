@@ -10,9 +10,9 @@ from pact_harness.contract import TURN_STOP_REASON_MAX_CHARS
 from pact_harness.runtime.decode import TURN_STOP_MISSING_REASON, decode_hook_output
 
 
-def run(payload, *, exit_code=0):
+def run(payload, *, exit_code=0, hook="sample_hook"):
     data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
-    return decode_hook_output(hook="sample_hook", exit_code=exit_code, stdout=data, stderr=b"")
+    return decode_hook_output(hook=hook, exit_code=exit_code, stdout=data, stderr=b"")
 
 
 def kinds(decoded):
@@ -25,10 +25,12 @@ def test_continue_false_emits_turn_stop() -> None:
     directive = decoded.directives[0]
     assert directive.continue_ is False
     assert directive.stop_reason == "context budget exhausted"
+    assert directive.gate == "sample_hook"
     assert directive.to_dict() == {
         "kind": "turn_stop",
         "continue": False,
         "stop_reason": "context budget exhausted",
+        "gate": "sample_hook",
     }
 
 
@@ -50,6 +52,7 @@ def test_call5_combined_deny_turn_stop() -> None:
     assert deny.rule == "sample_hook"
     assert turn_stop.continue_ is False
     assert turn_stop.stop_reason == "stop after refusal"
+    assert turn_stop.gate == "sample_hook"
 
 
 def test_unicode_astral_reason_bound_is_code_points_and_never_split() -> None:
@@ -92,6 +95,7 @@ def test_stop_only_not_silent() -> None:
     assert kinds(decoded) == ["turn_stop"]
     assert decoded.directives[0].continue_ is False
     assert decoded.directives[0].stop_reason == TURN_STOP_MISSING_REASON == "(no stopReason supplied)"
+    assert decoded.directives[0].gate == "sample_hook"
 
     # stopReason alone is not a stop request; an ordinary payload stays silent.
     assert kinds(run({"stopReason": "just a reason"})) == ["silent"]
@@ -142,3 +146,38 @@ def test_existing_decisions_coexist_with_turn_stop() -> None:
 def test_refusing_exit_with_continue_false_keeps_deny_first() -> None:
     decoded = run({"continue": False, "stopReason": "gate refused"}, exit_code=2)
     assert kinds(decoded) == ["deny", "turn_stop"]
+    assert decoded.directives[1].gate == "sample_hook"
+
+
+def test_stop_attribution_comes_only_from_the_actual_decoding_hook() -> None:
+    # A payload cannot name, spoof, or erase the emitting hook. Its metadata
+    # fields are ordinary hook output keys, never provenance.
+    for hook in ("acceptance_stall_launcher", "stop_background_gate", "turn_stop_fixture"):
+        payload = {
+            "continue": False,
+            "stopReason": "authored stop",
+            "gate": "merge_guard_pre",
+            "rule": "merge_guard_pre",
+            "hook": "merge_guard_pre",
+            "meta": {"hook": "merge_guard_pre"},
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "unrelated first refusal",
+                "gate": "merge_guard_pre",
+            },
+        }
+        decoded = run(payload, hook=hook)
+        assert kinds(decoded) == ["deny", "turn_stop"]
+        assert decoded.directives[0].rule == hook
+        assert decoded.directives[1].gate == hook
+        assert decoded.directives[1].stop_reason == "authored stop"
+    # Even the adapter-supplied missing-reason fallback remains attributable.
+    fallback = run({"continue": False, "gate": "merge_guard_pre"}, hook="acceptance_stall_launcher")
+    assert fallback.directives[0].stop_reason == TURN_STOP_MISSING_REASON
+    assert fallback.directives[0].gate == "acceptance_stall_launcher"
+    # Non-stops remain non-stops when a payload carries gate-like fields;
+    # an inject's gate is still the actual decoding hook, not payload text.
+    ordinary = run({"hookSpecificOutput": {"additionalContext": "advice"}, "gate": "acceptance_stall_launcher"}, hook="ordinary_gate")
+    assert kinds(ordinary) == ["inject"]
+    assert ordinary.directives[0].gate == "ordinary_gate"

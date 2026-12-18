@@ -460,10 +460,26 @@ def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_r
     assert "not a live host ctx.jobs observation" in f04_observed["observation"]["boundary"]
     assert f04_observed["observation"]["reachability"]["livePactPluginContextJobsService"] == "not-observed"
     assert f04_observed["observation"]["reachability"]["liveLlmTurnSteering"] == "not-observed"
-    f05_observed = _json(root / "receipts/EV-BOUND-F05.json")["observed"]
+    f05_receipt = _json(root / "receipts/EV-BOUND-F05.json")
+    f05_observed = f05_receipt["observed"]
     assert f05_observed["observation"]["liveInstalledHostInvocation"] is False
     assert "NOT a live installed-host invocation" in f05_observed["observation"]["boundary"]
     assert "PACT_TURN_STOP_GUIDANCE" in f05_observed["warningText"]
+    f05_predicates = f05_receipt["comparison"]["predicateResults"]
+    assert len(f05_predicates) == 18 and all(f05_predicates.values())
+    assert f05_predicates["call5TurnStopGateAttributionExact"] is True
+    assert f05_predicates["call5StructuredWarningGateAndShadowExact"] is True
+    f05_controls = f05_observed["observation"]["controls"]
+    assert len(f05_controls) == 14 and all(f05_controls.values())
+    raw_call5 = f05_observed["observation"]["realWorkerCall5"]
+    raw_turn_stop = [d for d in raw_call5["directives"] if d.get("kind") == "turn_stop"]
+    assert len(raw_turn_stop) == 1 and raw_turn_stop[0]["gate"] == "acceptance_stall_launcher"
+    warning_prefix = "pact-dsh: turn_stop_requested "
+    warning_lines = [line for line in raw_call5["newWarnings"] if line.startswith(warning_prefix)]
+    assert len(warning_lines) == 1
+    raw_warning = json.loads(warning_lines[0][len(warning_prefix):])
+    assert raw_warning["gate"] == raw_turn_stop[0]["gate"] == "acceptance_stall_launcher"
+    assert raw_warning["shadowed"] is False
     ext = _json(root / "receipts/EV-BOUND-EVIDENCE.json")["observed"]
     assert ext["externalLimit"].startswith("closed_documented_external_limit:")
     assert "not" in ext["warningText"].lower() and "fabricat" in ext["warningText"].lower()
@@ -523,6 +539,9 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert f05["liveInstalledHostInvocation"] is False and f05["controlledSyntheticToolName"] == "Write"
     assert "controlled synthetic canonical tools/pre-execute" in f05["boundary"] and "NOT a live installed-host invocation" in f05["boundary"]
     assert "direct ctx.emit" in f05["controlKind"] and "real pinned-hook worker" in f05["controlKind"]
+    assert len(f05["checks"]) == 14
+    assert f05["checks"]["call5TurnStopGateAttributionExact"] is True
+    assert f05["checks"]["call5StructuredWarningGateAndShadowExact"] is True
     disclosure = f05["controlDisclosure"]
     assert "does not invoke the installed DSH tool pipeline" in disclosure and "does not write a file" in disclosure
     assert "does not claim an installed-host invocation or live host turn termination" in disclosure
@@ -534,9 +553,20 @@ def test_boundary_installed_host_contracts_and_worker_controls_validated(boundar
     assert "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher):" in last["decision"]["reason"]
     assert "Stop now instead of retrying or calling more tools." in last["decision"]["reason"]
     assert last["envelope"]["v"] == 2
-    assert any(d == {"kind": "turn_stop", "continue": False, "stop_reason": f05["calls"][4]["envelope"]["directives"][2]["stop_reason"]} for d in last["envelope"]["directives"] if d.get("kind") == "turn_stop")
+    assert any(d == {"kind": "turn_stop", "continue": False, "stop_reason": f05["calls"][4]["envelope"]["directives"][2]["stop_reason"], "gate": "acceptance_stall_launcher"} for d in last["envelope"]["directives"] if d.get("kind") == "turn_stop")
+    turn_stops = [d for d in last["envelope"]["directives"] if d.get("kind") == "turn_stop"]
+    assert len(turn_stops) == 1 and turn_stops[0]["gate"] == "acceptance_stall_launcher"
     assert any(d.get("kind") == "deny" and d.get("rule") == "acceptance_stall_launcher" for d in last["envelope"]["directives"])
     assert any("pact-dsh: turn_stop_requested " in w and '"shadowed":false' in w for w in last["newWarnings"])
+    # Origin attribution comes only from the exact gate field in the validated
+    # turn_stop intent; parse the structured warning independently of key order.
+    warning_prefix = "pact-dsh: turn_stop_requested "
+    structured = [json.loads(w[len(warning_prefix):]) for w in last["newWarnings"] if w.startswith(warning_prefix)]
+    assert len(structured) == 1
+    assert structured[0]["gate"] == turn_stops[0]["gate"] == "acceptance_stall_launcher"
+    assert structured[0]["shadowed"] is False
+    top_level = [json.loads(w[len(warning_prefix):]) for w in f05["warnings"] if w.startswith(warning_prefix)]
+    assert top_level == structured
     assert "PACT_TURN_STOP_GUIDANCE" in f05["warningText"]
     # Real worker F04: controlled installed-shaped job fixtures traverse the real
     # adapter wire and real pinned-hook worker; no live ctx.jobs or LLM steering is claimed.
@@ -1056,6 +1086,67 @@ def test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad
     forged = copy.deepcopy(report)
     forged["f05"]["calls"][4]["decision"]["reason"] = "hook asked to stop"
     bad(forged)
+
+    # F05 additive B-1 attribution: the bounded directive gate and the
+    # structured warning gate must be exact, with a strictly false boolean
+    # shadowed flag. Raw payload mutation must fail even when check booleans
+    # remain true, and each new check must also be required and true.
+    attributed_gate = "acceptance_stall_launcher"
+    warning_prefix = "pact-dsh: turn_stop_requested "
+
+    def turn_stop_directive(mutated):
+        return next(d for d in mutated["f05"]["calls"][4]["envelope"]["directives"] if d.get("kind") == "turn_stop")
+
+    for check_name in ("call5TurnStopGateAttributionExact", "call5StructuredWarningGateAndShadowExact"):
+        for omit in (False, True):
+            forged = copy.deepcopy(report)
+            if omit:
+                del forged["f05"]["checks"][check_name]
+            else:
+                forged["f05"]["checks"][check_name] = False
+            bad(forged)
+    forged = copy.deepcopy(report)
+    del turn_stop_directive(forged)["gate"]
+    bad(forged)
+    for malformed_gate in (None, "", "   ", "wrong_gate", "acceptance_stall_launcher ", "acceptance_stall_launcher\n",
+                           "x" * 201, 1, True, [attributed_gate], {"gate": attributed_gate}):
+        forged = copy.deepcopy(report)
+        turn_stop_directive(forged)["gate"] = malformed_gate
+        bad(forged)
+
+    original_warning_line = next(w for w in report["f05"]["calls"][4]["newWarnings"] if w.startswith(warning_prefix))
+    original_warning = json.loads(original_warning_line[len(warning_prefix):])
+    assert original_warning["gate"] == attributed_gate and original_warning["shadowed"] is False
+
+    def mutated_warning_lines(**changes):
+        payload = copy.deepcopy(original_warning)
+        for key, value in changes.items():
+            if value is _DELETE:
+                payload.pop(key)
+            else:
+                payload[key] = value
+        return [warning_prefix + json.dumps(payload, separators=(",", ":"))]
+
+    _DELETE = object()
+    bad_warning_lists = [
+        [], ["pact-dsh: another warning"], [warning_prefix + "not-json"], [warning_prefix + "null"],
+        [warning_prefix + "[]"], [original_warning_line, original_warning_line],
+    ]
+    for key, malformed_values in (
+        ("gate", (None, "", "   ", "wrong_gate", "acceptance_stall_launcher ", "acceptance_stall_launcher\n",
+                  "x" * 201, 1, True, [attributed_gate], {"gate": attributed_gate})),
+        ("shadowed", (None, True, 0, 1, "false", [], {})),
+    ):
+        bad_warning_lists.append(mutated_warning_lines(**{key: _DELETE}))
+        bad_warning_lists.extend(mutated_warning_lines(**{key: value}) for value in malformed_values)
+    for surface in ("newWarnings", "warnings"):
+        for mutated_lines in bad_warning_lists:
+            forged = copy.deepcopy(report)
+            if surface == "newWarnings":
+                forged["f05"]["calls"][4]["newWarnings"] = copy.deepcopy(mutated_lines)
+            else:
+                forged["f05"]["warnings"] = copy.deepcopy(mutated_lines)
+            bad(forged)
 
     # F07: truthful controlled-synthetic disclosure; installed rc.4 DTO authority.
     for field, value in (("liveInstalledHostToolInvocation", True), ("liveFileEdits", True),

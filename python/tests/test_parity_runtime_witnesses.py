@@ -74,6 +74,22 @@ def _arm(trace, name):
     return next(a for a in trace["arms"] if a["arm"] == name)
 
 
+_MISSING = object()
+
+
+def _turn_stop_from_call(call):
+    stops = [d for d in call["evaluations"][0]["directives"] if isinstance(d, dict) and d.get("kind") == "turn_stop"]
+    assert len(stops) == 1
+    return stops[0]
+
+
+def _mutate_gate(mapping, gate):
+    if gate is _MISSING:
+        mapping.pop("gate", None)
+    else:
+        mapping["gate"] = gate
+
+
 def test_token_roles_and_strict_decision_helpers():
     base = "merge-authorized-100-abcd"
     assert rw.roles(["/x/" + base, "/x/" + base + ".use-1", "/x/" + base + ".consumed"]) == ["base", "consumed", "use-1"]
@@ -454,8 +470,21 @@ def test_d7_fresh_real_bridge_threshold_and_rendering_all_pass(traces):
     assert observed["enforceReturned"] == ["__next__", "__next__", "deny", "deny", "deny", "deny"]
     assert observed["shadowReturned"] == ["__next__"] * 6
     assert observed["pinnedStopReasonLength"] == 1265
+    assert observed["requiredTurnStopGate"] == "acceptance_stall_launcher" == rw.TURN_STOP_GATE
+    expected_gates = {mode: {"5": "acceptance_stall_launcher", "6": "acceptance_stall_launcher"} for mode in ("enforce", "shadow")}
+    assert observed["turnStopGates"] == expected_gates
     assert observed["scenarios"]["enforce"]["stateSequence"] == [[1, False], [2, False], [3, True], [4, True], [5, True], [5, True]]
     assert observed["scenarios"]["shadow"]["stateSequence"] == observed["scenarios"]["enforce"]["stateSequence"]
+    for mode in ("enforce", "shadow"):
+        for call_no in (5, 6):
+            call = traces["d7"]["scenarios"][mode]["calls"][call_no - 1]
+            stop = _turn_stop_from_call(call)
+            assert set(stop) == {"kind", "continue", "stop_reason", "gate"}
+            assert stop["kind"] == "turn_stop" and stop["continue"] is False
+            assert stop["gate"] == rw.TURN_STOP_GATE
+            tlog = next(l for l in call["logs"] if l["message"].startswith(rw.TURN_LOG_PREFIX))
+            payload = json.loads(tlog["message"][len(rw.TURN_LOG_PREFIX):])
+            assert payload["gate"] == rw.TURN_STOP_GATE
 
 
 def test_d7_rejects_early_turn_stop_at_call4(traces):
@@ -488,18 +517,99 @@ def test_d7_rejects_missing_or_tampered_guidance_and_extra_host_fields(traces):
 
 def test_d7_rejects_invalid_turn_stop_continue_or_reason(traces):
     bad = copy.deepcopy(traces["d7"])
-    turn = next(d for d in bad["scenarios"]["enforce"]["calls"][4]["evaluations"][0]["directives"] if d.get("kind") == "turn_stop")
+    turn = _turn_stop_from_call(bad["scenarios"]["enforce"]["calls"][4])
     turn["continue"] = True
     preds, _ = rw.evaluate_d7(bad)
     assert preds["d7.enforce.call5.exactly_one_valid_v2_turn_stop"] is False
     assert preds["d7.cross.call5.same_turn_stop_intent_in_both_modes"] is False
 
     bad2 = copy.deepcopy(traces["d7"])
-    turn2 = next(d for d in bad2["scenarios"]["enforce"]["calls"][4]["evaluations"][0]["directives"] if d.get("kind") == "turn_stop")
+    turn2 = _turn_stop_from_call(bad2["scenarios"]["enforce"]["calls"][4])
     turn2["stop_reason"] = "tampered reason"
     preds2, _ = rw.evaluate_d7(bad2)
     assert preds2["d7.enforce.call5.exactly_one_valid_v2_turn_stop"] is False
+    assert preds2["d7.cross.call5.same_turn_stop_intent_in_both_modes"] is False
     assert preds2["d7.enforce.call5.enforced_deny_with_exact_stop_guidance_only"] is False
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [
+        pytest.param(_MISSING, id="missing"),
+        pytest.param(None, id="null"),
+        pytest.param("", id="empty"),
+        pytest.param("  \t\n", id="whitespace-only"),
+        pytest.param("wrong_gate", id="wrong-origin"),
+        pytest.param("x" * 201, id="overlong"),
+        pytest.param(123, id="non-string-integer"),
+        pytest.param(True, id="non-string-boolean"),
+        pytest.param(["acceptance_stall_launcher"], id="non-string-list"),
+    ],
+)
+def test_d7_rejects_missing_or_invalid_fresh_turn_stop_gate(traces, gate):
+    for mode in ("enforce", "shadow"):
+        for call_no in (5, 6):
+            bad = copy.deepcopy(traces["d7"])
+            turn = _turn_stop_from_call(bad["scenarios"][mode]["calls"][call_no - 1])
+            _mutate_gate(turn, gate)
+            preds, observed = rw.evaluate_d7(bad)
+            p = f"d7.{mode}.call{call_no}"
+            assert preds[f"{p}.exactly_one_valid_v2_turn_stop"] is False, (mode, call_no, gate)
+            assert preds[f"d7.cross.call{call_no}.same_turn_stop_intent_in_both_modes"] is False, (mode, call_no, gate)
+            assert observed["allPredicatesPassed"] is False
+            other = "shadow" if mode == "enforce" else "enforce"
+            assert preds[f"d7.{other}.call{call_no}.exactly_one_valid_v2_turn_stop"] is True
+
+
+def test_turn_stop_gate_validator_is_strict_and_counts_unicode_code_points():
+    assert rw.valid_turn_stop_gate("acceptance_stall_launcher") is True
+    for gate in (None, "", "   ", "wrong_gate", "acceptance_stall_launcher ", "x" * 201, 1, True, ["acceptance_stall_launcher"]):
+        assert rw.valid_turn_stop_gate(gate) is False, gate
+    # Python counts astral characters as one Unicode code point each; a
+    # 201-code-point string is still rejected and cannot spoof the 25-code-
+    # point expected origin.
+    assert rw.valid_turn_stop_gate("\U0001f600" * 201) is False
+    assert len("\U0001f600" * 201) == 201
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+@pytest.mark.parametrize("call_no", [5, 6])
+def test_d7_rejects_cross_mode_turn_stop_gate_difference(traces, mode, call_no):
+    bad = copy.deepcopy(traces["d7"])
+    turn = _turn_stop_from_call(bad["scenarios"][mode]["calls"][call_no - 1])
+    turn["gate"] = "different_gate"
+    preds, observed = rw.evaluate_d7(bad)
+    assert preds[f"d7.{mode}.call{call_no}.exactly_one_valid_v2_turn_stop"] is False
+    other = "shadow" if mode == "enforce" else "enforce"
+    assert preds[f"d7.{other}.call{call_no}.exactly_one_valid_v2_turn_stop"] is True
+    assert preds[f"d7.cross.call{call_no}.same_turn_stop_intent_in_both_modes"] is False
+    assert observed["allPredicatesPassed"] is False
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+@pytest.mark.parametrize(
+    "gate",
+    [
+        pytest.param(_MISSING, id="missing"),
+        pytest.param(None, id="null"),
+        pytest.param("", id="empty"),
+        pytest.param("wrong_gate", id="wrong-origin"),
+        pytest.param("x" * 201, id="overlong"),
+        pytest.param(123, id="non-string"),
+    ],
+)
+def test_d7_rejects_unattributed_or_invalid_gate_in_structured_stop_log(traces, mode, gate):
+    bad = copy.deepcopy(traces["d7"])
+    call = bad["scenarios"][mode]["calls"][4]
+    tlog = next(l for l in call["logs"] if l["message"].startswith(rw.TURN_LOG_PREFIX))
+    payload = json.loads(tlog["message"][len(rw.TURN_LOG_PREFIX):])
+    _mutate_gate(payload, gate)
+    tlog["message"] = rw.TURN_LOG_PREFIX + json.dumps(payload)
+    preds, observed = rw.evaluate_d7(bad)
+    predicate = "exactly_one_enforced_turn_stop_log" if mode == "enforce" else "shadow_logs_intent_as_shadowed"
+    assert preds[f"d7.{mode}.call5.{predicate}"] is False, (mode, gate)
+    assert preds[f"d7.{mode}.call5.exactly_one_valid_v2_turn_stop"] is True
+    assert observed["allPredicatesPassed"] is False
 
 
 def test_d7_rejects_shadow_steering_and_false_shadow_log(traces):
@@ -579,6 +689,13 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
                 assert rw.sha_bytes(legacy_archive.read_bytes()) == rw.LEGACY_TOOLS_SHA256
                 assert rec["comparison"]["predicateResults"]["f01.legacy_control.old_d5ae_normalizer_fails_to_retire_token"] is True
                 assert rec["observed"]["legacyNormalizerControl"]["oldNormalizedOutput"]["value"]["kind"] == "foreground"
+            else:
+                assert rec["comparison"]["predicateResults"]["d7.enforce.call5.exactly_one_valid_v2_turn_stop"] is True
+                assert rec["comparison"]["predicateResults"]["d7.shadow.call6.exactly_one_valid_v2_turn_stop"] is True
+                assert rec["observed"]["turnStopGates"] == {
+                    "enforce": {"5": "acceptance_stall_launcher", "6": "acceptance_stall_launcher"},
+                    "shadow": {"5": "acceptance_stall_launcher", "6": "acceptance_stall_launcher"},
+                }
             script = root / rec["script"]["archivePath"]
             assert script.exists()
             assert (script.stat().st_mode & 0o777) == 0o444

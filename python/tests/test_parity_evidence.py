@@ -18,6 +18,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import pytest
@@ -2950,7 +2951,7 @@ def test_real_sigterm_after_spawn_and_readers_is_structured_rc86_and_group_reape
         assert len(lines) == 1
         payload = json.loads(lines[0])
         assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
-        assert payload["processCleanupFailed"] is True
+        assert payload["processCleanupFailed"] is True and payload["ownedGroupVerified"] is True
         assert "interrupted during setup" in payload["runnerError"] and "verified drained and reaped" in payload["runnerError"] and "cleanup is reported failed" in payload["runnerError"]
         assert len(started_readers) == 2
         assert namespace["_OWNED_TERMINATION_DEFERRED"] is True and namespace["_OWNED_TERMINATION_PENDING"] == 0
@@ -3041,7 +3042,7 @@ def test_real_sigterm_during_cleanup_failure_reporting_preserves_structured_rc86
         assert len(lines) == 1
         payload = json.loads(lines[0])
         assert rc == 86 and len(reporting_signals) == 1
-        assert payload["processCleanupFailed"] is True
+        assert payload["processCleanupFailed"] is True and payload["ownedGroupVerified"] is True
         assert "reserved cleanup-failure exit 86" in payload["runnerError"] and "never an ordinary timeout or success" in payload["runnerError"] and payload["runnerError"].endswith(": ")
         assert proc.returncode == 86
         assert elapsed < 5.0
@@ -3307,7 +3308,7 @@ def test_sigterm_cleanup_failure_emits_embedded_exit86_json_and_preserves_produc
         assert errors == [] and len(sent) == 1 and marker_path.exists()
         assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
         payload = json.loads(capsys.readouterr().out)
-        assert payload["processCleanupFailed"] is True
+        assert payload["processCleanupFailed"] is True and payload["ownedGroupVerified"] is True
         assert "was interrupted" in payload["runnerError"] and "cleanup is reported failed" in payload["runnerError"]
         assert payload["commands"] == []
         child_pid = int(pid_path.read_text(encoding="utf-8"))
@@ -3338,8 +3339,10 @@ def test_sigterm_cleanup_failure_emits_embedded_exit86_json_and_preserves_produc
         sent, errors = watcher
         assert errors == [] and len(sent) == 1 and producer_marker.exists()
         text = str(caught.value)
+        assert caught.value.owned_group_verified is True
         assert "was interrupted" in text and "cleanup is reported failed" in text and "scratch preserved at " in text
-        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
+        assert "with verified anchored owned-group cleanup proof" in text and "death of the owned process group was not confirmed" not in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" with verified anchored owned-group cleanup proof", 1)[0])
         assert preserved.is_dir() and (preserved / "project").is_dir()
         assert not (root / "receipts").exists()
         child_pid = int(producer_pid.read_text(encoding="utf-8"))
@@ -3428,8 +3431,10 @@ def test_producer_preserves_scratch_when_timeout_cleanup_reports_reserved_exit86
             with pytest.raises(receipts.ProcessCleanupError) as caught:
                 receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
         text = str(caught.value)
+        assert caught.value.owned_group_verified is True
         assert "reserved cleanup-failure exit 86" in text and "never an ordinary timeout or success" in text and "scratch preserved at " in text
-        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
+        assert "with verified anchored owned-group cleanup proof" in text and "death of the owned process group was not confirmed" not in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" with verified anchored owned-group cleanup proof", 1)[0])
         assert preserved.is_dir() and (preserved / "project").is_dir()
         assert not (root / "receipts").exists()
         pid = int(pid_path.read_text(encoding="utf-8"))
@@ -3604,3 +3609,574 @@ def test_rt01_live_unavailable_recheck_and_unexpected_killpg_oserror_fail_closed
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=15.0)
+
+# --- Round-17: single exit-classification/reporting authority and truthful proof propagation ---
+
+
+def _assert_single_cleanup_document(captured, rc, *, verified):
+    out = captured.readouterr().out
+    lines = out.strip().splitlines()
+    assert len(lines) == 1, out
+    payload = json.loads(lines[0])
+    assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+    assert payload["processCleanupFailed"] is True
+    assert payload["ownedGroupVerified"] is verified
+    return payload
+
+
+@pytest.mark.parametrize("before_signal", ["pending", "already-deferred"])
+@pytest.mark.parametrize("outcome", ["success", "error"])
+def test_embedded_pending_and_already_deferred_sigterm_dominates_ordinary_success_or_error(tmp_path, capsys, before_signal, outcome):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+
+    def main():
+        if before_signal == "already-deferred":
+            os.kill(os.getpid(), signal.SIGTERM)
+            try:
+                namespace["_checkpoint_owned_termination"]()
+            except namespace["_OwnedTermination"]:
+                pass
+        print(json.dumps({"passed": True, "wouldLeak": "ordinary-success"}))
+        os.kill(os.getpid(), signal.SIGTERM)
+        if outcome == "error":
+            raise ValueError("ordinary error must be discarded after handled SIGTERM")
+
+    namespace["main"] = main
+    with _record_only_embedded_sigterm(namespace):
+        rc = namespace["_main_exit_code"]()
+    payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+    error = payload["runnerError"]
+    assert "handled SIGTERM was observed before ordinary output committed" in error
+    assert ("ordinary error was discarded" if outcome == "error" else "ordinary success was discarded") in error
+    assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+    if before_signal == "already-deferred":
+        assert namespace["_OWNED_TERMINATION_DEFERRED"] is True and namespace["_OWNED_TERMINATION_PENDING"] == 1
+    else:
+        assert namespace["_OWNED_TERMINATION_DEFERRED"] is False and namespace["_OWNED_TERMINATION_PENDING"] == 1
+    assert namespace["_owned_reporting_proof"]() is True
+
+
+@pytest.mark.parametrize("phase", ["success-formatting", "post-check"])
+def test_real_sigterm_during_normal_success_formatting_or_post_check_discards_ordinary(tmp_path, monkeypatch, capsys, phase):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    sent = []
+    real_dumps = json.dumps
+    real_proof = namespace["_owned_reporting_proof"]
+    if phase == "success-formatting":
+        def dumping_normal_success(payload, *args, **kwargs):
+            if isinstance(payload, dict) and payload.get("passed") is True and not sent:
+                sent.append(phase)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real_dumps(payload, *args, **kwargs)
+        monkeypatch.setattr(json, "dumps", dumping_normal_success)
+    else:
+        def proof_after_sigterm():
+            if not sent:
+                sent.append("post-check")
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real_proof()
+        namespace["_owned_reporting_proof"] = proof_after_sigterm
+    namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "ordinary-success"}))
+    with _record_only_embedded_sigterm(namespace):
+        rc = namespace["_main_exit_code"]()
+    payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+    assert sent == [phase]
+    assert "handled SIGTERM was observed before ordinary output committed" in payload["runnerError"]
+    assert "ordinary success was discarded" in payload["runnerError"]
+    assert "wouldLeak" not in json.dumps(payload)
+    assert namespace["_OWNED_TERMINATION_PENDING"] == 1 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+
+
+def test_real_sigterm_during_ordinary_error_staging_in_emit_runner_payload(tmp_path, capsys):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    real_emit = namespace["_emit_runner_payload"]
+    staged_ordinary = []
+
+    def sigterm_while_formatting_ordinary(payload):
+        if isinstance(payload, dict) and "runnerError" in payload and payload.get("processCleanupFailed") is not True:
+            staged_ordinary.append(dict(payload))
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_emit(payload)
+
+    namespace["_emit_runner_payload"] = sigterm_while_formatting_ordinary
+    namespace["main"] = lambda: (_ for _ in ()).throw(ValueError("ordinary probe failure that must not be emitted"))
+    with _record_only_embedded_sigterm(namespace):
+        rc = namespace["_main_exit_code"]()
+    payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+    assert len(staged_ordinary) == 1
+    assert "ordinary probe failure" in staged_ordinary[0]["runnerError"]
+    error = payload["runnerError"]
+    assert "handled SIGTERM was observed before ordinary output committed" in error
+    assert "ordinary error was discarded" in error
+    assert "ordinary probe failure" not in error
+    assert payload.get("processCleanupFailed") is True
+    assert namespace["_OWNED_TERMINATION_PENDING"] == 1 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+
+
+@pytest.mark.parametrize("phase", ["main", "ordinary-format", "commit"])
+def test_embedded_raw_runtimeerror_during_reporting_is_structured_rc86_without_ordinary_output(tmp_path, monkeypatch, capsys, phase):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    if phase == "main":
+        def main():
+            print(json.dumps({"passed": True, "wouldLeak": "ordinary-success"}))
+            raise RuntimeError("raw runner failure before classification")
+        namespace["main"] = main
+    elif phase == "ordinary-format":
+        real_emit = namespace["_emit_runner_payload"]
+        def raw_failure_during_ordinary_formatting(payload):
+            if isinstance(payload, dict) and "runnerError" in payload and payload.get("processCleanupFailed") is not True:
+                raise RuntimeError("raw ordinary formatting failure")
+            return real_emit(payload)
+        namespace["_emit_runner_payload"] = raw_failure_during_ordinary_formatting
+        namespace["main"] = lambda: (_ for _ in ()).throw(ValueError("ordinary probe error"))
+    else:
+        real_write = namespace["_write_runner_text"]
+        def raw_failure_on_ordinary_commit(text):
+            if "wouldLeak" in text:
+                raise RuntimeError("raw ordinary commit failure")
+            return real_write(text)
+        namespace["_write_runner_text"] = raw_failure_on_ordinary_commit
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "ordinary-success"}))
+    with _record_only_embedded_sigterm(namespace):
+        rc = namespace["_main_exit_code"]()
+    payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+    error = payload["runnerError"]
+    assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+    if phase == "main":
+        assert "raw RuntimeError before ordinary output was committed" in error and "raw runner failure before classification" in error
+    elif phase == "ordinary-format":
+        assert "while formatting an ordinary error" in error and "raw ordinary formatting failure" in error
+    else:
+        assert "while committing ordinary output" in error and "raw ordinary commit failure" in error
+    assert namespace["_OWNED_TERMINATION_PENDING"] == 0 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+    assert namespace["_owned_reporting_proof"]() is True
+
+
+def test_embedded_cleanup_reporting_formatter_exhaustion_emits_one_failsafe_json_rc86(tmp_path, monkeypatch, capsys):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    real_dumps = json.dumps
+    attempts = []
+    def always_fail_cleanup_only(payload, *args, **kwargs):
+        if isinstance(payload, dict) and payload.get("processCleanupFailed") is True:
+            attempts.append(dict(payload))
+            raise RuntimeError("raw cleanup formatting failure")
+        return real_dumps(payload, *args, **kwargs)
+    monkeypatch.setattr(json, "dumps", always_fail_cleanup_only)
+    namespace["main"] = lambda: (_ for _ in ()).throw(ValueError("ordinary error"))
+    namespace["_OWNED_CHILD_UNVERIFIED"] = True
+    rc = namespace["_main_exit_code"]()
+    payload = _assert_single_cleanup_document(capsys, rc, verified=False)
+    assert len(attempts) == 8
+    assert payload["runnerError"] == "runner reporting failed; cleanup failure could not be serialized"
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_raw_runtimeerror_at_wait_enters_bounded_cleanup_both_copies(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path = tmp_path / "raw-wait.pid", tmp_path / "raw-wait-tick.txt", tmp_path / "raw-wait-parent.pid"
+    argv = _owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path)
+    owner = receipts if copy_name == "module" else namespace
+    real_leader = owner._leader_has_exited if copy_name == "module" else owner["_leader_has_exited"]
+    observed = []
+    def raw_runtimeerror_once(p):
+        observed.append(p.pid)
+        if len(observed) == 1:
+            raise RuntimeError("raw RuntimeError injected at wait boundary")
+        return real_leader(p)
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_leader_has_exited", raw_runtimeerror_once)
+                else:
+                    patch.setitem(namespace, "_leader_has_exited", raw_runtimeerror_once)
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=20.0, grace=0.15, hard_timeout=2.0)
+            proc = ready["proc"]
+        assert isinstance(caught.value, error_type) and not isinstance(caught.value, timeout_type)
+        assert caught.value.owned_group_verified is True
+        assert type(caught.value.__cause__) is RuntimeError and caught.value.__cause__.args == ("raw RuntimeError injected at wait boundary",)
+        text = str(caught.value)
+        assert "was interrupted (RuntimeError)" in text and "cleanup is reported failed" in text
+        assert "verified drained and reaped" in text
+        assert len(observed) == 1
+        assert proc.returncode is not None and proc.returncode < 0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        if proc is not None:
+            _fixture_cleanup_unreaped_proc(proc)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_embedded_raw_runtimeerror_at_wait_is_one_structured_rc86_with_verified_proof(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path = tmp_path / "embedded-raw-wait.pid", tmp_path / "embedded-raw-wait-tick.txt", tmp_path / "embedded-raw-wait-parent.pid"
+    argv = _owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path)
+    observed = []
+    real_leader = namespace["_leader_has_exited"]
+    def raw_runtimeerror_once(p):
+        observed.append(p.pid)
+        if len(observed) == 1:
+            raise RuntimeError("raw RuntimeError at embedded wait before report")
+        return real_leader(p)
+    namespace["main"] = lambda: namespace["_run_owned_process"](argv, cwd=tmp_path, env=dict(os.environ), timeout=20.0, grace=0.15, hard_timeout=2.0)
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
+            with monkeypatch.context() as patch:
+                patch.setitem(namespace, "_leader_has_exited", raw_runtimeerror_once)
+                with _record_only_embedded_sigterm(namespace):
+                    rc = namespace["_main_exit_code"]()
+            proc = ready["proc"]
+        payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+        assert len(observed) == 1
+        error = payload["runnerError"]
+        assert "was interrupted (RuntimeError)" in error and "cleanup is reported failed" in error and "verified drained and reaped" in error
+        assert "raw RuntimeError at embedded wait before report" in payload["traceback"]
+        assert payload["commands"] == [] and payload["results"] == {}
+        assert namespace["_OWNED_CHILDREN_ACTIVE"] == 0 and namespace["_OWNED_CHILD_UNVERIFIED"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+        assert proc.returncode is not None and proc.returncode < 0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        if proc is not None:
+            _fixture_cleanup_unreaped_proc(proc)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_raw_runtimeerror_at_finalization_is_bounded_verified_cleanup_both_copies(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "raw-final.pid", scratch / "raw-final-tick.txt", tmp_path / "raw-final-parent.pid", tmp_path / "raw-final-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_exiting_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    owner = receipts if copy_name == "module" else namespace
+    real_join = owner._join_readers_after_cleanup if copy_name == "module" else owner["_join_readers_after_cleanup"]
+    observed = []
+    def raw_runtimeerror_before_join(*args, **kwargs):
+        observed.append(len(args))
+        raise RuntimeError("raw RuntimeError injected at finalization join boundary")
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_exiting_parent.py",)) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_join_readers_after_cleanup", raw_runtimeerror_before_join)
+                else:
+                    patch.setitem(namespace, "_join_readers_after_cleanup", raw_runtimeerror_before_join)
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=20.0, grace=0.15, hard_timeout=2.0)
+            proc = ready["proc"]
+        assert isinstance(caught.value, error_type) and not isinstance(caught.value, timeout_type)
+        assert caught.value.owned_group_verified is True
+        assert type(caught.value.__cause__) is RuntimeError and caught.value.__cause__.args == ("raw RuntimeError injected at finalization join boundary",)
+        text = str(caught.value)
+        assert "during finalization; cleanup is reported failed" in text
+        assert len(observed) == 1
+        assert proc.returncode == 0 and marker_path.exists()
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        if proc is not None:
+            _fixture_cleanup_unreaped_proc(proc)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_real_sigusr1_handler_raising_runtimeerror_during_wait_cleans_owned_group_both_copies(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path = tmp_path / "raw-sigusr1.pid", tmp_path / "raw-sigusr1-tick.txt", tmp_path / "raw-sigusr1-parent.pid"
+    argv = _owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path)
+    owner = receipts if copy_name == "module" else namespace
+    real_leader = owner._leader_has_exited if copy_name == "module" else owner["_leader_has_exited"]
+    sent = []
+    def raw_signal_handler(signum, frame):
+        raise RuntimeError("real SIGUSR1 handler raised raw RuntimeError during wait")
+    def signal_self_once_then_wait(p):
+        if not sent:
+            sent.append("SIGUSR1")
+            os.kill(os.getpid(), signal.SIGUSR1)
+        return real_leader(p)
+    proc = None
+    old_handler = signal.getsignal(signal.SIGUSR1)
+    signal.signal(signal.SIGUSR1, raw_signal_handler)
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_leader_has_exited", signal_self_once_then_wait)
+                else:
+                    patch.setitem(namespace, "_leader_has_exited", signal_self_once_then_wait)
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=20.0, grace=0.15, hard_timeout=2.0)
+            proc = ready["proc"]
+        assert isinstance(caught.value, error_type) and not isinstance(caught.value, timeout_type)
+        assert caught.value.owned_group_verified is True
+        assert type(caught.value.__cause__) is RuntimeError
+        assert caught.value.__cause__.args == ("real SIGUSR1 handler raised raw RuntimeError during wait",)
+        assert sent == ["SIGUSR1"]
+        text = str(caught.value)
+        assert "was interrupted (RuntimeError)" in text and "cleanup is reported failed" in text
+        assert proc.returncode is not None and proc.returncode < 0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        signal.signal(signal.SIGUSR1, old_handler)
+        if proc is not None:
+            _fixture_cleanup_unreaped_proc(proc)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_embedded_lost_ownership_proof_with_real_unreaped_child_discards_ordinary_success(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "unverified.pid", scratch / "unverified-ticks.txt", tmp_path / "unverified-parent.pid", tmp_path / "unverified-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    def main():
+        try:
+            namespace["_run_owned_process"](argv, cwd=tmp_path, env=env, timeout=0.25, grace=0.15, hard_timeout=0.3)
+        except namespace["ProcessCleanupError"] as exc:
+            assert exc.owned_group_verified is False
+        print(json.dumps({"passed": True, "wouldLeak": "ordinary-success-must-be-discarded"}))
+    namespace["main"] = main
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)) as ready:
+            def unavailable_snapshot(*args, **kwargs):
+                raise namespace["ProcessCleanupError"]("simulated unavailable ps ownership snapshot")
+            with monkeypatch.context() as patch:
+                patch.setitem(namespace, "_owned_group_snapshot", unavailable_snapshot)
+                with _record_only_embedded_sigterm(namespace):
+                    rc = namespace["_main_exit_code"]()
+            proc = ready["proc"]
+        payload = _assert_single_cleanup_document(capsys, rc, verified=False)
+        error = payload["runnerError"]
+        assert "owned-group ownership proof is unavailable" in error and "ordinary success was discarded" in error
+        assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+        assert namespace["_OWNED_CHILD_UNVERIFIED"] is True and namespace["_owned_reporting_proof"]() is False
+        assert not marker_path.exists()
+        assert proc.returncode is None and _pid_alive(proc.pid)
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        assert _pid_alive(child_pid)
+        # With ps observation restored, a fresh bounded cleanup really kills
+        # both TERM-ignoring stubs and reaps the retained unreaped leader.
+        del proc._owned_stop_state
+        anchor = namespace["_capture_leader_anchor"](proc)
+        assert namespace["_stop_owned_process"](proc, anchor, grace=0.15, hard_timeout=3.0) is True
+        assert proc.wait(timeout=15.0) < 0
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+        assert marker_path.exists()
+    finally:
+        _fixture_cleanup_unreaped_proc(proc)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_producer_preserves_cleanup_proof_when_wrapping_pce_and_keeps_scratch(tmp_path, monkeypatch, verified):
+    root = tmp_path / ("producer-pce-verified-" + str(verified))
+    inner = receipts.ProcessCleanupError("inner supervisor cleanup interrupted or unverified")
+    inner.owned_group_verified = verified
+    def fake_run(*args, **kwargs):
+        raise inner
+    monkeypatch.setattr(receipts, "_run_owned_process", fake_run)
+    preserved = None
+    try:
+        with pytest.raises(receipts.ProcessCleanupError) as caught:
+            receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        err = caught.value
+        assert err.owned_group_verified is verified
+        assert err.__cause__ is inner and inner.owned_group_verified is verified
+        text = str(err)
+        assert "inner supervisor cleanup interrupted or unverified" in text and "scratch preserved at " in text
+        if verified:
+            assert "with verified anchored owned-group cleanup proof" in text
+            assert "death of the owned process group was not confirmed" not in text
+            preserved = Path(text.split("; scratch preserved at ", 1)[1].split(" with verified anchored owned-group cleanup proof", 1)[0])
+        else:
+            assert "because death of the owned process group was not confirmed" in text
+            assert "with verified anchored owned-group cleanup proof" not in text
+            assert "with the runner's verified" not in text
+            preserved = Path(text.split("; scratch preserved at ", 1)[1].split(" because death of the owned process group was not confirmed", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+
+
+@pytest.mark.parametrize("stdout_payload,expected_verified", [
+    (json.dumps({"processCleanupFailed": True, "ownedGroupVerified": True}), True),
+    (json.dumps({"processCleanupFailed": True, "ownedGroupVerified": False}), False),
+    (json.dumps({"processCleanupFailed": True, "ownedGroupVerified": "true"}), False),
+    (json.dumps({"processCleanupFailed": True, "ownedGroupVerified": None}), False),
+    (json.dumps({"processCleanupFailed": True}), False),
+    ("{malformed-json", False),
+])
+def test_producer_rc86_preserves_strict_runner_proof_and_keeps_scratch(tmp_path, monkeypatch, stdout_payload, expected_verified):
+    root = tmp_path / "producer-rc86-proof"
+    def fake_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 86, stdout_payload, "")
+    monkeypatch.setattr(receipts, "_run_owned_process", fake_run)
+    preserved = None
+    try:
+        with pytest.raises(receipts.ProcessCleanupError) as caught:
+            receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        err = caught.value
+        assert err.owned_group_verified is expected_verified
+        assert err.__cause__ is None
+        text = str(err)
+        assert "archived runner reported that an inner owned process group could not be cleaned up (exit 86)" in text
+        assert "scratch preserved at " in text
+        if expected_verified:
+            assert "with the runner's verified anchored owned-group cleanup proof" in text
+            assert "death of the owned process group was not confirmed" not in text
+            preserved = Path(text.split("; scratch preserved at ", 1)[1].split(" with the runner's verified anchored owned-group cleanup proof", 1)[0])
+        else:
+            assert "because death of the owned process group was not confirmed" in text
+            assert "with the runner's verified anchored owned-group cleanup proof" not in text
+            assert "with verified anchored owned-group cleanup proof" not in text
+            preserved = Path(text.split("; scratch preserved at ", 1)[1].split(" because death of the owned process group was not confirmed", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+
+def test_real_sigterm_during_ordinary_commit_seam_withholds_output_and_emits_single_cleanup(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17-commit-seam-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "ordinary-commit-must-never-print"}))
+        real_write = namespace["_write_runner_text"]
+        sent = []
+        def signal_before_real_write(text):
+            if "wouldLeak" in text and not sent:
+                sent.append("ordinary commit seam")
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real_write(text)
+        namespace["_write_runner_text"] = signal_before_real_write
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+        error = payload["runnerError"]
+        assert "handled SIGTERM was observed during the ordinary output commit seam" in error
+        assert "ordinary output was withheld" in error
+        assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+        assert sent == ["ordinary commit seam"]
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 1 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+        assert namespace["_OWNED_CHILDREN_ACTIVE"] == 0 and namespace["_owned_reporting_proof"]() is True
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_incomplete_ordinary_commit_without_signal_is_cleanup_failure_not_ordinary_output(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17-incomplete-commit-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "incomplete-write-must-not-commit"}))
+        real_write = namespace["_write_runner_text"]
+        def refuse_only_ordinary(text):
+            if "wouldLeak" in text:
+                return False
+            return real_write(text)
+        namespace["_write_runner_text"] = refuse_only_ordinary
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        payload = _assert_single_cleanup_document(capsys, rc, verified=True)
+        error = payload["runnerError"]
+        assert "reporting failed while committing ordinary output" in error
+        assert "the staged write did not complete" in error
+        assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0 and namespace["_OWNED_CHILDREN_ACTIVE"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("fault,expected_verified", [
+    ("_owned_reporting_proof", False),
+    ("_runner_termination_observed", True),
+])
+def test_raw_runtime_error_in_reporting_classification_helpers_emits_truthful_cleanup(capsys, fault, expected_verified):
+    scratch = Path(tempfile.mkdtemp(prefix="r17-raw-classification-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "raw-classification-fault-must-discard"}))
+        def raw_fault(*args, **kwargs):
+            raise RuntimeError("raw reporting classification helper fault: " + fault)
+        namespace[fault] = raw_fault
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        payload = _assert_single_cleanup_document(capsys, rc, verified=expected_verified)
+        error = payload["runnerError"]
+        assert "runner reporting failed while checking handled termination and ownership proof" in error
+        assert "raw reporting classification helper fault: " + fault in error
+        assert "wouldLeak" not in json.dumps(payload) and "passed" not in payload
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0 and namespace["_OWNED_CHILDREN_ACTIVE"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_cleanup_failure_writer_seam_exhaustion_still_emits_structured_failsafe_json(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17-writer-seam-failsafe-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        def ordinary_failure():
+            raise ValueError("ordinary error enters cleanup reporting path")
+        namespace["main"] = ordinary_failure
+        def always_raw_fail(text):
+            raise RuntimeError("raw writer-seam failure every attempt")
+        namespace["_write_runner_text"] = always_raw_fail
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        payload = _assert_single_cleanup_document(capsys, rc, verified=False)
+        assert payload["runnerError"] == "runner reporting failed; cleanup failure could not be serialized"
+        assert payload["ownedGroupVerified"] is False
+        assert namespace["_OWNED_CHILDREN_ACTIVE"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

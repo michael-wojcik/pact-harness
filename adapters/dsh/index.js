@@ -2594,27 +2594,37 @@ export function wire(ctx, settings, deps) {
       settings,
     );
     if (shadowed) deps.logger?.warn?.(`pact-dsh: ${shadowed}`);
-    // A valid v2 turn_stop intent rides a deny decision. The host PreToolDecision
-    // has one supported refusal shape: append explicit operator/model guidance
-    // to its hook reason; never add continue/stopReason/concludeTurn properties.
+    // A valid v2 turn_stop intent may ride a deny decision, but only the stop's
+    // own origin gate governs whether it is honored (R17b B-1). The host
+    // PreToolDecision has one supported refusal shape: an enforced origin
+    // appends explicit operator/model guidance to an existing hook deny reason;
+    // never add continue/stopReason/concludeTurn properties. Shadow never
+    // guides or suppresses an unrelated enforced deny, off is silent, and a
+    // legacy stop with no origin is fail-closed: no guidance, no policy guess.
     const stopIntent = decisions.turnStopOf(envelope);
     if (stopIntent) {
       const attribution = decisions.turnStopAttribution(envelope, {});
       const hook = attribution.hook ?? null;
       const gate = attribution.gate ?? null;
       const reason = decisions.boundAdvisoryText(stopIntent.stopReason, decisions.TURN_STOP_REASON_MAX_CHARS);
-      if (decision && decision.kind === 'deny') {
-        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
-          code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
-          shadowed: false,
-        }));
-        const guided = decisions.withTurnStopGuidance(decision.reason, stopIntent.stopReason, attribution);
-        return { kind: 'deny', reason: guided };
-      }
-      if (shadowed || policyShadowed) {
+      const originMode = stopIntent.gate === null ? null : decisions.modeOf(stopIntent.gate, settings);
+      if (originMode === 'enforce') {
+        if (decision && decision.kind === 'deny') {
+          deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+            code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
+            shadowed: false,
+          }));
+          const guided = decisions.withTurnStopGuidance(decision.reason, stopIntent.stopReason, attribution);
+          return { kind: 'deny', reason: guided };
+        }
+      } else if (originMode === 'shadow') {
         deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
           code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
           shadowed: true,
+        }));
+      } else if (originMode !== 'off') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
+          code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook, gate: null, reason,
         }));
       }
     }
@@ -3046,18 +3056,37 @@ export function wire(ctx, settings, deps) {
 
     const event = events.lifecycleEvent('turn.stop', agent, ctx, turnPayload);
     const envelope = await ask(deps, settings, event);
-    // At this boundary the host is already stopping: a turn_stop intent is
-    // surfaced/logged and never steers another continuation.
+    // At this boundary the host is already stopping. Only a turn_stop whose
+    // own origin gate is enforcing suppresses steering (R17b B-1). A shadowed
+    // origin is diagnostic-only: it never suppresses an enforced block's
+    // steer. An off origin is silent. A legacy stop without origin attribution
+    // fails closed: it is diagnosed distinctly and cannot suppress steering or
+    // provide guidance.
     const stopIntent = decisions.turnStopOf(envelope);
     if (stopIntent) {
       const attribution = decisions.turnStopAttribution(envelope, {});
       const reason = decisions.boundAdvisoryText(stopIntent.stopReason, decisions.TURN_STOP_REASON_MAX_CHARS);
-      deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
-        code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
-        hook: attribution.hook ?? null, gate: attribution.gate ?? null, reason,
-        hostAlreadyStopping: true,
-      }));
-      return;
+      const originMode = stopIntent.gate === null ? null : decisions.modeOf(stopIntent.gate, settings);
+      if (originMode === 'enforce') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+          code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate: attribution.gate ?? null, reason,
+          hostAlreadyStopping: true,
+        }));
+        return;
+      }
+      if (originMode === 'shadow') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+          code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate: attribution.gate ?? null, reason,
+          shadowed: true, hostAlreadyStopping: true,
+        }));
+      } else if (originMode !== 'off') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
+          code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate: null, reason,
+        }));
+      }
     }
     const block = decisions.blockOf(decisions.visibleDirectives(envelope.directives ?? [], settings));
     if (block && decisions.shouldEnforce(decisions.directiveGate(block), settings)) {

@@ -582,397 +582,352 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-16 truth: evidence-tooling lifecycle plus separate adapter hardening."""
-    root = harness_root()
+    """Round-17 truth: receipt report authority, turn-stop origin attribution and separate product hardening."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
 
-    def require(label: str, text: str, claims: Iterable[str]) -> None:
-        missing = _missing(text, claims)
+    def require(label: str, surface: str, claims: Iterable[str]) -> None:
+        missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
-    # ---- Plan: Revision 18 controls; §§24-26 are dated history. ----
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 18)")
-    require("plan status", plan, [
-        "**Status:** Revision 18 is the controlling Round-16 truth reconciliation and retains Revision 2 decisions and Revisions 3–17 accuracy corrections where not superseded here.",
-        "Round 16 hardens the interruption lifecycle and ownership-proof reporting of receipts/evidence-core production tooling",
-        "Separately, Round 16 hardens DSH adapter support code: confined atomic forge-readiness persistence and canonical task-mirror path handling.",
-        "These changes do not patch or replace the externally supplied installed 0.3.0-rc.4 host, add no runtime-witness instruction or runtime predicate or arm, and make no gate verdict, promotion or parity change.",
-        "Round 15 changed owned receipt tooling for interruption-bounded cleanup, strict process-snapshot decoding and reserved cleanup-failure exit handling; that receipts-only hardening remains historical and landed, with no installed-host adapter or runtime behavior change.",
-        "Round 14 changed owned receipt tooling to identity-anchored, non-reaping process-group supervision; that receipts-only hardening remains historical and landed.",
-        "Round 12 runtime-witness root-anchor verification, fail-closed reporting and candidate-inventory clarifications remain landed.",
+    # ---- Plan Revision 19: section 28 controls; section 27 is past history. ----
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 19)")
+    assert plan.count("Revision 19 and Section 28 control") == 3
+    historic = plan.index("## 27. Revision 18 Addendum")
+    current = plan.index("## 28. Revision 19 Addendum")
+    assert historic < current
+    assert plan.count("## 27. Revision 19 Addendum") == 0
+    assert plan.count("## 28. Revision 19 Addendum") == 1
+    assert plan.startswith("## 27. Revision 18 Addendum", historic)
+    history = plan[historic:current]
+    require("plan historical section 27", history, [
+        "(historical; superseded by Revision 19 §28)",
+        "Revision 18 was the controlling Round-16 truth reconciliation",
+        "under plan revision 18 and audit run final-round16-",
+        "it is never evidence, an oracle or source truth.",
     ])
-    assert plan.count("Revision 18 and Section 27 control") == 3
-    assert "Revision 17 and Section 26 control" not in plan
-    historic26 = plan.index("## 26. Revision 17 Addendum")
-    plan27 = plan.index("## 27. Revision 18 Addendum")
-    assert historic26 < plan27
-    assert "(historical; superseded by Revision 18 §27)" in plan[historic26:plan27]
-    assert "Revision 17 was the controlling Round-15 truth reconciliation" in plan[historic26:plan27]
-    assert "under plan revision 17 and audit run final-round15-" in plan[historic26:plan27]
-    assert "it is never evidence, an oracle or source truth" in plan[historic26:plan27]
-    current = plan[plan27:]
-    assert current.startswith("## 27. Revision 18 Addendum — Round-16 interruption lifecycle, accurate owned-group proof and adapter-support hardening truth")
-    require("plan §27 identity and scope", current, [
-        "Round 16 changes owned receipts/evidence-core production code in evidence tooling and separately hardens tracked DSH adapter support code in forge_readiness.js and tasks.js together with their owned tests.",
-        "It does not patch or replace the externally supplied installed 0.3.0-rc.4 host, adds no installed-host adapter or runtime-witness behavior, no runtime predicate or arm, and makes no gate verdict, promotion or parity change.",
-        "The deterministic runtime contracts remain 27 arms and 801 predicates for F01 and 209 predicates for D7; product hardening is covered by owned adapter tests, not a new runtime arm.",
-        "Round 15 receipt hardening, Round 14 identity-anchored receipt hardening, Round 13 test-only fixture tolerance corrections, and the excluded evidence-tooling-only generations are historical; Round 12 runtime-witness root-anchor verification and reporting remain landed.",
-        "Round-16 receipts are owned evidence-tooling changes and must not be described as leaving the whole round free of product behavior changes: adapter support hardening in this round is separate tracked product code.",
-        "**Record-only receipt interruption checkpoints and accurate proof propagation.**",
-    ])
-    require("plan §27 receipt lifecycle", current, [
-        "Cleanup remains identity-anchored, non-reaping supervision of the fresh owned session/process group under the retained Round-14 and Round-15 boundaries",
-        "Unanchored, unverifiable, missing or malformed snapshots, already-reaped or mismatched leaders fail closed as ProcessCleanupError without numeric signalling and preserve producer scratch/stage.",
-        "Strict UTF-8 snapshot decoding fails closed on unavailable, malformed, duplicated, non-numeric, empty or invalid UTF-8 output.",
-        "A PermissionError on a racing group triggers an immediate fresh anchored snapshot, and only positive exited/zombie-leader proof with no live non-zombie same-group members permits drained success; other signal OSErrors fail closed.",
-        "ps lstart remains a coarse portable textual start marker, not pidfd or cgroup ownership.",
-        "The embedded probe runner installs a signal handler only for catchable SIGTERM and only when run as __main__; module import installs or calls no signal handler, and the outer producer performs no signal.signal installation.",
-        "Imported callers or other callers supply their own handlers.",
-        "The handler records a pending interruption and never raises asynchronously; observations occur at explicit safe checkpoints.",
-        "Protection covers catchable, handled SIGTERM or injected BaseException at those controlled checkpoints, not universal asynchronous safety: SIGKILL, os._exit, native crashes, hard termination and detached setsid/start_new_session descendants remain outside.",
-        "Cleanup is attempted even when interruption arrives at entry or transiently.",
-        "Anchored TERM, grace verification and KILL retries run against fixed absolute deadlines that are independent per forwarding stage and bookkeeping and never reset.",
-        "Finite interruption budgets per stage reset only on successful progress; exhaustion fails closed as ProcessCleanupError.",
-        "When repeated interruption exhausts proof, owned_group_verified is False (false in JSON), producer scratch is preserved beside any possibly live owned member, dedicated cleanup failure is propagated, and external operator cleanup may be required.",
-        "This is not infinite retry and never ordinary success.",
-        "Only fresh verified drain of the owned group or actual leader reap proves ownership cleanup.",
-        "owned_group_verified: True is propagated only when that proof was actually obtained, accurately through normal, timeout, setup, waiting, finalization and reserved-exit reporting paths.",
-        "A verified drained group whose cleanup was interrupted still reports cleanup failure with owned_group_verified: True, not success; interrupted verified reaping likewise reports failure.",
-        "A handled interruption during setup, waiting, cleanup, finalization or reporting becomes a structured ProcessCleanupError embedded JSON failure with reserved exit code 86 and is never downgraded to ordinary success or timeout.",
-        "Interruption while waiting for an owned command no longer re-raises the original exception: cleanup and reaping are performed, and the outcome is converted to structured cleanup failure with accurate proof.",
-        "A cleanup failure while waiting, including nested interruption, raises chained ProcessCleanupError.",
-        "Reporting is robust to catchable SIGTERM.",
-        "Exit code 86 remains reserved for cleanup failure: a child that itself exits 86 on a normal or timed-out path is always cleanup failure through ProcessCleanupError, never ordinary success or timeout.",
-        "Embedded cleanup-failure JSON includes processCleanupFailed: true; producers preserve scratch and do not mask the reserved result.",
-        "Binary reader threads drain stdout and stderr concurrently, preserving large output, invalid UTF-8 in captured stdout/stderr by replacement decoding and partial output on timeout.",
-        "Timeout diagnostics preserve best-effort pre-cleanup partial output and may omit tail or late writes; they are not complete output capture or universal signal immunity.",
-        "Only commands invoked through the owned supervisor receive this protection; metadata helpers using direct subprocess calls do not.",
-        "Detached setsid/start_new_session descendants remain unobserved and outside receipt cleanup, and a detached pipe holder still surfaces OwnedProcessTimeout, not false success.",
-        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for the verified fresh owned group only, with no broader process-tree guarantee or processTreeSupervised claim.",
-        "If verification is unavailable, cleanup may fail closed and need operator action from the preserved scratch.",
-        "Internal retry bounds and deadlines are implementation limits, not public numeric timing guarantees or a claim of universal signal immunity.",
-        "Default timeout, grace and hard-timeout values are unchanged.",
-    ])
-    require("plan §27 separate product hardening", current, [
-        "**Separate Round-16 adapter-support hardening — not receipt supervision.**",
-        "Forge-readiness writes use the hardened private state-path helpers: ensure and repair a same-UID existing pact-harness directory as 0700, then write the JSON record atomically through a cryptographically unpredictable O_EXCL|O_NOFOLLOW temporary in that verified private directory, with an owned descriptor, mode 0600, fsync and rename.",
-        "Symlinked or foreign components, non-directory parents or an unsafe record leaf fail with typed errors and never fabricate a record.",
-        "Stale temporary cleanup runs only in the validated private directory and only unlinks regular files owned by the same UID older than one hour; it skips symlinks, foreign entries and fresh names, so planted predictable legacy temporary symlink names cannot redirect cleanup or victim files.",
-        "A readiness write that is refused is nonfatal to the owning readiness flow: it warns and leaves the record undefined rather than creating a stub.",
-        "The public legacy root-relative return path may alias through a symlinked state root; the actual record is in the repaired real private directory.",
-        "Git-config remote parsing treats section names and the url key case-insensitively while keeping the remote-name subsection exact: lower-case exact origin is preferred, otherwise the first URL is used, matching the real Git oracle; a distinct remote named Origin does not masquerade as origin.",
-        "Task-mirror path handling normalizes string task ids by trimming at every public boundary so padded ids map to one canonical filename for reads, writes, derived blocks, claim-completion and removal, never padded names.",
-        "Non-string or trimmed-invalid ids fail closed with TypeError and create no files or directories.",
-        "Invalid reads return {} and removal is quiet; completion claim on an absent task, null/undefined id or missing task is a no-op, while invalid nonempty ids and direct canonicalization missing ids throw.",
-        "Writes use unpredictable atomic temporaries with mode 0600 and a canonical payload id, with no mutable predictable counter.",
-        "These adapter support changes are exercised by owned Node tests, change no installed host, gate verdict, parity verdict or promotion, and are not a new runtime-witness arm.",
-    ])
-    require("plan §27 dated observations and evidence contract", current, [
-        "**Dated, scoped development observations — not official evidence.**",
-        "For Round 16, the evidence-core owner reported the owned evidence suite at 97 passed with one third-party warning in 98.97 seconds, and the lead reported the full precommit Node suite at 496 passed.",
-        "This report follows an accepted test-only fixture timing and cleanup correction that adds four collected tests and changes no production receipt behavior.",
-        "**Round-16 test-only fixture timing and cleanup correction.** The accepted correction is confined to owned evidence tests and adds no production receipt behavior.",
-        "In the repeated-interruption test's kill-verification stage, SIGKILL has already been delivered before each verification-snapshot interruption: the leader remains unreaped, while the TERM-ignoring writer must die, so the test now uses a bounded wait of up to five seconds for writer death instead of asserting immediate liveness.",
-        "Every pre-KILL stage retains its liveness assertion because SIGKILL has not yet been delivered there.",
-        "The test-only fixture cleanup helper disposes only a fresh fixture-owned group after its leader was not reaped: a vanished group (ProcessLookupError) or a macOS zombie-only group (PermissionError) leaves no live owned member to signal, and the helper proceeds to bounded leader reaping.",
-        "Its first wait is bounded at 15 seconds; on timeout it calls proc.kill() and then allows a second wait of up to five seconds.",
-        "These 15-second and 5-second values are test-fixture bounds only, not production timing guarantees.",
-        "Unexpected cleanup errors propagate when the test otherwise passed, and annotate rather than mask an active test failure.",
-        "Four newly collected tests cover bounded reap and escalation after a wait timeout, the two tolerated vanished and zombie-only error cases, and unexpected-error visibility without masking the primary assertion.",
-        "These are test-fixture semantics, not production supervisor behavior or an installed-host/runtime-witness arm.",
-        "The current measured hermetic collection is 1,417 tests, replacing the earlier 1,413 candidate pin; the actual owner-reported suite count is 97 passed, not official evidence.",
-        "These are dated, scoped candidate observations only, not a fresh complete official evidence result, not receipt predicates and not stable documentation counts.",
-        "For the earlier Round-15 candidate, the evidence-core owner reported the owned evidence suite candidate at 63 passed in 86.67 seconds with one third-party warning",
-        "those are retained only as dated observations of that historical candidate.",
-        "Earlier Round-14 evidence-core reports were 43 passed in 121.80 seconds with 122.85 seconds wall time, one third-party warning, and targeted ownership tests passing three CPU-saturation stress runs.",
-        "No fresh complete passing Round-16 runtime-witness count or official evidence result is asserted here; none of these reports is official evidence or supplies eligibility.",
-        "**F-TR-01 and Round-16 evidence contract.**",
-        "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts; the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-gate coverage or promotion eligibility; gates.py checks static parity/blocker consistency only.",
-        "its human-maintained static eligible: true declaration is justified only when the final official emitted-and-audited Round-16 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result: match, all emitted predicates true, the full 27-arm matrix matched pinned-hook expectations and binding to that exact frozen Round-16 source tree.",
-        "The declaration is static metadata, never dynamically computed; stale or missing evidence leaves it unjustified without rewriting it.",
-        "Actual measured counts are only those in the final emitted and audited Round-16 receipts, never anticipated counts, a prior generation or a dated candidate observation.",
-        "The deterministic evidence contract remains 68 owned receipts (63 fresh-equivalent and five fresh L8, with 67 matches and the one honest bounded divergence EV-L8-016, raw exit 1 untouched) plus seven additive boundary receipts, 75 total, zero schema errors, with both nested runtime receipts match only when the final Round-16 emission and audit establish measured values on the exact source.",
-        "Only final official Round-16 receipts emitted and audited on the exact frozen Round-16 source supply current proof; earlier receipts including Round 15 remain historical.",
-        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-16 witness/provenance snapshot under plan revision 18 and audit run final-round16- plus the first eight live source-fingerprint characters; it is never evidence, an oracle or source truth.",
+    require("plan current section 28", plan[current:], [
+        "Revision 19 is the controlling Round-17 truth reconciliation.",
+        "It does not patch or replace the externally supplied installed 0.3.0-rc.4 host.",
+        "D7 and acceptance_stall_launcher remain shadow, blocked and ineligible; EXT-F05 remains closed_documented_external_limit.",
+        "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
+        "Missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible: true; stale evidence never rewrites live gate behavior.",
+        "The static eligible: true declaration on merge_guard_pre is justified only when the final official emitted-and-audited Round-17 EV-RUNTIME-F01-ARMS receipt is bound to the exact frozen Round-17 source tree",
+        "all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations.",
+        "The deterministic runtime-witness generation contract remains 68 owned receipts (63 fresh-equivalent and five fresh L8, with 67 matches and the one honest bounded divergence EV-L8-016) plus seven additive boundary receipts, 75 total",
+        "D7 retains its deterministic 209 emitted predicates; fresh F05 becomes 18 emitted predicates; D08 remains 11, F04 32, F07 25",
+        "Actual measured counts are only those in the final emitted and audited Round-17 receipts, never anticipated counts or Round-16 or earlier values.",
+        "The excluded claims sidecar, when separately authorized after final freeze and emission, is only a supplementary Round-17 witness/provenance snapshot under plan revision 19 and audit run final-round17- plus the first eight live source-fingerprint characters; it is never evidence, an oracle or source truth.",
         "Dynamic tests derive the live fingerprint and read actual emitted receipts, never hardcode a prospective commit, fingerprint or artifact hash, and freshness failures are never suppressed.",
+        "The Round-17 hermetic Python collect-only census measured 1,477 tests, up from the Round-16 reopened measured 1,417, and the owned evidence ledger pins that measured count; candidate execution counts remain non-official observations; no fresh complete Round-17 passing runtime-witness count or official predicate total is asserted here.",
     ])
-    for stale in ("final official Round-15", "final official emitted-and-audited Round-15", "frozen Round-15 source tree", "final-round15-", "plan revision 17", "r5.r15 proof pending"):
-        assert stale not in plan[:historic26], stale
-    # The superseded R15 exception-re-raise rule is history only, never current.
-    assert "the leader has been reaped it re-raises the original exception" in plan[historic26:plan27]
-    assert "Interruption while waiting for an owned command no longer re-raises the original exception" in current
-    assert "the leader has been reaped it re-raises the original exception" not in current
-    assert plan.count("processTreeSupervised: true") == 0 and plan.count("processTreeSupervised:true") == 0
+    require("plan accepted reporting authority", plan, [
+        "Ordinary stdout is staged in memory; SIGTERM is masked for emission; handled or pending OS signals and ownership proof are checked; handled or deferred SIGTERM dominates ordinary success or errors including the emit step; and ordinary output is withheld whenever termination was observed or proof is unavailable.",
+        "Cleanup-failure reporting masks SIGTERM, retries structured JSON serialization and uses a failsafe when retries exhaust.",
+        "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only; raw RuntimeError or another unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86.",
+        "A public ProcessCleanupError reports owned_group_verified: True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started; wrappers copy or conservatively downgrade that proof; the producer propagates verified versus unconfirmed diagnostics and always preserves scratch; exit 86 remains reserved.",
+        "Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered, not SIGKILL, os._exit, native crash, direct file-descriptor writes, hard termination or universal asynchronous-signal safety.",
+        "A narrow final ordinary-stdout underlying-delivery race remains inherent.",
+        "Internal bounds and deadlines are implementation limits, not public timing guarantees.",
+    ])
+    plan_current = plan[current:]
+    plan_history = plan[historic:current]
+    # Explicit retained proof/limits assertions, not only grouped presence checks.
+    assert "Ordinary stdout is staged in memory; SIGTERM is masked for emission;" in plan_current
+    assert "handled or deferred SIGTERM dominates ordinary success or errors including the emit step" in plan_current
+    assert "ordinary output is withheld whenever termination was observed or proof is unavailable." in plan_current
+    assert "Cleanup-failure reporting masks SIGTERM, retries structured JSON serialization and uses a failsafe when retries exhaust." in plan_current
+    assert "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only;" in plan_current
+    assert "raw RuntimeError or another unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup" in plan_current
+    assert "produces a truthful ProcessCleanupError or embedded reserved exit 86." in plan_current
+    assert "A public ProcessCleanupError reports owned_group_verified: True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started;" in plan_current
+    assert "wrappers copy or conservatively downgrade that proof; the producer propagates verified versus unconfirmed diagnostics and always preserves scratch; exit 86 remains reserved." in plan_current
+    assert "Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered, not SIGKILL, os._exit, native crash, direct file-descriptor writes, hard termination or universal asynchronous-signal safety." in plan_current
+    assert "A narrow final ordinary-stdout underlying-delivery race remains inherent." in plan_current
+    assert "Internal bounds and deadlines are implementation limits, not public timing guarantees." in plan_current
+    assert "anchored TERM, grace and KILL under fixed absolute deadlines never reset" in plan_current
+    assert "finite interruption budgets fail closed as unverified ProcessCleanupError with preserved scratch beside possibly live owned processes that may need external operator cleanup" in plan_current
+    assert "interrupted verified drain or reap reports failure with verified proof rather than success." in plan_current
+    assert "Strict UTF-8 snapshots fail closed;" in plan_current
+    assert "a racing PermissionError permits drained success only after a fresh anchored snapshot shows an exited or zombie leader with zero live non-zombie same-group members" in plan_current
+    assert "Unverified PGIDs are never numeric-signalled; there is no numeric liveness or signal after leader reaping and no fallback." in plan_current
+    assert "Receipt metadata remains processGroupSupervised: True, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for the verified fresh owned group only, with no broader process-tree guarantee or processTreeSupervised claim." in plan_current
+    assert "Detached setsid/start_new_session descendants remain outside receipt cleanup, a detached pipe holder surfaces OwnedProcessTimeout rather than false success, and ps lstart is a coarse portable textual marker, not pidfd or cgroup ownership." in plan_current
+    assert "re-raises the original exception" not in plan_current
+    # The accepted R16 lifecycle and fixture-scoped coverage remain visible only as dated history.
+    assert "The embedded probe runner installs a signal handler only for catchable SIGTERM and only when run as __main__; module import installs or calls no signal handler, and the outer producer performs no signal.signal installation." in plan_history
+    assert "Protection covers catchable, handled SIGTERM or injected BaseException at those controlled checkpoints, not universal asynchronous safety: SIGKILL, os._exit, native crashes, hard termination and detached setsid/start_new_session descendants remain outside." in plan_history
+    assert "This is not infinite retry and never ordinary success." in plan_history
+    assert "owned_group_verified: True is propagated only when that proof was actually obtained, accurately through normal, timeout, setup, waiting, finalization and reserved-exit reporting paths." in plan_history
+    assert "Interruption while waiting for an owned command no longer re-raises the original exception: cleanup and reaping are performed, and the outcome is converted to structured cleanup failure with accurate proof." in plan_history
+    assert "Internal retry bounds and deadlines are implementation limits, not public numeric timing guarantees or a claim of universal signal immunity." in plan_history
+    assert "**Separate Round-16 adapter-support hardening — not receipt supervision.**" in plan_history
+    assert "Stale temporary cleanup runs only in the validated private directory and only unlinks regular files owned by the same UID older than one hour; it skips symlinks, foreign entries and fresh names, so planted predictable legacy temporary symlink names cannot redirect cleanup or victim files." in plan_history
+    assert "Task-mirror path handling normalizes string task ids by trimming at every public boundary so padded ids map to one canonical filename for reads, writes, derived blocks, claim-completion and removal, never padded names." in plan_history
+    assert "**Round-16 test-only fixture timing and cleanup correction.**" in plan_history
+    require("plan origin gate", plan, [
+        "Round 17 adds an optional additive gate naming the actual emitting hook to validated v2 turn_stop only.",
+        "The wire gate is absent or null for legacy attribution, which remains wire-valid but unattributed and carries no authority, guidance or steering suppression.",
+        "A present gate must be a nonblank string of at most 200 Unicode code points (TURN_STOP_GATE_MAX_CHARS; astral characters count as one code point each); a non-string, empty, whitespace-only or overlong gate rejects the whole envelope.",
+        "turnStopOf returns only {continue:false, stopReason, gate:string|null}; turnStopAttribution uses only the validated stop directive's own gate and never infers origin from meta.hook, a deny or block rule/gate, fallback metadata or stop text.",
+        "The current Python decoder stamps the actual registered hook argument as gate on every decoded v2 stop, including a stop with the generated missing-reason fallback.",
+        "The engine fold keeps the first winning stop directive and its own gate; a later authored stop replacing an earlier fallback carries that later winning hook's own gate.",
+        "Version-1 wire bytes are unchanged and cannot carry turn_stop.",
+        "Pre-execute policy is per-origin: an enforced origin appends bounded PACT_TURN_STOP_GUIDANCE once only to an existing enforced strict deny and logs turn_stop_requested shadowed:false, never fabricating a deny or guidance when no enforced deny exists; a shadow origin logs structured requested shadowed:true diagnostic only, never guides the enforced deny or alters unrelated enforced decisions; off is silent; a missing origin logs distinct bounded turn_stop_unattributed with gate:null and gives no guidance or suppression.",
+        "Fresh D7 validation requires the real additive gate naming acceptance_stall_launcher and positively rejects missing, null, blank, overlong, non-string, wrong-origin and cross-mode-differing gates while preserving its deterministic 209-predicate contract",
+        "the fresh controlled rc4 probe exercises 14 checks and the R17 F05 boundary receipt contract carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16.",
+        "This is structured intent and diagnostic guidance only: no installed live host or model turn is ended gracefully.",
+    ])
+    require("plan separate product hardening", plan, [
+        "State_paths atomic writes retain predictable normal temporary names only while the component fits, and otherwise shorten only the temporary name to a hidden compact 128-bit-random same-directory name while leaving target and returned paths unchanged.",
+        "Automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE without replacing or deleting the existing entry; explicit legacy temporarySuffix behavior, including its slash/backslash/NUL rejection, is unchanged.",
+        "Task-mirror ids are bounded to at most 250 trimmed safe characters at every public boundary and canonical writes use that trimmed id for both path and payload, so padded forms map to one canonical file and never mint padded filenames.",
+        "Dependency references retain only valid canonical ids in original order including duplicates and drop invalid, non-string or overlong entries without coercion.",
+        "Inverse blocks derive only from valid sibling references.",
+        "Canonical writes normalize id, blockedBy and blocks while leaving writeScopes untouched; invalid reads stay {}, removals stay quiet, absent claims no-op and invalid nonempty claims throw.",
+        "These product-support changes are separate from receipt supervision and change no installed host, gate verdict, parity verdict or promotion status.",
+    ])
+    assert "shorten only the temporary name to a hidden compact 128-bit-random same-directory name while leaving target and returned paths unchanged" in plan_current
+    assert "Automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE without replacing or deleting the existing entry" in plan_current
+    assert "explicit legacy temporarySuffix behavior, including its slash/backslash/NUL rejection, is unchanged." in plan_current
+    assert "Task-mirror ids are bounded to at most 250 trimmed safe characters at every public boundary" in plan_current
+    assert "Dependency references retain only valid canonical ids in original order including duplicates and drop invalid, non-string or overlong entries without coercion." in plan_current
+    assert "Inverse blocks derive only from valid sibling references." in plan_current
+    assert "Canonical writes normalize id, blockedBy and blocks while leaving writeScopes untouched; invalid reads stay {}, removals stay quiet, absent claims no-op and invalid nonempty claims throw." in plan_current
+    assert "These product-support changes are separate from receipt supervision and change no installed host, gate verdict, parity verdict or promotion status." in plan_current
+    # No stale current-sounding claims in controlling prose.
+    assert "binding to that exact frozen Round-16 source tree" not in plan
+    assert "normally still re-raises" not in plan[:historic]
+    assert "Round-17 adds strict optional origin-gate attribution" in plan[:historic]
 
-    # ---- README: current proof conditional, dated reports scoped, process truth exact. ----
-    require("README release and proof", readme, [
-        "Current proof is the final official Round-16 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-16 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
+    # ---- README: conditional eligibility, R17 reporting and separate support hardening. ----
+    require("README proof and supersession", readme, [
+        "Current proof is the final official Round-17 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-17 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes.",
-        "Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change.",
-        "The Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        "Round-16 hardens receipt interruption lifecycles and accurate owned-group proof propagation in owned evidence tooling, and separately hardens forge-readiness and task-mirror adapter support code; it adds no installed-host adapter runtime or runtime-witness behavior, no runtime predicate or arm, and leaves that 27-arm/801-predicate contract unchanged.",
-        "Round 15 changed receipt process-group cleanup interruption handling, strict process-snapshot decoding and reserved cleanup-failure exit handling in owned evidence tooling; it retained the identity-anchored non-reaping supervision and added no runtime predicate or arm.",
-        "Round-9 added two hook-facing projections, retained through Round-16, while leaving native/model-facing values untouched.",
-        "The matrix row keeps its actual enforced/proven mode.",
-        "Its human-maintained static eligible: true declaration is justified only when the final official emitted and audited Round-16 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, its full arm matrix of 27 unique arms matched and binding to the exact frozen Round-16 source tree.",
-        "The stored declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
-        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "Audit success therefore says nothing about whether eligible: true is justified",
-        "For Round-16 record-only interruption lifecycle and adapter-support hardening, the evidence-core owner reported the owned evidence suite at 97 passed in 98.97 seconds with one third-party warning, and the lead precommit reported the Node suite at 496 passed.",
-        "This report follows an accepted test-only fixture timing and cleanup correction that adds four collected tests and changes no production receipt behavior.",
+        "The Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-17 centralizes embedded receipt report classification with accurate ownership-proof propagation, adds strict validated optional origin-gate attribution and per-origin policy for v2 turn_stop, bounds and canonicalizes task ids and dependency references, makes overlong atomic temporary names compact and fail-closed, and tightens fresh D7/F05 validator gates; it adds no installed-host runtime or runtime-witness behavior, no runtime predicate or arm, and retains the emitted deterministic receipt contract with updated fresh validator coverage.",
+        "The D7 runtime receipt retains its 209 predicates.",
+        "The fresh controlled rc4 F05 boundary probe exercises 14 checks and the Round-17 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
+        "For Round-17 receipt-report classification, origin-gate, task/atomic-path and D7/F05 validator hardening, the evidence-core owner reported the owned evidence suite candidate at 129 passed in 106.03 seconds with one third-party warning.",
         "These are dated, scoped development observations only; neither those owner reports nor the earlier candidate observations are official evidence or receipt predicates.",
     ])
-    require("README dated history", readme, [
-        "The earlier Round-14 receipt-supervision hardening had a dated evidence-core owner report of the owned evidence module at 43 passed in 121.80 seconds (wall 122.85 seconds) with one third-party warning, and targeted ownership tests passing across three CPU-stress runs",
-        "For Round-15 receipt cleanup-interruption, strict snapshot-decoding and reserved cleanup-failure hardening, the evidence-core owner reported the owned evidence suite candidate at 63 passed in 86.67 seconds with one third-party warning, and the lead reported an isolated regression run at 19 passed, 44 deselected, in 17.62 seconds with one third-party warning.",
+    require("README governance", readme, [
+        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
+        "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
+        "gates.py checks static parity/blocker consistency only, not measured evidence coverage.",
+        "stale evidence never rewrites live gate behavior",
+        "retained through Round-17, while leaving native/model-facing values untouched.",
     ])
-    require("README Round16 receipts", readme, [
-        "Round-16 revises the interruption lifecycle and ownership-proof reporting of receipt cleanup while preserving that same identity-anchored, non-reaping boundary.",
-        "The embedded probe runner's catchable SIGTERM handler is record-only: it records a pending termination observed only at explicit safe checkpoints, never raises asynchronously, and is installed only when that embedded runner executes as __main__.",
-        "Importing the module installs no process signal handler; callers or import users supply their own.",
-        "Only catchable handled SIGTERM and injected BaseException are within this mechanism; this is not universal asynchronous-signal safety.",
-        "SIGKILL, os._exit, native crash, hard termination and detached setsid descendants remain outside its protection.",
-        "Cleanup is attempted at entry and transient interruptions and drives anchored TERM, grace and verification through KILL.",
-        "Fixed absolute deadlines are independent per forwarding stage and independent of successful signal bookkeeping; finite interruption budgets are maintained per stage against deadlines that are never reset.",
-        "Exhausting a budget or deadline before proof fails closed with ProcessCleanupError and owned_group_verified: false, preserving producer scratch beside possibly live owned processes that may need external operator cleanup; cleanup is never ordinary success and there is no infinite retry.",
-        "For an owned child, only a fresh verified drain or actual reap establishes proof; owned_group_verified is true only when that proof exists and is propagated accurately through wrappers for normal exit, timeout, setup, wait, finalization and reserved exit 86.",
-        "Interrupted cleanup that still verified drain and reap reports cleanup failure with owned_group_verified: true, not success.",
-        "A handled interruption during setup, wait, cleanup, finalization or reporting becomes a structured ProcessCleanupError cleanup failure in the embedded runner with reserved exit 86 and is never downgraded to ordinary success or timeout.",
-        "Pre-cleanup wait interruption is likewise converted to ProcessCleanupError with accurate proof, not the former original-exception re-raise.",
-        "Exit code 86 remains reserved for cleanup-failure reporting and even a child that naturally exits 86 on a normal or timed-out path is a cleanup failure, never ordinary success or timeout.",
-        "Embedded failure reporting is robust to catchable SIGTERM.",
-        "Internal retry bounds and fixed deadlines are implementation limits, not public timing guarantees.",
-        "Process snapshots still decode strictly as UTF-8 and fail closed without numeric signalling when unavailable, malformed, duplicated, non-numeric, invalid UTF-8 or mismatched.",
-        "A PermissionError while sending to a racing group triggers an immediate fresh anchored snapshot; only proof of an exited or zombie leader with no live non-zombie same-group members permits drained success, and other signal errors fail closed.",
-        "Timeout diagnostics preserve best-effort pre-cleanup partial output, which may omit tail or late writes; this is not complete output capture or universal signal immunity.",
-        "Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage; the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and it installs no SIGTERM handler on module import.",
-        "A descendant that calls setsid or start_new_session remains unobserved and outside receipt cleanup; a detached pipe holder surfaces OwnedProcessTimeout, not false success.",
-        "Binary reader threads drain stdout/stderr, preserving large output, invalid UTF-8 in captured stdout/stderr by replacement and partial timeout output.",
-        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee.",
-        "ps lstart is a coarse textual start marker, not pidfd or cgroup ownership; if verification is unavailable, cleanup may need operator action from the preserved scratch.",
+    require("README receipt report authority", readme, [
+        "Round-17 updates receipt report authority and ownership-proof propagation while retaining identity-anchored, non-reaping cleanup and the Round-16 interruption lifecycle.",
+        "The embedded runner uses one reporting classification and emission authority: ordinary stdout is staged in memory, SIGTERM is masked for emission, handled or pending OS signals and ownership proof are checked, and handled or deferred SIGTERM dominates ordinary success or errors including the emit step; ordinary output is withheld whenever termination was observed or proof is unavailable.",
+        "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only; raw RuntimeError or other unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86.",
+        "A public ProcessCleanupError has owned_group_verified True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started; wrappers copy or conservatively downgrade that proof, the producer propagates verified versus unconfirmed diagnostics and always preserves scratch, and exit 86 stays reserved.",
+        "Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered; SIGKILL, os._exit, native crash, direct file-descriptor writes and hard termination remain outside it.",
+        "A narrow final ordinary-stdout underlying-delivery race remains inherent, and Python handlers are not universal asynchronous-signal safety.",
+        "Internal retry bounds and deadlines are implementation limits, not public timing guarantees, and this is not universal process-tree containment.",
+        "the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and it installs no SIGTERM handler on module import.",
+        "processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee.",
     ])
-    require("README Round16 separate adapter hardening", readme, [
-        "Round-16 separately hardens DSH adapter support code, not receipt supervision.",
-        "Forge-readiness persistence uses the hardened private state-path helpers: it validates and repairs a same-UID existing pact-harness directory to mode 0700, writes the JSON record atomically through a cryptographically unpredictable O_EXCL|O_NOFOLLOW temporary file with owned-descriptor mode 0600, fsync and rename, and fails closed with typed errors for symlinked, foreign or non-directory parents or record leaves without fabricating a record.",
-        "Stale-temp cleanup runs only inside that validated private directory and unlinks only regular same-UID files older than one hour, skipping symlinks, foreign-owned entries and fresh files, so predictable legacy temporary names cannot redirect cleanup.",
-        "Readiness is nonfatal: a refused write warns and leaves the record undefined rather than claiming success.",
-        "The public return path keeps its legacy root-relative shape and may be an alias through a symlinked state root whose actual record lives in the repaired real private directory.",
-        "Forge Git-config remote discovery treats section names and the url key case-insensitively while matching the remote-name subsection exactly, prefers lowercase exact origin and falls back to the first URL, aligned with the real git oracle.",
-        "Task-mirror support normalizes string task ids by trimming at each public boundary, so padded ids map to one canonical filename, read, write, derived-block, claim and removal path without ever creating padded names.",
-        "Non-string or trimmed-invalid ids fail closed with TypeError and create no files or directories; reads of invalid ids return {} and removals are quietly ignored, while absent tasks or null/undefined claim ids are no-ops and invalid nonempty claim ids throw.",
-        "Task writes use unpredictable atomic temporary names and mode 0600.",
-        "These product-support hardenings change no gate verdict, parity claim or promotion status.",
+    require("README separate product hardening", readme, [
+        "Round-17 also extends the separate adapter-support hardening with no gate verdict, parity claim or promotion change.",
+        "Confined atomic state writes retain predictable normal temporary names only while the component fits, and otherwise shorten only the temporary name to a hidden compact 128-bit-random same-directory name while leaving target and returned paths unchanged",
+        "automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE without replacing or deleting the existing entry, and explicit legacy temporarySuffix behavior is unchanged.",
+        "Task-mirror ids are bounded to at most 250 trimmed safe characters; dependency references retain only valid canonical ids in original order including duplicates and drop invalid, non-string or overlong entries without coercion, inverse blocks derive only from valid sibling references, and canonical writes normalize id, blockedBy and blocks while leaving writeScopes untouched.",
+        "Earlier Round-16 forge-readiness private-directory repair, unpredictable atomic write, symlink and foreign-entry refusal, one-hour stale-temp cleanup restricted to regular same-UID files, nonfatal readiness warning, legacy returned-path alias and case-insensitive Git remote section/key parsing with exact remote-name fallback remain retained",
         "The runtime-witness supervisor separately samples the process table continuously at a default 100 ms interval.",
     ])
-    for stale in ("final official Round-15", "final official emitted-and-audited Round-15", "audited Round-15", "frozen Round-15 source tree", "retained through Round-15", "final-round15-", "plan revision 17", "processTreeSupervised: true", "processTreeSupervised:true", "re-raises the original"):
-        assert stale not in readme, stale
 
-    # ---- DSH manual: conditional proof, dated observations, lifecycle and product. ----
-    require("DSH Round16 status and proof", dsh, [
-        "**Round-16 final evidence status.** Current official evidence is the final Round-16 evidence generation only when emitted and audited on the exact frozen Round-16 source tree.",
-        "The installed DSH host was externally re-baselined from rc.3 to rc.4 during verification without a patch from this worktree.",
-        "Current proof is the final official Round-16 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-16 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source.",
-        "Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes;",
-        "Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change.",
-        "The Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), the Round-4 official and older receipts, manifests, audits, dispositions, provenance and sidecar bindings are superseded historical evidence and cannot retain current eligibility.",
-        "Round 16 hardens receipt interruption lifecycles and accurate owned-group proof propagation in owned evidence tooling, and separately hardens adapter-support forge-readiness persistence and task-mirror path handling; it adds no installed-host adapter runtime or runtime-witness behavior, no runtime predicate or arm, and leaves that determin",
-        "The Round-9 task-result projection, retained through Round-16, keeps hook-facing TaskCreate truthful without shadowing TaskUpdate disk fallback.",
-        "Its human-maintained static eligible: true declaration is justified only when the final official emitted-and-audited Round-16 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, the full 27-arm matrix matched and binding to the exact frozen Round-16 source tree.",
-        "The stored declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
+    # ---- DSH: dated status, receipt scope, turn-stop attribution and limits. ----
+    require("DSH current status", dsh, [
+        "**Round-17 final evidence status.** Current official evidence is the final Round-17 evidence generation only when emitted and audited on the exact frozen Round-17 source tree.",
+        "The Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official) and Round-4/older receipts are superseded historical evidence and cannot retain eligibility.",
+        "Round-17 adds strict optional origin-gate attribution on v2 turn_stop with per-origin policy handling in the adapter/Python contract and runtime, bounds and canonicalizes task-mirror ids and dependency references while making overlong atomic temporary names compact and fail-closed in adapter support code, and centralizes receipt report classification with accurate ownership-proof propagation and strict fresh D7/F05 validator gates in owned evidence tooling, with no installed host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-16 adds record-only receipt interruption checkpoints",
+        "Round-17 centralizes embedded receipt report classification with accurate ownership-proof propagation, adds strict validated optional origin-gate attribution and per-origin policy for v2 turn_stop, bounds and canonicalizes task ids and dependency references, makes overlong atomic temporary names compact and fail-closed, and tightens fresh D7/F05 validator gates; it adds no installed-host adapter runtime or runtime-witness behavior, no runtime predicate or arm, retains the D7 runtime receipt at 209 predicates",
+        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-17 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
+        "retained through Round-17, keeps hook-facing TaskCreate truthful without shadowing TaskUpdate disk fallback.",
+        "The excluded claims sidecar is a supplementary Round-17 witness/provenance snapshot bound to the final official emitted-and-audited Round-17 generation when current, under plan revision 19 with audit run name final-round17- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "scoped through Round-17).** Argument and installed-result admission are descriptor-only plain JSON",
+    ])
+    assert dsh.count("evidence suite candidate at 129 passed in 106.03 seconds with one third-party warning, as a dated, scoped development observation only; no fresh complete Round-17 passing count is claimed here and that owner report is neither official evidence nor receipt predicate.") == 2
+    require("DSH governance", dsh, [
         "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "For Round-16 record-only interruption lifecycle and accurate ownership-proof reporting in owned evidence tooling, plus separate forge-readiness and task-mirror adapter-support hardening, the evidence-core owner reported the owned evidence suite at 97 passed in 98.97 seconds with one third-party warning, and the lead precommit reported the Node suite at 496 passed.",
-        "This report follows an accepted test-only fixture timing and cleanup correction that adds four collected tests and changes no production receipt behavior.",
-        "As dated, scoped development observations only, no fresh complete Round-16 passing count is claimed here and these owner reports are neither official evidence nor receipt predicates.",
+        "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
+        "gates.py checks static parity/blocker consistency only, not measured evidence coverage.",
     ])
-    require("DSH Round16 receipts", dsh, [
-        "Round-16 tightens the interruption lifecycle and ownership-proof reporting of receipt cleanup while preserving that same identity-anchored, non-reaping boundary.",
-        "The embedded probe runner's catchable SIGTERM handler is record-only: it records a pending termination observed only at explicit safe checkpoints, never raises asynchronously, and is installed only when that embedded runner executes as __main__.",
-        "Importing the module installs no process signal handler; callers or import users supply their own.",
-        "Only catchable handled SIGTERM and injected BaseException are within this mechanism; this is not universal asynchronous-signal safety.",
-        "SIGKILL, os._exit, native crash, hard termination and detached setsid descendants remain outside its protection.",
-        "Fixed absolute deadlines are independent per forwarding stage and independent of successful signal bookkeeping; finite interruption budgets are maintained per stage against deadlines that are never reset.",
-        "Exhausting a budget or deadline before proof fails closed with ProcessCleanupError and owned_group_verified: false, preserving producer scratch beside possibly live owned processes that may need external operator cleanup; cleanup is never ordinary success and there is no infinite retry.",
-        "For an owned child, only a fresh verified drain or actual reap establishes proof; owned_group_verified is true only when that proof exists and is propagated accurately through wrappers for normal exit, timeout, setup, wait, finalization and reserved exit 86.",
-        "Interrupted cleanup that still verified drain and reap reports cleanup failure with owned_group_verified: true, not success.",
-        "A handled interruption during setup, wait, cleanup, finalization or reporting becomes a structured ProcessCleanupError cleanup failure in the embedded runner with reserved exit 86 and is never downgraded to ordinary success or timeout.",
-        "Pre-cleanup wait interruption is likewise converted to ProcessCleanupError with accurate proof, not the former original-exception re-raise.",
-        "Exit code 86 remains reserved for cleanup-failure reporting and even a child that naturally exits 86 on a normal or timed-out path is a cleanup failure, never ordinary success or timeout.",
-        "Embedded failure reporting is robust to catchable SIGTERM.",
-        "Internal retry bounds and fixed deadlines are implementation limits, not public timing guarantees.",
-        "Process snapshots still decode strictly as UTF-8 and fail closed without numeric signalling when unavailable, malformed, duplicated, non-numeric, invalid UTF-8 or mismatched.",
-        "A PermissionError while sending to a racing group triggers an immediate fresh anchored snapshot; only proof of an exited or zombie leader with no live non-zombie same-group members permits drained success, and other signal errors fail closed.",
-        "Timeout diagnostics preserve best-effort pre-cleanup partial output, which may omit tail or late writes; this is not complete output capture or universal signal immunity.",
-        "Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage; the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and installs no SIGTERM handler on module import.",
-        "A descendant that calls setsid or start_new_session remains unobserved and outside receipt cleanup; a detached pipe holder surfaces OwnedProcessTimeout, not false success.",
-        "Binary reader threads drain stdout/stderr, preserving large output, invalid UTF-8 in captured stdout/stderr by replacement and partial timeout output.",
-        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee.",
+    require("DSH origin gate and per-origin policy", dsh, [
+        "optional additive gate to the v2 turn_stop directive naming the hook that authored the stop.",
+        "Absence or null on legacy wire remains schema-valid and unattributed: it carries no authority, guidance or steering suppression.",
+        "When present it must be a nonblank string of at most 200 Unicode code points (TURN_STOP_GATE_MAX_CHARS), counted by code points like the reason, or the whole envelope is rejected.",
+        "The adapter's turnStopOf returns only {continue: false, stopReason, gate} with gate a string or null",
+        "A stop with missing or null attribution logs distinct bounded turn_stop_unattributed with gate: null and no guidance or suppression.",
+        "a shadow origin logs requested with shadowed: true and hostAlreadyStopping: true then continues the existing block policy",
+        "Fresh D7 acceptance for acceptance_stall_launcher requires the real additive gate on the validated v2 stop and rejects missing, null, blank, overlong, non-string, wrong-origin or cross-mode-differing gates; it verifies controlled calls 1–6, shadow never steering enforcement, and structured intent plus diagnostic guidance only.",
+        "Fresh F05 boundary validation likewise requires the real additive gate.",
+        "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel.",
     ])
-    require("DSH Round16 separate adapter hardening", dsh, [
-        "Round-16 separately hardens DSH adapter support code, not receipt supervision.",
-        "Forge-readiness persistence uses the hardened private state-path helpers: it validates and repairs a same-UID existing pact-harness directory to mode 0700, writes the JSON record atomically through a cryptographically unpredictable O_EXCL|O_NOFOLLOW temporary file with owned-descriptor mode 0600, fsync and rename, and fails closed with typed errors for symlinked, foreign or non-directory parents or record leaves without fabricating a record.",
-        "Stale-temp cleanup runs only inside that validated private directory and unlinks only regular same-UID files older than one hour, skipping symlinks, foreign-owned entries and fresh files, so predictable legacy temporary names cannot redirect cleanup.",
-        "Readiness is nonfatal: a refused write warns and leaves the record undefined rather than claiming success.",
-        "Forge Git-config remote discovery treats section names and the url key case-insensitively while matching the remote-name subsection exactly, prefers lowercase exact origin and falls back to the first URL, aligned with the real git oracle.",
-        "Task-mirror support normalizes string task ids by trimming at each public boundary, so padded ids map to one canonical filename, read, write, derived-block, claim and removal path without ever creating padded names.",
-        "Non-string or trimmed-invalid ids fail closed with TypeError and create no files or directories; reads of invalid ids return {} and removals are quietly ignored, while absent tasks or null/undefined claim ids are no-ops and invalid nonempty claim ids throw.",
-        "Task writes use unpredictable atomic temporary names and mode 0600.",
-        "These product-support hardenings change no gate verdict, parity claim or promotion status.",
-        "Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes; Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change;",
-        "Receipt cleanup is identity-anchored and scoped to what is actually owned or verified",
+    require("DSH receipt authority and product hardening", dsh, [
+        "The embedded runner uses one reporting classification and emission authority: ordinary stdout is staged in memory, SIGTERM is masked for emission, handled or pending OS signals and ownership proof are checked, and handled or deferred SIGTERM dominates ordinary success or errors including the emit step; ordinary output is withheld whenever termination was observed or proof is unavailable.",
+        "A public ProcessCleanupError has owned_group_verified True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started",
+        "Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered; SIGKILL, os._exit, native crash, direct file-descriptor writes and hard termination remain outside it.",
+        "A narrow final ordinary-stdout underlying-delivery race remains inherent, and Python handlers are not universal asynchronous-signal safety.",
+        "Round-17 also extends the separate adapter-support hardening with no gate verdict, parity claim or promotion change.",
+        "automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE",
+        "Task-mirror ids are bounded to at most 250 trimmed safe characters",
+        "Round-17 also extends the separate adapter-support hardening with no gate verdict, parity claim or promotion change.",
+        "**Product-scope limit: SubagentStop validation on DSH.** DSH has no SubagentStop control channel",
     ])
-    for stale in ("final official Round-15", "final official emitted-and-audited Round-15", "audited Round-15", "frozen Round-15 source tree", "retained through Round-15", "final-round15-", "plan revision 17", "processTreeSupervised: true", "processTreeSupervised:true", "re-raises the original"):
-        assert stale not in dsh, stale
-    sidecar_dsh = dsh[dsh.index("**Test and receipt-isolation boundaries.**"):]
-    require("DSH sidecar current and historical", sidecar_dsh, [
-        "The excluded claims sidecar is a supplementary Round-16 witness/provenance snapshot bound to the final official emitted-and-audited Round-16 generation when current, under plan revision 18 and audit run “final-round16-” plus the first eight hexadecimal characters of the current source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
-        "**Round-5 hardening and process boundaries (scoped through Round-16).**",
-    ])
+    assert readme.count("Pre-cleanup wait interruption is likewise converted to ProcessCleanupError with accurate proof, not the former original-exception re-raise.") == 1
+    assert "one reporting classification and emission authority" in readme
+    assert "handled or deferred SIGTERM dominates ordinary success or errors including the emit step" in readme
+    assert "ordinary output is withheld whenever termination was observed or proof is unavailable." in readme
+    assert "wrappers copy or conservatively downgrade that proof, the producer propagates verified versus unconfirmed diagnostics and always preserves scratch, and exit 86 stays reserved." in readme
+    assert "Cleanup-failure reporting masks SIGTERM, retries structured JSON serialization and uses a failsafe when retries exhaust." in readme
+    assert "Process snapshots decode strictly as UTF-8 and fail closed;" in readme
+    assert "Internal retry bounds and deadlines are implementation limits, not public timing guarantees, and this is not universal process-tree containment." in readme
+    assert "The runtime-witness supervisor separately samples the process table continuously at a default 100 ms interval." in readme
+    assert "The embedded runner uses one reporting classification and emission authority:" in dsh
+    assert "handled or deferred SIGTERM dominates ordinary success or errors including the emit step" in dsh
+    assert "ordinary output is withheld whenever termination was observed or proof is unavailable." in dsh
+    assert "Cleanup-failure reporting masks SIGTERM, retries structured JSON serialization and uses a failsafe when retries exhaust." in dsh
+    assert "prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only" in dsh
+    assert "raw RuntimeError or other unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86." in dsh
+    assert "public ProcessCleanupError has owned_group_verified True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started" in dsh
+    assert "wrappers copy or conservatively downgrade that proof, the producer propagates verified versus unconfirmed diagnostics and always preserves scratch, and exit 86 stays reserved." in dsh
+    assert "Cleanup-failure reporting masks SIGTERM" in dsh and "A narrow final ordinary-stdout underlying-delivery race remains inherent, and Python handlers are not universal asynchronous-signal safety." in dsh
+    assert "Retained Round-14 to Round-16 boundaries: cleanup attempts use anchored TERM, grace and KILL under fixed absolute deadlines never reset" in dsh
+    assert "finite interruption budgets fail closed as unverified ProcessCleanupError with preserved scratch beside possibly live owned processes that may need external operator cleanup" in dsh
+    assert "interrupted verified drain or reap reports failure with verified proof rather than success." in dsh
+    assert "Process snapshots decode strictly as UTF-8 and fail closed;" in dsh
+    assert "racing PermissionError permits drained success only after a fresh anchored snapshot shows an exited or zombie leader with zero live non-zombie same-group members" in dsh
+    assert "other signal errors fail closed; unverified PGIDs are never numeric-signalled and there is no numeric liveness or signal after leader reaping and no fallback." in dsh
+    assert "Internal retry bounds and deadlines are implementation limits, not public timing guarantees, and this is not universal process-tree containment." in dsh
+    assert "Round-17 separately updates the v2 turn_stop origin-gate contract and adapter policy." in dsh
+    assert "Confined atomic state writes retain predictable normal temporary names only while the component fits" in dsh
+    assert "automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE without replacing or deleting the existing entry, and explicit legacy temporarySuffix behavior is unchanged." in dsh
+    assert "canonical padded-id task operations, quiet invalid reads and removals, absent-claim no-ops and fail-closed invalid nonempty claims." in dsh
+    assert "processTreeSupervised: true" not in readme + dsh + plan
+    assert "the Round-17 F05 boundary receipt carries 16" not in readme + dsh
+    assert "Round-16 final evidence status" not in readme + dsh
 
-    # ---- Matrices: every selected truth field reflects R16, not a stale R15 proof. ----
+    # ---- Machine matrices carry the same Round-17 contract and dated history. ----
     gate = json.loads(_page("docs/conformance/gate-matrix.json"))
-    claims = json.loads(_page("docs/conformance/claim-matrix.json"))
-    rows = gate["rows"]
-    cap = claims["capabilities"]
-    flat = lambda value: _normalise(_plain(value))
+    claim = json.loads(_page("docs/conformance/claim-matrix.json"))
+    merge_w = _plain(gate["rows"][0]["witness"][0])
+    merge_s = _plain(gate["rows"][0]["sideEffects"][1])
+    worktree = _plain(gate["rows"][5]["witness"][2])
+    d7_witness = _plain(gate["rows"][11]["witness"][0])
+    d7_boundary = _plain(gate["rows"][11]["promotion"]["blockedBy"][0])
+    d7_runtime = _plain(gate["rows"][12]["witness"][0])
+    f05_boundary = _plain(gate["rows"][12]["witness"][1])
+    ext_f05 = _plain(gate["rows"][12]["promotion"]["blockedBy"][0])
+    d7_again = _plain(gate["rows"][12]["promotion"]["blockedBy"][1])
+    veto = _plain(claim["capabilities"]["control.tool.veto"]["honestLimit"])
+    turn = _plain(claim["capabilities"]["control.turn.block"]["honestLimit"])
+    stop = _plain(claim["capabilities"]["event.agent.stop"]["honestLimit"])
     fields = {
-        "merge_w": rows[0]["witness"][0],
-        "merge_s": rows[0]["sideEffects"][1],
-        "worktree": rows[5]["witness"][2],
-        "val_w0": rows[11]["witness"][0],
-        "val_b0": rows[11]["promotion"]["blockedBy"][0],
-        "acc_w0": rows[12]["witness"][0],
-        "acc_w1": rows[12]["witness"][1],
-        "acc_b0": rows[12]["promotion"]["blockedBy"][0],
-        "acc_b1": rows[12]["promotion"]["blockedBy"][1],
-        "veto": cap["control.tool.veto"]["honestLimit"],
-        "turn": cap["control.turn.block"]["honestLimit"],
-        "stop": cap["event.agent.stop"]["honestLimit"],
+        "merge witness": merge_w, "merge side effects": merge_s, "worktree": worktree,
+        "D7 promotion witness": d7_witness, "D7 promotion boundary": d7_boundary,
+        "D7 runtime": d7_runtime, "F05 boundary": f05_boundary, "EXT-F05": ext_f05, "D7 repeated": d7_again,
+        "claim veto": veto, "claim turn block": turn, "claim agent stop": stop,
     }
-    NEW = "Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes;"
-    OLD15 = "Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change;"
-    for name, value in fields.items():
-        text = flat(value)
-        assert NEW in text, name
-        assert OLD15 in text, name
-        assert "the round-15 official" in text.lower() or name == "merge_s", name
-        for stale in ("final official Round-15", "final official emitted-and-audited Round-15", "final official emitted/audited Round-15", "frozen Round-15 source tree", "final-round15-", "plan revision 17", "pending emission and audit", "re-raises the original"):
-            assert stale not in text, (name, stale)
-    assert "Round-15 official, Round-14 official, Round-13 official" in flat(fields["merge_s"])
-    scope16 = flat(fields["merge_w"])
-    for name in ("merge_w", "veto"):
-        scope = flat(fields[name])
-        require("matrix R16 scope " + name, scope, [
-            "Round-16 tightens the interruption lifecycle and ownership-proof reporting of receipt command cleanup while preserving the same identity-anchored, non-reaping boundary.",
-            "The embedded runner catchable SIGTERM handler is record-only and installed only when that runner executes as __main__: it records a pending termination observed explicitly at safe checkpoints and never raises asynchronously; importing the module installs no process signal handler, so callers or import users supply handlers.",
-            "Only catchable handled SIGTERM and injected BaseException are within this scope; SIGKILL, os._exit or native crash, hard termination and detached setsid descendants remain outside it.",
-            "Cleanup is attempted on entry and at transient interruptions and drives anchored TERM, grace and KILL.",
-            "Fixed absolute deadlines are independent per forwarding stage and independent of successful signal bookkeeping; finite interruption budgets are maintained per stage against deadlines that are never reset, and exhausting a budget or deadline before proof fails closed with ProcessCleanupError, owned_group_verified False and preserved producer scratch beside possibly live owned processes that may need external operator cleanup.",
-            "For an owned child, only a fresh verified drain or actual reap establishes proof; owned_group_verified is True only with that proof and is propagated accurately through wrappers for normal exit, timeout, setup, wait, finalization and reserved exit 86.",
-            "An interrupted cleanup that still verified drain and reap reports cleanup failure with owned_group_verified True rather than success.",
-            "A handled interruption during setup, wait, cleanup, finalization or reporting becomes structured ProcessCleanupError cleanup failure in the embedded runner with reserved exit 86, never downgraded to ordinary success or timeout; pre-cleanup wait interruption is converted to ProcessCleanupError with accurate proof instead of the former original-exception re-raise.",
-            "A reserved child exit 86 on normal or timed-out paths remains cleanup failure, and embedded failure reporting is robust to catchable SIGTERM.",
-            "Retained Round-14/Round-15 properties: strict UTF-8 process snapshots fail closed; a racing PermissionError permits drained success only after a fresh anchored snapshot of an exited or zombie leader with zero live non-zombie same-group members; other signal errors fail closed; unverified PGIDs are never numeric-signalled; there is no fallback or numeric PGID signalling after leader reaping.",
-            "Internal retry bounds and fixed deadlines are implementation limits, not public timing guarantees; this is not universal asynchronous-signal safety or process-tree containment.",
-            "Round-16 also hardens adapter support code separately from receipts: forge-readiness persistence confines atomic record writes to validated same-user private storage, repairs a same-UID pact-harness directory to mode 0700, uses O_EXCL|O_NOFOLLOW unpredictable temporary files with owned-descriptor mode 0600 and rename, fails closed with typed errors for symlinked, foreign or non-directory parents or leaves without fabricating a record, and stale-temp cleanup removes only regular same-UID files older than one hour inside that validated private directory, skipping symlinks, foreign entries and fresh files.",
-            "The legacy returned path keeps its root-relative shape and may resolve through a symlinked state root to the real private file.",
-            "Forge Git-config remote discovery treats section names and the url key case-insensitively while matching the remote-name subsection exactly, prefers lowercase origin and falls back to the first URL.",
-            "Task-mirror support normalizes string task ids by trimming at each public boundary so padded ids map to the same canonical filename, read, write, derived-block, claim and removal path without creating padded names; non-string or trimmed-invalid ids fail closed with TypeError, reads return empty and removals are quiet for invalid ids, absent tasks or null/undefined claim ids are no-ops while invalid nonempty claim ids throw, refused writes create no files or directories, and atomic task writes use unpredictable temporary names with mode 0600.",
-            "These product-support hardenings change no gate verdict, parity claim or promotion status.",
-        ])
-    require("merge_w static eligibility closing", scope16, [
-        "The Round-16 runtime contract and promotion condition records the row's actual enforced/proven mode.",
-        "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json is emitted and audited on the exact frozen Round-16 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
-        "The declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
-        "Missing, stale, unaudited or mismatching evidence, any schema, predicate or missing-arm mismatch supplies no current proof and cannot support or justify eligible:true.",
+    invalidation = "Round-17 adds strict optional origin-gate attribution on v2 turn_stop with per-origin policy handling in the adapter/Python contract and runtime, bounds and canonicalizes task-mirror ids and dependency references while making overlong atomic temporary names compact and fail-closed in adapter support code, and centralizes receipt report classification with accurate ownership-proof propagation and strict fresh D7/F05 validator gates in owned evidence tooling, with no installed host patch, no graceful-turn-end claim and no gate verdict or promotion changes;"
+    for label, surface in fields.items():
+        require(label, surface, [invalidation, "Round-16 adds record-only receipt interruption checkpoints", "Round-16 official", "Round-17"])
+        assert "final official Round-16" not in surface, label
+        assert "final-round16-" not in surface, label
+        assert "plan revision 18" not in surface, label
+        assert "SIGTERM unwinding are preserved" not in surface, label
+        assert "normally still re-raises" not in surface, label
+    require("matrix receipt reporting authority round-trip", merge_w + " " + veto, [
+        "the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and it installs no SIGTERM handler on module import.",
+        "Round-17 updates receipt report authority and ownership-proof propagation",
     ])
-    require("merge_post R16 proof", flat(fields["merge_s"]), [
-        "Only the final official emitted-and-audited Round-16 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-16 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source supplies current proof; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot support eligible:true.",
-        "That promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts; the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility, gates.py checks static parity/blocker consistency only, and stale evidence never rewrites live gate behavior.",
+    require("matrix merge witness Round-17 contract", merge_w, [
+        "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt",
+        "all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations",
+        "Round-17 separately updates the v2 turn_stop origin-gate contract and adapter policy.",
+        "this is not universal process-tree containment.",
     ])
-    require("veto R16 eligibility", flat(fields["veto"]), [
-        "Only the final official emitted-and-audited Round-16 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-16 source tree establishes the current condition: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
-        "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior.",
-        "Owned tests, local candidate counts and superseded receipts never supply that eligibility.",
+    require("matrix claim veto governance", veto, [
+        "Only the final official emitted-and-audited Round-17 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-17 source tree establishes the current condition",
+        "It is static governance metadata, not a dynamically computed result",
+        "retained through Round-17",
+        "this is not universal process-tree containment.",
     ])
-    require("worktree R16 conditional boundary", flat(fields["worktree"]), [
-        "Round-16 F07 adapter fail-closed boundary",
-        "final official Round-16 boundary receipt is the only current receipt proof",
+    require("matrix merge approval", merge_s, [
+        "Only the final official emitted-and-audited Round-17 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-17 source tree",
+        "cannot support eligible:true",
+        "Round-16 official",
     ])
-    require("validate_handoff R16 external D08", flat(fields["val_w0"]) + " " + flat(fields["val_b0"]), [
-        "The current boundary proof condition is the final official Round-16 boundary receipt",
-        "EV-BOUND-D08.json",
-        "P4 product-scope external limit: current boundary evidence is the final official Round-16 EV-BOUND-D08",
-        "schemaVersion 2, comparison.result: match, all 11 emitted predicates true",
+    require("matrix worktree boundary", worktree, ["the final official Round-17 boundary receipt is the only current receipt proof", "worktree_guard remains shadow, blocked and ineligible"])
+    require("matrix D7 external D08 witness", d7_witness, [
+        "The current boundary proof condition is the final official Round-17 boundary receipt",
+        "shadow, blocked and ineligible", "the adapter emits no runtime warning", "documentation-level only",
     ])
-    require("acceptance D7 R16 runtime and external limits", flat(fields["acc_w0"]) + " " + flat(fields["acc_w1"]) + " " + flat(fields["acc_b0"]) + " " + flat(fields["acc_b1"]) + " " + flat(fields["turn"]), [
-        "Current deterministic evidence is the final official Round-16 runtime receipt",
-        "EV-RUNTIME-D7-CALLS.json",
-        "calls 1–6",
-        "Current boundary evidence is the final official Round-16 boundary receipt",
-        "EV-BOUND-F05.json for EXT-F05",
-        "P4 / EXT-F05 external host limit: current boundary evidence is the final official Round-16 EV-BOUND-F05",
-        "all 16 emitted predicates true",
-        "Current deterministic runtime evidence is the final official Round-16 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-16 source tree",
-        "all 209 emitted predicates true",
+    require("matrix D08 boundary", d7_boundary, ["final official Round-17 EV-BOUND-D08", "all 11 emitted predicates true"])
+    require("matrix D7 runtime rows", d7_runtime + " " + d7_again, [
+        "per-origin", "all 209 emitted predicates true", "shadow, parity blocked and ineligible",
+        "final official Round-17 EV-RUNTIME-D7-CALLS",
     ])
-    require("stop R16 D08 external only", flat(fields["stop"]), [
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-16 EV-BOUND-D08",
-        "all 11 emitted predicates true",
-        "shadow, blocked and ineligible",
-        "not promoted by evidence",
+    require("matrix F05 boundary", f05_boundary, ["all 18 emitted predicates true", "identical mirror boundaries/ext-f05.json regenerated from the same evidence"])
+    require("matrix EXT-F05 external limit", ext_f05, [
+        "all 18 emitted predicates true", "final official Round-17 EV-BOUND-F05",
+        "closed_documented_external_limit", "stays shadow, parity blocked and ineligible",
+    ])
+    require("matrix turn block boundary", turn, ["all 18 emitted predicates true", "final official Round-17 EV-BOUND-F05", "closed_documented_external_limit"])
+    require("matrix D08 stop", d7_witness + " " + stop, [
+        "all 11 emitted predicates true", "shadow, blocked and ineligible", "not promoted by evidence",
+        "emits no runtime warning", "documentation-level only",
     ])
 
-    # ---- Negative controls: the canonical constraints cannot be replaced by overclaims. ----
-    ELIG = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
-    FALSE_ELIG = "Promotion eligibility is verified and computed by the evidence audit and tests."
-    for label, surface in (("README", readme), ("DSH", dsh), ("veto", flat(fields["veto"]))):
-        n = surface.count(ELIG)
-        assert n >= 1, label
-        mutated = surface.replace(ELIG, FALSE_ELIG, 1)
-        assert FALSE_ELIG in mutated and mutated.count(ELIG) == n - 1
-        assert _missing(readme, [FALSE_ELIG]) and _missing(dsh, [FALSE_ELIG])
-    PLAN_ELIG = "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts"
-    assert current.count(PLAN_ELIG) == 1
-    bad_plan = current.replace(PLAN_ELIG, "promotion eligibility is automatically computed and verified by the evidence audit", 1)
-    assert _missing(bad_plan, [PLAN_ELIG]) and "automatically computed and verified by the evidence audit" in bad_plan
-    for label, surface in (("README", readme), ("DSH", dsh), ("merge_w", scope16), ("veto", flat(fields["veto"]))):
-        assert ("not complete output capture or universal signal immunity." in surface) or ("not universal asynchronous-signal safety or process-tree containment." in surface), label
-        assert "complete output capture and universal signal immunity" not in surface, label
-        assert "guarantees universal asynchronous-signal safety" not in surface, label
-        assert "processTreeSupervised: true" not in surface and "processTreeSupervised:true" not in surface, label
-    immunity = "this is not complete output capture or universal signal immunity."
-    assert readme.count(immunity) == 1 and dsh.count(immunity) == 1
-    bad_readme = readme.replace(immunity, "this is complete output capture and universal signal immunity.", 1)
-    assert _missing(bad_readme, [immunity])
-    scope_immunity = "this is not universal asynchronous-signal safety or process-tree containment."
-    assert scope16.count(scope_immunity) == 1
-    bad_scope = scope16.replace(scope_immunity, "this guarantees universal asynchronous-signal safety and process-tree containment.", 1)
-    assert _missing(bad_scope, [scope_immunity])
-    # Stale proof generations and R15's superseded re-raise exception are not current.
-    assert "Round-15 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-16" not in readme
-    assert "Pre-cleanup wait interruption is likewise converted to ProcessCleanupError with accurate proof, not the former original-exception re-raise." in readme
-    assert "pre-cleanup wait interruption is converted to ProcessCleanupError with accurate proof instead of the former original-exception re-raise." in dsh
-    assert "Interruption while waiting for an owned command no longer re-raises the original exception" in plan
-    assert "when cleanup completes without interruption and the leader has been reaped it re-raises the original exception" not in readme + dsh + current
-    assert "Revision 18 is the controlling Round-16 truth reconciliation" in plan[:historic26]
-    # Reopened test-only candidate truth: old suite numbers are obsolete and the four-test census is exact; the correction is never promoted to production or official evidence.
-    for label, surface in (("README", readme), ("DSH", dsh), ("plan", current)):
-        assert "93 passed" not in surface and "100.62 seconds" not in surface, label
-        assert "97 passed" in surface and "98.97 seconds" in surface, label
-        assert "adds four collected tests and changes no production receipt behavior" in surface, label
-    assert readme.count("97 passed") == 1 and dsh.count("97 passed") == 2 and current.count("97 passed") == 2
-    assert "1,417 tests" in current and "1,413 candidate pin" in current and "not official evidence" in current
-    assert "test-fixture semantics, not production supervisor behavior or an installed-host/runtime-witness arm" in current
-    # Negative controls: rewording the fixture correction as a production or official change is rejected.
-    fixture_truth = "The accepted correction is confined to owned evidence tests and adds no production receipt behavior."
-    assert current.count(fixture_truth) == 1
-    bad_fixture = current.replace(fixture_truth, "The accepted correction changes production receipt behavior and supplies official evidence.", 1)
-    assert _missing(bad_fixture, [fixture_truth]) and "supplies official evidence" in bad_fixture
-    old_stage_truth = "Every pre-KILL stage retains its liveness assertion because SIGKILL has not yet been delivered there."
-    assert current.count(old_stage_truth) == 1
-    bad_stage = current.replace(old_stage_truth, "Every pre-KILL stage asserts the writer is already dead.", 1)
-    assert _missing(bad_stage, [old_stage_truth])
+    # ---- Negative controls: unsupported promotion, old proof or universal safety must bite. ----
+    eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
+    for label, surface in [("README", readme), ("DSH", dsh), ("veto", veto)]:
+        assert eligibility in surface, label
+        false_claim = "Promotion eligibility is verified by the evidence audit and tests."
+        changed = surface.replace(eligibility, false_claim, 1)
+        assert changed.count(eligibility) == surface.count(eligibility) - 1, label
+        assert changed.count(false_claim) == surface.count(false_claim) + 1, label
+    for label, surface in [("plan", plan), ("README", readme), ("DSH", dsh), ("merge", merge_w), ("veto", veto)]:
+        truth = "this is not complete output capture or universal signal immunity." if label == "README" else "this is not universal process-tree containment."
+        assert truth in surface, (label, truth)
+        bad = surface.replace(truth, "this guarantees universal containment and output delivery.")
+        assert _missing(bad, [truth]) and "guarantees universal containment" in bad, label
+    old_proof = plan[current:].replace("Round-17 EV-RUNTIME-F01-ARMS", "Round-16 EV-RUNTIME-F01-ARMS", 1)
+    assert _missing(old_proof, ["final official emitted-and-audited Round-17 EV-RUNTIME-F01-ARMS"])
+    stale_sidecar = plan[current:].replace("final-round17-", "final-round16-", 1)
+    assert _missing(stale_sidecar, ["audit run final-round17-"])
+    no_gate = plan[current:].replace("Round 17 adds an optional additive gate naming the actual emitting hook to validated v2 turn_stop only.", "v2 turn_stop carries no origin attribution.", 1)
+    assert _missing(no_gate, ["Round 17 adds an optional additive gate naming the actual emitting hook to validated v2 turn_stop only."])
+    old_eight = readme.replace("carries 18 emitted predicates", "carries 16 emitted predicates", 1)
+    assert _missing(old_eight, ["carries 18 emitted predicates"])
+    fewer = readme.replace("the Round-15 official, the Round-14 official, ", "", 1)
+    assert _missing(fewer, ["The Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official"])
+    no_clone = merge_w.replace("its full emitted arm matrix matched pinned-hook expectations", "it did not check the full emitted arm matrix", 1)
+    assert _missing(no_clone, ["its full emitted arm matrix matched pinned-hook expectations"])
+    # R17-specific negative controls: false audit-computed eligibility and stronger
+    # safety/output promises must not satisfy the accepted truth assertions.
+    plan_eligibility = "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
+    assert plan_current.count(plan_eligibility) == 1
+    miscomputed = plan_current.replace(plan_eligibility, "promotion eligibility is automatically computed and verified by the evidence audit.", 1)
+    assert _missing(miscomputed, [plan_eligibility]) and "automatically computed and verified by the evidence audit" in miscomputed
+    dominance = "handled or deferred SIGTERM dominates ordinary success or errors including the emit step"
+    assert dominance in plan_current
+    assert _missing(plan_current.replace(dominance, "ordinary output is always delivered regardless of termination", 1), [dominance])
+    limited_output = "A narrow final ordinary-stdout underlying-delivery race remains inherent."
+    assert limited_output in plan_current
+    assert _missing(plan_current.replace(limited_output, "Ordinary stdout delivery has no race and is always complete.", 1), [limited_output])
+    readme_withhold = "ordinary output is withheld whenever termination was observed or proof is unavailable."
+    assert readme.count(readme_withhold) == 1
+    assert _missing(readme.replace(readme_withhold, "ordinary output is always delivered even when termination was observed or proof is unavailable.", 1), [readme_withhold])
+    narrowed = "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only;"
+    assert narrowed in dsh
+    assert _missing(dsh.replace(narrowed, "Every raw RuntimeError is passed through unchanged;"), [narrowed])
+    assert "all 801 emitted predicates true" not in readme + dsh
+    assert "its full arm matrix of 27 unique arms" not in readme + dsh
+    assert "all 801 emitted predicates true" not in merge_w + veto
+    assert "not official evidence" in plan_current and "candidate execution counts remain non-official observations" in plan_current
+    assert "at 129 passed with one third-party warning in 106.03 seconds, against the earlier Round-16 reported baseline of 97 passed" in plan_current
+    assert "93 passed" not in plan_current and "100.62 seconds" not in plan_current and "98.97 seconds" not in plan_current

@@ -47,6 +47,8 @@ MERGE_COMMAND = "gh pr merge 42 --squash"
 DENY_PREFIX = "Merge/close/force-push/branch-delete requires user approval."
 TURN_LOG_PREFIX = "pact-dsh: turn_stop_requested "
 STALL_SHADOW_PREFIX = "pact-dsh: PACT would have denied (acceptance_stall_launcher): "
+TURN_STOP_GATE = "acceptance_stall_launcher"
+TURN_STOP_GATE_MAX_CHARS = 200
 GUIDANCE_MIDDLE = (
     "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, "
     "and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. "
@@ -712,7 +714,38 @@ def strict_decision(result) -> str:
     return "invalid"
 
 
+def valid_turn_stop_gate(gate) -> bool:
+    """Validate the additive fresh-D7 v2 turn_stop origin attribution.
+
+    Python str length counts Unicode code points (including astral code points
+    as one each).  Product wire compatibility may still accept an absent/null
+    gate as unattributed with no authority; fresh D7 evidence requires a
+    positive, exact, bounded attribution to the pinned originating hook.
+    """
+    return (
+        isinstance(gate, str)
+        and bool(gate.strip())
+        and len(gate) <= TURN_STOP_GATE_MAX_CHARS
+        and gate == TURN_STOP_GATE
+    )
+
+
 def evaluate_d7(trace: dict) -> tuple[dict, dict]:
+    """Evaluate fresh real-bridge D7 enforce/shadow turn-stop evidence.
+
+    Fresh v2 turn_stop envelopes on calls 5 and 6 must carry exactly
+    {kind, continue, stop_reason, gate}: continue is false, stop_reason is the
+    exact pinned ended-turn denial reason, and gate is a nonblank string of at
+    most 200 Unicode code points equal to "acceptance_stall_launcher".
+    Missing, null, blank, overlong, non-string, wrong-origin or cross-mode-
+    differing gates are rejected for fresh D7; wire-level legacy unattributed
+    stops are never a compatibility acceptance path here. The gate participates
+    in enforce/shadow stop-intent equality, and structured diagnostic logs in
+    both modes must name that exact validated origin. Such attributed stops
+    prove structured intent/guidance diagnostics only, never installed-host
+    graceful turn termination; D7 remains shadow/ineligible and EXT-F05 is
+    unchanged.
+    """
     preds: dict[str, bool] = {}
 
     def check(name: str, value) -> None:
@@ -805,11 +838,12 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
                     check(f"{p}.no_stop_intent_log_before_fifth_call", not turn_logs)
                 else:
                     ts = turn_stops[0] if len(turn_stops) == 1 else {}
-                    check(f"{p}.exactly_one_valid_v2_turn_stop", env.get("v") == 2 and len(turn_stops) == 1 and set(ts) == {"kind", "continue", "stop_reason"}
+                    check(f"{p}.exactly_one_valid_v2_turn_stop", env.get("v") == 2 and len(turn_stops) == 1 and set(ts) == {"kind", "continue", "stop_reason", "gate"}
                           and ts.get("kind") == "turn_stop" and ts.get("continue") is False and isinstance(ts.get("stop_reason"), str)
-                          and bool(ts["stop_reason"]) and len(ts["stop_reason"]) <= 2000 and ts.get("stop_reason") == reason)
+                          and bool(ts["stop_reason"]) and len(ts["stop_reason"]) <= 2000 and ts.get("stop_reason") == reason
+                          and valid_turn_stop_gate(ts.get("gate")))
                     if isinstance(ts.get("stop_reason"), str):
-                        stop_intents[mode][i] = {"continue": ts.get("continue"), "stop_reason": ts["stop_reason"]}
+                        stop_intents[mode][i] = {"continue": ts.get("continue"), "stop_reason": ts["stop_reason"], "gate": ts.get("gate")}
                 if mode == "enforce":
                     if not ended:
                         check(f"{p}.enforced_deny_exact_no_guidance", kind == "deny" and set(res) == {"kind", "reason"} and res.get("reason") == reason and "\n\nPACT_TURN_STOP_GUIDANCE" not in res["reason"])
@@ -829,7 +863,7 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
                               and set(parsed[0]) == {"code", "boundary", "hook", "gate", "reason", "shadowed"}
                               and parsed[0].get("code") == "turn_stop_requested" and parsed[0].get("boundary") == "tools/pre-execute"
                               and isinstance(parsed[0].get("hook"), str) and "acceptance_stall_launcher" in parsed[0]["hook"]
-                              and parsed[0].get("gate") == "acceptance_stall_launcher" and parsed[0].get("reason") == reason and parsed[0].get("shadowed") is False)
+                              and valid_turn_stop_gate(parsed[0].get("gate")) and parsed[0].get("reason") == reason and parsed[0].get("shadowed") is False)
                 else:
                     check(f"{p}.shadow_never_blocks_or_steers", kind == "next" and set(res) == {"kind"})
                     check(f"{p}.shadow_logs_only_advisory", len(shadow_msgs) == 1 and shadow_msgs[0] == STALL_SHADOW_PREFIX + str(reason))
@@ -844,7 +878,7 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
                                 parsed.append(None)
                         check(f"{p}.shadow_logs_intent_as_shadowed", len(log_msgs) == 2 and len(turn_logs) == 1 and isinstance(parsed[0], dict)
                               and parsed[0].get("code") == "turn_stop_requested" and parsed[0].get("boundary") == "tools/pre-execute"
-                              and parsed[0].get("gate") == "acceptance_stall_launcher" and parsed[0].get("reason") == reason and parsed[0].get("shadowed") is True)
+                              and valid_turn_stop_gate(parsed[0].get("gate")) and parsed[0].get("reason") == reason and parsed[0].get("shadowed") is True)
                         check(f"{p}.shadow_no_guidance_in_returned_object", "PACT_TURN_STOP_GUIDANCE" not in json.dumps(res))
         out["stateSequence"] = state_seq.get(mode, [])
     check("d7.cross.enforce_state_sequence_exact", state_seq.get("enforce") == [[1, False], [2, False], [3, True], [4, True], [5, True], [5, True]])
@@ -863,6 +897,8 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
         "enforceReturned": [c.get("result", {}).get("kind") if isinstance(c.get("result"), dict) else None for c in scenarios["enforce"]["calls"]],
         "shadowReturned": [c.get("result", {}).get("kind") if isinstance(c.get("result"), dict) else None for c in scenarios["shadow"]["calls"]],
         "pinnedStopReasonLength": len(stop_intents["enforce"].get(5, {}).get("stop_reason", "")),
+        "requiredTurnStopGate": TURN_STOP_GATE,
+        "turnStopGates": {mode: {str(i): intent.get("gate") for i, intent in stop_intents[mode].items()} for mode in ("enforce", "shadow")},
         "expectedGuidanceFormula": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop reason: <turn_stop.stop_reason appended after the pinned deny reason and a blank line>",
     })
     return preds, observed
@@ -1734,11 +1770,11 @@ def main(argv=None) -> int:
                 preds, observed = evaluate_d7(trace)
                 rows = ["D7", "F-05", "A11", "A14", "EXT-F05"]
                 scopes = [
-                    {"rowId": "D7", "aspect": "fresh_real_bridge_calls_1_to_6", "statement": "Fresh-state real adapter wire -> real HarnessWorker -> real Python worker -> pinned acceptance_stall_launcher calls 1-6 in enforce and shadow modes. Enforce returned next,next,deny,deny,deny-with-guidance,deny-with-guidance; counts 1..5 persisted and stopped latched at call 3. Shadow returned next on all calls while counts/stopped advanced identically, proving no enforcement or steering. This replaces stale Claude Code witness evidence for the runtime threshold/reason portion of D7."},
-                    {"rowId": "F-05", "aspect": "real_pinned_threshold_and_turn_stop_intent", "statement": "Calls 1-2 allowed; calls 3-4 pinned launcher emitted enforced deny without turn_stop (v1); calls 5-6 emitted v2 envelope containing pinned deny plus turn_stop {continue:false, stop_reason exact pinned ended-turn reason}. Enforce appended exact PACT_TURN_STOP_GUIDANCE to a single supported deny and logged shadowed:false; shadow logged intent shadowed:true only. Receipt proves structured intent/diagnostic behavior, NOT graceful host turn termination."},
-                    {"rowId": "A11", "aspect": "runtime_turn_stop_interpretation_observed", "statement": "Real adapter runtime surfaced turn_stop intent only from validated v2 call5-6 envelopes: enforce added guidance/log, shadow exposed intent in envelope/log without steering; no claim here about pure helper unit coverage or malformed-input validation beyond real pinned output."},
-                    {"rowId": "A14", "aspect": "strict_pretooldecision_deny_with_bounded_guidance", "statement": "Enforced calls 3-6 returned exactly {kind:'deny',reason}; call5-6 reason is pinned reason + blank line + bounded guidance naming gate, host cannot end automatically, stop instead of retrying/calling more tools, and sanitized stop reason. No continue/stopReason/stop_reason/concludeTurn fields leaked into the returned object. Calls1-2 returned the harness next sentinel (unblocked). Shadow returned next sentinel even with v2 intent and never added guidance."},
-                    {"rowId": "EXT-F05", "aspect": "real_bridge_half_of_boundary_evidence_only", "statement": "This receipt supplies the real-bridge half of EXT-F05: preserved deny+turn_stop at call5-6 and explicit honest stop-now guidance/diagnostic. It does not by itself prove installed-host API limits or gracefully end a turn; EXT-F05 remains a separately proved documented external limit and D7 stays shadow/ineligible for host graceful end."},
+                    {"rowId": "D7", "aspect": "fresh_real_bridge_calls_1_to_6", "statement": "Fresh-state real adapter wire -> real HarnessWorker -> real Python worker -> pinned acceptance_stall_launcher calls 1-6 in enforce and shadow modes. Calls 5-6 v2 turn_stop envelopes each carry the exact additive validated origin gate:'acceptance_stall_launcher', and fresh D7 requires that attribution in both modes. Enforce returned next,next,deny,deny,deny-with-guidance,deny-with-guidance; counts 1..5 persisted and stopped latched at call 3. Shadow returned next on all calls while counts/stopped advanced identically, proving no enforcement or steering. This replaces stale Claude Code witness evidence for the runtime threshold/reason and origin-attribution portion of D7."},
+                    {"rowId": "F-05", "aspect": "real_pinned_threshold_and_turn_stop_intent", "statement": "Calls 1-2 allowed; calls 3-4 pinned launcher emitted enforced deny without turn_stop (v1); calls 5-6 emitted v2 envelope containing pinned deny plus turn_stop {continue:false, stop_reason exact pinned ended-turn reason, gate:'acceptance_stall_launcher'} with additive validated origin gate required by fresh D7. Enforce appended exact PACT_TURN_STOP_GUIDANCE to a single supported deny and logged shadowed:false with that gate origin; shadow logged intent shadowed:true with the same validated gate only. Receipt proves structured intent/diagnostic attribution and guidance behavior, NOT graceful host turn termination."},
+                    {"rowId": "A11", "aspect": "runtime_turn_stop_interpretation_observed", "statement": "Real adapter runtime surfaced attributed turn_stop intent only from validated v2 call5-6 envelopes, each carrying the exact positive origin gate:'acceptance_stall_launcher' in both modes: enforce added guidance/log, shadow exposed the same origin intent in envelope/log without steering. Fresh D7 rejects missing/null/wrong/blank/overlong/non-string gates or cross-mode gate divergence; no claim here about pure helper unit coverage beyond this real pinned output."},
+                    {"rowId": "A14", "aspect": "strict_pretooldecision_deny_with_bounded_guidance", "statement": "Enforced calls 3-6 returned exactly {kind:'deny',reason}; call5-6 reason is pinned reason + blank line + bounded guidance naming the validated origin gate, host cannot end automatically, stop instead of retrying/calling more tools, and sanitized stop reason. No continue/stopReason/stop_reason/concludeTurn fields leaked into the returned object. Calls1-2 returned the harness next sentinel (unblocked). Shadow returned next sentinel even with the same attributed v2 intent and never added guidance."},
+                    {"rowId": "EXT-F05", "aspect": "real_bridge_half_of_boundary_evidence_only", "statement": "This receipt supplies the real-bridge half of EXT-F05: preserved deny+turn_stop at call5-6 with exact validated additive origin gate:'acceptance_stall_launcher', and explicit honest stop-now guidance/diagnostic. It does not by itself prove installed-host API limits or gracefully end a turn; EXT-F05 remains a separately proved documented external limit and D7 stays shadow/ineligible for host graceful end."},
                 ]
                 inputs = {
                     "mode": "d7", "driverScript": driver_info, "executedArgv": run["argv"], "scratchRoot": str(scratch),
@@ -1757,8 +1793,8 @@ def main(argv=None) -> int:
                     "thresholds": {"allowCalls": [1, 2], "denyWithoutTurnStopCalls": [3, 4], "denyWithTurnStopCalls": [5, 6], "pinnedStopMinimumCount": 5},
                     "strictHostDecision": {"enforceDenyKeysExactly": ["kind", "reason"], "forbiddenKeys": ["continue", "stopReason", "stop_reason", "concludeTurn"], "guidance": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop reason: <turn_stop.stop_reason>"},
                 }
-                positive = ["enforce calls 1-2 allowed; calls 3-4 deny without turn_stop; calls 5-6 deny with v2 turn_stop continue:false, strict deny shape and exact bounded stop-now guidance", "real worker returned v2 only when turn_stop present; ordinary calls stayed v1", "turn_stop_requested structured warning logged only at calls 5-6 in enforce with shadowed:false", "shadow calls 3-6 logged the pinned would-deny reasons and calls 5-6 logged turn_stop_requested shadowed:true while never steering"]
-                negative = ["shadow control calls 1-6 all returned next sentinel; no deny/guidance steered the caller despite identical state counts/stopped latch and v2 intent at calls 5-6", "calls 1-2 had no acceptance_stall_launcher directive and advanced count to 1,2", "calls 3-4 v1 envelopes contained no turn_stop and returned unmodified pinned denial reason (turn goes on)", "no turn_stop_requested log before call 5 in either mode", "no unsupported continue/stopReason/concludeTurn keys added to supported deny"]
+                positive = ["enforce calls 1-2 allowed; calls 3-4 deny without turn_stop; calls 5-6 deny with v2 turn_stop continue:false and validated additive gate:'acceptance_stall_launcher', strict deny shape and exact bounded stop-now guidance", "real worker returned v2 only when turn_stop present; ordinary calls stayed v1; calls 5-6 attributed the stop to the exact pinned origin gate in both enforce and shadow", "turn_stop_requested structured warning logged only at calls 5-6 in enforce with shadowed:false and validated origin gate", "shadow calls 3-6 logged the pinned would-deny reasons and calls 5-6 logged turn_stop_requested shadowed:true with that same validated origin gate while never steering"]
+                negative = ["shadow control calls 1-6 all returned next sentinel; no deny/guidance steered the caller despite identical state counts/stopped latch and attributed v2 intent at calls 5-6", "calls 1-2 had no acceptance_stall_launcher directive and advanced count to 1,2", "calls 3-4 v1 envelopes contained no turn_stop and returned unmodified pinned denial reason (turn goes on)", "no turn_stop_requested log before call 5 in either mode", "fresh D7 grants no compatibility acceptance to legacy unattributed stops: missing/null/wrong/blank/overlong/non-string or cross-mode-differing gates fail validity/intent-log/cross-mode predicates (mutation-tested)", "no unsupported continue/stopReason/concludeTurn keys added to supported deny"]
                 state_diff = {
                     "liveHostStateTouched": False, "scratchRoot": str(scratch),
                     "canonicalTmpRoot": containment["canonicalTmpRoot"], "resolvedScratchRoot": containment["resolvedScratchRoot"], "scratchUnderTmpOnly": containment["scratchUnderTmpOnly"],
@@ -1767,12 +1803,13 @@ def main(argv=None) -> int:
                 }
                 limitations = [
                     "Harness drives real exported adapter wire() with a capturing Cordis-like ctx and a fake next() sentinel. It does not boot or control the installed DSH GUI host; enforce calls 3-6 return the adapter's real deny object and calls 1-2/shadow pass through to the sentinel.",
-                    "Pinned launcher emitted structured turn_stop intent at call5-6; the adapter can only return a supported PreToolDecision deny plus explicit PACT_TURN_STOP_GUIDANCE telling the model/user to stop. It cannot gracefully end an installed host turn; EXT-F05 is a separate installed-host API proof and remains a documented external limit. D7 is not upgraded to host graceful-end enforcement.",
+                    "Pinned launcher emitted attributed structured turn_stop intent at call5-6 with validated additive origin gate 'acceptance_stall_launcher'; the adapter can only return a supported PreToolDecision deny plus explicit PACT_TURN_STOP_GUIDANCE telling the model/user to stop. It cannot gracefully end an installed host turn; EXT-F05 is a separate installed-host API proof and remains a documented external limit. D7 remains shadow/ineligible and is not upgraded to host graceful-end enforcement.",
                     "Global settings mode is shadow with only acceptance_stall_launcher explicitly enforced (or shadow). Unrelated pinned bootstrap_gate directives therefore appear as unenforced/shadow warnings on calls 1-2 in both modes and remain present in envelopes; they never steer the returned result and are disclosed in observed directives/logs.",
                     "Each real HarnessWorker is launched with {...process.env, CLAUDE_CONFIG_DIR: stateRoot} to mirror production apply() export for a host with unset CLAUDE_CONFIG_DIR while isolating the evidence harness scratch env per scenario.",
                     "macOS Node adds __CF_USER_TEXT_ENCODING to process.env; the receipt whitelist is the actual observed sorted key set (all 13 forwarded keys plus that platform-added key), verified against the trace.",
                     "Scratch directories and per-scenario state are ephemeral under /tmp and removed by the runner after raw capture; no live PACT/Claude/DSH state is touched. Raw trace preserves nondeterministic scratch paths and elapsed_ms.",
-                    "This receipt is runtime evidence for the listed aspect of D7/F-05/A11/A14 and only the real-bridge half of EXT-F05. It does not claim pure helper unit coverage, all four capability-skew cases, or installed-host graceful turn ending.",
+                    "Fresh D7 requires exact positive attribution on calls 5-6: the product wire contract may separately accept absent/null gates as legacy unattributed with no authority, but that is not accepted as fresh D7 evidence. The real driver trace is the positive attributed path; evaluator rejection of missing/null/wrong/blank/overlong/non-string and cross-mode-divergent gates is covered by owned mutation regressions, not by malformed product output in this trace.",
+                    "This receipt is runtime evidence for the listed aspect of D7/F-05/A11/A14 and only the real-bridge half of EXT-F05. It proves structured intent/guidance diagnostics plus validated origin attribution only; it does not claim pure helper unit coverage, all four capability-skew cases, installed-host graceful turn ending, or any change to EXT-F05.",
                 ]
                 observed_extra = {}
             # Recompute (never trust) the containment claim from the actual
@@ -1789,7 +1826,7 @@ def main(argv=None) -> int:
             comparison = {
                 "result": "match" if all_ok else "divergence",
                 "summary": (f"{len(preds)} runtime predicates passed; all {len(ARM_ORDER)} arms matched pinned-hook expectations" if all_ok and mode == "f01" else
-                            (f"{len(preds)} runtime predicates passed; enforce calls1-2 next, calls3-4 deny, calls5-6 deny+guidance; shadow all next with v2 intent shadowed; structured intent only, no claim of host graceful end" if all_ok else
+                            (f"{len(preds)} runtime predicates passed; enforce calls1-2 next, calls3-4 deny, calls5-6 deny+guidance; shadow all next with attributed v2 intent shadowed; structured intent/guidance diagnostics and validated origin attribution only, no claim of host graceful end" if all_ok else
                              f"{len(fails)} of {len(preds)} runtime predicates failed: {', '.join(fails[:12])}")),
                 "predicateResults": dict(sorted(preds.items())),
             }

@@ -541,7 +541,13 @@ def decode_hook_output(
         stop_reason = _turn_stop_reason(
             payload.get("stopReason"), bound=TURN_STOP_REASON_MAX_CHARS
         )
-        directives.append(Directive.turn_stop(stop_reason or TURN_STOP_MISSING_REASON))
+        # Provenance comes from the actual hook whose output was decoded, not
+        # from another directive, a joined metadata label, or the stop text.
+        directives.append(
+            Directive.turn_stop(
+                stop_reason or TURN_STOP_MISSING_REASON, gate=hook
+            )
+        )
 
     if not directives:
         directives.append(Directive.silent())

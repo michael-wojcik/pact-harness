@@ -20,6 +20,10 @@ is worse than a failed decode.
 the id of the hook that emitted them — so the per-gate mode table can filter
 every sink, not only `deny`. `deny` keeps `rule`; a gate field on it is
 rejected like any other field that does not belong to the kind (A11).
+`turn_stop` likewise accepts an optional `gate` naming the hook that authored
+the stop request; the runtime uses it to enforce per-gate mode policy. An
+unattributed stop remains wire-valid for compatibility but cannot authorize
+guidance or steer suppression.
 
 An envelope with no directives means allow. The runtime always emits at least
 one directive, so an empty envelope is a decoder artifact rather than a
@@ -88,6 +92,9 @@ DIRECTIVE_CAPABILITIES: Mapping[int, frozenset[str]] = {
 #: Policy bound for a turn-stop reason, shared with the decoder sanitizer.
 TURN_STOP_REASON_MAX_CHARS: int = 2000
 
+#: Policy bound for a turn-stop gate attribution, mirrored by the JS bridge.
+TURN_STOP_GATE_MAX_CHARS: int = 200
+
 #: Capabilities a directive kind requires of its envelope version.
 _KIND_CAPABILITIES: dict[str, frozenset[str]] = {
     "turn_stop": frozenset({TURN_STOP_CAPABILITY}),
@@ -105,7 +112,7 @@ _KIND_FIELDS: dict[str, frozenset[str]] = {
     "compact_instructions": frozenset({"text"}),
     "silent": frozenset(),
     "hook_error": frozenset({"hook", "stage", "message", "fatal"}),
-    "turn_stop": frozenset({"continue", "stop_reason"}),
+    "turn_stop": frozenset({"continue", "stop_reason", "gate"}),
 }
 
 #: Fields each kind must populate.
@@ -140,7 +147,7 @@ class Directive:
     stage: str | None = None
     message: str | None = None
     fatal: bool = False
-    #: The emitting hook's id on inject/notify/block (A11); deny uses `rule`.
+    #: The emitting hook's id on inject/notify/block/turn_stop (A11); deny uses `rule`.
     gate: str | None = None
     #: `continue` is a Python keyword, so the wire field `continue` lives here.
     continue_: bool | None = None
@@ -184,6 +191,15 @@ class Directive:
                     "directive.stop_reason",
                     f"exceeds {TURN_STOP_REASON_MAX_CHARS} characters",
                 )
+            if self.gate is not None:
+                require_str(self.gate, "directive.gate")
+                if not self.gate.strip():
+                    raise fail("directive.gate", "turn_stop gate must not be blank")
+                if len(self.gate) > TURN_STOP_GATE_MAX_CHARS:
+                    raise fail(
+                        "directive.gate",
+                        f"exceeds {TURN_STOP_GATE_MAX_CHARS} characters",
+                    )
         if self.info is not None:
             object.__setattr__(self, "info", require_object(self.info, "directive.info"))
 
@@ -348,9 +364,20 @@ class Directive:
         return cls(kind="hook_error", hook=hook, stage=stage, message=message, fatal=fatal)
 
     @classmethod
-    def turn_stop(cls, stop_reason: str, *, continue_: bool = False) -> "Directive":
+    def turn_stop(
+        cls,
+        stop_reason: str,
+        *,
+        continue_: bool = False,
+        gate: str | None = None,
+    ) -> "Directive":
         """The hook asked the platform to stop the turn (envelope v2 only)."""
-        return cls(kind="turn_stop", continue_=continue_, stop_reason=stop_reason)
+        return cls(
+            kind="turn_stop",
+            continue_=continue_,
+            stop_reason=stop_reason,
+            gate=gate,
+        )
 
 
 @dataclass(frozen=True, slots=True)

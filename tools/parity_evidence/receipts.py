@@ -558,6 +558,29 @@ class _OwnedTermination(BaseException):
 
 _OWNED_TERMINATION_PENDING = 0
 _OWNED_TERMINATION_DEFERRED = False
+# Reporting attribution: a started owned child is outstanding until anchored
+# cleanup has positively proved drain and reaped it.  An unverified outcome is
+# sticky for the rest of this process; no later return can invent proof.
+_OWNED_CHILDREN_ACTIVE = 0
+_OWNED_CHILD_UNVERIFIED = False
+
+def _owned_mark_child_started():
+    global _OWNED_CHILDREN_ACTIVE
+    _OWNED_CHILDREN_ACTIVE += 1
+
+def _owned_mark_child_reaped():
+    """Record one positively verified drain+reap of a child this process started."""
+    global _OWNED_CHILDREN_ACTIVE
+    if _OWNED_CHILDREN_ACTIVE > 0:
+        _OWNED_CHILDREN_ACTIVE -= 1
+
+def _owned_mark_child_unverified():
+    global _OWNED_CHILD_UNVERIFIED
+    _OWNED_CHILD_UNVERIFIED = True
+
+def _owned_reporting_proof():
+    """True only when no owned child is unresolved and none ever lost proof."""
+    return _OWNED_CHILDREN_ACTIVE == 0 and not _OWNED_CHILD_UNVERIFIED
 
 def _on_owned_termination(signum, frame):
     global _OWNED_TERMINATION_PENDING
@@ -996,13 +1019,23 @@ def _join_readers_after_cleanup(readers, timeout: float, argv, cleanup_interrupt
 def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, readers, out_sink, err_sink, *,
                            grace: float, hard_timeout: float, timeout: float, timed_out: bool,
                            reader_deadline: float, cleanup_failure_exit: int):
-    """Finish an owned command with truthful timeout/cleanup-failure precedence."""
+    """Finish an owned command with truthful timeout/cleanup-failure precedence.
+
+    Only a ProcessCleanupError already classified by this supervisor bypasses
+    interruption conversion here; raw RuntimeError or any other exception is
+    handled as an interruption.  Legitimate output-sink/timeout outcomes are
+    marked after conversion and only after anchored cleanup was verified.
+    """
     phase = ("timed out after %ss" % timeout) if timed_out else "exited"
     timeout_out = _output_text(out_sink) if timed_out else None
     timeout_err = _output_text(err_sink) if timed_out else None
     try:
         returncode, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
+        if getattr(cleanup, "owned_group_verified", False) is True:
+            _owned_mark_child_reaped()
+        else:
+            _owned_mark_child_unverified()
         if timed_out:
             err = ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup))
         else:
@@ -1010,9 +1043,15 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
         err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
         raise err from cleanup
     except BaseException as exc:
+        _owned_mark_child_unverified()
         err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__))
         err.owned_group_verified = False
         raise err from exc
+    # Anchored cleanup returned only after a fresh snapshot proved the leader
+    # exited and every group member was gone, then Popen.wait reaped the leader.
+    _owned_mark_child_reaped()
+    sink_failure = None
+    timeout_values = None
     try:
         if cleanup_interruption is not None:
             err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained and reaped" % (list(argv), phase, type(cleanup_interruption).__name__))
@@ -1029,25 +1068,43 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
                 err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during timeout output collection; cleanup is reported failed" % (list(argv), phase, type(timeout_join_interruption).__name__))
                 err.owned_group_verified = True
                 raise err from timeout_join_interruption
-            raise OwnedProcessTimeout(argv, timeout, timeout_out, timeout_err) from None
-        finished, join_interruption = _join_readers_after_cleanup(readers, max(reader_deadline - time.monotonic(), 0.05), argv, None, phase)
-        if join_interruption is not None:
-            err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during output collection; cleanup is reported failed" % (list(argv), phase, type(join_interruption).__name__))
-            err.owned_group_verified = True
-            raise err from join_interruption
-        out, err = _output_text(out_sink), _output_text(err_sink)
-        if out_sink["error"] or err_sink["error"]:
-            raise RuntimeError("failed reading supervised command output after verified cleanup: %s" % (out_sink["error"] or err_sink["error"]))
-        if not finished:
-            raise OwnedProcessTimeout(argv, timeout, out, err)
-        return subprocess.CompletedProcess(argv, returncode, out, err)
-    except RuntimeError:
+            timeout_values = (timeout_out, timeout_err)
+        else:
+            finished, join_interruption = _join_readers_after_cleanup(readers, max(reader_deadline - time.monotonic(), 0.05), argv, None, phase)
+            if join_interruption is not None:
+                err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during output collection; cleanup is reported failed" % (list(argv), phase, type(join_interruption).__name__))
+                err.owned_group_verified = True
+                raise err from join_interruption
+            out, err = _output_text(out_sink), _output_text(err_sink)
+            if out_sink["error"] or err_sink["error"]:
+                sink_failure = out_sink["error"] or err_sink["error"]
+            elif not finished:
+                timeout_values = (out, err)
+            else:
+                return subprocess.CompletedProcess(argv, returncode, out, err)
+    except ProcessCleanupError:
+        # Only cleanup results already classified by this supervisor bypass
+        # conversion.  A raw RuntimeError (or any other unexpected exception)
+        # here is an interruption, never an ordinary result.
         raise
     except BaseException as exc:
         err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during finalization; cleanup is reported failed" % (list(argv), phase, type(exc).__name__))
         err.owned_group_verified = True
         raise err from exc
-
+    # Legitimate output-sink and timeout outcomes are raised only after
+    # classified conversion has ended, and carry an explicit proof marker so
+    # the outer supervisor never confuses them with a raw injected RuntimeError.
+    if sink_failure is not None:
+        failure = RuntimeError("failed reading supervised command output after verified cleanup: %s" % sink_failure)
+        failure._owned_after_verified_cleanup = True
+        raise failure
+    if timeout_values is not None:
+        failure = OwnedProcessTimeout(argv, timeout, timeout_values[0], timeout_values[1])
+        failure._owned_after_verified_cleanup = True
+        if timed_out:
+            raise failure from None
+        raise failure
+    raise AssertionError("owned process finalization reached no outcome")
 
 def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
     """Run one command under identity-anchored, non-reaping group supervision.
@@ -1070,6 +1127,7 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
         raise err from exc
     p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    _owned_mark_child_started()
     out_sink = {"chunks": [], "error": None}
     err_sink = {"chunks": [], "error": None}
     readers = []
@@ -1084,6 +1142,7 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
     except ProcessCleanupError as exc:
         err = ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc))
         err.owned_group_verified = False
+        _owned_mark_child_unverified()
         raise err from exc
     except BaseException as exc:
         recapture_deadline = time.monotonic() + max(0.0, hard_timeout)
@@ -1101,21 +1160,29 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
                 if attempts >= 8 or time.monotonic() >= recapture_deadline:
                     err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture was repeatedly interrupted (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
                     err.owned_group_verified = False
+                    _owned_mark_child_unverified()
                     raise err from exc
         if anchor is None:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership could not be re-established; no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
         try:
             _, setup_cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
             err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            if err.owned_group_verified is True:
+                _owned_mark_child_reaped()
+            else:
+                _owned_mark_child_unverified()
             raise err from cleanup
         except BaseException as nested:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
+        _owned_mark_child_reaped()
         err = ProcessCleanupError("command %r was interrupted during setup (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
         err.owned_group_verified = True
         raise err from exc
@@ -1139,19 +1206,27 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
         return _finalize_owned_process(argv, p, anchor, readers, out_sink, err_sink,
                                        grace=cleanup_grace, hard_timeout=hard_timeout, timeout=timeout,
                                        timed_out=timed_out, reader_deadline=deadline, cleanup_failure_exit=86)
-    except RuntimeError:
+    except ProcessCleanupError:
         raise
     except BaseException as exc:
+        if getattr(exc, "_owned_after_verified_cleanup", False) is True:
+            raise
         try:
             _, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
             err = ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
             err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            if err.owned_group_verified is True:
+                _owned_mark_child_reaped()
+            else:
+                _owned_mark_child_unverified()
             raise err from cleanup
         except BaseException as nested:
             err = ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
+        _owned_mark_child_reaped()
         if cleanup_interruption is not None:
             err = ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
             err.owned_group_verified = True
@@ -1412,49 +1487,248 @@ def main():
                       "environment": env_now, "allCommandsExitZero": all_cmd_zero}, sort_keys=True))
     return 0 if passed else 1
 
+_RUNNER_REPORTING_STAGING = False
+_RUNNER_ORDINARY_COMMIT = False
+_RUNNER_REPORTING_TEXT = None
+_RUNNER_REPORTING_ERROR = None
+_RUNNER_FAILSAFE_CLEANUP_JSON = '{"ownedGroupVerified": false, "processCleanupFailed": true, "runnerError": "runner reporting failed; cleanup failure could not be serialized"}\n'
+
+def _serialize_runner_payload(payload, *, attempts):
+    """Serialize to text only; no bytes are committed to stdout here.
+
+    Ordinary candidates use one attempt so a raw injected exception is a
+    reporting failure (cleanup class), never silently retried into ordinary
+    output.  Cleanup-failure candidates may retry transient formatter faults
+    while retaining their already-decided cleanup classification.
+    """
+    last = None
+    for _attempt in range(max(1, attempts)):
+        try:
+            text = json.dumps(payload)
+            if not isinstance(text, str):
+                raise TypeError("json.dumps returned non-text payload")
+            return text + "\n", None
+        except BaseException as exc:
+            last = exc
+            if attempts <= 1:
+                break
+    return None, last
+
+def _write_runner_text(text):
+    # The final ordinary commit is still checked immediately before writing.
+    # A handled SIGTERM delivered/pending during the commit seam prevents that
+    # ordinary write and lets the caller emit the single cleanup document.
+    if _RUNNER_ORDINARY_COMMIT and _runner_termination_observed():
+        return False
+    written = sys.stdout.write(text)
+    sys.stdout.flush()
+    return written is None or written == len(text)
+
 def _emit_runner_payload(payload):
+    """Serialize/write behind one function; authority mode stages in memory."""
+    global _RUNNER_REPORTING_TEXT, _RUNNER_REPORTING_ERROR
+    cleanup = isinstance(payload, dict) and payload.get("processCleanupFailed") is True
+    text, error = _serialize_runner_payload(payload, attempts=8 if cleanup else 1)
+    if error is not None:
+        _RUNNER_REPORTING_ERROR = error
+        return False
+    if _RUNNER_REPORTING_STAGING:
+        _RUNNER_REPORTING_TEXT = text
+        _RUNNER_REPORTING_ERROR = None
+        return True
+    for _attempt in range(8 if cleanup else 1):
+        try:
+            return _write_runner_text(text)
+        except BaseException as exc:
+            _RUNNER_REPORTING_ERROR = exc
+    return False
+
+def _runner_termination_observed():
+    if _OWNED_TERMINATION_DEFERRED or _OWNED_TERMINATION_PENDING > 0:
+        return True
+    try:
+        return signal.SIGTERM in signal.sigpending()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+def _runner_stage_payload(payload):
+    """Call the report seam under the authority's no-commit staging barrier."""
+    global _RUNNER_REPORTING_STAGING, _RUNNER_REPORTING_TEXT, _RUNNER_REPORTING_ERROR
+    _RUNNER_REPORTING_TEXT = None
+    _RUNNER_REPORTING_ERROR = None
+    _RUNNER_REPORTING_STAGING = True
+    try:
+        try:
+            ok = _emit_runner_payload(payload)
+        except BaseException as exc:
+            return None, exc
+        if ok is True and isinstance(_RUNNER_REPORTING_TEXT, str):
+            return _RUNNER_REPORTING_TEXT, None
+        return None, _RUNNER_REPORTING_ERROR or RuntimeError("runner payload was not staged")
+    finally:
+        _RUNNER_REPORTING_STAGING = False
+
+def _emit_cleanup_runner_payload(payload):
+    """Commit exactly one cleanup-failure document; never an ordinary result."""
+    global _RUNNER_REPORTING_STAGING, _RUNNER_REPORTING_TEXT, _RUNNER_REPORTING_ERROR
+    _RUNNER_REPORTING_TEXT = None
+    _RUNNER_REPORTING_ERROR = None
+    _RUNNER_REPORTING_STAGING = True
+    try:
+        try:
+            ok = _emit_runner_payload(payload)
+        except BaseException as exc:
+            ok = False
+            _RUNNER_REPORTING_ERROR = exc
+        text = _RUNNER_REPORTING_TEXT if ok is True else None
+    finally:
+        _RUNNER_REPORTING_STAGING = False
+    if not isinstance(text, str):
+        # A formatter that always raises must not turn an already-decided
+        # cleanup failure into silence or into ordinary output.  This literal
+        # is valid one-line JSON and conservatively reports unproven ownership.
+        text = _RUNNER_FAILSAFE_CLEANUP_JSON
     for _attempt in range(8):
         try:
-            print(json.dumps(payload))
+            _write_runner_text(text)
             return True
         except BaseException:
             continue
-    return False
+    # Last-resort structured cleanup document if the writer seam itself is
+    # faulted; conservative unproven ownership, never silence or ordinary data.
+    try:
+        sys.stdout.write(_RUNNER_FAILSAFE_CLEANUP_JSON)
+        sys.stdout.flush()
+        return True
+    except BaseException:
+        return False
+
+def _block_runner_sigterm():
+    # Critical reporting/classification guard: keep SIGTERM kernel-pending so
+    # the record-only handler cannot alter state between the final check and a
+    # single staged commit.  Platforms without pthread_sigmask fall back to the
+    # record-only handler's non-raising behavior (documented narrower limit).
+    try:
+        return signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    except (AttributeError, OSError, ValueError):
+        return None
+
+def _restore_runner_sigterm(previous):
+    if previous is not None:
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+def _runner_safe_reporting_proof():
+    try:
+        return _owned_reporting_proof() is True
+    except BaseException:
+        return False
+
+def _report_cleanup_failure(err, traceback_text):
+    previous_mask = _block_runner_sigterm()
+    try:
+        payload = {"runnerError": str(err), "processCleanupFailed": True,
+                   "ownedGroupVerified": getattr(err, "owned_group_verified", False) is True and _runner_safe_reporting_proof(),
+                   "traceback": traceback_text[-2400:], "commands": COMMANDS, "results": RESULTS}
+        _emit_cleanup_runner_payload(payload)
+    finally:
+        _restore_runner_sigterm(previous_mask)
+    return 86
 
 def _main_exit_code():
 # Normal probe outcomes stay exit 0; the JSON envelope carries pass/fail and
 # measured divergences.  A cleanup failure is different: report it with a
 # dedicated nonzero code so the producer preserves scratch.  SIGTERM is
-# record-only and never raises asynchronously during this reserved reporting.
+# record-only.  This authority stages Python-level main stdout in memory and
+# classifies before committing either ordinary success or ordinary error;
+# pending/deferred handled termination or lost ownership proof discards the
+# ordinary candidate and emits exactly one cleanup-failure document (exit 86).
+    import contextlib
+    import io
+    import traceback
+    staged_main = io.StringIO()
+    caught = None
+    caught_tb = ""
+    ordinary_exc = None
+    ordinary_tb = ""
     try:
-        main()
-        if _OWNED_TERMINATION_DEFERRED or _OWNED_TERMINATION_PENDING > 0:
-            err = ProcessCleanupError("runner observed a deferred SIGTERM after command execution; reporting cleanup failure")
-            err.owned_group_verified = True
-            raise err
+        with contextlib.redirect_stdout(staged_main):
+            main()
     except ProcessCleanupError as exc:
-        import traceback
-        payload = {"runnerError": str(exc), "processCleanupFailed": True,
-                   "traceback": traceback.format_exc()[-2400:],
-                   "commands": COMMANDS, "results": RESULTS}
-        _emit_runner_payload(payload)
-        return 86
+        caught, caught_tb = exc, traceback.format_exc()
     except _OwnedTermination as exc:
-        import traceback
         err = ProcessCleanupError("runner was interrupted by deferred SIGTERM (%s); cleanup is reported failed" % type(exc).__name__)
-        err.owned_group_verified = True
-        payload = {"runnerError": str(err), "processCleanupFailed": True,
-                   "traceback": traceback.format_exc()[-2400:],
-                   "commands": COMMANDS, "results": RESULTS}
-        _emit_runner_payload(payload)
-        return 86
+        err.owned_group_verified = _runner_safe_reporting_proof()
+        err.__cause__ = exc
+        caught, caught_tb = err, traceback.format_exc()
+    except RuntimeError as exc:
+        err = ProcessCleanupError("runner reporting was interrupted by raw %s before ordinary output was committed; cleanup failure is reported: %s" % (type(exc).__name__, exc))
+        err.owned_group_verified = _runner_safe_reporting_proof()
+        err.__cause__ = exc
+        caught, caught_tb = err, traceback.format_exc()
     except Exception as exc:
-        import traceback
-        payload = {"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:],
-                   "commands": COMMANDS, "results": RESULTS}
-        _emit_runner_payload(payload)
+        ordinary_exc, ordinary_tb = exc, traceback.format_exc()
+    except BaseException as exc:
+        err = ProcessCleanupError("runner was interrupted by unexpected %s before ordinary output was committed; cleanup failure is reported" % type(exc).__name__)
+        err.owned_group_verified = _runner_safe_reporting_proof()
+        err.__cause__ = exc
+        caught, caught_tb = err, traceback.format_exc()
+    if caught is not None:
+        return _report_cleanup_failure(caught, caught_tb)
+    classification_stage = "classifying ordinary output"
+    previous_mask = None
+    try:
+        candidate_text = staged_main.getvalue()
+        if ordinary_exc is not None:
+            classification_stage = "formatting an ordinary error"
+            candidate_payload = {"runnerError": str(ordinary_exc), "traceback": ordinary_tb[-2400:],
+                                 "commands": COMMANDS, "results": RESULTS}
+            candidate_text, staging_error = _runner_stage_payload(candidate_payload)
+            if staging_error is not None:
+                err = ProcessCleanupError("runner reporting failed while formatting an ordinary error (%s: %s); cleanup failure is reported" % (type(staging_error).__name__, staging_error))
+                err.owned_group_verified = _runner_safe_reporting_proof()
+                err.__cause__ = staging_error
+                return _report_cleanup_failure(err, ordinary_tb)
+        classification_stage = "checking handled termination and ownership proof"
+        proof_available = _owned_reporting_proof() is True
+        previous_mask = _block_runner_sigterm()
+        termination_observed = _runner_termination_observed() is True
+        if termination_observed or not proof_available:
+            reason = "handled SIGTERM was observed before ordinary output committed" if termination_observed else "owned-group ownership proof is unavailable"
+            err = ProcessCleanupError("runner %s; ordinary %s was discarded and cleanup failure is reported" % (reason, "error" if ordinary_exc is not None else "success"))
+            err.owned_group_verified = proof_available
+            return _report_cleanup_failure(err, ordinary_tb)
+        classification_stage = "committing ordinary output"
+        global _RUNNER_ORDINARY_COMMIT
+        _RUNNER_ORDINARY_COMMIT = True
+        try:
+            committed = _write_runner_text(candidate_text)
+        except BaseException as exc:
+            err = ProcessCleanupError("runner reporting failed while committing ordinary output (%s: %s); cleanup failure is reported" % (type(exc).__name__, exc))
+            err.owned_group_verified = _runner_safe_reporting_proof()
+            err.__cause__ = exc
+            return _report_cleanup_failure(err, ordinary_tb)
+        finally:
+            _RUNNER_ORDINARY_COMMIT = False
+        if committed is not True:
+            if _runner_termination_observed() is True:
+                err = ProcessCleanupError("runner handled SIGTERM was observed during the ordinary output commit seam; ordinary output was withheld and cleanup failure is reported")
+            else:
+                err = ProcessCleanupError("runner reporting failed while committing ordinary output: the staged write did not complete; cleanup failure is reported")
+            err.owned_group_verified = _runner_safe_reporting_proof()
+            return _report_cleanup_failure(err, ordinary_tb)
         return 0
-    return 0
+    except ProcessCleanupError as exc:
+        return _report_cleanup_failure(exc, traceback.format_exc())
+    except BaseException as exc:
+        err = ProcessCleanupError("runner reporting failed while %s (%s: %s); cleanup failure is reported" % (classification_stage, type(exc).__name__, exc))
+        err.owned_group_verified = _runner_safe_reporting_proof()
+        err.__cause__ = exc
+        return _report_cleanup_failure(err, traceback.format_exc())
+    finally:
+        _restore_runner_sigterm(previous_mask)
 
 if __name__ == "__main__":
     # SIGTERM is record-only: a pending interruption is observed explicitly at
@@ -1490,6 +1764,33 @@ class _OwnedTermination(BaseException):
 
 _OWNED_TERMINATION_PENDING = 0
 _OWNED_TERMINATION_DEFERRED = False
+# Reporting attribution shared with the embedded runner: a started owned
+# child remains active until anchored cleanup positively proved drain and reap;
+# an unverified outcome is sticky for the rest of this process.
+_OWNED_CHILDREN_ACTIVE = 0
+_OWNED_CHILD_UNVERIFIED = False
+
+
+def _owned_mark_child_started():
+    global _OWNED_CHILDREN_ACTIVE
+    _OWNED_CHILDREN_ACTIVE += 1
+
+
+def _owned_mark_child_reaped():
+    """Record one positively verified drain+reap of a child this process started."""
+    global _OWNED_CHILDREN_ACTIVE
+    if _OWNED_CHILDREN_ACTIVE > 0:
+        _OWNED_CHILDREN_ACTIVE -= 1
+
+
+def _owned_mark_child_unverified():
+    global _OWNED_CHILD_UNVERIFIED
+    _OWNED_CHILD_UNVERIFIED = True
+
+
+def _owned_reporting_proof():
+    """True only when no owned child is unresolved and none ever lost proof."""
+    return _OWNED_CHILDREN_ACTIVE == 0 and not _OWNED_CHILD_UNVERIFIED
 
 
 def _on_owned_termination(signum, frame):
@@ -1931,13 +2232,23 @@ def _join_readers_after_cleanup(readers, timeout: float, argv, cleanup_interrupt
 def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, readers, out_sink, err_sink, *,
                            grace: float, hard_timeout: float, timeout: float, timed_out: bool,
                            reader_deadline: float, cleanup_failure_exit: int):
-    """Finish an owned command with truthful timeout/cleanup-failure precedence."""
+    """Finish an owned command with truthful timeout/cleanup-failure precedence.
+
+    Only a ProcessCleanupError already classified by this supervisor bypasses
+    interruption conversion here; raw RuntimeError or any other exception is
+    handled as an interruption.  Legitimate output-sink/timeout outcomes are
+    marked after conversion and only after anchored cleanup was verified.
+    """
     phase = ("timed out after %ss" % timeout) if timed_out else "exited"
     timeout_out = _output_text(out_sink) if timed_out else None
     timeout_err = _output_text(err_sink) if timed_out else None
     try:
         returncode, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
+        if getattr(cleanup, "owned_group_verified", False) is True:
+            _owned_mark_child_reaped()
+        else:
+            _owned_mark_child_unverified()
         if timed_out:
             err = ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup))
         else:
@@ -1945,9 +2256,15 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
         err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
         raise err from cleanup
     except BaseException as exc:
+        _owned_mark_child_unverified()
         err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__))
         err.owned_group_verified = False
         raise err from exc
+    # Anchored cleanup returned only after a fresh snapshot proved the leader
+    # exited and every group member was gone, then Popen.wait reaped the leader.
+    _owned_mark_child_reaped()
+    sink_failure = None
+    timeout_values = None
     try:
         if cleanup_interruption is not None:
             err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained and reaped" % (list(argv), phase, type(cleanup_interruption).__name__))
@@ -1964,25 +2281,43 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
                 err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during timeout output collection; cleanup is reported failed" % (list(argv), phase, type(timeout_join_interruption).__name__))
                 err.owned_group_verified = True
                 raise err from timeout_join_interruption
-            raise OwnedProcessTimeout(argv, timeout, timeout_out, timeout_err) from None
-        finished, join_interruption = _join_readers_after_cleanup(readers, max(reader_deadline - time.monotonic(), 0.05), argv, None, phase)
-        if join_interruption is not None:
-            err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during output collection; cleanup is reported failed" % (list(argv), phase, type(join_interruption).__name__))
-            err.owned_group_verified = True
-            raise err from join_interruption
-        out, err = _output_text(out_sink), _output_text(err_sink)
-        if out_sink["error"] or err_sink["error"]:
-            raise RuntimeError("failed reading supervised command output after verified cleanup: %s" % (out_sink["error"] or err_sink["error"]))
-        if not finished:
-            raise OwnedProcessTimeout(argv, timeout, out, err)
-        return subprocess.CompletedProcess(argv, returncode, out, err)
-    except RuntimeError:
+            timeout_values = (timeout_out, timeout_err)
+        else:
+            finished, join_interruption = _join_readers_after_cleanup(readers, max(reader_deadline - time.monotonic(), 0.05), argv, None, phase)
+            if join_interruption is not None:
+                err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during output collection; cleanup is reported failed" % (list(argv), phase, type(join_interruption).__name__))
+                err.owned_group_verified = True
+                raise err from join_interruption
+            out, err = _output_text(out_sink), _output_text(err_sink)
+            if out_sink["error"] or err_sink["error"]:
+                sink_failure = out_sink["error"] or err_sink["error"]
+            elif not finished:
+                timeout_values = (out, err)
+            else:
+                return subprocess.CompletedProcess(argv, returncode, out, err)
+    except ProcessCleanupError:
+        # Only cleanup results already classified by this supervisor bypass
+        # conversion.  A raw RuntimeError (or any other unexpected exception)
+        # here is an interruption, never an ordinary result.
         raise
     except BaseException as exc:
         err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) during finalization; cleanup is reported failed" % (list(argv), phase, type(exc).__name__))
         err.owned_group_verified = True
         raise err from exc
-
+    # Legitimate output-sink and timeout outcomes are raised only after
+    # classified conversion has ended, and carry an explicit proof marker so
+    # the outer supervisor never confuses them with a raw injected RuntimeError.
+    if sink_failure is not None:
+        failure = RuntimeError("failed reading supervised command output after verified cleanup: %s" % sink_failure)
+        failure._owned_after_verified_cleanup = True
+        raise failure
+    if timeout_values is not None:
+        failure = OwnedProcessTimeout(argv, timeout, timeout_values[0], timeout_values[1])
+        failure._owned_after_verified_cleanup = True
+        if timed_out:
+            raise failure from None
+        raise failure
+    raise AssertionError("owned process finalization reached no outcome")
 
 def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: float,
                        timeout_grace: float = 4.0, hard_timeout: float = 3.0) -> subprocess.CompletedProcess:
@@ -2006,6 +2341,7 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
         raise err from exc
     p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    _owned_mark_child_started()
     out_sink = {"chunks": [], "error": None}
     err_sink = {"chunks": [], "error": None}
     readers = []
@@ -2020,6 +2356,7 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
     except ProcessCleanupError as exc:
         err = ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc))
         err.owned_group_verified = False
+        _owned_mark_child_unverified()
         raise err from exc
     except BaseException as exc:
         recapture_deadline = time.monotonic() + max(0.0, hard_timeout)
@@ -2037,21 +2374,29 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
                 if attempts >= 8 or time.monotonic() >= recapture_deadline:
                     err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture was repeatedly interrupted (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
                     err.owned_group_verified = False
+                    _owned_mark_child_unverified()
                     raise err from exc
         if anchor is None:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership could not be re-established; no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
         try:
             _, setup_cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=timeout_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
             err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            if err.owned_group_verified is True:
+                _owned_mark_child_reaped()
+            else:
+                _owned_mark_child_unverified()
             raise err from cleanup
         except BaseException as nested:
             err = ProcessCleanupError("command %r was interrupted during setup (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
+        _owned_mark_child_reaped()
         err = ProcessCleanupError("command %r was interrupted during setup (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
         err.owned_group_verified = True
         raise err from exc
@@ -2075,19 +2420,27 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
         return _finalize_owned_process(argv, p, anchor, readers, out_sink, err_sink,
                                        grace=cleanup_grace, hard_timeout=hard_timeout, timeout=timeout,
                                        timed_out=timed_out, reader_deadline=deadline, cleanup_failure_exit=RUNNER_CLEANUP_FAILURE_EXIT)
-    except RuntimeError:
+    except ProcessCleanupError:
         raise
     except BaseException as exc:
+        if getattr(exc, "_owned_after_verified_cleanup", False) is True:
+            raise
         try:
             _, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
             err = ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
             err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            if err.owned_group_verified is True:
+                _owned_mark_child_reaped()
+            else:
+                _owned_mark_child_unverified()
             raise err from cleanup
         except BaseException as nested:
             err = ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
             err.owned_group_verified = False
+            _owned_mark_child_unverified()
             raise err from exc
+        _owned_mark_child_reaped()
         if cleanup_interruption is not None:
             err = ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
             err.owned_group_verified = True
@@ -2350,7 +2703,10 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                                               cwd=scratch / "project", env=env, timeout=240)
                 except ProcessCleanupError as exc:
                     preserve_scratch[0] = True
-                    raise ProcessCleanupError("%s; scratch preserved at %s because death of the owned process group was not confirmed" % (exc, scratch)) from exc
+                    verified = getattr(exc, "owned_group_verified", False) is True
+                    err = ProcessCleanupError(("%s; scratch preserved at %s with verified anchored owned-group cleanup proof" if verified else "%s; scratch preserved at %s because death of the owned process group was not confirmed") % (exc, scratch))
+                    err.owned_group_verified = verified
+                    raise err from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
                 if proc.returncode == RUNNER_CLEANUP_FAILURE_EXIT:
@@ -2358,7 +2714,18 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     # command group.  Do not turn that into an ordinary receipt
                     # or remove scratch beside a possible live writer.
                     preserve_scratch[0] = True
-                    raise ProcessCleanupError("archived runner reported that an inner owned process group could not be cleaned up (exit %d): %s; scratch preserved at %s because death of the owned process group was not confirmed" % (proc.returncode, proc.stdout[-2000:], scratch))
+                    try:
+                        parsed_cleanup = json.loads(proc.stdout)
+                    except Exception:
+                        parsed_cleanup = None
+                    verified = isinstance(parsed_cleanup, dict) and parsed_cleanup.get("ownedGroupVerified") is True
+                    if verified:
+                        message = "archived runner reported that an inner owned process group could not be cleaned up (exit %d): %s; scratch preserved at %s with the runner's verified anchored owned-group cleanup proof" % (proc.returncode, proc.stdout[-2000:], scratch)
+                    else:
+                        message = "archived runner reported that an inner owned process group could not be cleaned up (exit %d): %s; scratch preserved at %s because death of the owned process group was not confirmed" % (proc.returncode, proc.stdout[-2000:], scratch)
+                    err = ProcessCleanupError(message)
+                    err.owned_group_verified = verified
+                    raise err
                 (raw_dir / "runner-stdout.txt").write_text(proc.stdout, encoding="utf-8")
                 if proc.returncode != 0:
                     (raw_dir / "runner-stderr.txt").write_text(proc.stderr, encoding="utf-8")
@@ -2526,7 +2893,10 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                 except ProcessCleanupError as exc:
                     preserve_scratch[0] = True
                     preserve_stage[0] = True
-                    raise ProcessCleanupError("%s; scratch preserved at %s and recorder stage at %s because death of the owned process group was not confirmed" % (exc, scratch, stage)) from exc
+                    verified = getattr(exc, "owned_group_verified", False) is True
+                    err = ProcessCleanupError(("%s; scratch preserved at %s and recorder stage at %s with verified anchored owned-group cleanup proof" if verified else "%s; scratch preserved at %s and recorder stage at %s because death of the owned process group was not confirmed") % (exc, scratch, stage))
+                    err.owned_group_verified = verified
+                    raise err from exc
                 duration = int((time.monotonic() - t0) * 1000)
                 ended = _now()
                 old_path = stage / "receipts" / (old_id + ".json")

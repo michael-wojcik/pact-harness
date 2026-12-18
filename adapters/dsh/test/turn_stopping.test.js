@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { normalizeConfig, wire } from '../index.js';
+import * as decisions from '../lib/decisions.js';
 import { HarnessWorker } from '../lib/worker.js';
 
 const RAW_SID = 'session-stop-test-0001';
@@ -335,7 +336,7 @@ test('turn_stopping_with_stop_intent_no_steer', async (t) => {
     v: 2,
     directives: [
       { kind: 'block', reason: 'job still running', gate: 'stop_background_gate' },
-      { kind: 'turn_stop', continue: false, stop_reason: 'Stop the turn now; the job will wake you.' },
+      { kind: 'turn_stop', continue: false, stop_reason: 'Stop the turn now; the job will wake you.', gate: 'stop_background_gate' },
     ],
     meta: { hook: 'stop_background_gate', event: 'turn.stop', adapter: 'dsh' },
   };
@@ -347,9 +348,169 @@ test('turn_stopping_with_stop_intent_no_steer', async (t) => {
   const detail = JSON.parse(warning.slice('pact-dsh: turn_stop_requested '.length));
   assert.equal(detail.code, 'turn_stop_requested');
   assert.equal(detail.boundary, 'agent/turn-stopping');
+  assert.equal(detail.hook, 'stop_background_gate');
+  assert.equal(detail.gate, 'stop_background_gate');
+  assert.equal('shadowed' in detail, false);
   assert.equal(detail.hostAlreadyStopping, true);
   assert.equal(detail.reason, 'Stop the turn now; the job will wake you.');
   assert.equal(h.warnings.some((w) => w.includes('TURN_STEER_LOOP_GUARD')), false);
+});
+
+test('turn_stopping_stop_origin_policy_matrix_r17b_b1', async (t) => {
+  const stopReason = 'Stop the turn now; the job will wake you.';
+  const blockReason = 'Background work is still running';
+  const meta = { hook: 'stop_background_gate,acceptance_stall_launcher', event: 'turn.stop', adapter: 'dsh' };
+  const blockDirective = { kind: 'block', reason: blockReason, gate: 'stop_background_gate' };
+  const stopDirective = (extra = {}) => ({ kind: 'turn_stop', continue: false, stop_reason: stopReason, ...extra });
+  const makeEnvelope = (directives, envMeta = meta) => ({ v: 2, directives, meta: envMeta });
+  const requested = (warnings) => warnings
+    .filter((line) => line.startsWith('pact-dsh: turn_stop_requested '))
+    .map((line) => JSON.parse(line.slice('pact-dsh: turn_stop_requested '.length)));
+  const unattributed = (warnings) => warnings
+    .filter((line) => line.startsWith('pact-dsh: turn_stop_unattributed '))
+    .map((line) => JSON.parse(line.slice('pact-dsh: turn_stop_unattributed '.length)));
+
+  // Enforced origin is the only stop authority at turn-stopping: it logs the
+  // honored stop with its own gate and suppresses steering.
+  const enforced = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: { gates: { stop_background_gate: 'enforce', acceptance_stall_launcher: 'enforce' } },
+    envelope: makeEnvelope([blockDirective, stopDirective({ gate: 'acceptance_stall_launcher' })]),
+  });
+  await enforced.stop({ turn: 2 });
+  assert.equal(enforced.steered.length, 0, 'enforced stop origin suppresses the enforced block steer');
+  assert.deepEqual(requested(enforced.warnings), [{
+    code: 'turn_stop_requested', boundary: 'agent/turn-stopping', hook: meta.hook,
+    gate: 'acceptance_stall_launcher', reason: stopReason, hostAlreadyStopping: true,
+  }]);
+  assert.equal(unattributed(enforced.warnings).length, 0);
+  assert.equal(enforced.warnings.some((w) => w.includes('TURN_STEER_LOOP_GUARD')), false);
+  assert.equal(enforced.warnings.some((w) => w.includes('PACT would have refused')), false);
+  assert.equal(enforced.seen[0].payload.stop_hook_active, false);
+  assert.equal(enforced.warnings.some((w) => w.includes('PACT_TURN_STOP_GUIDANCE')), false);
+
+  // Shadow stop origin beside an enforced unrelated block: log structured
+  // shadow diagnostic only, and the enforced block still steers exactly once.
+  const shadowMixed = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: {
+      mode: 'enforce',
+      gates: { stop_background_gate: 'enforce', acceptance_stall_launcher: 'shadow' },
+    },
+    envelope: makeEnvelope([
+      { kind: 'deny', reason: 'stall deny', rule: 'acceptance_stall_launcher' },
+      blockDirective,
+      stopDirective({ gate: 'acceptance_stall_launcher' }),
+    ]),
+  });
+  await shadowMixed.stop({ turn: 2 });
+  assert.equal(shadowMixed.steered.length, 1, 'a shadowed stop never suppresses the enforced block steer');
+  assert.deepEqual(shadowMixed.steered[0].content, [{ type: 'text', text: blockReason }]);
+  assert.deepEqual(requested(shadowMixed.warnings), [{
+    code: 'turn_stop_requested', boundary: 'agent/turn-stopping', hook: meta.hook,
+    gate: 'acceptance_stall_launcher', reason: stopReason, shadowed: true, hostAlreadyStopping: true,
+  }]);
+  assert.equal(unattributed(shadowMixed.warnings).length, 0);
+  assert.equal(JSON.stringify(shadowMixed.steered).includes('PACT_TURN_STOP_GUIDANCE'), false);
+  // Control: the same envelope without the shadow stop has identical steering.
+  const shadowControl = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: {
+      mode: 'enforce',
+      gates: { stop_background_gate: 'enforce', acceptance_stall_launcher: 'shadow' },
+    },
+    envelope: makeEnvelope([
+      { kind: 'deny', reason: 'stall deny', rule: 'acceptance_stall_launcher' },
+      blockDirective,
+    ]),
+  });
+  await shadowControl.stop({ turn: 2 });
+  assert.equal(shadowControl.steered.length, 1);
+  assert.deepEqual(shadowControl.steered, shadowMixed.steered);
+  assert.equal(requested(shadowControl.warnings).length, 0);
+
+  // Shadow stop origin and shadow block: both stay diagnostic-only; no steer.
+  const shadowBoth = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: {
+      mode: 'enforce',
+      gates: { stop_background_gate: 'shadow', acceptance_stall_launcher: 'shadow' },
+    },
+    envelope: makeEnvelope([blockDirective, stopDirective({ gate: 'acceptance_stall_launcher' })]),
+  });
+  await shadowBoth.stop({ turn: 2 });
+  assert.equal(shadowBoth.steered.length, 0);
+  assert.deepEqual(requested(shadowBoth.warnings), [{
+    code: 'turn_stop_requested', boundary: 'agent/turn-stopping', hook: meta.hook,
+    gate: 'acceptance_stall_launcher', reason: stopReason, shadowed: true, hostAlreadyStopping: true,
+  }]);
+  assert.equal(shadowBoth.warnings.some((w) => w.includes('PACT would have refused the turn end: ' + blockReason)), true);
+  assert.equal(shadowBoth.warnings.some((w) => w.includes('PACT_TURN_STOP_GUIDANCE')), false);
+
+  // Off stop origin: no diagnostic/noise and no authority; enforced block
+  // steers identically to the control without any turn_stop directive.
+  const offMixed = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: {
+      mode: 'enforce',
+      gates: { stop_background_gate: 'enforce', acceptance_stall_launcher: 'off' },
+    },
+    envelope: makeEnvelope([blockDirective, stopDirective({ gate: 'acceptance_stall_launcher' })]),
+  });
+  await offMixed.stop({ turn: 2 });
+  assert.equal(offMixed.steered.length, 1);
+  assert.deepEqual(offMixed.steered[0].content, [{ type: 'text', text: blockReason }]);
+  assert.deepEqual(offMixed.warnings, [], 'off stop yields no requested/unattributed/shadow warning');
+  const offAlone = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: { mode: 'enforce', gates: { acceptance_stall_launcher: 'off' } },
+    envelope: makeEnvelope([stopDirective({ gate: 'acceptance_stall_launcher' })]),
+  });
+  await offAlone.stop({ turn: 2 });
+  assert.equal(offAlone.steered.length, 0);
+  assert.deepEqual(offAlone.warnings, []);
+
+  // Legacy stop missing origin: fail closed. It cannot suppress the enforced
+  // block's steer; diagnostic is distinct, structured, bounded and truthful.
+  const legacyMixed = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: { mode: 'enforce' },
+    envelope: makeEnvelope([blockDirective, stopDirective()]),
+  });
+  await legacyMixed.stop({ turn: 2 });
+  assert.equal(legacyMixed.steered.length, 1, 'unattributed stop cannot suppress an enforced block steer');
+  assert.deepEqual(legacyMixed.steered[0].content, [{ type: 'text', text: blockReason }]);
+  assert.deepEqual(requested(legacyMixed.warnings), []);
+  assert.deepEqual(unattributed(legacyMixed.warnings), [{
+    code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping', hook: meta.hook, gate: null, reason: stopReason,
+  }]);
+  assert.deepEqual(Object.keys(unattributed(legacyMixed.warnings)[0]).sort(), ['boundary', 'code', 'gate', 'hook', 'reason']);
+  assert.equal(JSON.stringify(legacyMixed.steered).includes('PACT_TURN_STOP_GUIDANCE'), false);
+  const legacyAlone = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    config: { mode: 'enforce' },
+    envelope: makeEnvelope([stopDirective()]),
+  });
+  await legacyAlone.stop({ turn: 2 });
+  assert.equal(legacyAlone.steered.length, 0);
+  assert.equal(requested(legacyAlone.warnings).length, 0);
+  assert.equal(unattributed(legacyAlone.warnings).length, 1);
+
+  // Malformed attribution invalidates the whole envelope: the embedded block
+  // is untrusted, no steering/no stop attribution, and rejection is visible.
+  for (const gate of ['   ', 7, 'g'.repeat(201)]) {
+    const malformed = makeHarness(t, {
+      services: { jobs: { list: async () => [] } },
+      config: { mode: 'enforce' },
+      envelope: makeEnvelope([blockDirective, stopDirective({ gate })]),
+    });
+    await malformed.stop({ turn: 2 });
+    assert.equal(malformed.steered.length, 0, JSON.stringify(gate));
+    assert.equal(requested(malformed.warnings).length, 0);
+    assert.equal(unattributed(malformed.warnings).length, 0);
+    assert.ok(malformed.warnings.some((w) => w.includes('ENVELOPE_REJECTED') && w.includes('"event":"turn.stop"')));
+    assert.equal(malformed.warnings.some((w) => w.includes(blockReason) || w.includes(stopReason)), false);
+  }
 });
 
 test('steer_failure_is_awaited_logged_and_does_not_mark_guard', async (t) => {
@@ -648,5 +809,150 @@ test('installed_stopping_jobs_reach_real_pinned_guard_with_untranslated_controls
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(project, { recursive: true, force: true });
     }
+  }
+});
+
+// Round-17b B-1: the real pinned acceptance_stall_launcher, reached through
+// wire -> real HarnessWorker -> Python worker, must carry its own hook name on
+// the emitted v2 turn_stop. Calls 5 and 6 still return the pinned strict deny
+// with bounded guidance naming that origin, even though the global mode is
+// shadow and only this origin gate is explicitly enforced.
+test('r17b_real_pinned_acceptance_stall_calls5_and_6_guide_with_authored_gate', { skip: !realEngineAvailable() }, async () => {
+  const root = shortTempDir('pact-stall-real-');
+  const stateRoot = path.join(root, 'state');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const session = 'aaaaaaaa-0000-4000-8000-000000000101';
+  const teamName = 'session-acceptance-stall';
+  const writeJson = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+  };
+  const members = [];
+  for (let i = 1; i <= 5; i++) members.push({ name: 'coder-' + i, agentId: 'coder-' + i + '@' + teamName, agentType: 'pact-backend-coder' });
+  members.push({ name: 'secretary', agentId: 'secretary@' + teamName, agentType: 'pact-secretary' });
+  writeJson(path.join(stateRoot, 'teams', teamName, 'config.json'), { leadSessionId: session, members });
+  writeJson(path.join(stateRoot, 'pact-sessions', path.basename(project), session, 'pact-session-context.json'), {
+    session_id: session, project_dir: project, team_name: teamName,
+  });
+  const submission = {
+    understanding: 'real pinned acceptance-stall fixture',
+    most_likely_wrong: 'role resolution',
+    least_confident_item: 'state interleaving',
+    first_action: 'claim the work task',
+    variety_acknowledgment: { rationale_articulates_this_dispatch: 'yes' },
+    reasoning_reconstruction: {
+      decision_attribution: 'measured terminal seam',
+      assumption_trace: 'dynamic revisions',
+      contingency_clause: 'report a source contradiction',
+    },
+  };
+  for (let n = 1; n <= 5; n++) {
+    const owner = 'coder-' + n;
+    const gateId = String(100 + n);
+    const workId = String(200 + n);
+    writeJson(path.join(stateRoot, 'tasks', teamName, gateId + '.json'), {
+      id: gateId, subject: owner + ': TEACHBACK for safeguards', status: 'in_progress', owner, blocks: [workId],
+      metadata: { teachback_submit: submission },
+    });
+    writeJson(path.join(stateRoot, 'tasks', teamName, workId + '.json'), {
+      id: workId, subject: owner + ': implement safeguards', status: 'pending', owner, blockedBy: [gateId], metadata: {},
+    });
+  }
+  const worker = new HarnessWorker({
+    python: process.env.PACT_TEST_PYTHON ?? 'python3',
+    pluginRoot: PLUGIN,
+    stateRoot,
+    env: { ...process.env, PYTHONPATH: PY_SRC, PACT_PLUGIN_ROOT: PLUGIN, CLAUDE_CONFIG_DIR: stateRoot },
+    timeoutMs: 60000,
+  });
+  const ctx = fakeCtx();
+  const warnings = [];
+  const seen = [];
+  const envelopes = [];
+  const agent = { session: { id: session, header: { cwd: project } }, name: 'lead' };
+  // Driver D7 uses this exact plan: global shadow, only the acceptance-stall
+  // origin enforced. Unrelated pinned hooks may only yield diagnostic noise.
+  const config = normalizeConfig({
+    python: process.env.PACT_TEST_PYTHON ?? 'python3', pluginRoot: PLUGIN, stateRoot,
+    mode: 'shadow', gates: { acceptance_stall_launcher: 'enforce' },
+  });
+  wire(ctx, config, {
+    logger: { warn(m) { warnings.push(String(m)); }, info() {}, error() {} },
+    makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], fixture: true }),
+    evaluate: async (event) => {
+      seen.push(event);
+      const envelope = await worker.evaluate(event);
+      envelopes.push(envelope);
+      return envelope;
+    },
+  });
+  const statePath = path.join(stateRoot, 'pact-filler-state', session + '.json');
+  const parsedWarnings = (slice, prefix) => slice
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  try {
+    for (let call = 1; call <= 6; call++) {
+      const mark = warnings.length;
+      const exec = {
+        callId: 'stall-call-' + call, name: 'write',
+        arguments: { file_path: path.join(project, 'unrelated-call-' + call + '.txt'), content: 'call ' + call },
+        agent,
+      };
+      const outcomes = await ctx.emit('tools/pre-execute', exec, async () => ({ kind: 'next' }));
+      assert.equal(outcomes.length, 1, 'one adapter pre-execute result');
+      const result = outcomes[0];
+      const envelope = envelopes.at(-1);
+      assert.equal(seen.length, call, 'one real evaluation per call');
+      const stops = (envelope?.directives ?? []).filter((d) => d.kind === 'turn_stop');
+      const slice = warnings.slice(mark);
+      const requested = parsedWarnings(slice, 'pact-dsh: turn_stop_requested ');
+      const unattributed = parsedWarnings(slice, 'pact-dsh: turn_stop_unattributed ');
+      const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      const stall = state['pact-orchestrator']?.acceptance_stall;
+      assert.equal(stall?.count, Math.min(call, 5), 'real pinned stall count after call ' + call);
+      assert.equal(stall?.stopped, call >= 3, 'real pinned stopped latch after call ' + call);
+      if (call <= 2) {
+        assert.equal(envelope.v, 1);
+        assert.equal(stops.length, 0);
+        assert.deepEqual(result, { kind: 'next' });
+        assert.equal(requested.length + unattributed.length, 0);
+      } else if (call <= 4) {
+        assert.equal(envelope.v, 1);
+        assert.equal(stops.length, 0);
+        assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason'], 'pinned v1 deny keeps strict host keys');
+        assert.equal(result.kind, 'deny');
+        assert.match(result.reason, /^PACT acceptance-stall: this Write call was denied and did not run\. The turn goes on/);
+        assert.equal(result.reason.includes('PACT_TURN_STOP_GUIDANCE'), false, 'threshold not reached before call 5');
+        assert.equal(requested.length + unattributed.length, 0);
+      } else {
+        assert.equal(envelope.v, 2);
+        assert.equal(stops.length, 1);
+        const stop = stops[0];
+        assert.deepEqual(stop, {
+          kind: 'turn_stop', continue: false, stop_reason: stop.stop_reason, gate: 'acceptance_stall_launcher',
+        }, 'real decoder attributes v2 stop to its actual emitting hook');
+        assert.equal(typeof stop.stop_reason, 'string');
+        assert.ok(stop.stop_reason.length > 0 && [...stop.stop_reason].length <= 2000);
+        assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason'], 'guided deny keeps strict host keys');
+        assert.equal(result.kind, 'deny');
+        assert.match(result.reason, /^PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended\. /);
+        const attribution = decisions.turnStopAttribution(envelope);
+        assert.equal(attribution.gate, 'acceptance_stall_launcher');
+        assert.ok(attribution.hook.includes('acceptance_stall_launcher'));
+        const guidance = decisions.turnStopGuidance(stop.stop_reason, attribution);
+        assert.ok(guidance.includes('PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher):'));
+        assert.ok(result.reason.endsWith('\n\n' + guidance), 'guidance is appended intact to the real pinned deny');
+        assert.equal(requested.length, 1);
+        assert.deepEqual(requested[0], {
+          code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook: attribution.hook,
+          gate: 'acceptance_stall_launcher', reason: stop.stop_reason, shadowed: false,
+        });
+        assert.equal(unattributed.length, 0);
+      }
+    }
+  } finally {
+    try { await worker.stop(); } catch { /* already stopped */ }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

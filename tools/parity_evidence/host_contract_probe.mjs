@@ -214,6 +214,11 @@ async function f05Control() {
     const turnStop = fifth.envelope?.directives?.find((d) => d.kind === 'turn_stop');
     const deny = fifth.envelope?.directives?.find((d) => d.kind === 'deny');
     const reason = typeof fifth.decision?.reason === 'string' ? fifth.decision.reason : '';
+    const warningPrefix = 'pact-dsh: turn_stop_requested ';
+    const structuredWarnings = (fifth.newWarnings || [])
+      .filter((line) => typeof line === 'string' && line.startsWith(warningPrefix))
+      .map((line) => parseDiagnostic(line, warningPrefix));
+    const structuredWarning = structuredWarnings.length === 1 ? structuredWarnings[0] : null;
     const checks = {
       realWorkerEnvelopeVersion2: fifth.envelope?.v === 2,
       call5EnvelopeHasDenyAndTurnStop: Boolean(deny) && Boolean(turnStop) && turnStop?.continue === false && typeof turnStop?.stop_reason === 'string' && turnStop.stop_reason.length > 0,
@@ -227,6 +232,8 @@ async function f05Control() {
       call5TurnStopFromPinnedAcceptanceStall: deny?.rule === 'acceptance_stall_launcher' && reason.includes('(gate: acceptance_stall_launcher)'),
       call5AcceptanceStallDirectivePresent: fifth.envelope?.directives?.some((d) => d.kind === 'deny' && d.rule === 'acceptance_stall_launcher') === true,
       observedBootstrapGateCoDenialReportedNotHidden: calls.every((c) => c.envelope?.directives?.some((d) => d.kind === 'deny' && d.rule === 'bootstrap_gate') === true),
+      call5TurnStopGateAttributionExact: typeof turnStop?.gate === 'string' && turnStop.gate.length > 0 && turnStop.gate.length <= 200 && turnStop.gate.trim() === turnStop.gate && turnStop.gate === 'acceptance_stall_launcher',
+      call5StructuredWarningGateAndShadowExact: structuredWarnings.length === 1 && structuredWarning?.gate === 'acceptance_stall_launcher' && structuredWarning?.shadowed === false,
     };
     return { boundary: 'controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation', realWorkerProcess: true, liveInstalledHostInvocation: false, controlledSyntheticToolName: 'Write', controlKind: 'direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker', controlDisclosure: 'This control calls ctx.emit("tools/pre-execute", syntheticUppercaseWriteExec, next) directly with a hand-built uppercase Write fixture. It does not invoke the installed DSH tool pipeline, does not write a file, and does not claim an installed-host invocation or live host turn termination. The real adapter wire listener and real pinned Python worker evaluate the synthetic event; the worker invokes the pinned acceptance_stall_launcher.py -> acceptance_stall_gate.py chain.', workerProtocol: 'pact_harness serve over private unix socket', hookSource: pinnedSources['acceptance_stall_gate.py'], launcherSource: pinnedSources['acceptance_stall_launcher.py'], commandDescription: 'adapter.wire(tools/pre-execute) listener -> direct synthetic canonical Write event x5 -> HarnessWorker.evaluate(tool.pre) -> pinned acceptance_stall_launcher.py/gate', settings: { mode: settings.mode }, calls, checks, pass: Object.values(checks).every(Boolean), warningText: reason, hostObservation: { preExecuteContract: 'PreToolDecision kinds allow|deny|cancel|ask only; deny materializes a failed canonical result. concludeTurn exists only on ToolExecutionSuccess; PreToolDecision cannot end a turn gracefully.', operatorInstruction: 'The adapter appends explicit PACT_TURN_STOP_GUIDANCE to the deny reason; the model/operator must stop. This is visible text, not host-enforced turn termination.' }, warnings: logs.warn };
   } finally { await worker.stop(); }

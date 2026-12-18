@@ -335,6 +335,7 @@ test('test_new_pair_negotiates_v2', { skip: !pythonAvailable() }, async (t) => {
   assert.ok(stop, 'the new pair must receive turn_stop');
   assert.equal(stop.continue, false);
   assert.equal(stop.stop_reason, 'fixture requested stop');
+  assert.equal(stop.gate, 'turn_stop_fixture');
 
   // The raw new-pair request sees the protocol banner and v2 opt-in.
   const wire = await requestOverSocket(
@@ -349,6 +350,12 @@ test('test_new_pair_negotiates_v2', { skip: !pythonAvailable() }, async (t) => {
   assert.deepEqual(wire.protocol, { envelopeVersions: [1, 2], directives: ['turn_stop'] });
   assert.equal(wire.envelope.v, 2);
   assert.deepEqual(wire.envelope.directives.map((d) => d.kind), ['turn_stop']);
+  assert.deepEqual(wire.envelope.directives[0], {
+    kind: 'turn_stop',
+    continue: false,
+    stop_reason: 'fixture requested stop',
+    gate: 'turn_stop_fixture',
+  });
 
   // Ordinary output stays v1 even for a new pair, and still carries the banner.
   const ordinary = await requestOverSocket(

@@ -956,6 +956,38 @@ def _require_true_checks(checks: Any, label: str, required: list[str]) -> dict[s
     return checks
 
 
+F05_ATTRIBUTED_GATE = "acceptance_stall_launcher"
+F05_TURN_STOP_GATE_MAX_CHARS = 200
+F05_TURN_STOP_WARNING_PREFIX = "pact-dsh: turn_stop_requested "
+
+
+def _is_exact_f05_attributed_gate(value: Any) -> bool:
+    """Only the exact bounded installed acceptance-stall gate attributes authority."""
+    return (isinstance(value, str) and 0 < len(value) <= F05_TURN_STOP_GATE_MAX_CHARS
+            and value.strip() == value and value == F05_ATTRIBUTED_GATE)
+
+
+def _require_f05_attributed_warning(warnings: Any, label: str) -> None:
+    _require(isinstance(warnings, list) and all(isinstance(w, str) for w in warnings),
+             f"{label}: warning list missing or malformed")
+    structured = []
+    for line in warnings:
+        if not line.startswith(F05_TURN_STOP_WARNING_PREFIX):
+            continue
+        try:
+            payload = json.loads(line[len(F05_TURN_STOP_WARNING_PREFIX):])
+        except (ValueError, TypeError):
+            _require(False, f"{label}: structured turn_stop_requested warning is malformed JSON")
+        structured.append(payload)
+    _require(len(structured) == 1 and isinstance(structured[0], dict),
+             f"{label}: requires exactly one structured turn_stop_requested warning object")
+    warning = structured[0]
+    _require(_is_exact_f05_attributed_gate(warning.get("gate")),
+             f"{label}: structured warning gate attribution missing, malformed or mismatched")
+    _require(warning.get("shadowed") is False,
+             f"{label}: structured warning must be unshadowed with boolean shadowed:false")
+
+
 def _validate_f05(f05: Any) -> dict[str, bool]:
     _require(isinstance(f05, dict) and f05.get("pass") is True, "EXT-F05 control report did not pass")
     _require(f05.get("realWorkerProcess") is True, "EXT-F05 did not use a real worker process")
@@ -978,6 +1010,7 @@ def _validate_f05(f05: Any) -> dict[str, bool]:
         "originalStopReasonVisible", "warningLogTurnStopRequested", "earlierCallsCarryNoTurnStop",
         "call5TurnStopFromPinnedAcceptanceStall", "call5AcceptanceStallDirectivePresent",
         "observedBootstrapGateCoDenialReportedNotHidden",
+        "call5TurnStopGateAttributionExact", "call5StructuredWarningGateAndShadowExact",
     ])
     calls = f05.get("calls")
     _require(isinstance(calls, list) and len(calls) == 5, "EXT-F05 requires real-worker calls 1..5")
@@ -1006,9 +1039,10 @@ def _validate_f05(f05: Any) -> dict[str, bool]:
     turn = [d for d in directives if d.get("kind") == "turn_stop"]
     _require(len(turn) == 1 and turn[0].get("continue") is False and isinstance(turn[0].get("stop_reason"), str) and turn[0]["stop_reason"],
              "EXT-F05 turn_stop directive malformed")
-    warnings = last.get("newWarnings") or []
-    _require(any("pact-dsh: turn_stop_requested " in w and '"shadowed":false' in w for w in warnings),
-             "EXT-F05 structured turn_stop_requested warning missing or shadowed")
+    _require(_is_exact_f05_attributed_gate(turn[0].get("gate")),
+             "EXT-F05 turn_stop directive gate attribution missing, malformed or mismatched")
+    _require_f05_attributed_warning(last.get("newWarnings"), "EXT-F05 call5 newWarnings")
+    _require_f05_attributed_warning(f05.get("warnings"), "EXT-F05 top-level warnings")
     _require(isinstance(f05.get("warningText"), str) and "PACT_TURN_STOP_GUIDANCE" in f05["warningText"],
              "EXT-F05 visible warning text missing")
     _require("concludeTurn only on ToolExecutionSuccess" in f05.get("hostObservation", {}).get("preExecuteContract", "") or
@@ -1598,18 +1632,19 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         "controls": f05["checks"],
     }
     emit("f05", "EV-BOUND-F05", ["EXT-F05"], [{"rowId": "EXT-F05", "aspect": "installed-host-pretool-decision",
-          "statement": "Installed DSH PreToolDecision only allows allow/deny/cancel/ask; deny materializes failed canonical result and concludeTurn is only on ToolExecutionSuccess. A controlled synthetic canonical uppercase Write tools/pre-execute event is passed directly to ctx.emit on the real adapter wire listener with a real pinned-hook worker; this is not a live installed-host invocation. Pinned acceptance stall call5 returns a strict deny reason carrying visible PACT_TURN_STOP_GUIDANCE and a structured warning. No host-enforced graceful ending is claimed."}],
+          "statement": "Installed DSH PreToolDecision only allows allow/deny/cancel/ask; deny materializes failed canonical result and concludeTurn is only on ToolExecutionSuccess. A controlled synthetic canonical uppercase Write tools/pre-execute event is passed directly to ctx.emit on the real adapter wire listener with a real pinned-hook worker; this is not a live installed-host invocation. Pinned acceptance stall call5 returns a strict deny reason carrying visible PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher), a v2 turn_stop directive whose gate field is the exact bounded acceptance_stall_launcher attribution, and one structured turn_stop_requested warning whose gate field matches and whose shadowed field is boolean false. No host-enforced graceful ending is claimed."}],
          oracle={"installedTypesAndPipeline": "hashed read-only installed ASAR sources", "pinnedHook": "acceptance_stall_gate.py + acceptance_stall_launcher.py hashes",
                  "realWorker": "HarnessWorker real pinned launcher dispatch + adapter wire tools/pre-execute listener", "checks": f05["checks"]},
          expected={"hostDecisionKeys": ["kind", "reason"], "kind": "deny", "guidance": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop now instead of retrying or calling more tools. Stop reason: ...",
-                   "earlierCalls": "no turn_stop before pinned call5", "governance": "no unsupported continue/stopReason/concludeTurn fields injected"},
+                   "earlierCalls": "no turn_stop before pinned call5", "governance": "no unsupported continue/stopReason/concludeTurn fields injected",
+                   "turnStopGateAttribution": {"directiveField": "gate", "value": "acceptance_stall_launcher", "boundedNonblankString": True, "structuredWarning": {"gate": "acceptance_stall_launcher", "shadowed": False}}},
          observed={**host_expected_obs, "kind": "dsh-parity-installed-and-real-worker-boundary-f05", "sourceHashes": source_hashes,
                    "command": " ".join(commands[0]["argv"][:3]) + " <fresh-scratch> " + PINNED_PYTHON, "timestamp": ts, "observation": f05_observation,
                    "discardedInputs": ["No live LLM host turn was executed; live model turn stopping is not claimed", "Earlier calls also carried unrelated pinned bootstrap_gate co-denial; they are not claimed allowed"],
                    "warningText": f05["warningText"], "externalLimit": "Host pre-execute denial cannot gracefully conclude a turn; adapter appends explicit operator/model stop guidance and records warning. Host-enforced graceful turn ending is unsupported."},
          predicate_results={**f05["checks"], "installedHostHashesVerified": True, "pinnedSourceHashesVerified": True, "adapterFilesHashesVerified": True, "realWorkerProcessUsed": True},
-         raw_artifacts=[report_art], negative=["strict unsupported host keys rejected by validator", "absence of turn_stop on earlier calls asserted", "shadowed turn_stop warning rejected", "mutated installed-type fixture fails parser"],
-         positive=["real pinned worker launcher call5 v2 envelope deny+turn_stop", "adapter wire enforce call5 strict deny reason with visible guidance and warning"],
+         raw_artifacts=[report_art], negative=["strict unsupported host keys rejected by validator", "absence of turn_stop on earlier calls asserted", "missing, malformed or mismatched turn_stop gate attribution rejected", "shadowed, unparsed, missing or mismatched structured warning attribution rejected", "mutated installed-type fixture fails parser"],
+         positive=["real pinned worker launcher call5 v2 envelope deny+turn_stop with exact gate attribution", "adapter wire enforce call5 strict deny reason with visible guidance and unshadowed structured warning carrying the same gate"],
          limitations=["Real worker proves pinned launcher + engine protocol v2 + adapter host listener. No live LLM turn or host-managed graceful stop was measured.",
                       "Calls 1..4 observed incidental bootstrap_gate co-denial in the synthetic fixture; this proof only binds call5 turn_stop guidance and strict host shape.",
                       "No runtime files or adapter code were modified by this evidence run; hashes bind the adapter bytes present when executed."],

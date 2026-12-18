@@ -527,6 +527,17 @@ export function readStateDirectory(stateRoot, segments) {
 
 let temporaryCounter = 0;
 
+// A normal temp appends its suffix to the full final leaf. When that would
+// exceed one filesystem component, use a short hidden same-directory name
+// instead. The leading dot keeps it disjoint from every valid leaf (which
+// starts alphanumeric, '_' or '-'), and its fixed tag plus pid, counter and
+// 128 bits of cryptographic randomness keep it well below NAME_MAX while
+// remaining unpredictable. Only the temporary filename is shortened; the
+// target leaf and the returned path never change.
+const NORMAL_TEMP_HEX_LENGTH = 8;
+const COMPACT_TEMP_TAG = '.pact-dsh-atomic-';
+const COMPACT_TEMP_SUFFIX = '.tmp';
+
 /**
  * Atomically publish one file inside the confined state tree: parent chain is
  * validated/created (0700), the leaf may not be a symlink, and payload goes to
@@ -546,11 +557,24 @@ export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MO
     if (!sameUid(existing)) throw unsafePath(target, 'state leaf is not owned by this user');
   }
   temporaryCounter += 1;
-  const suffix = temporarySuffix !== undefined
-    ? String(temporarySuffix)
-    : '.tmp-' + process.pid + '-' + temporaryCounter + '-' + crypto.randomBytes(4).toString('hex');
-  if (suffix.includes('/') || suffix.includes('\\') || suffix.includes('\0')) throw new TypeError('pact-dsh: invalid temporary suffix');
-  const temporary = target + suffix;
+  let temporary;
+  let compactTemporary = false;
+  if (temporarySuffix !== undefined) {
+    // Explicit suffixes keep their exact legacy target+suffix contract.
+    const suffix = String(temporarySuffix);
+    if (suffix.includes('/') || suffix.includes('\\') || suffix.includes('\0')) throw new TypeError('pact-dsh: invalid temporary suffix');
+    temporary = target + suffix;
+  } else {
+    const normalPrefix = '.tmp-' + process.pid + '-' + temporaryCounter + '-';
+    if (leaf.length + normalPrefix.length + NORMAL_TEMP_HEX_LENGTH <= MAX_COMPONENT_LENGTH) {
+      temporary = target + normalPrefix + crypto.randomBytes(4).toString('hex');
+    } else {
+      compactTemporary = true;
+      const compactName = COMPACT_TEMP_TAG + process.pid + '-' + temporaryCounter + '-'
+        + crypto.randomBytes(16).toString('hex') + COMPACT_TEMP_SUFFIX;
+      temporary = path.join(directory, compactName);
+    }
+  }
   const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ''), 'utf8');
   const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow;
@@ -560,7 +584,18 @@ export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MO
     try {
       fd = openSync(temporary, flags, mode);
     } catch (error) {
-      if (error && error.code === 'EEXIST') throw error;
+      if (error && error.code === 'EEXIST') {
+        // An automatically named compact temp is fail-closed on collision:
+        // never replace or delete an entry we did not create. Explicit and
+        // normal legacy names retain their original EEXIST surfacing.
+        if (compactTemporary) {
+          throw new StatePathError(STATE_PATH_UNSAFE, 'pact-dsh: refusing an existing temporary file: ' + temporary, {
+            path: temporary,
+            cause: error,
+          });
+        }
+        throw error;
+      }
       if (error && error.code === 'ELOOP') throw symlinkRefusal(temporary, 'temporary file');
       throw mapFsError(error, temporary, 'file');
     }
@@ -580,6 +615,7 @@ export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MO
     if (leafCheck !== null) {
       if (leafCheck.isSymbolicLink()) throw symlinkRefusal(target, 'file');
       if (!leafCheck.isDirectory() && !leafCheck.isFile()) throw unsafePath(target, 'state leaf is not a regular file');
+      if (!sameUid(leafCheck)) throw unsafePath(target, 'state leaf is not owned by this user');
     }
     renameSync(temporary, target);
     created = false;

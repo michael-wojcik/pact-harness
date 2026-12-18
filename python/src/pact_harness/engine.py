@@ -175,7 +175,11 @@ def fold(runs: tuple[HookRun, ...], event: EventV1) -> tuple[Directive, ...]:
                         turn_stop_reason = authored
                 elif turn_stop_reason is None and authored is not None:
                     turn_stop_reason = authored
-                    additive[turn_stop_slot] = Directive.turn_stop(turn_stop_reason)
+                    # The winner's own provenance travels with the reason it
+                    # authored; never infer a gate from another hook or refusal.
+                    additive[turn_stop_slot] = Directive.turn_stop(
+                        turn_stop_reason, gate=directive.gate
+                    )
             elif directive.kind == "allow":
                 continue
             elif directive.kind == "hook_error":

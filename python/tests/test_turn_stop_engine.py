@@ -243,6 +243,7 @@ def test_multiple_hook_turn_stops_coalesce_with_block_into_valid_v2(monkeypatch)
     assert isinstance(stop, Directive)
     assert stop.continue_ is False
     assert stop.stop_reason == "first authored reason"
+    assert stop.gate == "first_stop_gate"
     assert folded[0].gate == "stop_block_gate"
     assert folded[0].reason == "acceptance is incomplete"
 
@@ -261,6 +262,12 @@ def test_multiple_hook_turn_stops_coalesce_with_block_into_valid_v2(monkeypatch)
         "kind": "block",
         "reason": "acceptance is incomplete",
         "gate": "stop_block_gate",
+    }
+    assert wire["directives"][1] == {
+        "kind": "turn_stop",
+        "continue": False,
+        "stop_reason": "first authored reason",
+        "gate": "first_stop_gate",
     }
 
 
@@ -285,6 +292,7 @@ def test_turn_stop_coalescing_is_first_authored_reason_and_fallback_only_when_mi
     assert kinds(mixed) == ["inject", "turn_stop", "notify"]
     assert mixed[1].stop_reason == "later authored reason"
     assert mixed[1].continue_ is False
+    assert mixed[1].gate is None
 
     # An earlier authored reason wins over every later one.
     authored_first = fold(
@@ -293,6 +301,7 @@ def test_turn_stop_coalescing_is_first_authored_reason_and_fallback_only_when_mi
     )
     assert kinds(authored_first) == ["turn_stop"]
     assert authored_first[0].stop_reason == "earlier authored reason"
+    assert authored_first[0].gate is None
 
     # Real decoder output distinguishes an authored reason equal to the
     # adapter's fixed fallback text from the fallback generated for a missing
@@ -306,6 +315,7 @@ def test_turn_stop_coalescing_is_first_authored_reason_and_fallback_only_when_mi
     literal_first = fold((literal, later_real), event_of())
     assert kinds(literal_first) == ["turn_stop"]
     assert literal_first[0].stop_reason == TURN_STOP_MISSING_REASON
+    assert literal_first[0].gate == "literal_stop_gate"
 
     # A genuinely missing decoded reason is replaced by the first later
     # authored reason, still represented by a single stop.
@@ -313,6 +323,7 @@ def test_turn_stop_coalescing_is_first_authored_reason_and_fallback_only_when_mi
     missing_then_authored = fold((real_missing, later_real), event_of())
     assert kinds(missing_then_authored) == ["turn_stop"]
     assert missing_then_authored[0].stop_reason == "later reason loses"
+    assert missing_then_authored[0].gate == "later_stop_gate"
 
     # All missing reasons still produce exactly one stop with the fixed text.
     all_missing = fold(
@@ -350,3 +361,59 @@ def test_coalesced_turn_stop_keeps_ordinary_v1_bytes_unchanged(monkeypatch) -> N
     assert loads_envelope(encoded) == envelope
     assert envelope.to_dict()["v"] == 1
     assert "turn_stop" not in encoded
+
+
+def test_turn_stop_attribution_follows_only_the_winning_decoded_author(monkeypatch) -> None:
+    refusal = decoded_run_of(
+        "merge_guard_pre",
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "unrelated refusal",
+            }
+        },
+    )
+    missing_a = decoded_run_of("fallback_owner_a", {"continue": False})
+    missing_b = decoded_run_of("fallback_owner_b", {"continue": False})
+    winner = decoded_run_of(
+        "acceptance_stall_launcher",
+        {"continue": False, "stopReason": "winning authored reason"},
+    )
+    losing = decoded_run_of(
+        "stop_background_gate",
+        {"continue": False, "stopReason": "losing authored reason"},
+    )
+    runs = (refusal, missing_a, missing_b, winner, losing)
+    folded = fold(runs, event_of())
+    assert kinds(folded) == ["deny", "turn_stop"]
+    stop = folded[1]
+    # Neither the unrelated enforced refusal, the first fallback owner, the
+    # losing later author, nor the joined meta list becomes the origin.
+    assert stop.stop_reason == "winning authored reason"
+    assert stop.gate == "acceptance_stall_launcher"
+    assert folded[0].rule == "merge_guard_pre"
+    assert folded[0].gate is None
+    envelope = evaluate_with(monkeypatch, runs)
+    assert isinstance(envelope, EnvelopeV2)
+    assert envelope.meta.hook == "merge_guard_pre,fallback_owner_a,fallback_owner_b,acceptance_stall_launcher,stop_background_gate"
+    assert envelope.directives[0].kind == "deny"
+    assert envelope.directives[1].gate == "acceptance_stall_launcher"
+    wire = envelope.to_dict()
+    assert wire["directives"][1]["gate"] == "acceptance_stall_launcher"
+    assert wire["directives"][1]["stop_reason"] == "winning authored reason"
+    assert loads_envelope(dumps_envelope(envelope)) == envelope
+
+    # Without any authored reason, the first decoded fallback retains both
+    # its fixed reason and its own origin.
+    all_missing = fold((missing_a, missing_b), event_of())
+    assert kinds(all_missing) == ["turn_stop"]
+    assert all_missing[0].stop_reason == TURN_STOP_MISSING_REASON
+    assert all_missing[0].gate == "fallback_owner_a"
+
+    # If the first decoded stop authored its reason, that first author wins
+    # over every later authored reason and attribution never shifts.
+    first = decoded_run_of("first_owner", {"continue": False, "stopReason": "first authored"})
+    first_wins = fold((first, losing), event_of())
+    assert first_wins[0].stop_reason == "first authored"
+    assert first_wins[0].gate == "first_owner"

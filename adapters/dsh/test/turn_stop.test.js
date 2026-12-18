@@ -64,6 +64,12 @@ function stopLogs(warnings) {
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
 }
 
+function unattributedLogs(warnings) {
+  return warnings
+    .filter((line) => line.startsWith('pact-dsh: turn_stop_unattributed '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+}
+
 test('reject_v1_turn_stop', () => {
   const bad = v1([turnStop()]);
   const rejected = decisions.validateEnvelope(bad);
@@ -75,7 +81,7 @@ test('reject_v1_turn_stop', () => {
   assert.deepEqual(decisions.validateEnvelope(v1([deny()])), { ok: true, v: 1, directives: [deny()] });
   const good = v2([deny(), turnStop('job is running')]);
   assert.equal(decisions.validateEnvelope(good).ok, true);
-  assert.deepEqual(decisions.turnStopOf(good), { continue: false, stopReason: 'job is running' });
+  assert.deepEqual(decisions.turnStopOf(good), { continue: false, stopReason: 'job is running', gate: null });
 });
 
 test('reject_unknown_version_and_kind', () => {
@@ -126,7 +132,16 @@ test('malformed_turn_stop_rejected', () => {
     { kind: 'turn_stop', continue: false, stop_reason: null },
     { kind: 'turn_stop', continue: false, stop_reason: 'ok', stopReason: 'wrong key' },
     { kind: 'turn_stop', continue: false, stop_reason: 'ok', source: 'pact' },
-    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: 'stop_background_gate' },
+    // R17b B-1: gate is an additive, bounded origin attribution, not a free-form field.
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: '' },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: '   ' },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: '\t\n' },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: 7 },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: true },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: {} },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: [] },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: 'g'.repeat(decisions.TURN_STOP_GATE_MAX_CHARS + 1) },
+    { kind: 'turn_stop', continue: false, stop_reason: 'ok', gate: '😀'.repeat(decisions.TURN_STOP_GATE_MAX_CHARS + 1) },
     { kind: 'turn_stop', continue: false, stop_reason: 'x'.repeat(decisions.TURN_STOP_REASON_MAX_CHARS + 1) },
   ];
   for (const directive of malformed) {
@@ -140,6 +155,18 @@ test('malformed_turn_stop_rejected', () => {
   assert.equal(decisions.turnStopOf(duplicate), null);
   const max = 'r'.repeat(decisions.TURN_STOP_REASON_MAX_CHARS);
   assert.equal(decisions.turnStopOf(v2([turnStop(max)])).stopReason.length, decisions.TURN_STOP_REASON_MAX_CHARS);
+  // Absent or explicitly null attribution is legacy, schema-valid and becomes
+  // null at the typed API. Present attribution round-trips only when valid.
+  assert.deepEqual(decisions.turnStopOf(v2([{ ...turnStop('legacy'), gate: null }])), {
+    continue: false, stopReason: 'legacy', gate: null,
+  });
+  for (const gate of ['stop_background_gate', 'g'.repeat(200), '😀'.repeat(200), 'gate.with_punctuation']) {
+    const attributed = turnStop('attributed', { gate });
+    assert.equal(decisions.validateEnvelope(v2([attributed])).ok, true, gate);
+    assert.deepEqual(decisions.turnStopOf(v2([attributed])), {
+      continue: false, stopReason: 'attributed', gate,
+    });
+  }
 });
 
 test('additive_off_and_shadow_filter', () => {
@@ -194,7 +221,7 @@ test('additive_order_preserved', () => {
 });
 
 test('host_decision_strict_keys_unchanged', async (t) => {
-  const h = makeWire(t, { mode: 'enforce', envelope: v2([deny('merge blocked'), turnStop('job running')]) });
+  const h = makeWire(t, { mode: 'enforce', envelope: v2([deny('merge blocked'), turnStop('job running', { gate: 'stop_background_gate' })]) });
   const { result, exec } = await h.pre();
   assert.equal(result.kind, 'deny');
   assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason'], 'only the host-supported deny shape');
@@ -210,12 +237,17 @@ test('host_decision_strict_keys_unchanged', async (t) => {
 test('deny_reason_contains_bounded_stop_guidance', async (t) => {
   const reason = 'merge_guard_pre blocked this call';
   const stop = 'Stop: final untouched stop reason 123\u0000\u0007\u001b';
-  const h = makeWire(t, { mode: 'enforce', envelope: v2([deny(reason), turnStop(stop)]) });
+  const mixedMeta = { hook: 'merge_guard_pre,stop_background_gate', event: 'tool.pre', adapter: 'dsh' };
+  const h = makeWire(t, {
+    mode: 'enforce',
+    envelope: v2([deny(reason), turnStop(stop, { gate: 'stop_background_gate' })], mixedMeta),
+  });
   const { result } = await h.pre();
   assert.equal(result.kind, 'deny');
   assert.ok(result.reason.startsWith(reason + '\n\n'), 'original hook reason is kept first');
   assert.match(result.reason, /PACT_TURN_STOP_GUIDANCE/);
-  assert.match(result.reason, /stop_background_gate|merge_guard_pre/);
+  assert.ok(result.reason.includes('PACT_TURN_STOP_GUIDANCE (gate: stop_background_gate):'), 'guidance names the stop author, not the first refusal');
+  assert.equal(result.reason.includes('(gate: merge_guard_pre)'), false);
   assert.match(result.reason, /hook requested a turn stop/i);
   assert.match(result.reason, /host cannot end the turn automatically/i);
   assert.match(result.reason, /Stop now instead of retrying or calling more tools/i);
@@ -225,8 +257,8 @@ test('deny_reason_contains_bounded_stop_guidance', async (t) => {
   assert.equal(logs.length, 1);
   assert.equal(logs[0].code, 'turn_stop_requested');
   assert.equal(logs[0].boundary, 'tools/pre-execute');
-  assert.equal(logs[0].hook, 'stop_background_gate');
-  assert.equal(logs[0].gate, 'merge_guard_pre');
+  assert.equal(logs[0].hook, 'merge_guard_pre,stop_background_gate');
+  assert.equal(logs[0].gate, 'stop_background_gate');
   assert.equal(logs[0].shadowed, false);
 
   /* Direct helper bounds an overlong raw reason and strips control bytes. */
@@ -240,7 +272,7 @@ test('deny_reason_contains_bounded_stop_guidance', async (t) => {
 });
 
 test('shadow_no_guidance_no_steer', async (t) => {
-  const h = makeWire(t, { mode: 'shadow', gates: { merge_guard_pre: 'shadow' }, envelope: v2([deny('shadow reason'), turnStop('shadow stop')]) });
+  const h = makeWire(t, { mode: 'shadow', gates: { merge_guard_pre: 'shadow' }, envelope: v2([deny('shadow reason'), turnStop('shadow stop', { gate: 'stop_background_gate' })]) });
   const { result } = await h.pre();
   assert.deepEqual(result, ALLOW, 'shadow does not alter the host decision');
   assert.equal(h.nextCalls, 1);
@@ -249,6 +281,7 @@ test('shadow_no_guidance_no_steer', async (t) => {
   assert.equal(logs.length, 1);
   assert.equal(logs[0].shadowed, true);
   assert.equal(logs[0].code, 'turn_stop_requested');
+  assert.equal(logs[0].gate, 'stop_background_gate');
   assert.ok(h.warnings.some((line) => line.includes('PACT would have denied (merge_guard_pre): shadow reason')));
   assert.ok(!JSON.stringify(result).includes('PACT_TURN_STOP_GUIDANCE'));
 });
@@ -331,6 +364,8 @@ test('strict_per_kind_fields_and_meta_schema_match_python', () => {
   assert.equal(decisions.validateEnvelope(v1([{ kind: 'allow' }], nullableMeta)).ok, true);
   const stop = turnStop('reason');
   assert.equal(decisions.validateEnvelope(v2([{ kind: 'allow' }, stop])).ok, true);
+  assert.equal(decisions.validateEnvelope(v2([{ kind: 'allow' }, { ...stop, gate: 'stop_background_gate' }])).ok, true);
+  assert.equal(decisions.validateEnvelope(v2([{ kind: 'allow' }, { ...stop, gate: null }])).ok, true);
 
   const badMeta = [
     undefined, null, [], 'meta', {},
@@ -392,7 +427,8 @@ test('strict_per_kind_fields_and_meta_schema_match_python', () => {
     { kind: 'turn_stop', stop_reason: 'r' },
     { ...stop, continue: true }, { ...stop, continue: 'false' }, { ...stop, continue: null },
     { ...stop, stop_reason: '' }, { ...stop, stop_reason: 7 }, { ...stop, stop_reason: null },
-    { ...stop, gate: 'stop_background_gate' }, { ...stop, reason: 'r' }, { ...stop, fatal: true },
+    { ...stop, gate: '' }, { ...stop, gate: '   ' }, { ...stop, gate: 7 }, { ...stop, gate: 'g'.repeat(201) },
+    { ...stop, reason: 'r' }, { ...stop, fatal: true },
   ];
   for (const directive of badStops) {
     const checked = decisions.validateEnvelope(v2([directive]));
@@ -442,7 +478,8 @@ test('unicode_stop_reason_and_advisory_bounds_are_code_points_without_split_surr
 test('invalid_envelope_pre_execute_fails_closed_only_when_enforced', async (t) => {
   const invalidEnvelopes = [
     { v: 3, directives: [deny('untrusted deny reason'), inject('untrusted inject text'), turnStop('untrusted stop reason')], meta: hookMeta },
-    { v: 2, directives: [deny('untrusted deny reason'), inject('untrusted inject text'), { ...turnStop('untrusted stop reason'), gate: 'stop_background_gate' }], meta: hookMeta },
+    { v: 2, directives: [deny('untrusted deny reason'), inject('untrusted inject text'), { ...turnStop('untrusted stop reason'), gate: '   ' }], meta: hookMeta },
+    { v: 2, directives: [deny('untrusted deny reason'), inject('untrusted inject text'), { ...turnStop('untrusted stop reason'), gate: 'g'.repeat(201) }], meta: hookMeta },
   ];
   for (const envelope of invalidEnvelopes) {
     const enforced = makeWire(t, { mode: 'enforce', envelope });
@@ -568,4 +605,142 @@ test('invalid_envelope_turn_stopping_does_not_steer_or_log_turn_stop', async (t)
     assert.equal(logs[0].embeddedDirectivesIgnored, true);
     assert.equal(logs[0].failClosed, false);
   }
+});
+
+test('turn_stop_origin_attribution_never_inferred_from_refusal_meta_or_fallback', () => {
+  const mixedMeta = { hook: 'merge_guard_pre,stop_background_gate,acceptance_stall_launcher', event: 'tool.pre', adapter: 'dsh' };
+  const legacy = v2([
+    deny('first refusal', 'merge_guard_pre'),
+    { kind: 'block', reason: 'background running', gate: 'stop_background_gate' },
+    turnStop('legacy unattributed stop'),
+  ], mixedMeta);
+  assert.equal(decisions.validateEnvelope(legacy).ok, true, 'legacy unattributed stop remains wire-valid');
+  assert.deepEqual(decisions.turnStopOf(legacy), { continue: false, stopReason: 'legacy unattributed stop', gate: null });
+  assert.deepEqual(
+    decisions.turnStopAttribution(legacy, { gate: 'stop_background_gate' }),
+    { hook: mixedMeta.hook, gate: null },
+    'neither first refusal, block, hooked meta or a caller fallback attests the stop author',
+  );
+  assert.equal(decisions.turnStopGuidance('legacy', decisions.turnStopAttribution(legacy)).includes('(gate:'), false);
+
+  const authored = v2([
+    deny('first refusal', 'merge_guard_pre'),
+    { kind: 'block', reason: 'background running', gate: 'stop_background_gate' },
+    turnStop('authored stop', { gate: 'acceptance_stall_launcher' }),
+  ], mixedMeta);
+  assert.deepEqual(decisions.turnStopOf(authored), {
+    continue: false, stopReason: 'authored stop', gate: 'acceptance_stall_launcher',
+  });
+  assert.deepEqual(decisions.turnStopAttribution(authored, { gate: 'merge_guard_pre' }), {
+    hook: mixedMeta.hook, gate: 'acceptance_stall_launcher',
+  });
+  assert.match(decisions.turnStopGuidance('authored', decisions.turnStopAttribution(authored)), /\(gate: acceptance_stall_launcher\)/);
+
+  for (const badGate of ['', '   ', 7, 'g'.repeat(201), '😀'.repeat(201)]) {
+    const malformed = v2([deny('first refusal'), turnStop('untrusted', { gate: badGate })], mixedMeta);
+    assert.equal(decisions.validateEnvelope(malformed).ok, false, JSON.stringify(badGate));
+    assert.equal(decisions.turnStopOf(malformed), null);
+    assert.deepEqual(decisions.turnStopAttribution(malformed, { gate: 'stop_background_gate' }), {
+      hook: mixedMeta.hook, gate: null,
+    }, 'a malformed attributed stop never yields any attribution');
+  }
+});
+
+test('preexecute_turn_stop_honors_only_an_enforced_origin_without_stealing_unrelated_deny', async (t) => {
+  const mixedMeta = { hook: 'merge_guard_pre,acceptance_stall_launcher', event: 'tool.pre', adapter: 'dsh' };
+  const stopped = (gate, reason = 'STALL STOP') => v2([
+    deny('force-push needs approval', 'merge_guard_pre'),
+    deny('stall deny', 'acceptance_stall_launcher'),
+    turnStop(reason, { gate }),
+  ], mixedMeta);
+
+  // Enforced stop author: its deny is returned with bounded guidance naming
+  // acceptance_stall_launcher, not the unrelated first refusal merge_guard_pre.
+  const enforced = makeWire(t, {
+    mode: 'enforce', gates: { merge_guard_pre: 'enforce', acceptance_stall_launcher: 'enforce' },
+    envelope: stopped('acceptance_stall_launcher'),
+  });
+  const enforcedResult = (await enforced.pre()).result;
+  assert.equal(enforcedResult.kind, 'deny');
+  assert.deepEqual(Object.keys(enforcedResult).sort(), ['kind', 'reason']);
+  assert.ok(enforcedResult.reason.startsWith('force-push needs approval\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher):'));
+  assert.ok(enforcedResult.reason.endsWith('Stop reason: STALL STOP'));
+  assert.equal(enforcedResult.reason.includes('(gate: merge_guard_pre)'), false);
+  assert.equal(enforced.nextCalls, 0);
+  assert.deepEqual(stopLogs(enforced.warnings), [{
+    code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook: mixedMeta.hook,
+    gate: 'acceptance_stall_launcher', reason: 'STALL STOP', shadowed: false,
+  }]);
+  assert.equal(unattributedLogs(enforced.warnings).length, 0);
+
+  // Shadow stop author: diagnostic only. The unrelated enforced deny remains
+  // byte-for-byte its own reason with no appended guidance or stop authority.
+  const shadowOrigin = makeWire(t, {
+    mode: 'enforce',
+    gates: { merge_guard_pre: 'enforce', acceptance_stall_launcher: 'shadow', stop_background_gate: 'enforce' },
+    envelope: stopped('acceptance_stall_launcher'),
+  });
+  const shadowResult = (await shadowOrigin.pre()).result;
+  assert.deepEqual(shadowResult, { kind: 'deny', reason: 'force-push needs approval' });
+  assert.equal(shadowResult.reason.includes('PACT_TURN_STOP_GUIDANCE'), false);
+  assert.equal(shadowOrigin.nextCalls, 0);
+  assert.deepEqual(stopLogs(shadowOrigin.warnings), [{
+    code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook: mixedMeta.hook,
+    gate: 'acceptance_stall_launcher', reason: 'STALL STOP', shadowed: true,
+  }]);
+  assert.equal(unattributedLogs(shadowOrigin.warnings).length, 0);
+
+  // Off stop author: silent and inert even beside an unrelated enforced deny.
+  const offOrigin = makeWire(t, {
+    mode: 'enforce', gates: { merge_guard_pre: 'enforce', acceptance_stall_launcher: 'off', stop_background_gate: 'enforce' },
+    envelope: stopped('acceptance_stall_launcher'),
+  });
+  assert.deepEqual((await offOrigin.pre()).result, { kind: 'deny', reason: 'force-push needs approval' });
+  assert.equal(offOrigin.nextCalls, 0);
+  assert.deepEqual(offOrigin.warnings, [], 'off stop produces no requested, unattributed or shadow diagnostic');
+  const offAlone = makeWire(t, {
+    mode: 'enforce', gates: { acceptance_stall_launcher: 'off' },
+    envelope: v2([turnStop('OFF STOP', { gate: 'acceptance_stall_launcher' })], mixedMeta),
+  });
+  assert.deepEqual((await offAlone.pre()).result, ALLOW);
+  assert.equal(offAlone.nextCalls, 1);
+  assert.equal(offAlone.injected.length, 0);
+  assert.deepEqual(offAlone.warnings, []);
+
+  // Missing origin (wire-valid legacy) fails closed: the unrelated enforced
+  // deny is unchanged, guidance is absent, and the diagnostic is distinct.
+  const legacy = makeWire(t, {
+    mode: 'enforce', envelope: v2([
+      deny('force-push needs approval', 'merge_guard_pre'),
+      deny('stall deny', 'acceptance_stall_launcher'),
+      turnStop('LEGACY STOP'),
+    ], mixedMeta),
+  });
+  assert.deepEqual((await legacy.pre()).result, { kind: 'deny', reason: 'force-push needs approval' });
+  assert.equal(legacy.nextCalls, 0);
+  assert.deepEqual(stopLogs(legacy.warnings), []);
+  assert.deepEqual(unattributedLogs(legacy.warnings), [{
+    code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook: mixedMeta.hook, gate: null, reason: 'LEGACY STOP',
+  }]);
+  assert.deepEqual(Object.keys(unattributedLogs(legacy.warnings)[0]).sort(), ['boundary', 'code', 'gate', 'hook', 'reason']);
+  const legacyAlone = makeWire(t, {
+    mode: 'enforce', envelope: v2([turnStop('LEGACY STOP')], mixedMeta),
+  });
+  assert.deepEqual((await legacyAlone.pre()).result, ALLOW);
+  assert.equal(legacyAlone.nextCalls, 1);
+  assert.equal(legacyAlone.injected.length, 0);
+  assert.equal(unattributedLogs(legacyAlone.warnings).length, 1);
+  assert.equal(stopLogs(legacyAlone.warnings).length, 0);
+  assert.equal(JSON.stringify(await legacyAlone.pre()).includes('PACT_TURN_STOP_GUIDANCE'), false);
+
+  // An enforced stop is not authority to invent a denial: with no existing
+  // deny, pre-execute continues to the next listener without guidance/logging.
+  const noDeny = makeWire(t, {
+    mode: 'enforce', envelope: v2([inject('ordinary advice'), turnStop('STALL STOP', { gate: 'acceptance_stall_launcher' })], mixedMeta),
+  });
+  assert.deepEqual((await noDeny.pre()).result, ALLOW);
+  assert.equal(noDeny.nextCalls, 1);
+  assert.equal(noDeny.injected.length, 1);
+  assert.deepEqual(noDeny.warnings, []);
+  assert.equal(JSON.stringify(noDeny.injected).includes('PACT_TURN_STOP_GUIDANCE'), false);
 });

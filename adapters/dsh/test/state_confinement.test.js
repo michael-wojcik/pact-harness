@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -184,4 +185,119 @@ test('derived_blocks_symlink_sibling_blocked', (t) => {
   assert.deepEqual(written.blocks, ['task-3']);
   assert.match(fs.readFileSync(victim, 'utf8'), /task-2/);
   assert.equal(fs.lstatSync(path.join(teamDir, 'task-2.json')).isSymbolicLink(), true);
+});
+
+test('R17: compact temp fallback publishes and replaces a legal 255-byte leaf', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const leaf = 'a'.repeat(250) + '.json';
+  assert.equal(Buffer.byteLength(leaf), 255);
+  const target = writeStateFileAtomic(state, ['confined', leaf], 'first complete value');
+  const directory = path.join(state, 'confined');
+  assert.equal(target, path.join(fs.realpathSync(state), 'confined', leaf), 'the returned path is the canonical real directory');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'first complete value');
+  assert.equal(readStateText(state, ['confined', leaf]), 'first complete value');
+  assert.equal(fs.lstatSync(target).isFile(), true);
+  assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(directory), [leaf], 'no compact temp remains after publication');
+
+  const replaced = writeStateFileAtomic(state, ['confined', leaf], 'second complete value');
+  assert.equal(replaced, target);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'second complete value');
+  assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(directory), [leaf], 'no compact temp remains after replacement');
+});
+
+test('R17: a directory at the maximum-length leaf survives failed publication without temp leakage', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const directory = path.join(state, 'confined');
+  const leaf = 'z'.repeat(250) + '.json';
+  const target = path.join(directory, leaf);
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  let refusal;
+  assert.throws(
+    () => writeStateFileAtomic(state, ['confined', leaf], 'must not replace a directory'),
+    (error) => {
+      refusal = error;
+      return error instanceof Error;
+    },
+  );
+  assert.equal(refusal.code, 'EISDIR');
+  assert.equal(fs.lstatSync(target).isDirectory(), true);
+  assert.equal(fs.statSync(target).mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(target), [], 'the target directory is not a publication container');
+  assert.deepEqual(fs.readdirSync(directory), [leaf], 'the owned compact temp was unlinked after rename failed');
+  assert.throws(() => readStateFile(state, ['confined', leaf]), (error) => error.code === STATE_PATH_UNSAFE, 'reads still refuse the directory leaf');
+});
+
+test('R17: compact temp collisions refuse deterministically and never touch planted entries', (t) => {
+  const root = scratch(t);
+  const moduleUrl = new URL('../lib/state_paths.js', import.meta.url).href;
+  const probe = [
+    "import assert from 'node:assert/strict';",
+    "import crypto from 'node:crypto';",
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "const { StatePathError, STATE_PATH_UNSAFE, writeStateFileAtomic } = await import(process.env.PACT_STATE_PATHS_URL);",
+    "const root = process.env.PACT_R17_COLLISION_ROOT;",
+    "const leaf = 'b'.repeat(250) + '.json';",
+    "const token = '0123456789abcdef0123456789abcdef';",
+    "assert.equal(typeof crypto.randomBytes, 'function');",
+    "crypto.randomBytes = (size) => {",
+    "  assert.equal(size, 16, 'the compact fallback requests 128 bits of randomness');",
+    "  return Buffer.from(token, 'hex');",
+    "};",
+    "const victim = path.join(root, 'victim');",
+    "fs.writeFileSync(victim, 'KEEP-THIS-VICTIM');",
+    "fs.chmodSync(victim, 0o644);",
+    "const victimMode = fs.statSync(victim).mode & 0o777;",
+    "",
+    "const stateLink = path.join(root, 'state-link');",
+    "const dirLink = path.join(stateLink, 'confined');",
+    "fs.mkdirSync(dirLink, { recursive: true, mode: 0o700 });",
+    "const linkName = '.pact-dsh-atomic-' + process.pid + '-1-' + token + '.tmp';",
+    "const plantedLink = path.join(dirLink, linkName);",
+    "fs.symlinkSync(victim, plantedLink);",
+    "let linkError;",
+    "assert.throws(",
+    "  () => writeStateFileAtomic(stateLink, ['confined', leaf], 'not published'),",
+    "  (error) => { linkError = error; return error instanceof StatePathError; },",
+    ");",
+    "assert.equal(linkError.code, STATE_PATH_UNSAFE);",
+    "assert.equal(linkError.path, path.join(fs.realpathSync(dirLink), linkName), 'the refusal names the canonical planted temp');",
+    "assert.equal(linkError.cause?.code, 'EEXIST');",
+    "assert.equal(fs.readFileSync(victim, 'utf8'), 'KEEP-THIS-VICTIM');",
+    "assert.equal(fs.statSync(victim).mode & 0o777, victimMode);",
+    "assert.equal(fs.lstatSync(plantedLink).isSymbolicLink(), true);",
+    "assert.equal(fs.existsSync(path.join(dirLink, leaf)), false);",
+    "assert.deepEqual(fs.readdirSync(dirLink), [linkName], 'no retry, cleanup, or publication touched the planted symlink');",
+    "",
+    "const stateFile = path.join(root, 'state-file');",
+    "const dirFile = path.join(stateFile, 'confined');",
+    "fs.mkdirSync(dirFile, { recursive: true, mode: 0o700 });",
+    "const fileName = '.pact-dsh-atomic-' + process.pid + '-2-' + token + '.tmp';",
+    "const plantedFile = path.join(dirFile, fileName);",
+    "fs.writeFileSync(plantedFile, 'OTHER WRITER BYTES');",
+    "fs.chmodSync(plantedFile, 0o640);",
+    "let fileError;",
+    "assert.throws(",
+    "  () => writeStateFileAtomic(stateFile, ['confined', leaf], 'not published'),",
+    "  (error) => { fileError = error; return error instanceof StatePathError; },",
+    ");",
+    "assert.equal(fileError.code, STATE_PATH_UNSAFE);",
+    "assert.equal(fileError.path, path.join(fs.realpathSync(dirFile), fileName), 'the refusal names the canonical planted temp');",
+    "assert.equal(fileError.cause?.code, 'EEXIST');",
+    "assert.equal(fs.readFileSync(plantedFile, 'utf8'), 'OTHER WRITER BYTES');",
+    "assert.equal(fs.statSync(plantedFile).mode & 0o777, 0o640);",
+    "assert.equal(fs.existsSync(path.join(dirFile, leaf)), false);",
+    "assert.deepEqual(fs.readdirSync(dirFile), [fileName], 'an unowned compact temp survives the refusal');",
+  ].join('\n');
+  execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    encoding: 'utf8',
+    env: { ...process.env, PACT_STATE_PATHS_URL: moduleUrl, PACT_R17_COLLISION_ROOT: root },
+  });
 });
