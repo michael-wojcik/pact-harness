@@ -1054,6 +1054,11 @@ def _render_rules_md(
         workflow_list = "`/pact-orchestrate`, `/pact-compact`, `/pact-plan-mode`"
     incompatible_label = ", ".join(f"`{gate}`" for gate in INCOMPATIBLE_ENFORCE_GATES)
     if total_skill_count > 0:
+        bootstrap_step = (
+            "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
+            "   claim the lead role for this conversation, initialize the session, spawn\n"
+            "   `pact-secretary`, and surface any paused work.\n"
+        )
         skills_step = (
             f"4. Invoke the {command_count} compiled PACT workflows as slash commands "
             f"({workflow_list}) or load any of the {total_skill_count} bundled skills "
@@ -1062,6 +1067,11 @@ def _render_rules_md(
             "when split for Antigravity's 24,000-byte skill limit).\n"
         )
     else:
+        bootstrap_step = (
+            "2. `/pact-bootstrap` was omitted for this install (`--no-skills`); re-run\n"
+            "   without `--no-skills` to install the session bootstrap skill, or\n"
+            "   initialize session state and spawn `pact-secretary` manually.\n"
+        )
         skills_step = (
             "4. Skills were omitted for this install (`--no-skills`); re-run without "
             "`--no-skills` to bundle PACT workflow commands and vendored skills.\n"
@@ -1095,9 +1105,7 @@ def _render_rules_md(
         "## Starting a PACT Session\n"
         "\n"
         "1. Launch the orchestrator persona with `agy --agent pact-orchestrator`.\n"
-        "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
-        "   claim the lead role for this conversation, initialize the session, spawn\n"
-        "   `pact-secretary`, and surface any paused work.\n"
+        f"{bootstrap_step}"
         f"3. Delegate implementation to the {specialist_count} specialist subagents\n"
         "   installed under `agents/` via `invoke_subagent` rather than coding directly\n"
         "   as the orchestrator.\n"
@@ -2948,6 +2956,14 @@ def install_antigravity(
             f"{', '.join(cleared_off)}"
         )
     elif mode == "shadow":
+        # R13-N1: snapshot explicitly shadowed/off overrides BEFORE clearing
+        # redundant shadow entries so default-restoration below cannot silently
+        # promote a gate the user explicitly set to "shadow" or "off".
+        preserved_shadow_or_off = {
+            gate
+            for gate, gate_mode in effective_gates.items()
+            if gate_mode in ("shadow", "off")
+        }
         if effective_gates:
             cleared_shadow: list[str] = []
             for gate in list(effective_gates):
@@ -2989,7 +3005,7 @@ def install_antigravity(
                 restorable = tuple(
                     gate
                     for gate in default_enforce_gates
-                    if effective_gates.get(gate) not in ("shadow", "off")
+                    if gate not in preserved_shadow_or_off
                 )
                 if restorable and effective_enforce_gates != restorable:
                     effective_enforce_gates = restorable

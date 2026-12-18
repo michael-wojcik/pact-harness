@@ -12,7 +12,7 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -687,7 +687,10 @@ export function recordActivation(settings, extra = {}) {
   const directory = path.join(String(root), 'pact-harness');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   try {
-    chmodSync(directory, 0o700);
+    const st = lstatSync(directory);
+    if (!st.isSymbolicLink() && st.isDirectory()) {
+      chmodSync(directory, 0o700);
+    }
   } catch {
     // best effort if directory cannot be chmodded
   }

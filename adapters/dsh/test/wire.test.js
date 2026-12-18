@@ -2150,6 +2150,37 @@ test('HarnessWorker start tightens pre-existing 0o755 pact-harness dir to 0o700'
   }
 });
 
+test('R13-N4: recordActivation, writeForgeReadinessRecord, and HarnessWorker do not chmod a symlinked pact-harness target', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-symlink-chmod-'));
+  const targetDir = path.join(scratch, 'outside-target');
+  const stateRoot = path.join(scratch, 'state-root');
+  const harnessLink = path.join(stateRoot, 'pact-harness');
+  const worker = new HarnessWorker({
+    stateRoot,
+    python: process.execPath,
+    startTimeoutMs: 500,
+  });
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.chmodSync(targetDir, 0o755);
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.symlinkSync(targetDir, harnessLink, 'dir');
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+
+    recordActivation(normalizeConfig({ stateRoot }), { pid: process.pid });
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+
+    writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+
+    await assert.rejects(() => worker.start());
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+  } finally {
+    worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('wire captures the live tool list on agent/created and refreshes the record', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
   try {

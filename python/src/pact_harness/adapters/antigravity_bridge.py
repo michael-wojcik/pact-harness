@@ -2517,6 +2517,143 @@ def _is_team_board_owned(state_root: Path, normalized_team: str) -> bool:
         return doc.get("mirroredBy") != MIRRORED_BY_TAG
 
 
+def _is_same_session_antigravity_board_team(
+    state_root: Path,
+    normalized_team: str,
+    *,
+    session_id: str,
+    cwd: str,
+) -> bool:
+    """Verify ``teams/<normalized_team>`` belongs to this project & session's Antigravity MCP board (R13-S3).
+
+    Must be called while holding ``_acquire_legacy_projection_lock(state_root)``.
+    Fails closed (returns False) on Kimi/Claude-owned teams, missing or malformed
+    ``antigravity/legacy-project.json``, permissive directory/file modes (>0700 / >0600),
+    foreign UID, symlinks, cross-project ``cwd``, or mismatched ``leadSessionId``.
+    """
+    session_id_str = str(session_id or "").strip()
+    if not session_id_str or _is_synthetic_session_key(
+        session_id_str, _role_session_key(session_id_str)
+    ):
+        return False
+
+    root = Path(state_root)
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+
+    # 1. Validate <state_root>/antigravity (0700, non-symlink, same UID) and
+    #    legacy-project.json (0600, regular non-symlink, same UID, project match).
+    ag_dir = root / "antigravity"
+    marker_path = ag_dir / "legacy-project.json"
+    try:
+        with _safe_dir_fd(ag_dir, anchor=root, create=False) as ag_fd:
+            if ag_fd is None:
+                return False
+            ag_st = os.fstat(ag_fd)
+            if not stat.S_ISDIR(ag_st.st_mode) or stat.S_IMODE(ag_st.st_mode) & 0o077:
+                return False
+            if euid is not None and ag_st.st_uid != euid:
+                return False
+            try:
+                m_st = os.stat(marker_path.name, dir_fd=ag_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if (
+                stat.S_ISLNK(m_st.st_mode)
+                or not stat.S_ISREG(m_st.st_mode)
+                or stat.S_IMODE(m_st.st_mode) & 0o077
+            ):
+                return False
+            if euid is not None and m_st.st_uid != euid:
+                return False
+            marker_bytes = _open_read_regular_safe(
+                marker_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=ag_fd
+            )
+            marker = json.loads(marker_bytes.decode("utf-8"))
+    except (OSError, ValueError, RecursionError, UnsafeStatePathError):
+        return False
+
+    if not isinstance(marker, dict):
+        return False
+    marker_v = marker.get("v")
+    if isinstance(marker_v, bool) or marker_v != 1:
+        return False
+    project_id = marker.get("project_id")
+    if not isinstance(project_id, str) or not project_id.strip():
+        return False
+    if marker.get("namespace") not in (None, "antigravity"):
+        return False
+    canonical_raw = marker.get("canonical_path")
+    if (
+        not isinstance(canonical_raw, str)
+        or not canonical_raw.strip()
+        or not Path(canonical_raw).is_absolute()
+    ):
+        return False
+    legacy_root_raw = marker.get("legacy_root")
+    if legacy_root_raw is not None:
+        if (
+            not isinstance(legacy_root_raw, str)
+            or not legacy_root_raw.strip()
+            or not Path(legacy_root_raw).is_absolute()
+        ):
+            return False
+        try:
+            if Path(legacy_root_raw).resolve() != root.resolve():
+                return False
+        except OSError:
+            return False
+
+    try:
+        canonical_project = Path(canonical_raw).resolve(strict=True)
+        resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve()
+    except OSError:
+        return False
+    if not resolved_cwd.is_relative_to(canonical_project):
+        return False
+
+    # 2. Validate <state_root>/teams/<normalized_team> (0700, non-symlink, same UID)
+    #    and config.json (0600, regular non-symlink, same UID, same team & leadSessionId).
+    team_dir = root / "teams" / normalized_team
+    config_path = team_dir / "config.json"
+    try:
+        with _safe_dir_fd(team_dir, anchor=root, create=False) as team_fd:
+            if team_fd is None:
+                return False
+            t_st = os.fstat(team_fd)
+            if not stat.S_ISDIR(t_st.st_mode) or stat.S_IMODE(t_st.st_mode) & 0o077:
+                return False
+            if euid is not None and t_st.st_uid != euid:
+                return False
+            try:
+                c_st = os.stat(config_path.name, dir_fd=team_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if (
+                stat.S_ISLNK(c_st.st_mode)
+                or not stat.S_ISREG(c_st.st_mode)
+                or stat.S_IMODE(c_st.st_mode) & 0o077
+            ):
+                return False
+            if euid is not None and c_st.st_uid != euid:
+                return False
+            cfg_bytes = _open_read_regular_safe(
+                config_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=team_fd
+            )
+            doc = json.loads(cfg_bytes.decode("utf-8"))
+    except (OSError, ValueError, RecursionError, UnsafeStatePathError):
+        return False
+
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("mirroredBy") == MIRRORED_BY_TAG:
+        return False
+    if doc.get("name") != normalized_team:
+        return False
+    if doc.get("leadSessionId") != session_id_str:
+        return False
+    return isinstance(doc.get("members"), list)
+
+
 @contextlib.contextmanager
 def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
     """Acquire ``<state_root>/pact-harness/.legacy-projection.lock`` shared with ``mcp/board_legacy.py``."""
@@ -2672,25 +2809,42 @@ def record_team_member(
     )
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
-        if _is_team_board_owned(root, normalized_team):
-            return None
+        board_owned = _is_team_board_owned(root, normalized_team)
+        if board_owned:
+            if _is_kimi_legacy_owned(root):
+                return None
+            if not _is_same_session_antigravity_board_team(
+                root, normalized_team, session_id=session_id, cwd=cwd
+            ):
+                return None
         team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
         config_path = team_dir / "config.json"
         lock_path = team_dir / ".config.lock"
 
-        with _safe_dir_fd(team_dir, anchor=root, create=True) as team_fd:
-            assert team_fd is not None
+        with _safe_dir_fd(team_dir, anchor=root, create=not board_owned) as team_fd:
+            if team_fd is None:
+                return None
             with _safe_dir_fd(inboxes_dir, anchor=root, create=True) as inboxes_fd:
                 assert inboxes_fd is not None
                 with _exclusive_file_lock(lock_path, dir_fd=team_fd):
-                    config = _ensure_team_locked(
-                        team_dir,
-                        team_name=normalized_team,
-                        session_id=session_id,
-                        cwd=cwd,
-                        dir_fd=team_fd,
-                    )
+                    if board_owned:
+                        config = _read_json_safe(config_path, dir_fd=team_fd)
+                        if (
+                            not isinstance(config, dict)
+                            or config.get("name") != normalized_team
+                            or config.get("leadSessionId") != str(session_id or "").strip()
+                            or not isinstance(config.get("members"), list)
+                        ):
+                            return None
+                    else:
+                        config = _ensure_team_locked(
+                            team_dir,
+                            team_name=normalized_team,
+                            session_id=session_id,
+                            cwd=cwd,
+                            dir_fd=team_fd,
+                        )
                     members = config.get("members")
                     if not isinstance(members, list):
                         members = []
@@ -2700,17 +2854,18 @@ def record_team_member(
                         for member in members
                     )
                     if not known:
-                        members.append(
-                            {
-                                "agentId": f"{member_name}@{normalized_team}",
-                                "name": member_name,
-                                "agentType": str(agent_type or member_name),
-                                "joinedAt": int(time.time() * 1000),
-                                "cwd": _normalize_team_cwd(cwd),
-                                "subscriptions": [],
-                                "backendType": "in-process",
-                            }
-                        )
+                        member_entry: dict[str, Any] = {
+                            "agentId": f"{member_name}@{normalized_team}",
+                            "name": member_name,
+                            "agentType": str(agent_type or member_name),
+                            "joinedAt": int(time.time() * 1000),
+                            "cwd": _normalize_team_cwd(cwd),
+                            "subscriptions": [],
+                            "backendType": "in-process",
+                        }
+                        if board_owned:
+                            member_entry["mirroredBy"] = MIRRORED_BY_TAG
+                        members.append(member_entry)
                         stopped = config.get("stopped")
                         if isinstance(stopped, list):
                             remaining = [
@@ -3107,7 +3262,7 @@ def _identity_pid_state(
     # dead-socket cleanup (R12-S2). Backfill "socket" when absent in record.
     ownership_record: Mapping[str, Any] = record
     raw_socket = record.get("socket")
-    if not isinstance(raw_socket, str) or not raw_socket:
+    if not isinstance(raw_socket, str) or not raw_socket.strip():
         ownership_record = {**record, "socket": str(socket_path)}
     return raw_pid, _pid_owns_record(ownership_record)
 
@@ -3437,6 +3592,11 @@ def _evaluate_event(
                     stderr,
                     "pact-antigravity: warm worker auto-spawn timed out; falling back to cold engine",
                 )
+        else:
+            _stderr_log(
+                stderr,
+                "pact-antigravity: warm worker unreachable; falling back to cold engine",
+            )
 
         if sock_ready:
             response = _call_warm(socket_path)

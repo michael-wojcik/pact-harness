@@ -139,6 +139,8 @@ class LegacyTransaction:
         self.snapshots: dict[str, bytes | None] = {}
         self.written: set[str] = set()
         self.created_directories: set[str] = set()
+        self._preserved_bridge_members: dict[str, list[dict[str, Any]]] = {}
+        self._projected_team_configs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
 
     def __enter__(self) -> LegacyTransaction:
         try:
@@ -672,11 +674,158 @@ class LegacyTransaction:
             finally:
                 os.close(descriptor)
 
+    def _normalize_bridge_member(
+        self,
+        entry: Any,
+        *,
+        team_name: str,
+        lead_name: str,
+        canonical_project_path: Path,
+        relative: str,
+    ) -> dict[str, Any]:
+        """Strictly validate and normalize one Antigravity bridge-mirrored member (R13-S3)."""
+        if not isinstance(entry, dict):
+            raise BoardError("malformed_state", f"legacy bridge member must be an object: {relative}")
+        raw_name = entry.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise BoardError("malformed_state", f"legacy bridge member name is invalid: {relative}")
+        name = _safe_component(raw_name, "member name")
+        if name == lead_name:
+            raise BoardError("malformed_state", f"legacy bridge member cannot impersonate lead: {relative}")
+        agent_type = entry.get("agentType")
+        if not isinstance(agent_type, str) or not agent_type.strip():
+            raise BoardError("malformed_state", f"legacy bridge member agentType is invalid: {relative}")
+        joined_at = entry.get("joinedAt")
+        if type(joined_at) is not int or joined_at < 0:
+            raise BoardError("malformed_state", f"legacy bridge member joinedAt is invalid: {relative}")
+        cwd = entry.get("cwd")
+        if not isinstance(cwd, str) or not cwd.strip():
+            raise BoardError("malformed_state", f"legacy bridge member cwd is invalid: {relative}")
+        cwd_path = Path(cwd)
+        if not cwd_path.is_absolute():
+            raise BoardError("malformed_state", f"legacy bridge member cwd must be absolute: {relative}")
+        try:
+            resolved_cwd = cwd_path.resolve(strict=True)
+        except OSError as exc:
+            raise BoardError("malformed_state", f"legacy bridge member cwd cannot be resolved: {relative}") from exc
+        if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
+            canonical_project_path
+        ):
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        return {
+            "agentId": f"{name}@{team_name}",
+            "name": name,
+            "agentType": agent_type.strip(),
+            "cwd": str(resolved_cwd),
+            "joinedAt": joined_at,
+            "backendType": "in-process",
+            "mirroredBy": ANTIGRAVITY_BRIDGE_MARKER,
+        }
+
+    def _extract_preserved_bridge_members(
+        self,
+        value: dict[str, Any],
+        *,
+        team_name: str,
+        relative: str,
+        top_level_mirrored: bool,
+    ) -> list[dict[str, Any]]:
+        """Extract and validate Antigravity bridge-mirrored non-lead members from config.json."""
+        members = value.get("members")
+        if members is None:
+            return []
+        if not isinstance(members, list):
+            raise BoardError("malformed_state", f"legacy team members must be a list: {relative}")
+        team_entry = self._projected_team_configs.get(relative)
+        lead_name = str(team_entry[0]["lead"]["name"]) if team_entry is not None else "team-lead"
+        canonical_project_path = Path(self.state["project"]["canonical_path"])
+        preserved: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for entry in members:
+            if not isinstance(entry, dict):
+                raise BoardError("malformed_state", f"legacy team member must be an object: {relative}")
+            if top_level_mirrored:
+                if entry.get("name") == lead_name:
+                    continue
+                if "mirroredBy" in entry and entry.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
+                    raise BoardError(
+                        "malformed_state",
+                        f"legacy bridge member mirroredBy is invalid: {relative}",
+                    )
+            else:
+                if "mirroredBy" not in entry:
+                    continue
+                if entry.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
+                    raise BoardError(
+                        "malformed_state",
+                        f"legacy bridge member mirroredBy is invalid: {relative}",
+                    )
+            normalized = self._normalize_bridge_member(
+                entry,
+                team_name=team_name,
+                lead_name=lead_name,
+                canonical_project_path=canonical_project_path,
+                relative=relative,
+            )
+            if normalized["name"] in seen_names:
+                raise BoardError(
+                    "malformed_state",
+                    f"duplicate legacy bridge member {normalized['name']}: {relative}",
+                )
+            seen_names.add(normalized["name"])
+            preserved.append(normalized)
+        return preserved
+
+    def _merge_preserved_bridge_members(
+        self,
+        team: Mapping[str, Any],
+        config: dict[str, Any],
+        preserved: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Merge validated bridge-mirrored members into an Antigravity team config (R13-S3)."""
+        lead_name = str(team["lead"]["name"])
+        board_members_by_name = {
+            member["name"]: member
+            for member in team["members"].values()
+            if isinstance(member, Mapping) and isinstance(member.get("name"), str)
+        }
+        non_lead_by_name: dict[str, dict[str, Any]] = {
+            member["name"]: member for member in config["members"][1:]
+        }
+        for mirrored in preserved:
+            member_name = mirrored["name"]
+            if member_name == lead_name:
+                continue
+            board_member = board_members_by_name.get(member_name)
+            if board_member is not None:
+                if not board_member.get("active", True):
+                    continue
+                if board_member.get("joined_at"):
+                    continue
+            if member_name not in non_lead_by_name:
+                non_lead_by_name[member_name] = mirrored
+        merged = dict(config)
+        merged["members"] = [
+            config["members"][0],
+            *(non_lead_by_name[name] for name in sorted(non_lead_by_name)),
+        ]
+        return merged
+
     def _validate_existing(self, relative: str, identity: tuple[str, str]) -> None:
         parts = tuple(relative.split("/"))
+        is_antigravity_team_config = (
+            self.namespace == "antigravity"
+            and len(parts) == 3
+            and parts[0] == "teams"
+            and parts[2] == "config.json"
+        )
         descriptor = self._open_directory(parts[:-1], create=True)
         try:
-            raw = self._read_bytes(descriptor, parts[-1])
+            raw = self._read_bytes(
+                descriptor,
+                parts[-1],
+                strict_mode=is_antigravity_team_config,
+            )
             self.snapshots[relative] = raw
         finally:
             os.close(descriptor)
@@ -688,22 +837,26 @@ class LegacyTransaction:
             raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
         if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
             raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
-        if (
-            self.namespace == "antigravity"
-            and len(parts) == 3
-            and parts[0] == "teams"
-            and parts[2] == "config.json"
-            and value.get("mirroredBy") == ANTIGRAVITY_BRIDGE_MARKER
-        ):
-            teams_fd = self._open_directory(("teams",), create=False)
-            try:
-                self._assert_antigravity_bridge_team(
-                    teams_fd,
-                    parts[1],
-                    require_same_project=True,
-                )
-            finally:
-                os.close(teams_fd)
+        if is_antigravity_team_config:
+            top_level_mirrored = value.get("mirroredBy") == ANTIGRAVITY_BRIDGE_MARKER
+            if top_level_mirrored:
+                teams_fd = self._open_directory(("teams",), create=False)
+                try:
+                    self._assert_antigravity_bridge_team(
+                        teams_fd,
+                        parts[1],
+                        require_same_project=True,
+                    )
+                finally:
+                    os.close(teams_fd)
+            preserved = self._extract_preserved_bridge_members(
+                value,
+                team_name=parts[1],
+                relative=relative,
+                top_level_mirrored=top_level_mirrored,
+            )
+            if preserved:
+                self._preserved_bridge_members[relative] = preserved
 
     def _validate_task_population(self, team_name: str, tasks: Mapping[str, Any]) -> None:
         descriptor = self._open_directory(("tasks", team_name), create=True)
@@ -723,6 +876,8 @@ class LegacyTransaction:
     def project(self) -> None:
         plans: list[tuple[str, bytes, tuple[str, str]]] = []
         owners: dict[str, str] = {}
+        self._preserved_bridge_members.clear()
+        self._projected_team_configs.clear()
         assert self.root is not None and self.marker is not None
         marker_relative = self._marker_relative
         if marker_relative not in self.snapshots:
@@ -731,6 +886,7 @@ class LegacyTransaction:
             team_name = _safe_component(team["name"], "team name")
             config = _team_config(self.state, team)
             config_relative = f"teams/{team_name}/config.json"
+            self._projected_team_configs[config_relative] = (team, config)
             task_relatives = [
                 f"tasks/{team_name}/{_safe_component(task_id, 'task id')}.json"
                 for task_id in team["tasks"]
@@ -761,7 +917,19 @@ class LegacyTransaction:
                 )
         for relative, _data, identity in plans:
             self._validate_existing(relative, identity)
-        for relative, data, _identity in plans:
+        final_plans: list[tuple[str, bytes, tuple[str, str]]] = []
+        for relative, data, identity in plans:
+            preserved = (
+                self._preserved_bridge_members.get(relative)
+                if self.namespace == "antigravity"
+                else None
+            )
+            if preserved:
+                team, config = self._projected_team_configs[relative]
+                merged_config = self._merge_preserved_bridge_members(team, config, preserved)
+                data = _encoded(merged_config)
+            final_plans.append((relative, data, identity))
+        for relative, data, _identity in final_plans:
             self._atomic_write(relative, data)
 
     def _atomic_write(self, relative: str, data: bytes) -> None:

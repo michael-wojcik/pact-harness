@@ -4807,3 +4807,74 @@ def test_r12_s1_shadow_mode_never_promotes_shadowed_gate_and_rules_match_runtime
     assert sh_d.gates == {}
     assert sh_d.enforce_gates == ("git_commit_check",)
     assert mode_of("git_commit_check", load_bridge_config(sh_d.config_path)) == "enforce"
+
+
+def test_r13_n1_and_n3_shadow_snapshot_prevents_promotion_and_no_skills_step2_truthful(
+    tmp_path: Path,
+) -> None:
+    """R13-N1 & R13-N3: shadow snapshot blocks silent default promotion across cleared shadow overrides, and --no-skills Step 2 omits Run /pact-bootstrap."""
+    from pact_harness.adapters.antigravity_bridge import load_bridge_config, mode_of
+
+    source = pin_plugin_root()
+
+    # R13-N1(a): {"mode": "off", "gates": {"git_commit_check": "shadow"}} + --mode shadow
+    #            must NOT promote git_commit_check into enforceGates
+    agy_a = tmp_path / "agy-r13-a"
+    first_a = install_antigravity(source, antigravity_home=agy_a, mode="off")
+    cfg_a = json.loads(first_a.config_path.read_text(encoding="utf-8"))
+    cfg_a["mode"] = "off"
+    cfg_a["enforceGates"] = []
+    cfg_a["gates"] = {"git_commit_check": "shadow"}
+    first_a.config_path.write_text(json.dumps(cfg_a, indent=2) + "\n", encoding="utf-8")
+
+    sh_a = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
+    assert sh_a.mode == "shadow"
+    assert sh_a.enforce_gates == ()
+    assert sh_a.gates == {}
+    assert mode_of("git_commit_check", load_bridge_config(sh_a.config_path)) == "shadow"
+
+    # R13-N1(b): {"mode": "shadow", "enforceGates": ["dispatch_gate"], "gates": {"git_commit_check": "shadow"}}
+    #            + --mode shadow removes dispatch_gate without silently promoting git_commit_check
+    agy_b = tmp_path / "agy-r13-b"
+    first_b = install_antigravity(source, antigravity_home=agy_b, mode="shadow")
+    cfg_b = json.loads(first_b.config_path.read_text(encoding="utf-8"))
+    cfg_b["mode"] = "shadow"
+    cfg_b["enforceGates"] = ["dispatch_gate"]
+    cfg_b["gates"] = {"git_commit_check": "shadow"}
+    first_b.config_path.write_text(json.dumps(cfg_b, indent=2) + "\n", encoding="utf-8")
+
+    sh_b = install_antigravity(source, antigravity_home=agy_b, mode="shadow")
+    assert sh_b.mode == "shadow"
+    assert sh_b.enforce_gates == ()
+    assert sh_b.gates == {}
+    assert mode_of("dispatch_gate", load_bridge_config(sh_b.config_path)) == "shadow"
+    assert mode_of("git_commit_check", load_bridge_config(sh_b.config_path)) == "shadow"
+
+    # R13-N1(c): plain {"mode": "off", "gates": {}} + --mode shadow and --reset still restore ("git_commit_check",)
+    agy_c = tmp_path / "agy-r13-c"
+    install_antigravity(source, antigravity_home=agy_c, mode="off")
+    sh_c = install_antigravity(source, antigravity_home=agy_c, mode="shadow")
+    assert sh_c.enforce_gates == ("git_commit_check",)
+    assert mode_of("git_commit_check", load_bridge_config(sh_c.config_path)) == "enforce"
+
+    reset_a = install_antigravity(source, antigravity_home=agy_a, reset=True)
+    assert reset_a.enforce_gates == ("git_commit_check",)
+
+    # R13-N3: --no-skills rules/AGENTS.md omits "Run `/pact-bootstrap`" from Step 2 and explains --no-skills
+    agy_noskills = tmp_path / "agy-r13-noskills"
+    res_noskills = install_antigravity(
+        source, antigravity_home=agy_noskills, include_skills=False
+    )
+    rules_noskills = res_noskills.rules_path.read_text(encoding="utf-8")
+    assert "Run `/pact-bootstrap`" not in rules_noskills
+    assert "2. `/pact-bootstrap` was omitted for this install (`--no-skills`)" in rules_noskills
+    assert len(rules_noskills.encode("utf-8")) <= MAX_RULE_BYTES
+
+    # Default install WITH skills preserves Step 2 Run `/pact-bootstrap`
+    agy_withskills = tmp_path / "agy-r13-withskills"
+    res_withskills = install_antigravity(
+        source, antigravity_home=agy_withskills, include_skills=True
+    )
+    rules_withskills = res_withskills.rules_path.read_text(encoding="utf-8")
+    assert "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action" in rules_withskills
+    assert len(rules_withskills.encode("utf-8")) <= MAX_RULE_BYTES

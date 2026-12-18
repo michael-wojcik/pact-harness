@@ -1979,3 +1979,346 @@ def test_r12_b1_session2_bridge_adoption_enforces_full_bridge_team_invariants(
     adopted_doc = json.loads(cfg_clean.read_text(encoding="utf-8"))
     assert "mirroredBy" not in adopted_doc
     assert adopted_doc["leadSessionId"] == "sid-s2-clean"
+
+
+def test_r13_s3_order1_and_order2_bridge_member_preservation_lifecycle_and_tamper_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R13-S3: Antigravity board projection preserves bridge-mirrored members across Order 1/Order 2 and fails closed on tampering."""
+    import importlib.util
+    import sys
+
+    from pact_harness.adapters.antigravity_bridge import ensure_team, record_team_member
+
+    project = tmp_path / "project-r13-s3"
+    outside_project = tmp_path / "outside-r13-s3"
+    project.mkdir()
+    outside_project.mkdir()
+
+    # --- Order 1: ensure_team + record_team_member("secretary") -> pact_team_create ---
+    state_ord1 = tmp_path / "state-ord1"
+    state_ord1.mkdir(mode=0o700)
+    state_ord1.chmod(0o700)
+    opt1 = ToolOptions(adapter_id="antigravity", state_root=state_ord1)
+
+    ensure_team(
+        state_ord1,
+        team_name="session-ord1",
+        session_id="sid-ord1",
+        cwd=str(project),
+    )
+    record_team_member(
+        state_ord1,
+        team_name="session-ord1",
+        session_id="sid-ord1",
+        cwd=str(project),
+        name="secretary",
+        agent_type="pact-secretary",
+    )
+
+    created1 = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-ord1", "team": "session-ord1"},
+            opt1,
+        )
+    )
+    cfg1_path = state_ord1 / "teams" / "session-ord1" / "config.json"
+    cfg1 = json.loads(cfg1_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in cfg1
+    sec_entries = [m for m in cfg1["members"] if m["name"] == "secretary"]
+    assert len(sec_entries) == 1
+    assert sec_entries[0]["agentType"] == "pact-secretary"
+    assert sec_entries[0]["mirroredBy"] == "antigravity-bridge"
+    assert sec_entries[0]["cwd"] == str(project.resolve())
+
+    # Subsequent board writes (pact_task_create) and reads (pact_team_get) preserve secretary.
+    lead1 = {
+        "project_dir": str(project),
+        "session_id": "sid-ord1",
+        "team": "session-ord1",
+        "actor": {"role": "lead", "name": "team-lead", "token": created1["token"]},
+    }
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {**lead1, "subject": "Track work", "description": "desc"},
+            opt1,
+        )
+    )
+    _ok(call_board_tool("pact_team_get", lead1, opt1))
+    cfg1_after = json.loads(cfg1_path.read_text(encoding="utf-8"))
+    assert [m["name"] for m in cfg1_after["members"]] == ["team-lead", "secretary"]
+    assert cfg1_after["members"][1]["mirroredBy"] == "antigravity-bridge"
+
+    # Real vendored bootstrap_marker_writer._team_has_secretary() sees secretary via config.json
+    # members[] (even with inboxes/secretary.json removed so fallback is not used).
+    (state_ord1 / "teams" / "session-ord1" / "inboxes" / "secretary.json").unlink(missing_ok=True)
+    hooks_dir = (
+        Path(__file__).resolve().parents[2]
+        / "vendor"
+        / "pact-plugin"
+        / "pact-plugin"
+        / "hooks"
+    )
+    with monkeypatch.context() as mp_bmw:
+        mp_bmw.setenv("CLAUDE_CONFIG_DIR", str(state_ord1))
+        mp_bmw.setenv("PACT_HOME", str(state_ord1))
+        mp_bmw.syspath_prepend(str(hooks_dir))
+        bmw_spec = importlib.util.spec_from_file_location(
+            "pact_r13_s3_bootstrap_marker_writer",
+            hooks_dir / "bootstrap_marker_writer.py",
+        )
+        assert bmw_spec is not None and bmw_spec.loader is not None
+        bmw_mod = importlib.util.module_from_spec(bmw_spec)
+        try:
+            bmw_spec.loader.exec_module(bmw_mod)
+            assert bmw_mod._team_has_secretary("session-ord1") is True
+        finally:
+            sys.modules.pop("pact_r13_s3_bootstrap_marker_writer", None)
+
+    # --- Order 2: board-owned config.json with per-member mirroredBy lifecycle ---
+    state_ord2 = tmp_path / "state-ord2"
+    state_ord2.mkdir(mode=0o700)
+    state_ord2.chmod(0o700)
+    opt2 = ToolOptions(adapter_id="antigravity", state_root=state_ord2)
+
+    created2 = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-ord2", "team": "session-ord2"},
+            opt2,
+        )
+    )
+    lead2 = {
+        "project_dir": str(project),
+        "session_id": "sid-ord2",
+        "team": "session-ord2",
+        "actor": {"role": "lead", "name": "team-lead", "token": created2["token"]},
+    }
+    cfg2_path = state_ord2 / "teams" / "session-ord2" / "config.json"
+
+    def _inject_mirrored_member(member_dict: dict[str, Any]) -> None:
+        doc = json.loads(cfg2_path.read_text(encoding="utf-8"))
+        doc["members"].append(member_dict)
+        cfg2_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        cfg2_path.chmod(0o600)
+
+    _inject_mirrored_member(
+        {
+            "agentId": "secretary@session-ord2",
+            "name": "secretary",
+            "agentType": "pact-secretary",
+            "cwd": str(project),
+            "joinedAt": 1734500001000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    _inject_mirrored_member(
+        {
+            "agentId": "peer-a@session-ord2",
+            "name": "peer-a",
+            "agentType": "pact-backend-coder",
+            "cwd": str(project),
+            "joinedAt": 1734500002000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+
+    # 1) pact_task_create preserves both mirrored members sorted by name after team-lead.
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {**lead2, "subject": "Order 2 task", "description": "preserve mirrored"},
+            opt2,
+        )
+    )
+    doc_t1 = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    assert [m["name"] for m in doc_t1["members"]] == ["team-lead", "peer-a", "secretary"]
+    assert doc_t1["members"][2]["mirroredBy"] == "antigravity-bridge"
+
+    # 2) pact_member_add("secretary") (active=True, joined_at=None) keeps mirrored secretary.
+    added_sec = _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead2, "name": "secretary", "agent_type": "pact-secretary"},
+            opt2,
+        )
+    )
+    doc_added = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    assert [m["name"] for m in doc_added["members"]] == ["team-lead", "peer-a", "secretary"]
+    assert doc_added["members"][2]["mirroredBy"] == "antigravity-bridge"
+
+    # 3) Authenticated task-claim write by secretary sets joined_at -> projection replaces
+    #    mirrored secretary with authoritative board entry (no per-member mirroredBy).
+    sec_task = _ok(
+        call_board_tool(
+            "pact_task_create",
+            {
+                **lead2,
+                "subject": "Secretary task",
+                "description": "claim to join",
+                "owner": "secretary",
+            },
+            opt2,
+        )
+    )["task"]
+    sec_actor = {
+        "project_dir": str(project),
+        "session_id": "sid-ord2",
+        "team": "session-ord2",
+        "actor": {"role": "teammate", "name": "secretary", "token": added_sec["token"]},
+    }
+    _ok(
+        call_board_tool(
+            "pact_task_update",
+            {
+                **sec_actor,
+                "task_id": sec_task["id"],
+                "status": "in_progress",
+            },
+            opt2,
+        )
+    )
+    doc_joined = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    sec_post = [m for m in doc_joined["members"] if m["name"] == "secretary"]
+    assert len(sec_post) == 1
+    assert "mirroredBy" not in sec_post[0]
+
+    # 4) pact_member_remove removes both joined secretary AND unjoined mirrored peer-a.
+    _ok(call_board_tool("pact_member_remove", {**lead2, "name": "secretary"}, opt2))
+    _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead2, "name": "peer-a", "agent_type": "pact-backend-coder"},
+            opt2,
+        )
+    )
+    _ok(call_board_tool("pact_member_remove", {**lead2, "name": "peer-a"}, opt2))
+    doc_removed = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    assert [m["name"] for m in doc_removed["members"]] == ["team-lead"]
+
+    # --- Adversarial tampering on board-owned teams/<team>/config.json ---
+    # (a) 0o644 mode fails closed with unsafe_state.
+    cfg2_path.chmod(0o644)
+    _error(
+        call_board_tool(
+            "pact_task_create",
+            {**lead2, "subject": "Should fail 644", "description": "mode"},
+            opt2,
+        ),
+        "unsafe_state",
+    )
+    cfg2_path.chmod(0o600)
+
+    clean_bytes = cfg2_path.read_bytes()
+    tamper_cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+        (
+            "cross_project_cwd",
+            {
+                "agentId": "evil@session-ord2",
+                "name": "evil",
+                "agentType": "pact-secretary",
+                "cwd": str(outside_project),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "legacy_root_unowned",
+        ),
+        (
+            "invalid_name",
+            {
+                "agentId": "bad@session-ord2",
+                "name": "../escape",
+                "agentType": "pact-secretary",
+                "cwd": str(project),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "malformed_state",
+        ),
+        (
+            "lead_impersonation",
+            {
+                "agentId": "team-lead@session-ord2",
+                "name": "team-lead",
+                "agentType": "pact-secretary",
+                "cwd": str(project),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "malformed_state",
+        ),
+        (
+            "empty_agent_type",
+            {
+                "agentId": "badtype@session-ord2",
+                "name": "badtype",
+                "agentType": "   ",
+                "cwd": str(project),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "malformed_state",
+        ),
+        (
+            "bool_joined_at",
+            {
+                "agentId": "badts@session-ord2",
+                "name": "badts",
+                "agentType": "pact-secretary",
+                "cwd": str(project),
+                "joinedAt": True,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "malformed_state",
+        ),
+        (
+            "negative_joined_at",
+            {
+                "agentId": "negts@session-ord2",
+                "name": "negts",
+                "agentType": "pact-secretary",
+                "cwd": str(project),
+                "joinedAt": -5,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            "malformed_state",
+        ),
+        (
+            "unexpected_mirrored_by",
+            {
+                "agentId": "other@session-ord2",
+                "name": "other",
+                "agentType": "pact-secretary",
+                "cwd": str(project),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+                "mirroredBy": "other-bridge",
+            },
+            "malformed_state",
+        ),
+    )
+    for label, bad_member, expected_code in tamper_cases:
+        cfg2_path.write_bytes(clean_bytes)
+        cfg2_path.chmod(0o600)
+        _inject_mirrored_member(bad_member)
+        before = cfg2_path.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_task_create",
+                {**lead2, "subject": f"Fail {label}", "description": label},
+                opt2,
+            ),
+            expected_code,
+        )
+        assert cfg2_path.read_bytes() == before, label

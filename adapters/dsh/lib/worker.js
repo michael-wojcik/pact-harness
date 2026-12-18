@@ -18,7 +18,7 @@
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -187,7 +187,10 @@ export class HarnessWorker {
     mkdirSync(socketDir, { recursive: true, mode: 0o700 });
     if (path.basename(socketDir) === 'pact-harness') {
       try {
-        chmodSync(socketDir, 0o700);
+        const st = lstatSync(socketDir);
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          chmodSync(socketDir, 0o700);
+        }
       } catch {
         // best effort if directory cannot be chmodded
       }

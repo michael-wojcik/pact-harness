@@ -430,7 +430,7 @@ def test_legacy_stdin_and_hook_env_match_abi_spec(tmp_path: Path) -> None:
         ("search_web", {"query": "pact harness"}, "WebSearch", {"query": "pact harness"}),
         ("google_search", {"queries": ["pact", "antigravity"]}, "WebSearch", {"query": "pact antigravity"}),
         ("read_url_content", {"Url": "https://example.com"}, "WebFetch", {"url": "https://example.com"}),
-        ("send_message", {"Recipient": "coder", "Message": "hi"}, "SendMessage", {"recipient": "coder", "message": "hi"}),
+        ("send_message", {"Recipient": "coder", "Message": "hi"}, "SendMessage", {"to": "coder", "recipient": "coder", "message": "hi"}),
         ("ask_question", {"questions": [{"question": "ok?"}]}, "AskUserQuestion", {"questions": [{"question": "ok?"}]}),
         ("lookup_skill", {"skill_name": "pact-test"}, "Skill", {"skill": "pact-test"}),
         ("lookup_skills", {"skill_names": ["pact-a", "pact-b"]}, "Skill", {"skill": "pact-a"}),
@@ -5755,7 +5755,7 @@ def test_ws1_probe_c_run_command_posttooluse_result_parser() -> None:
     assert ev_f42.tool is not None
     assert ev_f42.tool.error == {"message": "Command exited with code 42.", "exit_code": 42}
 
-    # 5. backgrounded run_command stays tool.post with raw output text
+    # 5. backgrounded/unmatched run_command keeps tool.result=None fail-closed (R13-S2)
     ev_bg = adapter.normalize(
         _base_frame(
             "PostToolUse",
@@ -5766,10 +5766,7 @@ def test_ws1_probe_c_run_command_posttooluse_result_parser() -> None:
     )
     assert ev_bg.kind == "tool.post"
     assert ev_bg.tool is not None
-    assert ev_bg.tool.result == {
-        "stdout": "Command is still running in the background (task-1).",
-        "interrupted": False,
-    }
+    assert ev_bg.tool.result is None
 
     # 6. Non-run_command tools (ask_question, edit_file) keep tool.result=None (Probe E3 honesty)
     for native, args, res in [
@@ -8862,20 +8859,48 @@ def test_cycle5_track1_regressions(
     s1_cfg_before = s1_cfg_path.read_bytes()
     assert json.loads(s1_cfg_before.decode("utf-8")).get("mirroredBy") != MIRRORED_BY_TAG
 
-    # Bridge MUST yield on Session 1's board-owned team
+    # Bridge MUST yield on ensure_team and on cross-session / cross-project record_team_member
     assert ensure_team(st_s2, team_name="session-s1", session_id="s1000001", cwd=str(repo_s1)) is None
     assert (
         record_team_member(
             st_s2,
             team_name="session-s1",
-            session_id="s1000001",
+            session_id="other-session",
             cwd=str(repo_s1),
             name="secretary",
             agent_type="pact-secretary",
         )
         is None
     )
+    assert (
+        record_team_member(
+            st_s2,
+            team_name="session-s1",
+            session_id="s1000001",
+            cwd=str(repo_s2),
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+        is None
+    )
     assert s1_cfg_path.read_bytes() == s1_cfg_before
+
+    # R13-S3: same-session same-project Antigravity board team mirrors secretary (per-member
+    # mirroredBy only; top-level config remains board-owned) + inboxes/secretary.json.
+    s1_mirrored = record_team_member(
+        st_s2,
+        team_name="session-s1",
+        session_id="s1000001",
+        cwd=str(repo_s1),
+        name="secretary",
+        agent_type="pact-secretary",
+    )
+    assert s1_mirrored is not None
+    assert "mirroredBy" not in s1_mirrored
+    sec_entry = next(m for m in s1_mirrored["members"] if m["name"] == "secretary")
+    assert sec_entry["mirroredBy"] == MIRRORED_BY_TAG
+    assert (st_s2 / "teams" / "session-s1" / "inboxes" / "secretary.json").is_file()
+    s1_cfg_after_s1 = s1_cfg_path.read_bytes()
 
     # Session 2 on Repo B runs real SessionStart -> PostToolUse(invoke_subagent pact-secretary)
     # -> vendored bootstrap_marker_writer.py stamps bootstrap-complete -> edit_file allowed!
@@ -8942,7 +8967,7 @@ def test_cycle5_track1_regressions(
     s2_marker = st_s2 / "pact-sessions" / repo_s2.name / conv_s2 / "bootstrap-complete"
     assert s2_marker.is_file(), "bootstrap_marker_writer.py should stamp Session 2 bootstrap-complete"
     assert handle_hook_payload(s2_edit_frame, cfg_s2) == {"decision": "allow"}
-    assert s1_cfg_path.read_bytes() == s1_cfg_before
+    assert s1_cfg_path.read_bytes() == s1_cfg_after_s1
 
     # ── 3. R5-S1: Custom warmSocket dead-socket + mismatched plugin_root recovery vs live preservation ──
     with tempfile.TemporaryDirectory(prefix="pact-c5-s1-", dir="/tmp") as short_dir:
@@ -10193,3 +10218,409 @@ def test_cycle12_track1_regressions(
         ],
     )
     assert ok_unranged is not None and ok_unranged[1] == "A\nLINE_2\nLINE_3\nD\n"
+
+
+# ─── Cycle 13 Track 1 Regressions (R13-S1, R13-S2, R13-Q2, R13-N2, R13-S3) ──
+
+
+def test_cycle13_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13-S1 (send_message to), R13-S2 (unmatched run_command tool_result=None), R13-Q2 (IsDaemon), R13-N2 (ENOENT log + whitespace socket), R13-S3 (same-session board-owned secretary mirroring)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.engine import config_for, evaluate as engine_evaluate
+
+    adapter = AntigravityAdapter()
+
+    # ── 1. R13-S1: Real vendored acceptance_stall_launcher allows 3 HALT send_message calls via args["to"] ──
+    st_s1 = tmp_path / "st-r13-s1"
+    repo_s1 = tmp_path / "repo-r13-s1"
+    _init_git_repo(repo_s1)
+    conv_s1 = "c1300001-1111-4111-8111-000000000001"
+    team_s1 = team_name_for_session(conv_s1)
+    assert ensure_team(st_s1, team_name=team_s1, session_id=conv_s1, cwd=str(repo_s1)) is not None
+    for m_name in ("coder-1", "coder-2", "coder-3"):
+        assert (
+            record_team_member(
+                st_s1,
+                team_name=team_s1,
+                session_id=conv_s1,
+                cwd=str(repo_s1),
+                name=m_name,
+                agent_type="pact-backend-coder",
+            )
+            is not None
+        )
+    ctx_dir_s1 = st_s1 / "pact-sessions" / repo_s1.name / conv_s1
+    ctx_dir_s1.mkdir(parents=True)
+    (ctx_dir_s1 / "pact-session-context.json").write_text(
+        json.dumps({"team_name": team_s1}), encoding="utf-8"
+    )
+    tasks_dir_s1 = st_s1 / "tasks" / team_s1
+    tasks_dir_s1.mkdir(parents=True)
+    (tasks_dir_s1 / "1.json").write_text(
+        json.dumps(
+            {
+                "id": "1",
+                "subject": "coder-1: TEACHBACK for Track 1",
+                "status": "in_progress",
+                "owner": "coder-1",
+                "metadata": {
+                    "revision_number": 1,
+                    "teachback_submit": {
+                        "understanding": "Implement Track 1 cleanly",
+                        "most_likely_wrong": "Missing canonical key",
+                        "least_confident_item": "Stall counter behavior",
+                        "first_action": "Read adapter file",
+                        "variety_acknowledgment": {
+                            "rationale_articulates_this_dispatch": "yes"
+                        },
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    eng_cfg_s1 = config_for(
+        adapter_id="antigravity",
+        plugin_root=plugin_root(),
+        state_root=st_s1,
+        python=sys.executable,
+    )
+    # 3 consecutive HALT send_message calls to teammates are ALL allowed via _free (reads tool_input["to"])
+    for idx, recip in enumerate(("coder-1", "coder-2", "coder-3"), start=1):
+        halt_ev = adapter.normalize(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv_s1,
+                rootConversationId=conv_s1,
+                cwd=str(repo_s1),
+                workspacePaths=[str(repo_s1)],
+                toolCall={
+                    "id": f"t_halt_{idx}",
+                    "name": "send_message",
+                    "args": {"Recipient": recip, "Message": f"HALT: security stop #{idx}"},
+                },
+            ),
+            default_role="lead",
+        )
+        assert halt_ev.tool is not None
+        assert halt_ev.tool.input["to"] == recip
+        assert halt_ev.tool.input["recipient"] == recip
+        env_halt = engine_evaluate(halt_ev, eng_cfg_s1, adapter=adapter)
+        assert not any(d.kind == "deny" for d in env_halt.directives), (recip, env_halt.directives)
+
+    # Falsifiability control: 3 non-HALT send_message calls count against stall budget and DENY on call 3
+    non_halt_denies: list[bool] = []
+    for idx in range(1, 4):
+        chatter_ev = adapter.normalize(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv_s1,
+                rootConversationId=conv_s1,
+                cwd=str(repo_s1),
+                workspacePaths=[str(repo_s1)],
+                toolCall={
+                    "id": f"t_chatter_{idx}",
+                    "name": "send_message",
+                    "args": {"Recipient": "coder-2", "Message": f"status ping #{idx}"},
+                },
+            ),
+            default_role="lead",
+        )
+        env_chat = engine_evaluate(chatter_ev, eng_cfg_s1, adapter=adapter)
+        non_halt_denies.append(any(d.kind == "deny" for d in env_chat.directives))
+    assert non_halt_denies[-1] is True, "real acceptance_stall_launcher should deny on 3rd non-HALT call"
+
+    # ── 2. R13-S2: Real vendored merge_guard_post does NOT retire max_uses=2 token on unmatched run_command ──
+    st_s2 = tmp_path / "st-r13-s2"
+    st_s2.mkdir(mode=0o700)
+    repo_s2 = tmp_path / "repo-r13-s2"
+    _init_git_repo(repo_s2)
+    conv_s2 = "c1300002-2222-4222-8222-000000000002"
+    now_ts = time.time()
+    token_path = st_s2 / f"merge-authorized-{int(now_ts)}-r13s2001"
+    token_path.write_text(
+        json.dumps(
+            {
+                "created_at": now_ts,
+                "expires_at": now_ts + 600.0,
+                "context": {"operation_type": "close", "pr_number": "42"},
+                "max_uses": 2,
+                "uses_remaining": 2,
+                "session_id": conv_s2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(token_path, 0o600)
+
+    eng_cfg_s2 = config_for(
+        adapter_id="antigravity",
+        plugin_root=plugin_root(),
+        state_root=st_s2,
+        python=sys.executable,
+    )
+    bg_post_ev = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_s2,
+            rootConversationId=conv_s2,
+            cwd=str(repo_s2),
+            workspacePaths=[str(repo_s2)],
+            error="",
+            result="Command is still running in the background (task-77).",
+            toolCall={
+                "id": "t_mg_bg",
+                "name": "run_command",
+                "args": {"CommandLine": "gh pr close 42"},
+            },
+        ),
+        default_role="lead",
+    )
+    assert bg_post_ev.kind == "tool.post"
+    assert bg_post_ev.tool is not None and bg_post_ev.tool.result is None
+    engine_evaluate(bg_post_ev, eng_cfg_s2, adapter=adapter)
+    assert token_path.is_file(), "unmatched/backgrounded run_command must NOT retire approval token"
+
+    # Positive control: verified exit-0 run_command DOES retire the token cleanly
+    ok_post_ev = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_s2,
+            rootConversationId=conv_s2,
+            cwd=str(repo_s2),
+            workspacePaths=[str(repo_s2)],
+            error="",
+            result="Command exited with code 0.\n\nCommand output:\nClosed pull request #42",
+            toolCall={
+                "id": "t_mg_ok",
+                "name": "run_command",
+                "args": {"CommandLine": "gh pr close 42"},
+            },
+        ),
+        default_role="lead",
+    )
+    assert ok_post_ev.tool is not None and ok_post_ev.tool.result == {
+        "stdout": "Closed pull request #42",
+        "interrupted": False,
+    }
+    engine_evaluate(ok_post_ev, eng_cfg_s2, adapter=adapter)
+    assert not token_path.exists(), "verified exit-0 close should retire token"
+
+    # ── 3. R13-Q2: run_command IsDaemon bool -> run_in_background ──
+    assert normalize_tool_arguments(
+        "run_command", {"CommandLine": "pytest", "IsDaemon": True}
+    )["run_in_background"] is True
+    assert normalize_tool_arguments(
+        "run_command", {"CommandLine": "pytest", "IsDaemon": False}
+    )["run_in_background"] is False
+    for non_bool in (None, "true", 1):
+        raw_rc: dict[str, Any] = {"CommandLine": "pytest"}
+        if non_bool is not None:
+            raw_rc["IsDaemon"] = non_bool
+        assert "run_in_background" not in normalize_tool_arguments("run_command", raw_rc)
+
+    # ── 4. R13-N2 + whitespace socket polish ──
+    with tempfile.TemporaryDirectory(prefix="pact-c13-n2-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        absent_sock = short_root / "absent-worker.sock"
+        err_absent = io.StringIO()
+        cfg_absent = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=short_root / "st-absent",
+            python=sys.executable,
+            warm_socket=absent_sock,
+            warm_worker=False,
+        )
+        res_absent = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo_s1),
+                workspacePaths=[str(repo_s1)],
+                toolCall={"id": "t_c13_enoent", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            ),
+            cfg_absent,
+            stderr=err_absent,
+        )
+        assert res_absent == {"decision": "allow"}
+        assert err_absent.getvalue().count(
+            "pact-antigravity: warm worker unreachable; falling back to cold engine"
+        ) == 1
+
+        # Whitespace-only "socket": "   " in .identity.json still backfills str(socket_path)
+        ws_sock = short_root / "ws-ident.sock"
+        ws_ident = identity_record_path(ws_sock)
+        ws_ident.write_text(
+            json.dumps({"pid": os.getpid(), "socket": "   ", "plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(ws_ident, 0o600)
+        ws_pid, ws_owns = bridge_mod._identity_pid_state(ws_sock)
+        assert ws_pid == os.getpid() and ws_owns is False
+
+        # No double-log on live worker plugin_root mismatch
+        plugin_a = short_root / "plugin-a"
+        plugin_b = short_root / "plugin-b"
+        shutil.copytree(plugin_root() / "hooks", plugin_a / "hooks")
+        shutil.copytree(plugin_root() / "hooks", plugin_b / "hooks")
+        live_sock = short_root / "live-mismatch.sock"
+        worker_a = spawn_worker(python=sys.executable, plugin_root=plugin_a, socket_path=live_sock)
+        try:
+            err_mis = io.StringIO()
+            cfg_mis = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_b,
+                state_root=short_root / "st-mis",
+                python=sys.executable,
+                warm_socket=live_sock,
+                warm_worker=False,
+            )
+            handle_hook_payload(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(repo_s1),
+                    workspacePaths=[str(repo_s1)],
+                    toolCall={"id": "t_c13_mis", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+                ),
+                cfg_mis,
+                stderr=err_mis,
+            )
+            mis_log = err_mis.getvalue()
+            assert "plugin_root mismatch" in mis_log
+            assert "warm worker unreachable" not in mis_log
+        finally:
+            worker_a.stop()
+
+    # ── 5. R13-S3: Real pact_team_create BEFORE /pact-bootstrap + fail-closed ownership guards ──
+    st_s3 = tmp_path / "st-r13-s3"
+    repo_s3 = tmp_path / "repo-r13-s3"
+    repo_other = tmp_path / "repo-other-r13"
+    _init_git_repo(repo_s3)
+    _init_git_repo(repo_other)
+    conv_s3 = "c1300003-3333-4333-8333-000000000003"
+    team_s3 = team_name_for_session(conv_s3)
+
+    board_s3 = board_mod.Board(st_s3, namespace="antigravity")
+    board_s3.create_team(project_dir=str(repo_s3), session_id=conv_s3, team=team_s3)
+    s3_cfg_path = st_s3 / "teams" / team_s3 / "config.json"
+    s3_before = s3_cfg_path.read_bytes()
+
+    # Negative controls: cross-session, cross-project, synthetic session, and permissive mode MUST yield
+    for bad_sid, bad_cwd in (
+        ("wrong-session-id", str(repo_s3)),
+        ("", str(repo_s3)),
+        ("session", str(repo_s3)),
+        (conv_s3, str(repo_other)),
+    ):
+        assert (
+            record_team_member(
+                st_s3,
+                team_name=team_s3,
+                session_id=bad_sid,
+                cwd=bad_cwd,
+                name="secretary",
+                agent_type="pact-secretary",
+            )
+            is None
+        )
+    assert s3_cfg_path.read_bytes() == s3_before
+
+    # Claude-owned team (no antigravity/legacy-project.json) MUST yield
+    st_claude = tmp_path / "st-claude-r13"
+    claude_team_dir = st_claude / "teams" / team_s3
+    claude_team_dir.mkdir(parents=True, mode=0o700)
+    os.chmod(claude_team_dir, 0o700)
+    claude_cfg_path = claude_team_dir / "config.json"
+    claude_bytes = json.dumps(
+        {"name": team_s3, "leadSessionId": conv_s3, "members": [{"name": "team-lead"}]}
+    ).encode("utf-8")
+    claude_cfg_path.write_bytes(claude_bytes)
+    os.chmod(claude_cfg_path, 0o600)
+    assert (
+        record_team_member(
+            st_claude,
+            team_name=team_s3,
+            session_id=conv_s3,
+            cwd=str(repo_s3),
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+        is None
+    )
+    assert claude_cfg_path.read_bytes() == claude_bytes
+
+    # Permissive 0o644 legacy-project.json MUST fail closed (yield None)
+    ag_marker_path = st_s3 / "antigravity" / "legacy-project.json"
+    os.chmod(ag_marker_path, 0o644)
+    try:
+        assert (
+            record_team_member(
+                st_s3,
+                team_name=team_s3,
+                session_id=conv_s3,
+                cwd=str(repo_s3),
+                name="secretary",
+                agent_type="pact-secretary",
+            )
+            is None
+        )
+        assert s3_cfg_path.read_bytes() == s3_before
+    finally:
+        os.chmod(ag_marker_path, 0o600)
+
+    # End-to-end: SessionStart + PostToolUse(invoke_subagent pact-secretary) after pact_team_create
+    # mirrors secretary with per-member mirroredBy, keeps top-level board-owned, and stamps bootstrap-complete!
+    cfg_s3 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_s3,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=conv_s3,
+            rootConversationId=conv_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+        ),
+        cfg_s3,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_s3,
+            rootConversationId=conv_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            toolCall={
+                "id": "t_r13_sec",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-secretary",
+                    "Role": "Session Secretary",
+                    "Prompt": "Deliver session briefing.",
+                },
+            },
+        ),
+        cfg_s3,
+    )
+    s3_doc = json.loads(s3_cfg_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in s3_doc
+    s3_sec = next(m for m in s3_doc["members"] if m["name"] == "secretary")
+    assert s3_sec["mirroredBy"] == MIRRORED_BY_TAG
+    assert (st_s3 / "teams" / team_s3 / "inboxes" / "secretary.json").is_file()
+    s3_marker = st_s3 / "pact-sessions" / repo_s3.name / conv_s3 / "bootstrap-complete"
+    assert s3_marker.is_file(), "bootstrap_marker_writer.py must stamp bootstrap-complete after pact_team_create"

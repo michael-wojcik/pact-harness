@@ -848,10 +848,8 @@ def _post_tool_outcome(
 ) -> tuple[str, Mapping[str, Any] | None, Mapping[str, Any] | None]:
     """Classify a PostToolUse frame into ``(kind, tool_result, tool_error)``.
 
-    Implements Probe C for ``run_command``: Antigravity leaves ``error`` empty on
-    non-zero shell exits and encodes exit status and output in ``result``
-    (``Command exited with code N.\\n\\nCommand output:\\n...``). Other tools keep
-    ``tool_result=None`` rather than guessing unverified response formats.
+    Probe C (``run_command``): parses ``Command exited with code N.`` in ``result``;
+    unmatched/backgrounded results and other tools keep ``tool_result=None`` (R13-S2).
     """
     raw_error = frame.get("error")
     error_text = _string(raw_error)
@@ -871,7 +869,6 @@ def _post_tool_outcome(
                 message = body if body.strip() else norm_raw
                 return "tool.fail", None, {"message": message, "exit_code": exit_code}
             return "tool.post", {"stdout": body, "interrupted": False}, None
-        return "tool.post", {"stdout": norm_raw, "interrupted": False}, None
 
     return "tool.post", None, None
 
@@ -892,6 +889,8 @@ def normalize_tool_arguments(
         cmd = _arg_str(args, "CommandLine", "commandLine")
         if cmd is not None:
             args["command"] = cmd
+        if isinstance(args.get("IsDaemon"), bool):
+            args["run_in_background"] = args["IsDaemon"]
     elif native_name == "send_command_input":
         cmd = _arg_str(args, "Input", "input")
         if cmd is not None:
@@ -989,6 +988,7 @@ def normalize_tool_arguments(
             args.update(_spawn_payload_from_spec(specs[0]))
     elif native_name == "send_message":
         if isinstance(args.get("Recipient"), str):
+            args["to"] = args["Recipient"]
             args["recipient"] = args["Recipient"]
         if isinstance(args.get("Message"), str):
             args["message"] = args["Message"]
