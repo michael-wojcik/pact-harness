@@ -59,7 +59,19 @@ def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
     # doctor reported as unimplemented, while the shipped id was `mcp`. An
     # unmarked host now resolves to the adapter that actually ships and claims
     # its honest T0.
-    for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT"):
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
+        "KIMI_PLUGIN_ROOT",
+        "CLAUDE_PLUGIN_ROOT",
+    ):
         monkeypatch.delenv(marker, raising=False)
     assert cli.main(["capabilities", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -477,4 +489,66 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
     assert payload["kimi_code"]["errors"] == []
     assert payload["errors"] == []
     assert payload["kimi_code"]["host_limitations"]
+
+
+def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-11: corrupt, non-UTF-8, oversized (>64 KiB), and non-dict activation JSON fail doctor with exit 1."""
+    home = tmp_path / "home"
+    state = tmp_path / "state"
+    agy_config = tmp_path / "agy-config"
+    for directory in (home, state, agy_config):
+        directory.mkdir(parents=True)
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_PLUGIN_ROOT",
+        "KIMI_CODE_HOME",
+        "KIMI_PLUGIN_ROOT",
+        "PACT_TEST_MEMORY_DIR",
+    ):
+        monkeypatch.delenv(marker, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_config))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+
+    # Missing activation file is clean (fresh install before first session).
+    code_missing = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    payload_missing = json.loads(capsys.readouterr().out)
+    assert code_missing == 0, payload_missing["errors"]
+    assert payload_missing["activation"] is None
+    assert payload_missing["activation_error"] is None
+
+    act_path = state / "pact-harness" / "antigravity-activation.json"
+    act_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cases = (
+        (b"{corrupt-json", "antigravity_activation_corrupt"),
+        (b"\xff\xfe\xfd", "antigravity_activation_corrupt"),
+        (
+            json.dumps({"mode": "shadow", "pad": "x" * 70000}).encode("utf-8"),
+            "antigravity_activation_oversized",
+        ),
+        (b"[1, 2, 3]", "antigravity_activation_invalid_shape"),
+    )
+    for raw_bytes, expected_prefix in cases:
+        act_path.write_bytes(raw_bytes)
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        payload = json.loads(capsys.readouterr().out)
+        assert code == cli.EXIT_PROBLEM, (expected_prefix, payload["errors"])
+        assert payload["activation"] is None
+        assert payload["activation_error"] is not None
+        assert any(
+            err.startswith(expected_prefix) for err in payload["errors"]
+        ), (expected_prefix, payload["errors"])
 

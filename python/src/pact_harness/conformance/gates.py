@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..errors import PactHarnessError
+from ..runtime.manifest import MANIFEST_BY_KIND
 from ..runtime.matchers import MatcherSyntaxError, parse_matcher
 from ..runtime.registry import HookRegistry
 
@@ -641,6 +642,7 @@ def evaluate_matrix(
     activation: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
     adapter_id: str = "dsh",
+    unsupported_events: Iterable[str] | None = None,
 ) -> GateReport:
     """Check the matrix's claims against the registry, the bridge and the runtime.
 
@@ -652,6 +654,11 @@ def evaluate_matrix(
     warnings: list[str] = []
     index = _registration_index(registry) if registry is not None else None
     kinds = set(emitted_kinds or ())
+    unsupported_set = frozenset(
+        str(event)
+        for event in (unsupported_events or ())
+        if isinstance(event, str) and event.strip()
+    )
     activation_modes = _flatten_modes(activation)
     profile_table = _profile_table(profile)
     profile_enforce = _profile_enforce_gates(profile)
@@ -713,8 +720,20 @@ def evaluate_matrix(
             failures.append(f"gate_promoted_without_parity: {row.gate}")
         if not row.promotion.eligible and not row.promotion.blocked_by:
             failures.append(f"gate_ineligible_without_blocker: {row.gate}")
+        row_unsupported = (
+            row.kind == "hook"
+            and bool(unsupported_set)
+            and bool(row.events)
+            and all(event in unsupported_set for event in row.events)
+        )
+        if row_unsupported and (
+            row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
+        ):
+            failures.append(f"gate_unsupported_event_claimed: {row.gate}")
         if kinds:
             for emitter in row.emitters:
+                if MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set:
+                    continue
                 if emitter.kind not in kinds:
                     bridge = (
                         "adapters/dsh/lib/events.js"
@@ -730,6 +749,8 @@ def evaluate_matrix(
         # look wired in the matrix and never fire.
         if emitted_hooks is not None:
             for emitter in row.emitters:
+                if MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set:
+                    continue
                 expected_hook = emitted_hooks.get(emitter.kind)
                 if expected_hook is not None and expected_hook != emitter.dsh_hook:
                     failures.append(

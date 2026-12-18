@@ -1,4 +1,11 @@
-"""Strict MCP schemas and dispatch for the executable PACT board."""
+"""Strict MCP schemas and dispatch for the executable PACT board.
+
+Location: python/src/pact_harness/mcp/board_tools.py
+Summary: Validates MCP tool arguments against strict JSON schemas and routes
+         board tool calls into the adapter-scoped Board namespace
+         (``antigravity`` for Antigravity, ``kimi-code`` otherwise).
+Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool).
+"""
 
 from __future__ import annotations
 
@@ -310,10 +317,14 @@ def _state_root(options: Any) -> Any:
     return resolve_state_root(adapter=options.adapter_id).path
 
 
+def _board_namespace(options: Any) -> str:
+    return "antigravity" if getattr(options, "adapter_id", None) == "antigravity" else "kimi-code"
+
+
 def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> dict[str, Any]:
     try:
         _validate(arguments, _SCHEMAS[name])
-        board = Board(_state_root(options))
+        board = Board(_state_root(options), namespace=_board_namespace(options))
         if name == "pact_team_create":
             payload = board.create_team(
                 arguments["project_dir"],

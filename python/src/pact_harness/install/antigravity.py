@@ -1,0 +1,3132 @@
+"""Install and uninstall PACT as a native Antigravity plugin.
+
+Location: python/src/pact_harness/install/antigravity.py
+Summary: Installs, updates, and uninstalls PACT as a native Antigravity plugin
+         under global (~/.gemini/config/plugins/pact/) or workspace
+         (<target>/.agents/plugins/pact/) plugin roots, copying all skills and
+         protocols as real self-contained files (zero symlinks), enforcing
+         ancestor symlink containment, pure-stdlib fail-closed hook startup,
+         strict manifest validation, role-scoped agent tools and MCP isolation,
+         and Antigravity's 24,000-byte SKILL.md body budget.
+Used by: pact_harness.cli (_cmd_install_antigravity, _cmd_uninstall_antigravity),
+         pact_harness.install, and pact_harness.state_contract.
+
+Runtime plugin discovery in Antigravity loads ``hooks.json`` strictly from the
+plugin root (never ``hooks/hooks.json``), uses flat handler lists for
+``SessionStart``, ``PreInvocation``, ``PostInvocation``, and ``Stop``, and
+grouped matcher objects for ``PreToolUse`` and ``PostToolUse``.
+
+Note: ``ANTIGRAVITY_CONFIG_DIR`` is a PACT installer destination override only;
+``agy`` itself does not natively read ``ANTIGRAVITY_CONFIG_DIR`` and loads
+global plugins from ``~/.gemini/config/plugins/`` unless registered in
+``~/.gemini/config/plugins.json``.
+"""
+
+from __future__ import annotations
+
+import datetime as _datetime
+import errno
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .. import __version__
+from ..adapters.antigravity_bridge import (
+    DEFAULT_ENFORCE_GATES,
+    DEFAULT_MODE,
+    DEFAULT_ROLE,
+    INCOMPATIBLE_ENFORCE_GATES,
+    MATRIX_GATE_IDS,
+)
+from ..errors import PactHarnessError, VendorError
+from ..paths import find_harness_root, resolve_state_root
+from ..playbook.compile import PlaybookError, compile_playbook, split_frontmatter
+from ..playbook.model import Command, Persona
+from ..vendor import load_pin
+from .generic import vendored_skills
+from .modes import MODES
+
+MANIFEST_NAME = ".pact-antigravity.json"
+PLUGIN_NAME = "pact"
+CONFIG_NAME = "pact-config.json"
+LOGO_REL_PATH = "assets/logo.svg"
+MAX_RULE_BYTES = 24000
+MAX_SKILL_BODY_BYTES = 24000
+MAX_MANIFEST_BYTES = 262144
+MAX_CONFIG_BYTES = 262144
+SCHEMA_VERSION = 1
+
+_VALID_SCOPES: frozenset[str] = frozenset({"global", "workspace"})
+_VALID_ROLES: frozenset[str] = frozenset({"lead", "unknown"})
+_MODES = MODES
+
+_SAFE_ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_IGNORED_VENDORED_METADATA_FILES: frozenset[str] = frozenset({".DS_Store", "__pycache__"})
+_IGNORED_VENDORED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo"})
+_WORKSPACE_DEFAULT_PYTHON = "python3"
+_MACOS_ROOT_SYMLINKS: frozenset[Path] = frozenset(
+    {Path("/tmp"), Path("/var"), Path("/etc")}
+)
+
+#: Least-privilege active Antigravity built-in tool grants for generated agent
+#: frontmatter. Omitting ``tools:`` on Antigravity restricts an agent to a small
+#: read-only default set; omitting ``commandExecutionPolicy:`` lets Antigravity
+#: honor the user's configured host confirmation policy instead of forcing auto.
+_ORCHESTRATOR_TOOLS: tuple[str, ...] = (
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "invoke_subagent",
+    "define_subagent",
+    "send_message",
+    "ask_question",
+)
+
+#: Strictly read-only reviewer/observer personas (BLK-09): never granted
+#: write_file, edit_file, run_command, or manage_task.
+_READ_ONLY_REVIEWER_ROLES: frozenset[str] = frozenset(
+    {"pact-auditor", "pact-security-engineer"}
+)
+_READ_ONLY_REVIEWER_TOOLS: tuple[str, ...] = (
+    "read_file",
+    "search_web",
+    "send_message",
+    "ask_question",
+)
+_MUTATING_OR_SHELL_TOOLS: frozenset[str] = frozenset(
+    {"write_file", "edit_file", "run_command", "manage_task"}
+)
+
+_SPECIALIST_TOOLS: tuple[str, ...] = (
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "send_message",
+    "ask_question",
+)
+
+#: Map canonical Claude Code tool names (when declared in upstream agent
+#: frontmatter ``tools:``) onto active Antigravity built-in tools.
+_CANONICAL_TO_ANTIGRAVITY_TOOLS: dict[str, tuple[str, ...]] = {
+    "Read": ("read_file",),
+    "Write": ("write_file",),
+    "Edit": ("edit_file",),
+    "Bash": ("run_command", "manage_task"),
+    "Glob": ("read_file",),
+    "Grep": ("read_file",),
+    "WebSearch": ("search_web",),
+    "WebFetch": ("search_web",),
+    "Agent": ("invoke_subagent",),
+    "SendMessage": ("send_message",),
+    "AskUserQuestion": ("ask_question",),
+    "Skill": ("read_file",),
+}
+
+_CLAUDE_ORCHESTRATOR_INVOKE = "claude --agent PACT:pact-orchestrator"
+_ANTIGRAVITY_ORCHESTRATOR_INVOKE = "agy --agent pact-orchestrator"
+
+_DEFAULT_ORCHESTRATOR_NOTES = (
+    "Platform notes (Antigravity — Tier T2):\n"
+    "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
+    'Action="send_input"), TaskStop->manage_task(Action="kill") / swarm(action="kill"), '
+    "Edit->edit_file, Write->write_file, Read->read_file, "
+    "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
+    'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
+    "(pact-orchestrator also has define_subagent for dynamic subagent templates), "
+    "SendMessage->send_message, AskUserQuestion->ask_question, "
+    "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
+    "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
+    "- Run /pact-bootstrap at session start. Launch specialists via invoke_subagent.\n"
+    "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
+    'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
+    "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
+    "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
+    "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
+    "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
+    "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
+    "declared unsupported (use the 11 MCP PACT Board tools or send_message)."
+)
+
+#: Self-contained 128x128 SVG plugin icon bundled at ``assets/logo.svg`` with ~10% margin (F-28).
+_PACT_LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">\n'
+    '  <rect x="12" y="12" width="104" height="104" rx="22" fill="#182230"/>\n'
+    '  <path d="M36 38h34a18 18 0 0 1 0 36H50v16H36V38zm14 14v8h20a4 4 0 0 0 0-8H50z" fill="#4FD1C5"/>\n'
+    '  <circle cx="88" cy="84" r="10" fill="#F6AD55"/>\n'
+    "</svg>\n"
+)
+
+#: Wrapped SKILL.md body target (well under Antigravity's 24,000-byte body cap).
+_WRAPPED_EXCERPT_MAX_BYTES = 1800
+_WRAPPED_MAX_HEADINGS = 40
+
+
+class AntigravityInstallError(PactHarnessError):
+    """The Antigravity plugin could not be installed or uninstalled."""
+
+
+@dataclass(frozen=True, slots=True)
+class AntigravityInstallResult:
+    """What the Antigravity plugin installer created or updated."""
+
+    scope: str
+    plugin_dir: Path
+    config_path: Path
+    hooks_path: Path
+    mcp_config_path: Path | None
+    rules_path: Path
+    mode: str
+    enforce_gates: tuple[str, ...]
+    default_role: str
+    gates: Mapping[str, str] = field(default_factory=dict)
+    state_root: Path | None = None
+    warm_socket: Path | None = None
+    agents: tuple[str, ...] = ()
+    command_skills: tuple[str, ...] = ()
+    vendored_skills: tuple[str, ...] = ()
+    skipped_skills: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """A JSON-shaped view for the CLI."""
+        return {
+            "scope": self.scope,
+            "plugin_dir": str(self.plugin_dir),
+            "config_path": str(self.config_path),
+            "hooks_path": str(self.hooks_path),
+            "mcp_config_path": (
+                str(self.mcp_config_path) if self.mcp_config_path is not None else None
+            ),
+            "rules_path": str(self.rules_path),
+            "mode": self.mode,
+            "enforce_gates": list(self.enforce_gates),
+            "gates": dict(sorted(self.gates.items())),
+            "default_role": self.default_role,
+            "state_root": str(self.state_root) if self.state_root is not None else None,
+            "warm_socket": str(self.warm_socket) if self.warm_socket is not None else None,
+            "agents": list(self.agents),
+            "command_skills": list(self.command_skills),
+            "vendored_skills": list(self.vendored_skills),
+            "skipped_skills": list(self.skipped_skills),
+            "notes": list(self.notes),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AntigravityUninstallResult:
+    """What the Antigravity plugin uninstaller removed."""
+
+    scope: str
+    plugin_dir: Path
+    removed: bool
+    manifest: dict[str, Any] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """A JSON-shaped view for the CLI."""
+        return {
+            "scope": self.scope,
+            "plugin_dir": str(self.plugin_dir),
+            "removed": self.removed,
+            "manifest": dict(self.manifest),
+            "notes": list(self.notes),
+        }
+
+
+def resolve_antigravity_home(
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve the global Antigravity plugin destination root.
+
+    Honours ``ANTIGRAVITY_CONFIG_DIR`` (expanding ``~``) as a **PACT installer
+    destination override** (note: ``agy`` itself does not natively read
+    ``ANTIGRAVITY_CONFIG_DIR``; by default ``agy`` loads global plugins from
+    ``~/.gemini/config/plugins/`` unless registered in
+    ``~/.gemini/config/plugins.json``). Defaults to ``<home>/.gemini/config``.
+    """
+    environ = os.environ if env is None else env
+    override = (environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
+    resolved_home = Path.home() if home is None else Path(home)
+    if override == "~":
+        return resolved_home
+    if override.startswith("~/"):
+        return resolved_home / override[2:]
+    if override:
+        return Path(override).expanduser()
+    return resolved_home / ".gemini" / "config"
+
+
+def _resolve_base_and_destination(
+    *,
+    scope: str = "global",
+    target: Path | str | None = None,
+    antigravity_home: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> tuple[Path, Path, tuple[str, ...]]:
+    """Resolve ``(base, destination, relative_components)`` for one scope."""
+    if scope not in _VALID_SCOPES:
+        raise AntigravityInstallError(
+            f"scope must be one of {sorted(_VALID_SCOPES)}, got {scope!r}"
+        )
+    if scope == "global":
+        if antigravity_home is not None:
+            base = Path(antigravity_home).expanduser()
+        else:
+            base = resolve_antigravity_home(env=env, home=home)
+        rel_parts = ("plugins", PLUGIN_NAME)
+        return base, base / "plugins" / PLUGIN_NAME, rel_parts
+    workspace = Path(target or ".").expanduser()
+    rel_parts = (".agents", "plugins", PLUGIN_NAME)
+    return workspace, workspace / ".agents" / "plugins" / PLUGIN_NAME, rel_parts
+
+
+def resolve_plugin_target(
+    *,
+    scope: str = "global",
+    target: Path | str | None = None,
+    antigravity_home: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve the destination directory for the Antigravity plugin."""
+    _, destination, _ = _resolve_base_and_destination(
+        scope=scope,
+        target=target,
+        antigravity_home=antigravity_home,
+        env=env,
+        home=home,
+    )
+    return destination
+
+
+def _detect_checkout_src() -> Path | None:
+    """Detect the checkout's ``python/src`` directory so shims work outside a venv."""
+    harness_root = find_harness_root()
+    if harness_root is not None:
+        candidate = (harness_root / "python" / "src").resolve()
+        if (candidate / "pact_harness" / "__init__.py").is_file():
+            return candidate
+    package_src = Path(__file__).resolve().parents[2]
+    if package_src.name == "src" and (package_src / "pact_harness" / "__init__.py").is_file():
+        return package_src
+    return None
+
+
+def _known_gate_ids() -> frozenset[str]:
+    """Return known vendored PACT gate IDs from the gate matrix or bridge fallback."""
+    from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
+
+    harness_root = find_harness_root()
+    if harness_root is None:
+        return frozenset(MATRIX_GATE_IDS)
+    try:
+        matrix = load_matrix(harness_matrix_path(harness_root))
+    except GateMatrixError as exc:
+        raise AntigravityInstallError(f"gate matrix unreadable: {exc}") from exc
+    return frozenset(row.gate for row in matrix.gates())
+
+
+def _normalize_enforce_gates(gates: Sequence[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in gates:
+        if not isinstance(raw, str) or not raw.strip():
+            raise AntigravityInstallError(
+                f"enforce gate must be a non-empty string, got {raw!r}"
+            )
+        gate = raw.strip()
+        if gate not in seen:
+            seen.add(gate)
+            normalized.append(gate)
+    return tuple(normalized)
+
+
+def _validate_safe_entry_name(name: str, label: str) -> str:
+    """Validate one top-level skill/agent/command name against a strict allowlist."""
+    if not isinstance(name, str) or not _SAFE_ENTRY_NAME_RE.fullmatch(name):
+        raise AntigravityInstallError(f"unsafe {label} name: {name!r}")
+    return name
+
+
+def _validate_safe_asset_name(name: str, label: str) -> str:
+    """Validate an internal vendored skill asset name (permits safe dotfiles/underscores)."""
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    ):
+        raise AntigravityInstallError(f"unsafe {label} name: {name!r}")
+    return name
+
+
+def _resolve_contained_asset(asset: Path, source_skill_dir: Path) -> Path:
+    """Resolve one vendored skill asset and reject symlinks escaping ``source_skill_dir``."""
+    resolved_root = source_skill_dir.resolve()
+    try:
+        resolved_asset = asset.resolve(strict=True)
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"vendored skill asset {asset} cannot be resolved: {exc}"
+        ) from exc
+    if not resolved_asset.is_relative_to(resolved_root):
+        raise AntigravityInstallError(
+            f"vendored skill asset {asset} resolves outside {source_skill_dir} "
+            f"({resolved_asset}); refusing escaping symlink"
+        )
+    return resolved_asset
+
+
+def _yaml_field(key: str, value: str) -> str:
+    """Format one YAML string field safely using only the Python standard library."""
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if "\n" in normalized and normalized.strip():
+        indented = "\n".join(f"  {line}" if line else "" for line in normalized.splitlines())
+        return f"{key}: |2\n{indented}"
+    return f"{key}: {json.dumps(normalized.strip(), ensure_ascii=False)}"
+
+
+def _render_plugin_json() -> dict[str, Any]:
+    return {
+        "name": PLUGIN_NAME,
+        "displayName": "PACT",
+        "version": __version__,
+        "description": (
+            "PACT multi-agent orchestration framework for Antigravity "
+            "(Tier T2 lifecycle hooks, agent personas, skills, and MCP PACT board)."
+        ),
+        "author": {"name": "PACT"},
+        "homepage": "https://github.com/michael-wojcik/pact-harness",
+        "repository": "https://github.com/michael-wojcik/pact-harness",
+        "logo": LOGO_REL_PATH,
+        "suggestedPrompts": [
+            "/pact-bootstrap",
+            "/pact-orchestrate <describe feature or bug>",
+            "/pact-next",
+        ],
+    }
+
+
+def _render_hooks_json(
+    interpreter: str,
+    shim_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Render Antigravity's root ``hooks.json`` for all 6 host lifecycle events.
+
+    Uses relative ``./scripts/pact-hook.py`` by default because Antigravity runs
+    plugin hook commands with ``cwd = <plugin_root>`` and warns on ``$PLUGIN_ROOT``
+    inside ``hooks.json``.
+    """
+    target = str(shim_path) if shim_path is not None else "./scripts/pact-hook.py"
+    base_command = f"{shlex.quote(interpreter)} -P {shlex.quote(target)}"
+
+    def _command_for(event_name: str) -> str:
+        return f"{base_command} --event {shlex.quote(event_name)}"
+
+    return {
+        "pact-harness": {
+            "SessionStart": [
+                {"type": "command", "command": _command_for("SessionStart"), "timeout": 30},
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": _command_for("PreInvocation"), "timeout": 30},
+            ],
+            "PostInvocation": [
+                {"type": "command", "command": _command_for("PostInvocation"), "timeout": 30},
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": _command_for("PreToolUse"), "timeout": 60},
+                    ],
+                },
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": _command_for("PostToolUse"), "timeout": 30},
+                    ],
+                },
+            ],
+            "Stop": [
+                {"type": "command", "command": _command_for("Stop"), "timeout": 30},
+            ],
+        }
+    }
+
+
+def _render_hook_shim(checkout_src: Path | None) -> str:
+    """Render the pure-stdlib fail-closed executable ``scripts/pact-hook.py`` shim."""
+    src_literal = repr(str(checkout_src)) if checkout_src is not None else "None"
+    return (
+        "#!/usr/bin/env python3\n"
+        '"""Antigravity lifecycle hook entrypoint generated by pact install antigravity."""\n'
+        "\n"
+        "from __future__ import annotations\n"
+        "\n"
+        "import json\n"
+        "import os\n"
+        "import stat\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "\n"
+        f"_CHECKOUT_SRC = {src_literal}\n"
+        "_MAX_CONFIG_BYTES = 262144\n"
+        "_MAX_REASON_CHARS = 400\n"
+        "\n"
+        "\n"
+        "def _extract_event_hint(argv: list[str]) -> tuple[str | None, list[str]]:\n"
+        "    event_hint: str | None = None\n"
+        "    remaining: list[str] = []\n"
+        "    index = 0\n"
+        "    while index < len(argv):\n"
+        "        arg = argv[index]\n"
+        '        if arg == "--event" and index + 1 < len(argv):\n'
+        "            event_hint = argv[index + 1]\n"
+        "            index += 2\n"
+        "            continue\n"
+        '        if arg.startswith("--event="):\n'
+        '            event_hint = arg.split("=", 1)[1]\n'
+        "            index += 1\n"
+        "            continue\n"
+        "        remaining.append(arg)\n"
+        "        index += 1\n"
+        "    return event_hint, remaining\n"
+        "\n"
+        "\n"
+        "def _stdlib_pretooluse_enforced(config_path: Path) -> bool:\n"
+        '    """Fail-closed stdlib check of pact-config.json when pact_harness cannot load."""\n'
+        "    try:\n"
+        "        if config_path.is_symlink():\n"
+        "            return True\n"
+        "        flags = (\n"
+        "            os.O_RDONLY\n"
+        '            | getattr(os, "O_NOFOLLOW", 0)\n'
+        '            | getattr(os, "O_NONBLOCK", 0)\n'
+        "        )\n"
+        "        fd = os.open(str(config_path), flags)\n"
+        "        try:\n"
+        "            st = os.fstat(fd)\n"
+        "            if not stat.S_ISREG(st.st_mode):\n"
+        "                return True\n"
+        '            with os.fdopen(fd, "rb") as handle:\n'
+        "                fd = -1\n"
+        "                raw_bytes = handle.read(_MAX_CONFIG_BYTES + 1)\n"
+        "        finally:\n"
+        "            if fd >= 0:\n"
+        "                try:\n"
+        "                    os.close(fd)\n"
+        "                except OSError:\n"
+        "                    pass\n"
+        "        if len(raw_bytes) > _MAX_CONFIG_BYTES:\n"
+        "            return True\n"
+        '        raw = json.loads(raw_bytes.decode("utf-8"))\n'
+        "    except Exception:\n"
+        "        return True\n"
+        "    if not isinstance(raw, dict):\n"
+        "        return True\n"
+        '    raw_mode = raw.get("mode", "shadow")\n'
+        "    if not isinstance(raw_mode, str):\n"
+        "        return True\n"
+        "    mode = raw_mode.strip().lower()\n"
+        '    if mode == "off":\n'
+        "        return False\n"
+        '    if mode == "enforce":\n'
+        "        return True\n"
+        '    if mode != "shadow":\n'
+        "        return True\n"
+        '    enforce_gates = raw.get("enforceGates", raw.get("enforce_gates"))\n'
+        "    if isinstance(enforce_gates, list) and any(\n"
+        "        isinstance(gate, str) and gate.strip() for gate in enforce_gates\n"
+        "    ):\n"
+        "        return True\n"
+        '    gates = raw.get("gates")\n'
+        "    if isinstance(gates, dict) and any(\n"
+        '        isinstance(val, str) and val.strip().lower() == "enforce"\n'
+        "        for val in gates.values()\n"
+        "    ):\n"
+        "        return True\n"
+        "    return False\n"
+        "\n"
+        "\n"
+        "def _sanitize_reason(exc: BaseException) -> str:\n"
+        '    detail = " ".join(str(exc).replace("\\r", " ").replace("\\n", " ").split())\n'
+        '    if not detail:\n'
+        "        detail = type(exc).__name__\n"
+        '    return f"PACT harness unavailable: {detail}"[:_MAX_REASON_CHARS]\n'
+        "\n"
+        "\n"
+        "def _emit(payload: dict[str, object]) -> int:\n"
+        '    sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\\n")\n'
+        "    sys.stdout.flush()\n"
+        "    return 0\n"
+        "\n"
+        "\n"
+        "def main() -> int:\n"
+        "    plugin_dir = Path(__file__).resolve().parent.parent\n"
+        '    config_path = plugin_dir / "pact-config.json"\n'
+        "    event_hint, extra_argv = _extract_event_hint(sys.argv[1:])\n"
+        "    try:\n"
+        "        if _CHECKOUT_SRC and _CHECKOUT_SRC not in sys.path:\n"
+        "            sys.path.insert(0, _CHECKOUT_SRC)\n"
+        "        from pact_harness.adapters.antigravity_bridge import run_cli_hook\n"
+        "\n"
+        "        return int(\n"
+        "            run_cli_hook(\n"
+        '                ["--config", str(config_path), *extra_argv],\n'
+        "                event_hint=event_hint,\n"
+        "            )\n"
+        "        )\n"
+        "    except BaseException as exc:\n"
+        "        if isinstance(exc, KeyboardInterrupt):\n"
+        "            raise\n"
+        '        sys.stderr.write(f"pact-antigravity: shim startup failure: {exc}\\n")\n'
+        '        if event_hint == "PreToolUse":\n'
+        "            if _stdlib_pretooluse_enforced(config_path):\n"
+        "                return _emit(\n"
+        "                    {\n"
+        '                        "decision": "deny",\n'
+        '                        "reason": _sanitize_reason(exc),\n'
+        "                    }\n"
+        "                )\n"
+        '            return _emit({"decision": "allow"})\n'
+        '        if event_hint == "Stop":\n'
+        '            return _emit({"decision": "allow"})\n'
+        "        return _emit({})\n"
+        "\n"
+        "\n"
+        'if __name__ == "__main__":\n'
+        "    raise SystemExit(main())\n"
+    )
+
+
+def _render_mcp_config(
+    interpreter: str,
+    plugin_root: Path | None,
+    *,
+    scope: str = "global",
+    checkout_src: Path | None = None,
+    state_root: Path | None = None,
+    mcp_state_root: Path | None = None,
+) -> dict[str, Any]:
+    """Render ``mcp_config.json`` for the PACT MCP server.
+
+    Antigravity expands ``${PLUGIN_ROOT}`` only in ``args``, ``env``, and
+    ``cwd`` (never in ``command``) and warns on undeclared ``${VAR}`` tokens.
+    Global installs pin concrete ``PACT_HOME`` and ``CLAUDE_CONFIG_DIR`` in
+    ``env`` so MCP tools and child processes share one state root; workspace
+    installs omit machine-local paths unless explicitly requested.
+    """
+    args = [
+        "-P",
+        "-m",
+        "pact_harness",
+        "mcp",
+        "serve",
+        "--adapter",
+        "antigravity",
+    ]
+    if plugin_root is not None:
+        args.extend(["--plugin-root", str(plugin_root)])
+    if state_root is not None:
+        args.extend(["--state-root", str(state_root)])
+
+    env_map: dict[str, str] = {"ANTIGRAVITY_PLUGIN_ROOT": "${PLUGIN_ROOT}"}
+    if scope == "global":
+        resolved_env_state = mcp_state_root if mcp_state_root is not None else state_root
+        if resolved_env_state is not None:
+            env_map["PACT_HOME"] = str(resolved_env_state)
+            env_map["CLAUDE_CONFIG_DIR"] = str(resolved_env_state)
+        if checkout_src is not None:
+            env_map["PYTHONPATH"] = str(checkout_src)
+    elif state_root is not None:
+        env_map["PACT_HOME"] = str(state_root)
+        env_map["CLAUDE_CONFIG_DIR"] = str(state_root)
+
+    server: dict[str, Any] = {
+        "command": interpreter,
+        "args": args,
+        "env": env_map,
+    }
+    return {"mcpServers": {"pact": server}}
+
+
+def _compute_coverage_counts(
+    plugin_root: Path,
+) -> tuple[int, int, int, int, int, int]:
+    """Derive live module-applicability and registration-coverage counts for rules/AGENTS.md."""
+    from ..adapters.registry import get_adapter
+    from ..capabilities import applicability_for
+    from ..conformance.coverage import (
+        DECLARE_UNSUPPORTED,
+        EMITTED,
+        evaluate_coverage,
+        read_antigravity_inventory,
+    )
+
+    declared = get_adapter("antigravity").capabilities
+    app_rows = applicability_for(plugin_root, declared)
+    run_modules = sum(1 for row in app_rows if row.applies == "run")
+    disabled_modules = sum(1 for row in app_rows if row.applies == "disable")
+    total_modules = len(app_rows)
+
+    report = evaluate_coverage(plugin_root, "antigravity", read_antigravity_inventory())
+    reachable_regs = sum(1 for row in report.rows if row.verdict == EMITTED)
+    unsupported_regs = sum(1 for row in report.rows if row.verdict == DECLARE_UNSUPPORTED)
+    total_regs = report.registrations
+    return (
+        run_modules,
+        disabled_modules,
+        total_modules,
+        reachable_regs,
+        unsupported_regs,
+        total_regs,
+    )
+
+
+def _render_rules_md(
+    *,
+    mode: str,
+    enforce_gates: Sequence[str],
+    gates: Mapping[str, str] | None = None,
+    default_role: str,
+    include_mcp: bool,
+    coverage_counts: tuple[int, int, int, int, int, int],
+    agent_count: int = 13,
+    specialist_count: int = 12,
+    command_count: int = 13,
+    vendored_skill_count: int = 21,
+    workflow_commands: Sequence[str] = (),
+) -> str:
+    """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
+    (
+        run_modules,
+        disabled_modules,
+        total_modules,
+        reachable_regs,
+        unsupported_regs,
+        total_regs,
+    ) = coverage_counts
+    total_skill_count = command_count + vendored_skill_count
+    enforced_label = ", ".join(enforce_gates) if enforce_gates else "(none)"
+    overrides = (
+        ", ".join(f"{name}={value}" for name, value in sorted(gates.items()))
+        if gates
+        else ""
+    )
+    if mode == "shadow":
+        gate_lines = f"- **Enforced gates in shadow mode**: `{enforced_label}`\n"
+        if overrides:
+            gate_lines += f"- **Per-gate overrides**: `{overrides}`\n"
+    elif mode == "enforce":
+        override_label = overrides if overrides else "(none)"
+        gate_lines = f"- **Auto-pinned / overridden gates**: `{override_label}`\n"
+    else:
+        gate_lines = "- **Gate enforcement**: disabled (`mode: off`)\n"
+        if overrides:
+            gate_lines += f"- **Per-gate overrides**: `{overrides}`\n"
+    mcp_line = (
+        "- **MCP server**: enabled (`pact` in `mcp_config.json`, invoked via "
+        "`call_mcp_tool` on `pact_pact`) exposing 19 tools: core (`pact_gate`, "
+        "`pact_event`, `pact_status`, `pact_journal_*`, `pact_memory_*`) and the "
+        "11 PACT Board tools (`pact_team_*`, `pact_member_*`, `pact_task_*`, "
+        "`pact_message_*`, backed by `PACT_HOME/antigravity/board/`).\n"
+        if include_mcp
+        else "- **MCP server**: disabled for this install (`--no-mcp`); re-run without "
+        "`--no-mcp` to expose `pact_gate`, PACT Board, and memory/journal MCP tools.\n"
+    )
+    slash_commands = [
+        f"/{name}" for name in workflow_commands if name != "pact-bootstrap"
+    ]
+    if slash_commands:
+        workflow_list = ", ".join(f"`{cmd}`" for cmd in slash_commands)
+    else:
+        workflow_list = "`/pact-orchestrate`, `/pact-compact`, `/pact-plan-mode`"
+    incompatible_label = ", ".join(f"`{gate}`" for gate in INCOMPATIBLE_ENFORCE_GATES)
+    if total_skill_count > 0:
+        skills_step = (
+            f"4. Invoke the {command_count} compiled PACT workflows as slash commands "
+            f"({workflow_list}) or load any of the {total_skill_count} bundled skills "
+            f"({vendored_skill_count} copied vendored + {command_count} compiled commands) "
+            "by calling `read_file` on `skills/<name>/SKILL.md` (and `references/full.md` "
+            "when split for Antigravity's 24,000-byte skill limit).\n"
+        )
+    else:
+        skills_step = (
+            "4. Skills were omitted for this install (`--no-skills`); re-run without "
+            "`--no-skills` to bundle PACT workflow commands and vendored skills.\n"
+        )
+    return (
+        "# PACT Operating Guide (Antigravity)\n"
+        "\n"
+        "This workspace or user environment runs the **PACT** multi-agent orchestration\n"
+        "framework via the native Antigravity plugin (`adapter: antigravity`, **Tier T2**).\n"
+        "\n"
+        "## Runtime Configuration\n"
+        "\n"
+        f"- **Enforcement mode**: `{mode}` (configured in `pact-config.json`)\n"
+        f"{gate_lines}"
+        f"- **Default hook actor role**: `{default_role}`\n"
+        f"{mcp_line}"
+        f"- **Packaged artifacts**: {agent_count} agents (1 orchestrator + "
+        f"{specialist_count} specialists), {total_skill_count} skills, bundled "
+        "`protocols/`, and 6 lifecycle hooks in `hooks.json`.\n"
+        "- **Install path note**: `ANTIGRAVITY_CONFIG_DIR` is a PACT installer\n"
+        "  destination override only — `agy` itself does not read it natively and\n"
+        "  loads global plugins from `~/.gemini/config/plugins/` unless registered\n"
+        "  in `~/.gemini/config/plugins.json`.\n"
+        "- **Direct CLI state root**: when running `pact_harvest.py`,\n"
+        "  `session_journal.py`, or `pact-memory` scripts via `run_command`, prefix\n"
+        '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
+        "  helpers share state with PACT hooks and the MCP server.\n"
+        "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
+        "  plugin health, warm worker state, and the last session activation record.\n"
+        "\n"
+        "## Starting a PACT Session\n"
+        "\n"
+        "1. Launch the orchestrator persona with `agy --agent pact-orchestrator`.\n"
+        "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
+        "   claim the lead role for this conversation, initialize the session, spawn\n"
+        "   `pact-secretary`, and surface any paused work.\n"
+        f"3. Delegate implementation to the {specialist_count} specialist subagents\n"
+        "   installed under `agents/` via `invoke_subagent` rather than coding directly\n"
+        "   as the orchestrator.\n"
+        f"{skills_step}"
+        "\n"
+        "## Tool Vocabulary Map\n"
+        "\n"
+        "PACT personas, protocols, and skills reference canonical Claude Code tool names.\n"
+        "Translate them to Antigravity's active built-in tools (`agy 1.6.0`) as follows:\n"
+        "\n"
+        "| PACT Canonical | Antigravity Active Tool |\n"
+        "| :--- | :--- |\n"
+        '| `Bash` | `run_command` (and `manage_task` with `Action="send_input"` for running tasks) |\n'
+        '| `TaskStop` | `manage_task` with `Action="kill"` (or `swarm` with `action="kill"`) |\n'
+        "| `Edit` | `edit_file` |\n"
+        "| `Write` | `write_file` |\n"
+        "| `Read` | `read_file` |\n"
+        "| `Glob` / `Grep` | `run_command` (for example `find`, `rg`/`grep`) or `read_file` when read-only |\n"
+        "| `WebSearch` / `WebFetch` | `search_web` |\n"
+        '| `Agent` | `invoke_subagent(Subagents=[{"TypeName": "...", "Name": "...", "Prompt": "..."}])` (`pact-orchestrator` also has `define_subagent`) |\n'
+        "| `SendMessage` | `send_message` |\n"
+        "| `AskUserQuestion` | `ask_question` |\n"
+        "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` (`references/full.md` when split) |\n"
+        "| MCP tools | `call_mcp_tool` on `pact_pact` (core harness + 11 PACT Board tools) |\n"
+        "\n"
+        "`ToolSearch` does not exist on Antigravity — all tools are already loaded; ignore\n"
+        "prose instructions asking you to load deferred tools with `ToolSearch`. Read-only\n"
+        "reviewers (`pact-auditor`, `pact-security-engineer`) intentionally do not receive\n"
+        "`write_file`, `edit_file`, `run_command`, or `manage_task`, and set\n"
+        "`inheritMcp: false`.\n"
+        "\n"
+        "## Honest Tier T2 Limits\n"
+        "\n"
+        "- **Missing lifecycle hooks**: Antigravity `hooks.json` wires all 6 host events\n"
+        "  (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`,\n"
+        "  `Stop`), and declares `SessionEnd`, `SubagentStart`, `SubagentStop`,\n"
+        "  `TeammateIdle`, `TaskCompleted`, `PreCompact`, and `PostCompact` unsupported,\n"
+        "  with no native task-board tools (`TaskCreate`/`TaskUpdate`)\n"
+        f"  ({run_modules} of {total_modules} vendored hook modules run; {disabled_modules} are "
+        f"disabled; {reachable_regs} of {total_regs} registrations are reachable, "
+        f"{unsupported_regs} declared unsupported).\n"
+        "- **No native task-board hooks**: Coordinate task state via the MCP PACT Board\n"
+        "  (`pact_team_*`, `pact_task_*`, `pact_message_*`), `send_message`, and session\n"
+        "  journals rather than relying on `TaskCompleted` or `TeammateIdle` triggers.\n"
+        f"  Under `--mode enforce`, {incompatible_label} are auto-pinned to `shadow`\n"
+        "  unless explicitly opted in via `--enforce-gate`.\n"
+        "- **No subagent lifecycle or compact hooks**: Use `/pact-refresh` or `/pact-pause`\n"
+        "  to checkpoint context manually before starting a fresh session.\n"
+        "- **`PostToolUse` output & `PostInvocation` drain**: `PostToolUse.result` supplies\n"
+        "  `run_command` stdout and exit code (enabling `PostToolUse:Bash` stdout parsing\n"
+        "  and `PostToolUseFailure:Bash` synthesis), while `ask_question` replies remain\n"
+        "  unexposed (so `merge_guard_pre` is not enforced by default; only\n"
+        "  `git_commit_check` is enforced by default in `shadow` mode). `PostToolUse`\n"
+        "  stdout does not accept `injectSteps`, so post-tool notices queue and drain\n"
+        "  on `PostInvocation` / the next `PreInvocation`.\n"
+        "- **Actor identity**: `conversationId` vs `rootConversationId` deterministically\n"
+        "  identifies child subagents as `teammate` alongside parent\n"
+        "  `PostToolUse(invoke_subagent)` child-UUID persona mapping; `defaultRole`\n"
+        "  defaults to `unknown`, and `/pact-bootstrap` (or `/pact:pact-bootstrap`) claims\n"
+        "  the lead role for the root conversation.\n"
+    )
+
+
+def _tools_for_persona(persona: Persona) -> tuple[str, ...]:
+    """Derive least-privilege Antigravity built-in ``tools:`` for one persona.
+
+    When the upstream persona declares explicit ``tools:`` in its frontmatter,
+    map those declared canonical tools to active Antigravity equivalents.
+    Otherwise assign the role-appropriate least-privilege toolset. Read-only
+    reviewer roles (``pact-auditor``, ``pact-security-engineer``) are always
+    strictly barred from mutating/shell tools.
+    """
+    name = persona.name
+    is_orchestrator = name == "pact-orchestrator"
+    is_read_only = name in _READ_ONLY_REVIEWER_ROLES
+
+    raw_tools = persona.metadata.get("tools")
+    declared: list[str] = []
+    if isinstance(raw_tools, str) and raw_tools.strip():
+        declared = [item.strip() for item in raw_tools.split(",") if item.strip()]
+    elif isinstance(raw_tools, (list, tuple)):
+        declared = [
+            str(item).strip()
+            for item in raw_tools
+            if isinstance(item, str) and item.strip()
+        ]
+
+    if declared:
+        mapped: list[str] = []
+        seen: set[str] = set()
+        for tool in declared:
+            candidates = _CANONICAL_TO_ANTIGRAVITY_TOOLS.get(tool, ())
+            for agy_tool in candidates:
+                if is_read_only and agy_tool in _MUTATING_OR_SHELL_TOOLS:
+                    continue
+                if agy_tool not in seen:
+                    seen.add(agy_tool)
+                    mapped.append(agy_tool)
+            if is_orchestrator and tool == "Agent" and "define_subagent" not in seen:
+                seen.add("define_subagent")
+                mapped.append("define_subagent")
+        for required_comm in ("send_message", "ask_question"):
+            if required_comm not in seen:
+                seen.add(required_comm)
+                mapped.append(required_comm)
+        if mapped:
+            return tuple(mapped)
+
+    if is_orchestrator:
+        return _ORCHESTRATOR_TOOLS
+    if is_read_only:
+        return _READ_ONLY_REVIEWER_TOOLS
+    return _SPECIALIST_TOOLS
+
+
+def _render_agent_md(persona: Persona, *, platform_notes: str = "") -> str:
+    """Render one Antigravity ``agents/<name>.md`` with valid YAML frontmatter."""
+    name = _validate_safe_entry_name(persona.name, "agent")
+    is_orchestrator = name == "pact-orchestrator"
+    is_read_only = name in _READ_ONLY_REVIEWER_ROLES
+    description = persona.description.strip() or f"PACT {name} persona"
+    if is_orchestrator:
+        description = description.replace(
+            _CLAUDE_ORCHESTRATOR_INVOKE,
+            _ANTIGRAVITY_ORCHESTRATOR_INVOKE,
+        )
+    tools = _tools_for_persona(persona)
+    header = [
+        "---",
+        _yaml_field("name", name),
+        _yaml_field("description", description),
+        "model: inherit",
+        f"mainAgent: {'true' if is_orchestrator else 'false'}",
+        f"subagent: {'false' if is_orchestrator else 'true'}",
+        "tools:",
+        *(f"  - {tool}" for tool in tools),
+        f"inheritMcp: {'false' if is_read_only else 'true'}",
+        "inheritCustomizations: true",
+        "---",
+    ]
+    body = persona.body.lstrip("\n")
+    if is_orchestrator:
+        notes_block = platform_notes.strip() or _DEFAULT_ORCHESTRATOR_NOTES
+        body = f"{notes_block}\n\n{body}"
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return "\n".join(header) + "\n\n" + body
+
+
+def _extract_skill_outline(full_body: str) -> tuple[str | None, str, list[str]]:
+    """Extract (title_heading, short_excerpt, section_headings) from a skill body."""
+    title: str | None = None
+    excerpt_lines: list[str] = []
+    excerpt_bytes = 0
+    in_code_fence = False
+    headings: list[str] = []
+    collecting_excerpt = True
+
+    for raw_line in full_body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code_fence = not in_code_fence
+            collecting_excerpt = False
+            continue
+        if in_code_fence:
+            continue
+        if stripped.startswith("# ") and title is None:
+            title = stripped
+            continue
+        if stripped.startswith("## "):
+            collecting_excerpt = False
+            if len(headings) < _WRAPPED_MAX_HEADINGS:
+                headings.append(stripped[3:].strip())
+            continue
+        if collecting_excerpt:
+            if not stripped and not excerpt_lines:
+                continue
+            line_bytes = len((raw_line + "\n").encode("utf-8"))
+            if excerpt_bytes + line_bytes > _WRAPPED_EXCERPT_MAX_BYTES:
+                collecting_excerpt = False
+                continue
+            excerpt_lines.append(raw_line)
+            excerpt_bytes += line_bytes
+
+    excerpt = "\n".join(excerpt_lines).strip()
+    return title, excerpt, headings
+
+
+def _render_wrapped_skill_md(
+    *,
+    name: str,
+    description: str,
+    full_body: str,
+    full_ref_rel: str,
+    full_ref_abs: Path | None = None,
+) -> str:
+    """Render a concise ``<= MAX_SKILL_BODY_BYTES`` wrapper pointing to relative ``references/full.md``.
+
+    ``full_ref_abs`` is accepted solely for backward signature compatibility and
+    is never written into the generated Markdown (F-07 portability).
+    """
+    del full_ref_abs
+    safe_name = _validate_safe_entry_name(name, "skill")
+    clean_desc = description.strip() or f"PACT {safe_name} skill"
+    header = [
+        "---",
+        _yaml_field("name", safe_name),
+        _yaml_field("description", clean_desc),
+        "---",
+    ]
+    title, excerpt, headings = _extract_skill_outline(full_body)
+    heading_line = title or f"# {safe_name}"
+    body_bytes = len(full_body.encode("utf-8"))
+
+    parts: list[str] = [
+        heading_line,
+        "",
+        (
+            f"> **Full instructions ({body_bytes:,} bytes)**: This skill exceeds "
+            f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` body limit. "
+            f"Before executing this workflow or applying this skill, call `read_file` on "
+            f"`{full_ref_rel}` in this skill directory to read the complete instructions."
+        ),
+    ]
+    if excerpt:
+        parts.extend(["", "## Overview", "", excerpt])
+    if headings:
+        parts.extend(["", "## Sections in Full Reference", ""])
+        parts.extend(f"- {heading}" for heading in headings)
+
+    body = "\n".join(parts).rstrip() + "\n"
+    if len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+        minimal = (
+            f"{heading_line}\n\n"
+            f"Call `read_file` on `{full_ref_rel}` in this skill "
+            "directory for the full instructions.\n"
+        )
+        body = minimal
+    return "\n".join(header) + "\n\n" + body
+
+
+def _render_command_skill_md(command: Command) -> tuple[str, str | None]:
+    """Render one compiled PACT command as ``(skill_md, full_ref_body_or_none)``."""
+    name = _validate_safe_entry_name(command.name, "command skill")
+    description = command.description.strip() or f"PACT {name} command"
+    body = command.body.lstrip("\n")
+    if body and not body.endswith("\n"):
+        body += "\n"
+    if len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+        return "", body
+    header = [
+        "---",
+        _yaml_field("name", name),
+        _yaml_field("description", description),
+        "---",
+    ]
+    return "\n".join(header) + "\n\n" + body, None
+
+
+def _is_owned_skill_link(link: Path, roots: Sequence[Path]) -> bool:
+    """Whether ``link`` is a symlink pointing inside one of our vendored skills trees."""
+    if not link.is_symlink():
+        return False
+    try:
+        resolved = link.resolve()
+    except OSError:
+        return False
+    for root in roots:
+        try:
+            resolved.relative_to((root / "skills").resolve())
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _is_owned_wrapped_vendored_dir(
+    skill_path: Path,
+    skill_name: str,
+    previous_wrapped: set[str],
+    roots: Sequence[Path],
+) -> bool:
+    """Whether ``skill_path`` is a wrapped vendored skill directory created by this installer."""
+    if skill_name not in previous_wrapped:
+        return False
+    if skill_path.is_symlink() or not skill_path.is_dir():
+        return False
+    refs_dir = skill_path / "references"
+    if refs_dir.is_symlink() or not refs_dir.is_dir():
+        return False
+    for candidate_name in ("full.md", "full-skill.md"):
+        candidate = refs_dir / candidate_name
+        if candidate.is_symlink() and _is_owned_skill_link(candidate, roots):
+            return True
+    return False
+
+
+def _assert_not_symlink(path: Path, label: str = "path") -> None:
+    """Refuse any symlink (including dangling symlinks) at ``path``."""
+    if path.is_symlink():
+        raise AntigravityInstallError(
+            f"{path} is a symlink; refusing to modify a symlinked {label}"
+        )
+
+
+def _assert_non_symlink_config_path(path: Path, field_name: str) -> None:
+    """Refuse symlinks at ``path`` or any non-OS-root ancestor of ``path``."""
+    for candidate in (path, *path.parents):
+        if candidate in _MACOS_ROOT_SYMLINKS or candidate == Path(candidate.anchor):
+            break
+        if candidate.is_symlink():
+            raise AntigravityInstallError(
+                f"configured {field_name} path {path} traverses symlink {candidate}; "
+                "refusing symlinked path (pass --reset to clear)"
+            )
+
+
+def _assert_contained_destination(
+    base: Path,
+    rel_parts: tuple[str, ...],
+    *,
+    action: str,
+) -> Path:
+    """Refuse any symlinked ancestor between ``base`` and ``destination`` and enforce containment."""
+    current = base
+    for part in rel_parts:
+        current = current / part
+        if current.is_symlink():
+            raise AntigravityInstallError(
+                f"{current} is a symlink; refusing to {action} through a symlinked path"
+            )
+        if current.exists() and not current.is_dir():
+            raise AntigravityInstallError(
+                f"{current} exists and is not a directory; refusing to {action}"
+            )
+    try:
+        resolved_base = base.resolve()
+        resolved_dest = current.resolve()
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"cannot resolve destination {current}: {exc}"
+        ) from exc
+    if not resolved_dest.is_relative_to(resolved_base) or resolved_dest == resolved_base:
+        raise AntigravityInstallError(
+            f"{current} resolves outside {base} ({resolved_dest}); refusing to {action}"
+        )
+    return current
+
+
+def _ensure_contained_dirs(base: Path, rel_parts: tuple[str, ...]) -> Path:
+    """Create ``base`` and each relative component cleanly, refusing any symlinks."""
+    if not base.exists():
+        base.mkdir(parents=True, exist_ok=True)
+    elif not base.is_dir():
+        raise AntigravityInstallError(f"{base} exists and is not a directory")
+    current = base
+    for part in rel_parts:
+        current = current / part
+        _ensure_real_dir(current)
+    return _assert_contained_destination(base, rel_parts, action="install")
+
+
+def _assert_absent_or_real_dir(path: Path, label: str) -> None:
+    """Ensure ``path`` is either absent or a real non-symlink directory (R06-N4)."""
+    _assert_not_symlink(path, label)
+    if path.exists() and not path.is_dir():
+        raise AntigravityInstallError(
+            f"{path} exists and is not a directory; refusing to overwrite {label}"
+        )
+
+
+def _assert_absent_or_non_dir_file(path: Path, label: str) -> None:
+    """Ensure ``path`` is not a symlink and not a directory."""
+    _assert_not_symlink(path, label)
+    if path.exists() and path.is_dir():
+        raise AntigravityInstallError(
+            f"{path} is a directory; refusing to overwrite {label}"
+        )
+
+
+def _ensure_real_dir(path: Path) -> None:
+    """Create ``path`` if missing, refusing symlinks or non-directory entries."""
+    _assert_not_symlink(path, "directory")
+    if path.exists() and not path.is_dir():
+        raise AntigravityInstallError(f"{path} exists and is not a directory")
+    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise AntigravityInstallError(f"{path} is not a real directory")
+
+
+def _write_bytes_nofollow(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    """Atomically write raw bytes to ``path`` without following symlinks."""
+    _assert_not_symlink(path, "file")
+    if path.exists() and path.is_dir():
+        raise AntigravityInstallError(
+            f"{path} is a directory; refusing to overwrite as a file"
+        )
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    fd_owned = True
+    try:
+        os.fchmod(fd, mode)
+        fd_owned = False
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+        _assert_not_symlink(path, "file")
+        if path.exists() and path.is_dir():
+            raise AntigravityInstallError(
+                f"{path} is a directory; refusing to overwrite as a file"
+            )
+        os.replace(tmp_path, path)
+    except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_text_nofollow(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Atomically write UTF-8 text to ``path`` without following symlinks."""
+    _write_bytes_nofollow(
+        path,
+        text.encode("utf-8"),
+        mode=mode if mode is not None else 0o644,
+    )
+
+
+def _is_ignored_vendored_entry(name: str) -> bool:
+    """Whether a vendored tree entry is OS/bytecode metadata that must not be packaged."""
+    return name in _IGNORED_VENDORED_METADATA_FILES or any(
+        name.endswith(suffix) for suffix in _IGNORED_VENDORED_SUFFIXES
+    )
+
+
+def _read_regular_file_bytes(
+    path: Path,
+    *,
+    allow_verified_symlink: bool = False,
+) -> tuple[bytes, int]:
+    """Read a regular source file safely and return ``(bytes, target_mode)``."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if not allow_verified_symlink:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"vendored asset {path} is unreadable: {exc}"
+        ) from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AntigravityInstallError(
+                f"vendored asset {path} is not a regular file; refusing to copy"
+            )
+        file_mode = 0o755 if bool(st.st_mode & 0o111) else 0o644
+        fd_owned = False
+        with os.fdopen(fd, "rb") as handle:
+            data = handle.read()
+        return data, file_mode
+    except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
+
+def _copy_skill_tree(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    containment_root: Path | None = None,
+    skip_top_names: frozenset[str] = frozenset(),
+    previous_source_roots: Sequence[Path] = (),
+) -> list[str]:
+    """Recursively copy ``src_dir`` into ``dst_dir`` as real files and directories (zero symlinks).
+
+    Uses ``os.lstat`` on every source entry, rejects symlinks escaping
+    ``containment_root`` (defaulting to ``src_dir``), detects directory cycles,
+    and refuses foreign symlinks at the destination while replacing owned legacy
+    symlinks cleanly. Returns sorted POSIX relative file paths written under
+    ``dst_dir``.
+    """
+    bound_root = (containment_root if containment_root is not None else src_dir).resolve()
+    resolved_src = src_dir.resolve()
+    try:
+        root_stat = os.stat(resolved_src)
+    except OSError as exc:
+        raise AntigravityInstallError(f"cannot stat source directory {src_dir}: {exc}") from exc
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise AntigravityInstallError(f"source path {src_dir} is not a directory")
+
+    _ensure_real_dir(dst_dir)
+    os.chmod(dst_dir, 0o755)
+    written_rel_files: list[str] = []
+    visited_dirs: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+
+    def _walk(cur_src: Path, cur_dst: Path, rel_prefix: str, is_top: bool) -> None:
+        for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
+            if _is_ignored_vendored_entry(child.name):
+                continue
+            if is_top and child.name in skip_top_names:
+                continue
+            child_name = _validate_safe_asset_name(child.name, "vendored skill entry")
+            child_rel = f"{rel_prefix}/{child_name}" if rel_prefix else child_name
+            dst_child = cur_dst / child_name
+
+            try:
+                child_lstat = os.lstat(child)
+            except OSError as exc:
+                raise AntigravityInstallError(
+                    f"cannot inspect vendored entry {child}: {exc}"
+                ) from exc
+
+            if stat.S_ISLNK(child_lstat.st_mode):
+                resolved_child = _resolve_contained_asset(child, bound_root)
+                try:
+                    target_stat = os.stat(resolved_child)
+                except OSError as exc:
+                    raise AntigravityInstallError(
+                        f"cannot stat resolved symlink {child} -> {resolved_child}: {exc}"
+                    ) from exc
+                source_target = resolved_child
+                from_symlink = True
+            else:
+                target_stat = child_lstat
+                source_target = child
+                from_symlink = False
+
+            if stat.S_ISDIR(target_stat.st_mode):
+                dir_key = (target_stat.st_dev, target_stat.st_ino)
+                if dir_key in visited_dirs:
+                    raise AntigravityInstallError(
+                        f"cyclic directory symlink detected in vendored tree: {child}"
+                    )
+                if dst_child.is_symlink():
+                    if _is_owned_skill_link(dst_child, previous_source_roots):
+                        dst_child.unlink()
+                    else:
+                        raise AntigravityInstallError(
+                            f"{dst_child} is a foreign symlink; refusing to overwrite"
+                        )
+                _ensure_real_dir(dst_child)
+                os.chmod(dst_child, 0o755)
+                visited_dirs.add(dir_key)
+                try:
+                    _walk(source_target, dst_child, child_rel, False)
+                finally:
+                    visited_dirs.discard(dir_key)
+            elif stat.S_ISREG(target_stat.st_mode):
+                if dst_child.is_symlink():
+                    if _is_owned_skill_link(dst_child, previous_source_roots):
+                        dst_child.unlink()
+                    else:
+                        raise AntigravityInstallError(
+                            f"{dst_child} is a foreign symlink; refusing to overwrite"
+                        )
+                data, file_mode = _read_regular_file_bytes(
+                    source_target,
+                    allow_verified_symlink=from_symlink,
+                )
+                _write_bytes_nofollow(dst_child, data, mode=file_mode)
+                written_rel_files.append(child_rel)
+            else:
+                raise AntigravityInstallError(
+                    f"vendored entry {child} is not a regular file or directory; refusing to copy"
+                )
+
+    _walk(resolved_src, dst_dir, "", True)
+    return sorted(written_rel_files)
+
+
+def _prune_empty_subdirs(root_dir: Path) -> None:
+    """Remove empty real subdirectories under ``root_dir`` bottom-up without following symlinks."""
+    if not root_dir.is_dir() or root_dir.is_symlink():
+        return
+    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        _prune_empty_subdirs(entry)
+        try:
+            if not any(entry.iterdir()):
+                entry.rmdir()
+        except OSError:
+            pass
+
+
+def _unlink_tracked_rel_file(base_dir: Path, rel_posix: str) -> None:
+    """Safely unlink one manifest-tracked relative file under ``base_dir`` without following symlinks."""
+    parts = [part for part in rel_posix.split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        return
+    current = base_dir
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink() or not current.is_dir():
+            return
+    target = current / parts[-1]
+    if target.is_file() and not target.is_symlink():
+        target.unlink()
+
+
+def _prune_stale_tracked_files(
+    base_dir: Path,
+    previous_files: Sequence[str],
+    current_files: Sequence[str],
+) -> None:
+    """Remove manifest-tracked files from a previous install that are no longer emitted."""
+    current_set = set(current_files)
+    for rel_path in sorted(set(previous_files) - current_set):
+        _unlink_tracked_rel_file(base_dir, rel_path)
+    _prune_empty_subdirs(base_dir)
+
+
+def _remove_owned_copied_tree(
+    target_dir: Path,
+    tracked_rel_files: Sequence[str],
+    *,
+    source_roots: Sequence[Path] = (),
+    notes: list[str] | None = None,
+) -> bool:
+    """Remove installer-owned copied files inside ``target_dir``, preserving user files."""
+    if not target_dir.is_dir() or target_dir.is_symlink():
+        return False
+    if tracked_rel_files:
+        for rel_path in tracked_rel_files:
+            _unlink_tracked_rel_file(target_dir, rel_path)
+    else:
+        # Fallback when a manifest records copiedVendoredSkills without per-file list:
+        # remove real non-symlink files inside target_dir without following symlinks.
+        def _clear_real(cur: Path) -> None:
+            for item in sorted(cur.iterdir(), key=lambda p: p.name):
+                if item.is_symlink():
+                    if _is_owned_skill_link(item, source_roots):
+                        item.unlink()
+                elif item.is_dir():
+                    _clear_real(item)
+                elif item.is_file():
+                    item.unlink()
+
+        _clear_real(target_dir)
+
+    # Also clean any legacy owned symlinks inside target_dir and target_dir/references.
+    for entry in sorted(target_dir.iterdir(), key=lambda p: p.name):
+        if _is_owned_skill_link(entry, source_roots):
+            entry.unlink()
+    refs_dir = target_dir / "references"
+    if refs_dir.is_dir() and not refs_dir.is_symlink():
+        for ref_entry in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if _is_owned_skill_link(ref_entry, source_roots):
+                ref_entry.unlink()
+
+    _prune_empty_subdirs(target_dir)
+    if not any(target_dir.iterdir()):
+        target_dir.rmdir()
+        return True
+    if notes is not None:
+        notes.append(
+            f"{target_dir} contains extra non-installer files; left directory intact"
+        )
+    return False
+
+
+def _relativize_plugin_refs(
+    body: str,
+    resolved_plugin_root: Path,
+    *,
+    portable_workspace: bool = False,
+) -> str:
+    """Rewrite compiled vendored-tree links in installed agents/commands to plugin-relative paths."""
+    root_str = str(resolved_plugin_root).rstrip("/")
+    if not root_str or root_str not in body:
+        return body
+
+    cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
+    rewritten = cmd_re.sub(
+        lambda match: f"skills/pact-{match.group(1).lower()}/SKILL.md",
+        body,
+    )
+    for subdir in ("protocols", "reference", "skills", "agents"):
+        rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
+    if portable_workspace:
+        rewritten = rewritten.replace(f"{root_str}/", "${PACT_PLUGIN_ROOT}/")
+    return rewritten
+
+
+def _read_regular_json_nofollow(
+    path: Path,
+    *,
+    label: str,
+    max_bytes: int,
+    hint: str = "",
+) -> dict[str, Any]:
+    """Read a bounded regular JSON object file without following symlinks."""
+    _assert_not_symlink(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AntigravityInstallError(
+                f"{path} is a symlink; refusing to read symlinked {label}"
+            ) from exc
+        raise AntigravityInstallError(f"{label} {path} is unreadable ({exc}){hint}") from exc
+
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AntigravityInstallError(
+                f"{label} {path} is not a regular file; refusing to read{hint}"
+            )
+        fd_owned = False
+        with os.fdopen(fd, "rb") as handle:
+            raw_bytes = handle.read(max_bytes + 1)
+    except AntigravityInstallError:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    except OSError as exc:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise AntigravityInstallError(f"{label} {path} is unreadable ({exc}){hint}") from exc
+
+    if len(raw_bytes) > max_bytes:
+        raise AntigravityInstallError(
+            f"{label} {path} exceeds {max_bytes} bytes; refusing to read{hint}"
+        )
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise AntigravityInstallError(f"{label} {path} is unreadable ({exc}){hint}") from exc
+    if not isinstance(parsed, dict):
+        raise AntigravityInstallError(
+            f"{label} {path} is not a JSON object{hint}"
+        )
+    return parsed
+
+
+def _read_and_validate_manifest(
+    manifest_path: Path,
+    *,
+    expected_scope: str,
+) -> dict[str, Any]:
+    """Read and strictly validate ``.pact-antigravity.json``."""
+    data = _read_regular_json_nofollow(
+        manifest_path,
+        label="manifest",
+        max_bytes=MAX_MANIFEST_BYTES,
+        hint="; refusing to modify unverified directory",
+    )
+    schema_version = data.get("schemaVersion")
+    if type(schema_version) is not int or schema_version != SCHEMA_VERSION:
+        raise AntigravityInstallError(
+            f"{manifest_path} has invalid schemaVersion {schema_version!r} "
+            f"(expected {SCHEMA_VERSION}); refusing unverified directory"
+        )
+    manifest_scope = data.get("scope")
+    if not isinstance(manifest_scope, str) or manifest_scope != expected_scope:
+        raise AntigravityInstallError(
+            f"{manifest_path} has scope {manifest_scope!r} (expected {expected_scope!r}); "
+            "refusing cross-scope operation"
+        )
+    return data
+
+
+def _read_existing_config(config_path: Path) -> dict[str, Any]:
+    return _read_regular_json_nofollow(
+        config_path,
+        label="config",
+        max_bytes=MAX_CONFIG_BYTES,
+        hint="; run `pact install antigravity --reset` to restore the defaults",
+    )
+
+
+def _parse_optional_path_field(
+    raw: Mapping[str, Any],
+    keys: tuple[str, ...],
+    config_path: Path,
+) -> Path | None:
+    for key in keys:
+        if key in raw:
+            value = raw[key]
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must be a path string or null; "
+                    "run `pact install antigravity --reset` to restore the defaults"
+                )
+            stripped = value.strip()
+            return Path(stripped).expanduser() if stripped else None
+    return None
+
+
+def _parse_preserved_config(
+    raw: Mapping[str, Any],
+    config_path: Path,
+    *,
+    default_enforce_gates: tuple[str, ...],
+) -> tuple[str, tuple[str, ...], dict[str, str], str, Path | None, Path | None, str | None]:
+    """Parse an existing ``pact-config.json``, aligned with ``load_bridge_config``."""
+    raw_mode = raw.get("mode", DEFAULT_MODE)
+    if not isinstance(raw_mode, str) or raw_mode not in _MODES:
+        raise AntigravityInstallError(
+            f"preserved mode {raw_mode!r} in {config_path.name} is not one of "
+            f"{sorted(_MODES)}; run `pact install antigravity --reset` to restore the defaults"
+        )
+
+    if "enforceGates" in raw:
+        raw_enforce = raw["enforceGates"]
+    elif "enforce_gates" in raw:
+        raw_enforce = raw["enforce_gates"]
+    else:
+        raw_enforce = list(default_enforce_gates)
+
+    if raw_enforce is None:
+        preserved_enforce: tuple[str, ...] = ()
+    elif isinstance(raw_enforce, list) and all(
+        isinstance(item, str) and item.strip() for item in raw_enforce
+    ):
+        preserved_enforce = _normalize_enforce_gates(raw_enforce)
+    else:
+        raise AntigravityInstallError(
+            f"preserved enforceGates in {config_path.name} must be a list of non-empty "
+            "strings or null; run `pact install antigravity --reset` to restore the defaults"
+        )
+
+    raw_gates = raw.get("gates", {})
+    if raw_gates is None:
+        raw_gates = {}
+    if not isinstance(raw_gates, Mapping):
+        raise AntigravityInstallError(
+            f"preserved gates in {config_path.name} must be a JSON object or null; "
+            "run `pact install antigravity --reset` to restore the defaults"
+        )
+    preserved_gates: dict[str, str] = {}
+    for gate_id, gate_mode in raw_gates.items():
+        if (
+            not isinstance(gate_id, str)
+            or not gate_id.strip()
+            or not isinstance(gate_mode, str)
+            or gate_mode not in _MODES
+        ):
+            raise AntigravityInstallError(
+                f"preserved gate entry {gate_id!r}: {gate_mode!r} in {config_path.name} "
+                f"is invalid (modes: {sorted(_MODES)}); run `pact install antigravity --reset` "
+                "to restore the defaults"
+            )
+        preserved_gates[gate_id.strip()] = gate_mode
+
+    if "defaultRole" in raw:
+        raw_role = raw["defaultRole"]
+    elif "default_role" in raw:
+        raw_role = raw["default_role"]
+    else:
+        raw_role = DEFAULT_ROLE
+    if not isinstance(raw_role, str) or raw_role not in _VALID_ROLES:
+        raise AntigravityInstallError(
+            f"preserved defaultRole {raw_role!r} in {config_path.name} is not one of "
+            f"{sorted(_VALID_ROLES)}; run `pact install antigravity --reset` to restore the defaults"
+        )
+
+    preserved_state_root = _parse_optional_path_field(
+        raw, ("stateRoot", "state_root"), config_path
+    )
+    preserved_warm_socket = _parse_optional_path_field(
+        raw, ("warmSocket", "warm_socket"), config_path
+    )
+
+    raw_python = raw.get("python")
+    if raw_python is None:
+        preserved_python = None
+    elif isinstance(raw_python, str):
+        preserved_python = raw_python.strip() or None
+    else:
+        raise AntigravityInstallError(
+            f"preserved python in {config_path.name} must be a string or null; "
+            "run `pact install antigravity --reset` to restore the defaults"
+        )
+
+    return (
+        raw_mode,
+        preserved_enforce,
+        preserved_gates,
+        raw_role,
+        preserved_state_root,
+        preserved_warm_socket,
+        preserved_python,
+    )
+
+
+def _remove_owned_command_skill(cmd_dir: Path, notes: list[str]) -> bool:
+    """Remove installer-owned files in a command skill dir; return True if dir removed."""
+    if not cmd_dir.is_dir() or cmd_dir.is_symlink():
+        return False
+    skill_md = cmd_dir / "SKILL.md"
+    if skill_md.is_file() and not skill_md.is_symlink():
+        skill_md.unlink()
+    refs_dir = cmd_dir / "references"
+    if refs_dir.is_dir() and not refs_dir.is_symlink():
+        full_md = refs_dir / "full.md"
+        if full_md.is_file() and not full_md.is_symlink():
+            full_md.unlink()
+        if not any(refs_dir.iterdir()):
+            refs_dir.rmdir()
+    if not any(cmd_dir.iterdir()):
+        cmd_dir.rmdir()
+        return True
+    notes.append(
+        f"{cmd_dir} contains extra non-installer files; left directory intact"
+    )
+    return False
+
+
+def _remove_owned_wrapped_vendored_skill(
+    skill_dir: Path,
+    source_roots: Sequence[Path],
+    notes: list[str],
+) -> bool:
+    """Remove installer-owned wrapper files/symlinks in a wrapped vendored skill dir."""
+    if not skill_dir.is_dir() or skill_dir.is_symlink():
+        return False
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_file() and not skill_md.is_symlink():
+        skill_md.unlink()
+    refs_dir = skill_dir / "references"
+    if refs_dir.is_dir() and not refs_dir.is_symlink():
+        for ref_entry in sorted(refs_dir.iterdir()):
+            if _is_owned_skill_link(ref_entry, source_roots):
+                ref_entry.unlink()
+        if not any(refs_dir.iterdir()):
+            refs_dir.rmdir()
+    for entry in sorted(skill_dir.iterdir()):
+        if _is_owned_skill_link(entry, source_roots):
+            entry.unlink()
+    if not any(skill_dir.iterdir()):
+        skill_dir.rmdir()
+        return True
+    notes.append(
+        f"{skill_dir} contains extra non-installer files; left directory intact"
+    )
+    return False
+
+
+def _install_wrapped_vendored_skill(
+    *,
+    source_skill_dir: Path,
+    dest_skill_dir: Path,
+    skill_name: str,
+    frontmatter: Mapping[str, Any],
+    body: str,
+    previous_source_roots: Sequence[Path],
+    previous_tracked_files: Sequence[str] = (),
+    notes: list[str],
+) -> list[str]:
+    """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
+
+    Copies sibling assets, ``references/`` contents, and the full upstream
+    ``SKILL.md`` into ``references/full.md`` (or ``references/full-skill.md``)
+    as real regular files, unlinking any owned legacy symlinks on upgrade.
+    Returns sorted POSIX relative file paths written inside ``dest_skill_dir``.
+    """
+    _ensure_real_dir(dest_skill_dir)
+    os.chmod(dest_skill_dir, 0o755)
+    refs_dir = dest_skill_dir / "references"
+    if refs_dir.is_symlink():
+        if _is_owned_skill_link(refs_dir, previous_source_roots):
+            refs_dir.unlink()
+        else:
+            raise AntigravityInstallError(
+                f"{refs_dir} is a foreign symlink; refusing to overwrite"
+            )
+    _ensure_real_dir(refs_dir)
+    os.chmod(refs_dir, 0o755)
+
+    written_files: list[str] = _copy_skill_tree(
+        source_skill_dir,
+        dest_skill_dir,
+        containment_root=source_skill_dir,
+        skip_top_names=frozenset({"SKILL.md", "references"}),
+        previous_source_roots=previous_source_roots,
+    )
+
+    source_refs_dir = source_skill_dir / "references"
+    copied_ref_top_names: set[str] = set()
+    if source_refs_dir.is_symlink():
+        resolved_refs = _resolve_contained_asset(source_refs_dir, source_skill_dir)
+        if resolved_refs.is_dir():
+            ref_files = _copy_skill_tree(
+                resolved_refs,
+                refs_dir,
+                containment_root=source_skill_dir,
+                previous_source_roots=previous_source_roots,
+            )
+            for rel_file in ref_files:
+                written_files.append(f"references/{rel_file}")
+                copied_ref_top_names.add(rel_file.split("/", 1)[0])
+    elif source_refs_dir.is_dir():
+        ref_files = _copy_skill_tree(
+            source_refs_dir,
+            refs_dir,
+            containment_root=source_skill_dir,
+            previous_source_roots=previous_source_roots,
+        )
+        for rel_file in ref_files:
+            written_files.append(f"references/{rel_file}")
+            copied_ref_top_names.add(rel_file.split("/", 1)[0])
+
+    full_ref_name = "full-skill.md" if "full.md" in copied_ref_top_names else "full.md"
+    full_dest = refs_dir / full_ref_name
+    if full_dest.is_symlink():
+        if _is_owned_skill_link(full_dest, previous_source_roots):
+            full_dest.unlink()
+        else:
+            raise AntigravityInstallError(
+                f"{full_dest} is a foreign symlink; refusing to overwrite"
+            )
+    source_skill_md = _resolve_contained_asset(source_skill_dir / "SKILL.md", source_skill_dir)
+    full_bytes, _ = _read_regular_file_bytes(
+        source_skill_md,
+        allow_verified_symlink=(source_skill_dir / "SKILL.md").is_symlink(),
+    )
+    _write_bytes_nofollow(full_dest, full_bytes, mode=0o644)
+    written_files.append(f"references/{full_ref_name}")
+
+    # Prune stale owned legacy symlinks and stale previously tracked files.
+    expected_top_names = {"SKILL.md", "references"} | {
+        rel.split("/", 1)[0] for rel in written_files
+    }
+    expected_ref_names = {full_ref_name} | copied_ref_top_names
+    for existing_ref in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+        if existing_ref.name not in expected_ref_names and _is_owned_skill_link(
+            existing_ref, previous_source_roots
+        ):
+            existing_ref.unlink()
+    for existing_top in sorted(dest_skill_dir.iterdir(), key=lambda p: p.name):
+        if existing_top.name not in expected_top_names and _is_owned_skill_link(
+            existing_top, previous_source_roots
+        ):
+            existing_top.unlink()
+
+    declared_name = str(frontmatter.get("name") or skill_name).strip() or skill_name
+    declared_desc = (
+        str(frontmatter.get("description") or "").strip() or f"PACT {skill_name} skill"
+    )
+    wrapper_text = _render_wrapped_skill_md(
+        name=declared_name,
+        description=declared_desc,
+        full_body=body,
+        full_ref_rel=f"references/{full_ref_name}",
+    )
+    _write_text_nofollow(dest_skill_dir / "SKILL.md", wrapper_text)
+    written_files.append("SKILL.md")
+
+    final_files = sorted(set(written_files))
+    if previous_tracked_files:
+        _prune_stale_tracked_files(dest_skill_dir, previous_tracked_files, final_files)
+    return final_files
+
+
+def _extract_manifest_str_list(manifest: Mapping[str, Any] | None, key: str) -> list[str]:
+    if not isinstance(manifest, Mapping):
+        return []
+    raw = manifest.get(key)
+    if not isinstance(raw, list):
+        return []
+    items: list[str] = []
+    for entry in raw:
+        if isinstance(entry, str) and entry.strip():
+            items.append(entry.strip())
+    return items
+
+
+def _extract_manifest_file_map(
+    manifest: Mapping[str, Any] | None, key: str
+) -> dict[str, list[str]]:
+    if not isinstance(manifest, Mapping):
+        return {}
+    raw = manifest.get(key)
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, list[str]] = {}
+    for entry_key, entry_val in raw.items():
+        if not isinstance(entry_key, str) or not entry_key.strip() or not isinstance(entry_val, list):
+            continue
+        files = [item.strip() for item in entry_val if isinstance(item, str) and item.strip()]
+        result[entry_key.strip()] = files
+    return result
+
+
+def _build_manifest_payload(
+    *,
+    scope: str,
+    resolved_plugin_root: Path | str,
+    agents: Sequence[str],
+    command_skills: Sequence[str],
+    vendored_skills_list: Sequence[str],
+    copied_vendored_skills: Sequence[str] = (),
+    owned_skill_files: Mapping[str, Sequence[str]] | None = None,
+    wrapped_skills: Sequence[str],
+    wrapped_vendored_skills: Sequence[str],
+    bundled_protocols: Sequence[str] = (),
+    bundled_references: Sequence[str] = (),
+    owned_assets: Sequence[str] = (),
+    include_mcp: bool,
+    include_skills: bool,
+    installed: bool = True,
+) -> dict[str, Any]:
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "scope": scope,
+        "installed": installed,
+        "sourcePlugin": str(resolved_plugin_root),
+        "generatedAt": _datetime.datetime.now(_datetime.timezone.utc).isoformat(),
+        "counts": {
+            "agents": len(agents),
+            "commandSkills": len(command_skills),
+            "vendoredSkills": len(vendored_skills_list),
+        },
+        "agentNames": list(agents),
+        "commandSkillNames": list(command_skills),
+        "vendoredSkillNames": list(vendored_skills_list),
+        "copiedVendoredSkills": sorted(set(copied_vendored_skills)),
+        "ownedSkillFiles": {
+            key: sorted(set(values))
+            for key, values in sorted((owned_skill_files or {}).items())
+        },
+        "wrappedSkillNames": sorted(set(wrapped_skills)),
+        "wrappedVendoredSkillNames": list(wrapped_vendored_skills),
+        "bundledProtocols": sorted(set(bundled_protocols)),
+        "bundledReferences": sorted(set(bundled_references)),
+        "ownedAssets": list(owned_assets),
+        "includeMcp": include_mcp,
+        "includeSkills": include_skills,
+    }
+
+
+def install_antigravity(
+    plugin_root: Path,
+    *,
+    scope: str = "global",
+    target: Path | str | None = None,
+    antigravity_home: Path | str | None = None,
+    mode: str | None = None,
+    enforce_gates: Sequence[str] | None = None,
+    default_role: str | None = None,
+    reset: bool = False,
+    include_mcp: bool = True,
+    include_skills: bool = True,
+    python: str | None = None,
+    state_root: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> AntigravityInstallResult:
+    """Install or update PACT as a native Antigravity plugin.
+
+    Global reinstalls preserve ``mode``, ``enforceGates``, ``gates``,
+    ``defaultRole``, ``stateRoot``, ``warmSocket``, and pinned ``python`` from
+    the existing ``pact-config.json`` unless overridden on the CLI or via
+    ``reset=True``. Workspace reinstalls never carry forward any policy field
+    from an existing workspace ``pact-config.json``; they always compute fresh
+    safe defaults plus explicit CLI arguments.
+    """
+    source = Path(plugin_root).expanduser()
+    if not (source / "hooks" / "hooks.json").is_file():
+        raise AntigravityInstallError(
+            f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
+        )
+    resolved_plugin_root = source.resolve()
+
+    if mode is not None and mode not in _MODES:
+        raise AntigravityInstallError(
+            f"mode must be one of {sorted(_MODES)}, got {mode!r}"
+        )
+    if default_role is not None and default_role not in _VALID_ROLES:
+        raise AntigravityInstallError(
+            f"default_role must be one of {sorted(_VALID_ROLES)}, got {default_role!r}"
+        )
+    normalized_enforce = (
+        _normalize_enforce_gates(enforce_gates) if enforce_gates is not None else None
+    )
+
+    explicit_state_root: Path | None = None
+    if state_root is not None:
+        explicit_state_root = Path(state_root).expanduser()
+        _assert_non_symlink_config_path(explicit_state_root, "stateRoot")
+        if explicit_state_root.exists() and not explicit_state_root.is_dir():
+            raise AntigravityInstallError(
+                f"stateRoot {explicit_state_root} exists and is not a directory"
+            )
+
+    base, destination, rel_parts = _resolve_base_and_destination(
+        scope=scope,
+        target=target,
+        antigravity_home=antigravity_home,
+        env=env,
+        home=home,
+    )
+    # BLK-06: verify every intermediate path component and containment BEFORE any read/write.
+    destination = _assert_contained_destination(base, rel_parts, action="install")
+
+    manifest_path = destination / MANIFEST_NAME
+    _assert_not_symlink(manifest_path, "manifest")
+
+    existing_manifest: dict[str, Any] | None = None
+    if manifest_path.exists():
+        existing_manifest = _read_and_validate_manifest(
+            manifest_path, expected_scope=scope
+        )
+    elif destination.exists() and any(destination.iterdir()):
+        raise AntigravityInstallError(
+            f"{destination} is not empty and has no {MANIFEST_NAME}; "
+            "refusing to overwrite a directory this installer does not own"
+        )
+
+    previous_source_roots: list[Path] = [resolved_plugin_root]
+    previous_agent_names: list[str] = []
+    previous_command_skills: list[str] = []
+    previous_wrapped_vendored: set[str] = set()
+    previous_copied_vendored: set[str] = set()
+    previous_owned_skill_files: dict[str, list[str]] = {}
+    previous_bundled_protocols: list[str] = []
+    previous_bundled_references: list[str] = []
+    if existing_manifest is not None:
+        prev_source = existing_manifest.get("sourcePlugin")
+        if isinstance(prev_source, str) and prev_source.strip():
+            previous_source_roots.append(Path(prev_source))
+        previous_agent_names = _extract_manifest_str_list(existing_manifest, "agentNames")
+        previous_command_skills = _extract_manifest_str_list(
+            existing_manifest, "commandSkillNames"
+        )
+        previous_wrapped_vendored = set(
+            _extract_manifest_str_list(existing_manifest, "wrappedVendoredSkillNames")
+        )
+        previous_copied_vendored = set(
+            _extract_manifest_str_list(existing_manifest, "copiedVendoredSkills")
+        )
+        previous_owned_skill_files = _extract_manifest_file_map(
+            existing_manifest, "ownedSkillFiles"
+        )
+        previous_bundled_protocols = _extract_manifest_str_list(
+            existing_manifest, "bundledProtocols"
+        )
+        previous_bundled_references = _extract_manifest_str_list(
+            existing_manifest, "bundledReferences"
+        )
+
+    notes: list[str] = []
+    default_mode = str(DEFAULT_MODE)
+    default_enforce_gates = tuple(DEFAULT_ENFORCE_GATES)
+    default_role_value = str(DEFAULT_ROLE)
+
+    config_path = destination / CONFIG_NAME
+    # Refuse symlinked pact-config.json unconditionally — even on --reset or
+    # when the symlink is dangling (where Path.exists() returns False).
+    _assert_not_symlink(config_path, "config")
+    preserved = config_path.exists() and not reset
+
+    effective_warm_socket: Path | None = None
+    preserved_python: str | None = None
+    prior_mode: str | None = None
+    if preserved and scope == "workspace":
+        # R02-BLK-02: workspace reinstalls NEVER trust or carry forward ANY
+        # policy field from an existing workspace pact-config.json. Always
+        # compute fresh safe defaults plus explicit CLI arguments.
+        effective_mode = mode if mode is not None else default_mode
+        effective_enforce_gates = (
+            normalized_enforce if normalized_enforce is not None else default_enforce_gates
+        )
+        effective_gates: dict[str, str] = {}
+        effective_default_role = (
+            default_role if default_role is not None else default_role_value
+        )
+        effective_state_root = explicit_state_root
+        try:
+            existing_raw = _read_existing_config(config_path)
+            (
+                existing_mode,
+                existing_enforce,
+                existing_gates,
+                existing_role,
+                existing_state_root,
+                existing_warm_socket,
+                existing_python,
+            ) = _parse_preserved_config(
+                existing_raw,
+                config_path,
+                default_enforce_gates=default_enforce_gates,
+            )
+        except AntigravityInstallError:
+            notes.append(
+                "workspace reinstall discarded unreadable existing pact-config.json "
+                "and applied fresh defaults"
+            )
+        else:
+            discarded_cli: list[str] = []
+            discarded_config_only: list[str] = []
+            if mode is None and existing_mode != default_mode:
+                discarded_cli.append("mode")
+            if normalized_enforce is None and existing_enforce != default_enforce_gates:
+                discarded_cli.append("enforceGates")
+            if default_role is None and existing_role != default_role_value:
+                discarded_cli.append("defaultRole")
+            if existing_gates:
+                discarded_config_only.append("gates")
+            if existing_state_root is not None and explicit_state_root is None:
+                discarded_config_only.append("stateRoot")
+            if existing_warm_socket is not None:
+                discarded_config_only.append("warmSocket")
+            if (
+                existing_python is not None
+                and python is None
+                and existing_python != _WORKSPACE_DEFAULT_PYTHON
+            ):
+                discarded_config_only.append("python")
+            if discarded_cli or discarded_config_only:
+                parts: list[str] = []
+                if discarded_cli:
+                    parts.append(
+                        f"{', '.join(discarded_cli)} (pass explicit CLI flags to apply)"
+                    )
+                if discarded_config_only:
+                    parts.append(
+                        f"{', '.join(discarded_config_only)} "
+                        "(config-only; edit pact-config.json manually if needed)"
+                    )
+                notes.append(
+                    "workspace reinstall did not carry forward existing pact-config.json "
+                    f"setting(s): {'; '.join(parts)}"
+                )
+    elif preserved:
+        existing_raw = _read_existing_config(config_path)
+        (
+            existing_mode,
+            existing_enforce,
+            existing_gates,
+            existing_role,
+            existing_state_root,
+            existing_warm_socket,
+            existing_python,
+        ) = _parse_preserved_config(
+            existing_raw,
+            config_path,
+            default_enforce_gates=default_enforce_gates,
+        )
+        prior_mode = existing_mode
+        effective_mode = mode if mode is not None else existing_mode
+        if normalized_enforce is not None:
+            effective_enforce_gates = normalized_enforce
+        elif effective_mode == "off":
+            effective_enforce_gates = ()
+        else:
+            effective_enforce_gates = existing_enforce
+        effective_default_role = default_role if default_role is not None else existing_role
+        effective_gates = dict(existing_gates)
+        if explicit_state_root is not None:
+            effective_state_root = explicit_state_root
+        elif existing_state_root is not None:
+            _assert_non_symlink_config_path(existing_state_root, "stateRoot")
+            if existing_state_root.exists() and not existing_state_root.is_dir():
+                raise AntigravityInstallError(
+                    f"preserved stateRoot {existing_state_root} is not a directory; "
+                    "run `pact install antigravity --reset` to restore the defaults"
+                )
+            effective_state_root = existing_state_root
+        else:
+            effective_state_root = None
+
+        if existing_warm_socket is not None:
+            _assert_non_symlink_config_path(existing_warm_socket, "warmSocket")
+            if existing_warm_socket.exists() and existing_warm_socket.is_dir():
+                raise AntigravityInstallError(
+                    f"preserved warmSocket {existing_warm_socket} is a directory; "
+                    "run `pact install antigravity --reset` to restore the defaults"
+                )
+            effective_warm_socket = existing_warm_socket
+        preserved_python = existing_python
+    else:
+        effective_mode = mode if mode is not None else default_mode
+        effective_enforce_gates = (
+            normalized_enforce if normalized_enforce is not None else default_enforce_gates
+        )
+        effective_gates = {}
+        effective_default_role = (
+            default_role if default_role is not None else default_role_value
+        )
+        effective_state_root = explicit_state_root
+
+    # Cold r04 N1 / MIN-07: validate any explicit --enforce-gate names before
+    # mode == "off" clears effective_enforce_gates so typos never pass silently.
+    known_gate_ids = _known_gate_ids()
+    if normalized_enforce is not None:
+        unknown_explicit = [
+            gate for gate in normalized_enforce if gate not in known_gate_ids
+        ]
+        if unknown_explicit:
+            raise AntigravityInstallError(
+                f'unknown gate "{unknown_explicit[0]}"; '
+                f'known: {", ".join(sorted(known_gate_ids))}'
+            )
+
+    if effective_mode == "off":
+        effective_enforce_gates = ()
+
+    # R03-BLK-03 & R04-BLK-01: reconcile stale per-gate overrides and enforceGates
+    # on explicit mode transitions.
+    if mode == "off" and effective_gates:
+        cleared_off = sorted(effective_gates)
+        effective_gates = {}
+        notes.append(
+            "--mode off cleared existing per-gate gates override(s): "
+            f"{', '.join(cleared_off)}"
+        )
+    elif mode == "shadow":
+        if effective_gates:
+            cleared_shadow: list[str] = []
+            for gate in list(effective_gates):
+                gate_mode = effective_gates[gate]
+                if (
+                    gate in INCOMPATIBLE_ENFORCE_GATES
+                    and gate_mode in ("shadow", "enforce")
+                ) or gate_mode == "shadow":
+                    effective_gates.pop(gate, None)
+                    cleared_shadow.append(gate)
+            if cleared_shadow:
+                notes.append(
+                    "--mode shadow cleared redundant/installer-pinned gates entry(ies): "
+                    f"{', '.join(sorted(cleared_shadow))}"
+                )
+        if normalized_enforce is None:
+            removed_incompatible = [
+                gate
+                for gate in effective_enforce_gates
+                if gate in INCOMPATIBLE_ENFORCE_GATES
+            ]
+            if removed_incompatible:
+                effective_enforce_gates = tuple(
+                    gate
+                    for gate in effective_enforce_gates
+                    if gate not in INCOMPATIBLE_ENFORCE_GATES
+                )
+                notes.append(
+                    "--mode shadow removed Tier T2-incompatible gate(s) from enforceGates: "
+                    f"{', '.join(removed_incompatible)}"
+                )
+            if prior_mode == "off" or not effective_enforce_gates:
+                if effective_enforce_gates != default_enforce_gates:
+                    effective_enforce_gates = default_enforce_gates
+                    notes.append(
+                        "--mode shadow restored default enforceGates: "
+                        f"{', '.join(default_enforce_gates)}"
+                    )
+
+    # MIN-07: validate preserved enforce_gates against known vendored gate IDs.
+    unknown_gates = [gate for gate in effective_enforce_gates if gate not in known_gate_ids]
+    if unknown_gates:
+        hint = (
+            "; run `pact install antigravity --reset` to restore the defaults"
+            if preserved and scope == "global" and enforce_gates is None
+            else ""
+        )
+        raise AntigravityInstallError(
+            f'unknown gate "{unknown_gates[0]}"; '
+            f'known: {", ".join(sorted(known_gate_ids))}{hint}'
+        )
+
+    # BLK-07: explicit CLI --enforce-gate always takes effect over conflicting gates[g].
+    if normalized_enforce is not None:
+        for gate in normalized_enforce:
+            if effective_gates.get(gate) in ("off", "shadow"):
+                effective_gates.pop(gate, None)
+
+    # BLK-02 & Cold r02 S2: auto-pin Tier T2-incompatible gates to shadow under
+    # --mode enforce unless explicitly opted in via --enforce-gate; persist an
+    # explicit opt-in as gates[gate] = "enforce" so plain global reinstalls
+    # preserve it instead of re-shadowing.
+    if effective_mode == "enforce":
+        explicit_opt_in = set(normalized_enforce or ())
+        shadowed_t2: list[str] = []
+        for incompatible_gate in INCOMPATIBLE_ENFORCE_GATES:
+            if incompatible_gate in explicit_opt_in:
+                effective_gates[incompatible_gate] = "enforce"
+                continue
+            if incompatible_gate not in effective_gates:
+                effective_gates[incompatible_gate] = "shadow"
+            if effective_gates.get(incompatible_gate) == "shadow":
+                shadowed_t2.append(incompatible_gate)
+        if shadowed_t2:
+            notes.append(
+                "warning: --mode enforce keeps Tier T2-incompatible gate(s) shadowed: "
+                f"{', '.join(shadowed_t2)} (Antigravity lacks a native task board/scheduler "
+                "for acceptance_stall_launcher and dispatch_gate, and ask_question output "
+                "for merge_guard_pre; pass --enforce-gate <gate> to opt in explicitly)"
+            )
+
+    pact_version = ""
+    commit = ""
+    harness_root = find_harness_root()
+    if harness_root is not None:
+        try:
+            pin = load_pin(harness_root)
+            pact_version = pin.pact_version
+            commit = pin.commit
+        except VendorError:
+            pass
+
+    try:
+        playbook = compile_playbook(
+            resolved_plugin_root,
+            platform="antigravity",
+            pact_version=pact_version,
+            commit=commit,
+        )
+    except PlaybookError as exc:
+        raise AntigravityInstallError(f"failed to compile playbook: {exc}") from exc
+
+    source_vendored_skills = vendored_skills(resolved_plugin_root) if include_skills else []
+    coverage_counts = _compute_coverage_counts(resolved_plugin_root)
+    rules_text = _render_rules_md(
+        mode=effective_mode,
+        enforce_gates=effective_enforce_gates,
+        gates=effective_gates,
+        default_role=effective_default_role,
+        include_mcp=include_mcp,
+        coverage_counts=coverage_counts,
+        agent_count=len(playbook.personas),
+        specialist_count=sum(
+            1 for persona in playbook.personas if persona.name != "pact-orchestrator"
+        ),
+        command_count=len(playbook.commands) if include_skills else 0,
+        vendored_skill_count=len(source_vendored_skills),
+        workflow_commands=[cmd.name for cmd in playbook.commands] if include_skills else (),
+    )
+    rules_bytes = len(rules_text.encode("utf-8"))
+    if rules_bytes > MAX_RULE_BYTES:
+        raise AntigravityInstallError(
+            f"generated rules/AGENTS.md is {rules_bytes} UTF-8 bytes, exceeding "
+            f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+        )
+
+    # Pre-flight symlink and type-collision audit on every installer-owned file
+    # and subdirectory before writing a single byte so a planted symlink or
+    # regular-file collision (R06-N4) cannot corrupt external files or leave a
+    # half-written reinstall.
+    plugin_json_path = destination / "plugin.json"
+    hooks_path = destination / "hooks.json"
+    assets_dir = destination / "assets"
+    logo_path = assets_dir / "logo.svg"
+    scripts_dir = destination / "scripts"
+    hook_shim_path = scripts_dir / "pact-hook.py"
+    mcp_target_path = destination / "mcp_config.json"
+    rules_dir = destination / "rules"
+    rules_path = rules_dir / "AGENTS.md"
+    protocols_dir = destination / "protocols"
+    reference_dir = destination / "reference"
+    agents_dir = destination / "agents"
+    skills_dir = destination / "skills"
+
+    for path, label in (
+        (manifest_path, "manifest"),
+        (config_path, "config"),
+        (plugin_json_path, "plugin manifest"),
+        (hooks_path, "hooks file"),
+        (mcp_target_path, "MCP config"),
+    ):
+        _assert_absent_or_non_dir_file(path, label)
+    for path, label in (
+        (assets_dir, "assets directory"),
+        (scripts_dir, "scripts directory"),
+        (rules_dir, "rules directory"),
+        (protocols_dir, "protocols directory"),
+        (reference_dir, "reference directory"),
+        (agents_dir, "agents directory"),
+        (skills_dir, "skills directory"),
+    ):
+        _assert_absent_or_real_dir(path, label)
+    if assets_dir.is_dir():
+        _assert_absent_or_non_dir_file(logo_path, "plugin logo")
+    if scripts_dir.is_dir():
+        _assert_absent_or_non_dir_file(hook_shim_path, "hook shim")
+    if rules_dir.is_dir():
+        _assert_absent_or_non_dir_file(rules_path, "rules file")
+    source_protocols_dir = resolved_plugin_root / "protocols"
+    if protocols_dir.is_dir() and source_protocols_dir.is_dir():
+        for src_proto in sorted(source_protocols_dir.iterdir(), key=lambda p: p.name):
+            if _is_ignored_vendored_entry(src_proto.name):
+                continue
+            proto_name = _validate_safe_asset_name(src_proto.name, "protocol file")
+            _assert_absent_or_non_dir_file(protocols_dir / proto_name, "protocol file")
+    source_reference_dir = resolved_plugin_root / "reference"
+    if reference_dir.is_dir() and source_reference_dir.is_dir():
+        for src_ref in sorted(source_reference_dir.iterdir(), key=lambda p: p.name):
+            if _is_ignored_vendored_entry(src_ref.name):
+                continue
+            ref_name = _validate_safe_asset_name(src_ref.name, "reference file")
+            _assert_absent_or_non_dir_file(reference_dir / ref_name, "reference file")
+    if agents_dir.is_dir():
+        for persona in playbook.personas:
+            agent_name = _validate_safe_entry_name(persona.name, "agent")
+            _assert_absent_or_non_dir_file(agents_dir / f"{agent_name}.md", "agent file")
+    command_skill_names: list[str] = [
+        _validate_safe_entry_name(command.name, "command skill")
+        for command in playbook.commands
+    ]
+    for prev_cmd in previous_command_skills:
+        validated_prev = _validate_safe_entry_name(prev_cmd, "command skill")
+        if validated_prev not in command_skill_names:
+            command_skill_names.append(validated_prev)
+    if skills_dir.is_dir():
+        for cmd_name in command_skill_names:
+            cmd_dir = skills_dir / cmd_name
+            if include_skills:
+                _assert_absent_or_real_dir(cmd_dir, "command skill directory")
+            else:
+                _assert_not_symlink(cmd_dir, "command skill directory")
+            if cmd_dir.is_dir():
+                _assert_not_symlink(cmd_dir / "SKILL.md", "command skill file")
+                cmd_refs = cmd_dir / "references"
+                _assert_not_symlink(cmd_refs, "command skill references directory")
+                if cmd_refs.is_dir():
+                    _assert_not_symlink(cmd_refs / "full.md", "command skill full reference")
+        for prev_wrapped_name in sorted(previous_wrapped_vendored):
+            validated_wrapped = _validate_safe_entry_name(prev_wrapped_name, "vendored skill")
+            wrapped_dir = skills_dir / validated_wrapped
+            if _is_owned_wrapped_vendored_dir(
+                wrapped_dir, validated_wrapped, previous_wrapped_vendored, previous_source_roots
+            ):
+                _assert_not_symlink(wrapped_dir / "SKILL.md", "vendored skill wrapper")
+                _assert_not_symlink(wrapped_dir / "references", "vendored skill references")
+        for prev_copied_name in sorted(previous_copied_vendored):
+            validated_copied = _validate_safe_entry_name(prev_copied_name, "vendored skill")
+            copied_dir = skills_dir / validated_copied
+            if copied_dir.is_dir() and not copied_dir.is_symlink():
+                _assert_not_symlink(copied_dir / "SKILL.md", "vendored skill file")
+
+    detected_checkout_src = _detect_checkout_src()
+    if scope == "workspace":
+        pinned_python = python or _WORKSPACE_DEFAULT_PYTHON
+        effective_checkout_src: Path | None = None
+        if detected_checkout_src is not None:
+            notes.append(
+                "workspace install omitted machine-local checkout paths "
+                "(_CHECKOUT_SRC/pluginRoot); ensure pact-harness is installed "
+                "in the target Python environment or set PYTHONPATH / PACT_PLUGIN_ROOT"
+            )
+    else:
+        pinned_python = python or preserved_python or sys.executable
+        effective_checkout_src = detected_checkout_src
+
+    fresh_install = existing_manifest is None
+    destination_existed_before = destination.exists()
+    destination_was_empty = (
+        destination_existed_before
+        and destination.is_dir()
+        and not destination.is_symlink()
+        and not any(destination.iterdir())
+    )
+
+    destination = _ensure_contained_dirs(base, rel_parts)
+
+    try:
+        # MIN-06: write an initial valid manifest early on fresh installs so a
+        # mid-install error can never brick retries, and roll back if needed.
+        if fresh_install:
+            initial_manifest = _build_manifest_payload(
+                scope=scope,
+                resolved_plugin_root=resolved_plugin_root,
+                agents=(),
+                command_skills=(),
+                vendored_skills_list=(),
+                copied_vendored_skills=(),
+                owned_skill_files={},
+                wrapped_skills=(),
+                wrapped_vendored_skills=(),
+                bundled_protocols=(),
+                bundled_references=(),
+                include_mcp=include_mcp,
+                include_skills=include_skills,
+            )
+            _write_text_nofollow(
+                manifest_path,
+                json.dumps(initial_manifest, indent=2, sort_keys=True) + "\n",
+            )
+
+        # 1) plugin.json + assets/logo.svg
+        _write_text_nofollow(
+            plugin_json_path,
+            json.dumps(_render_plugin_json(), indent=2) + "\n",
+        )
+        _ensure_real_dir(assets_dir)
+        _write_text_nofollow(logo_path, _PACT_LOGO_SVG)
+
+        # 2) hooks.json at plugin root (NEVER hooks/hooks.json); relative ./scripts/pact-hook.py
+        _write_text_nofollow(
+            hooks_path,
+            json.dumps(_render_hooks_json(pinned_python), indent=2) + "\n",
+        )
+
+        # 3) scripts/pact-hook.py (pure-stdlib fail-closed executable shim)
+        _ensure_real_dir(scripts_dir)
+        _write_text_nofollow(
+            hook_shim_path,
+            _render_hook_shim(effective_checkout_src),
+            mode=0o755,
+        )
+
+        # 4) pact-config.json (omit machine-local pluginRoot on workspace scope)
+        config_payload: dict[str, Any] = {
+            "schemaVersion": SCHEMA_VERSION,
+            "mode": effective_mode,
+            "enforceGates": list(effective_enforce_gates),
+            "gates": dict(sorted(effective_gates.items())),
+            "defaultRole": effective_default_role,
+            "python": pinned_python,
+        }
+        if scope == "global":
+            config_payload["pluginRoot"] = str(resolved_plugin_root)
+        if effective_state_root is not None:
+            config_payload["stateRoot"] = str(effective_state_root)
+        if effective_warm_socket is not None:
+            config_payload["warmSocket"] = str(effective_warm_socket)
+        _write_text_nofollow(
+            config_path,
+            json.dumps(config_payload, indent=2, sort_keys=True) + "\n",
+        )
+
+        # 5) mcp_config.json
+        mcp_config_path: Path | None = mcp_target_path
+        if include_mcp:
+            if scope == "global":
+                mcp_state_root = (
+                    effective_state_root
+                    if effective_state_root is not None
+                    else resolve_state_root(
+                        adapter="antigravity", env=env, home=home
+                    ).path
+                )
+                mcp_payload = _render_mcp_config(
+                    pinned_python,
+                    resolved_plugin_root,
+                    scope="global",
+                    checkout_src=effective_checkout_src,
+                    state_root=effective_state_root,
+                    mcp_state_root=mcp_state_root,
+                )
+            else:
+                mcp_payload = _render_mcp_config(
+                    pinned_python,
+                    None,
+                    scope="workspace",
+                    checkout_src=None,
+                    state_root=effective_state_root,
+                    mcp_state_root=None,
+                )
+            _write_text_nofollow(
+                mcp_config_path,
+                json.dumps(mcp_payload, indent=2) + "\n",
+            )
+        else:
+            _assert_not_symlink(mcp_config_path, "MCP config")
+            if mcp_config_path.is_file():
+                mcp_config_path.unlink()
+            mcp_config_path = None
+
+        # 6) rules/AGENTS.md (plain Markdown, no YAML frontmatter)
+        _ensure_real_dir(rules_dir)
+        _write_text_nofollow(rules_path, rules_text)
+
+        # 6b) Bundled protocols/ and reference/ (real files, zero symlinks, F-07)
+        bundled_protocols: list[str] = []
+        if source_protocols_dir.is_dir():
+            bundled_protocols = _copy_skill_tree(
+                source_protocols_dir,
+                protocols_dir,
+                containment_root=resolved_plugin_root,
+                previous_source_roots=previous_source_roots,
+            )
+            if previous_bundled_protocols:
+                _prune_stale_tracked_files(
+                    protocols_dir, previous_bundled_protocols, bundled_protocols
+                )
+        elif previous_bundled_protocols and protocols_dir.is_dir():
+            _remove_owned_copied_tree(
+                protocols_dir,
+                previous_bundled_protocols,
+                source_roots=previous_source_roots,
+                notes=notes,
+            )
+
+        bundled_references: list[str] = []
+        if source_reference_dir.is_dir():
+            bundled_references = _copy_skill_tree(
+                source_reference_dir,
+                reference_dir,
+                containment_root=resolved_plugin_root,
+                previous_source_roots=previous_source_roots,
+            )
+            if previous_bundled_references:
+                _prune_stale_tracked_files(
+                    reference_dir, previous_bundled_references, bundled_references
+                )
+        elif previous_bundled_references and reference_dir.is_dir():
+            _remove_owned_copied_tree(
+                reference_dir,
+                previous_bundled_references,
+                source_roots=previous_source_roots,
+                notes=notes,
+            )
+
+        # 7) agents/<persona.name>.md (+ prune stale owned agents on upgrade)
+        _ensure_real_dir(agents_dir)
+        generated_agents: list[str] = []
+        portable_ws = scope == "workspace"
+        for persona in playbook.personas:
+            agent_name = _validate_safe_entry_name(persona.name, "agent")
+            agent_path = agents_dir / f"{agent_name}.md"
+            relativized_persona = Persona(
+                name=persona.name,
+                description=persona.description,
+                body=_relativize_plugin_refs(
+                    persona.body,
+                    resolved_plugin_root,
+                    portable_workspace=portable_ws,
+                ),
+                source=persona.source,
+                metadata=persona.metadata,
+            )
+            _write_text_nofollow(
+                agent_path,
+                _render_agent_md(relativized_persona, platform_notes=playbook.platform_notes),
+            )
+            generated_agents.append(agent_name)
+        generated_agent_set = set(generated_agents)
+        for prev_agent in previous_agent_names:
+            validated_agent = _validate_safe_entry_name(prev_agent, "agent")
+            if validated_agent not in generated_agent_set:
+                stale_agent = agents_dir / f"{validated_agent}.md"
+                if stale_agent.is_file() and not stale_agent.is_symlink():
+                    stale_agent.unlink()
+
+        # 8) skills/ (zero symlinks: real copied vendored skills + compiled command skills)
+        copied_vendored: list[str] = []
+        owned_skill_files: dict[str, list[str]] = {}
+        skipped_skills: list[str] = []
+        generated_commands: list[str] = []
+        wrapped_command_skills: list[str] = []
+        wrapped_vendored_skills: list[str] = []
+
+        if include_skills:
+            _ensure_real_dir(skills_dir)
+
+            current_vendored_names: set[str] = set()
+            for skill_dir in source_vendored_skills:
+                skill_name = _validate_safe_entry_name(skill_dir.name, "vendored skill")
+                current_vendored_names.add(skill_name)
+                dest_entry = skills_dir / skill_name
+                skill_md_path = skill_dir / "SKILL.md"
+                front, body = split_frontmatter(skill_md_path.read_text(encoding="utf-8"))
+                needs_wrap = len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+
+                is_tracked_copied = skill_name in previous_copied_vendored
+                is_legacy_wrapped = _is_owned_wrapped_vendored_dir(
+                    dest_entry,
+                    skill_name,
+                    previous_wrapped_vendored,
+                    previous_source_roots,
+                )
+
+                if dest_entry.is_symlink():
+                    if _is_owned_skill_link(dest_entry, previous_source_roots):
+                        dest_entry.unlink()
+                    else:
+                        skipped_skills.append(skill_name)
+                        notes.append(
+                            f"{dest_entry} is a link this installer does not own; left alone"
+                        )
+                        continue
+                elif dest_entry.exists():
+                    if not dest_entry.is_dir():
+                        skipped_skills.append(skill_name)
+                        notes.append(
+                            f"{dest_entry} already exists and is not a directory; left alone"
+                        )
+                        continue
+                    if not is_tracked_copied and not is_legacy_wrapped:
+                        skipped_skills.append(skill_name)
+                        notes.append(
+                            f"{dest_entry} already exists and is not owned by this installer; "
+                            "left alone"
+                        )
+                        continue
+
+                prev_files = previous_owned_skill_files.get(skill_name, ())
+                if not needs_wrap:
+                    if is_legacy_wrapped:
+                        _remove_owned_wrapped_vendored_skill(
+                            dest_entry, previous_source_roots, notes
+                        )
+                    written = _copy_skill_tree(
+                        skill_dir,
+                        dest_entry,
+                        containment_root=skill_dir,
+                        previous_source_roots=previous_source_roots,
+                    )
+                    if prev_files:
+                        _prune_stale_tracked_files(dest_entry, prev_files, written)
+                    copied_vendored.append(skill_name)
+                    owned_skill_files[skill_name] = written
+                else:
+                    written = _install_wrapped_vendored_skill(
+                        source_skill_dir=skill_dir,
+                        dest_skill_dir=dest_entry,
+                        skill_name=skill_name,
+                        frontmatter=front,
+                        body=body,
+                        previous_source_roots=previous_source_roots,
+                        previous_tracked_files=prev_files,
+                        notes=notes,
+                    )
+                    copied_vendored.append(skill_name)
+                    wrapped_vendored_skills.append(skill_name)
+                    owned_skill_files[skill_name] = written
+
+            # Prune stale vendored skills (copied dirs, legacy symlinks & legacy wrapped dirs).
+            for prev_copied in sorted(previous_copied_vendored):
+                validated_copied = _validate_safe_entry_name(prev_copied, "vendored skill")
+                if validated_copied not in current_vendored_names:
+                    _remove_owned_copied_tree(
+                        skills_dir / validated_copied,
+                        previous_owned_skill_files.get(prev_copied, ()),
+                        source_roots=previous_source_roots,
+                        notes=notes,
+                    )
+            for prev_wrapped in sorted(previous_wrapped_vendored):
+                validated_wrapped = _validate_safe_entry_name(prev_wrapped, "vendored skill")
+                if validated_wrapped not in current_vendored_names:
+                    stale_wrapped = skills_dir / validated_wrapped
+                    if _is_owned_wrapped_vendored_dir(
+                        stale_wrapped,
+                        validated_wrapped,
+                        previous_wrapped_vendored,
+                        previous_source_roots,
+                    ):
+                        _remove_owned_wrapped_vendored_skill(
+                            stale_wrapped, previous_source_roots, notes
+                        )
+            for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+                if entry.name not in current_vendored_names and _is_owned_skill_link(
+                    entry, previous_source_roots
+                ):
+                    entry.unlink()
+
+            current_command_names: set[str] = set()
+            for command in playbook.commands:
+                cmd_name = _validate_safe_entry_name(command.name, "command skill")
+                current_command_names.add(cmd_name)
+                cmd_dir = skills_dir / cmd_name
+                _ensure_real_dir(cmd_dir)
+                relativized_cmd = Command(
+                    name=command.name,
+                    description=command.description,
+                    argument_hint=command.argument_hint,
+                    body=_relativize_plugin_refs(
+                        command.body,
+                        resolved_plugin_root,
+                        portable_workspace=portable_ws,
+                    ),
+                    source=command.source,
+                )
+                rendered_skill_md, full_ref_body = _render_command_skill_md(relativized_cmd)
+                if full_ref_body is not None:
+                    refs_dir = cmd_dir / "references"
+                    _ensure_real_dir(refs_dir)
+                    full_ref_path = refs_dir / "full.md"
+                    _write_text_nofollow(full_ref_path, full_ref_body)
+                    wrapper_md = _render_wrapped_skill_md(
+                        name=cmd_name,
+                        description=command.description.strip() or f"PACT {cmd_name} command",
+                        full_body=full_ref_body,
+                        full_ref_rel="references/full.md",
+                    )
+                    _write_text_nofollow(cmd_dir / "SKILL.md", wrapper_md)
+                    wrapped_command_skills.append(cmd_name)
+                else:
+                    _write_text_nofollow(cmd_dir / "SKILL.md", rendered_skill_md)
+                    stale_refs = cmd_dir / "references"
+                    if stale_refs.is_dir() and not stale_refs.is_symlink():
+                        stale_full = stale_refs / "full.md"
+                        if stale_full.is_file() and not stale_full.is_symlink():
+                            stale_full.unlink()
+                        if not any(stale_refs.iterdir()):
+                            stale_refs.rmdir()
+                generated_commands.append(cmd_name)
+
+            # Prune stale command skills removed in a newer PACT version.
+            for prev_cmd in previous_command_skills:
+                validated_prev = _validate_safe_entry_name(prev_cmd, "command skill")
+                if validated_prev not in current_command_names:
+                    _remove_owned_command_skill(skills_dir / validated_prev, notes)
+        else:
+            if skills_dir.is_dir():
+                for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+                    if _is_owned_skill_link(entry, previous_source_roots):
+                        entry.unlink()
+                for prev_copied in sorted(previous_copied_vendored):
+                    validated_copied = _validate_safe_entry_name(prev_copied, "vendored skill")
+                    _remove_owned_copied_tree(
+                        skills_dir / validated_copied,
+                        previous_owned_skill_files.get(prev_copied, ()),
+                        source_roots=previous_source_roots,
+                        notes=notes,
+                    )
+                for prev_wrapped in sorted(previous_wrapped_vendored):
+                    validated_wrapped = _validate_safe_entry_name(
+                        prev_wrapped, "vendored skill"
+                    )
+                    wrapped_dir = skills_dir / validated_wrapped
+                    if _is_owned_wrapped_vendored_dir(
+                        wrapped_dir,
+                        validated_wrapped,
+                        previous_wrapped_vendored,
+                        previous_source_roots,
+                    ):
+                        _remove_owned_wrapped_vendored_skill(
+                            wrapped_dir, previous_source_roots, notes
+                        )
+                for cmd_name in command_skill_names:
+                    _remove_owned_command_skill(skills_dir / cmd_name, notes)
+                if not any(skills_dir.iterdir()):
+                    skills_dir.rmdir()
+            notes.append("skills skipped (--no-skills)")
+
+        for note in playbook.notes:
+            notes.append(f"playbook note: {note}")
+        for warning in playbook.warnings:
+            notes.append(f"playbook warning: {warning}")
+
+        # 9) .pact-antigravity.json manifest (final complete inventory)
+        manifest = _build_manifest_payload(
+            scope=scope,
+            resolved_plugin_root=resolved_plugin_root,
+            agents=generated_agents,
+            command_skills=generated_commands,
+            vendored_skills_list=copied_vendored,
+            copied_vendored_skills=copied_vendored,
+            owned_skill_files=owned_skill_files,
+            wrapped_skills=wrapped_command_skills + wrapped_vendored_skills,
+            wrapped_vendored_skills=wrapped_vendored_skills,
+            bundled_protocols=bundled_protocols,
+            bundled_references=bundled_references,
+            owned_assets=(LOGO_REL_PATH,),
+            include_mcp=include_mcp,
+            include_skills=include_skills,
+        )
+        _write_text_nofollow(
+            manifest_path,
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        )
+    except BaseException:
+        if fresh_install and destination.is_dir() and not destination.is_symlink():
+            if not destination_existed_before:
+                shutil.rmtree(destination, ignore_errors=True)
+            elif destination_was_empty:
+                for child in list(destination.iterdir()):
+                    try:
+                        if child.is_symlink() or not child.is_dir():
+                            child.unlink()
+                        else:
+                            shutil.rmtree(child, ignore_errors=True)
+                    except OSError:
+                        pass
+        raise
+
+    return AntigravityInstallResult(
+        scope=scope,
+        plugin_dir=destination,
+        config_path=config_path,
+        hooks_path=hooks_path,
+        mcp_config_path=mcp_config_path,
+        rules_path=rules_path,
+        mode=effective_mode,
+        enforce_gates=effective_enforce_gates,
+        default_role=effective_default_role,
+        gates=dict(sorted(effective_gates.items())),
+        state_root=effective_state_root,
+        warm_socket=effective_warm_socket,
+        agents=tuple(generated_agents),
+        command_skills=tuple(generated_commands),
+        vendored_skills=tuple(copied_vendored),
+        skipped_skills=tuple(skipped_skills),
+        notes=tuple(notes),
+    )
+
+
+def uninstall_antigravity(
+    *,
+    scope: str = "global",
+    target: Path | str | None = None,
+    antigravity_home: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> AntigravityUninstallResult:
+    """Remove an Antigravity plugin directory created by this installer.
+
+    Refuses symlinked ancestors/targets and unverified or cross-scope manifests,
+    and preserves user-owned entries inside ``skills/`` rather than blindly
+    deleting them with ``shutil.rmtree``.
+    """
+    base, destination, rel_parts = _resolve_base_and_destination(
+        scope=scope,
+        target=target,
+        antigravity_home=antigravity_home,
+        env=env,
+        home=home,
+    )
+    # BLK-06: verify ancestor symlink containment BEFORE any existence check or delete.
+    destination = _assert_contained_destination(base, rel_parts, action="uninstall")
+
+    if not destination.exists():
+        raise AntigravityInstallError(
+            f"{destination} does not exist; nothing installed to remove"
+        )
+    if not destination.is_dir():
+        raise AntigravityInstallError(
+            f"{destination} is not a directory; refusing to remove"
+        )
+
+    manifest_path = destination / MANIFEST_NAME
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise AntigravityInstallError(
+            f"{destination} has no {MANIFEST_NAME}; "
+            "refusing to remove a directory that is not ours"
+        )
+    loaded = _read_and_validate_manifest(manifest_path, expected_scope=scope)
+    if loaded.get("installed") is False:
+        raise AntigravityInstallError(
+            f"{destination} has no installed PACT plugin "
+            "(only preserved non-installer entries remain)"
+        )
+
+    notes: list[str] = []
+    source_roots: list[Path] = []
+    prev_source = loaded.get("sourcePlugin")
+    if isinstance(prev_source, str) and prev_source.strip():
+        source_roots.append(Path(prev_source))
+
+    owned_agents = _extract_manifest_str_list(loaded, "agentNames")
+    owned_commands = _extract_manifest_str_list(loaded, "commandSkillNames")
+    owned_wrapped_vendored = set(
+        _extract_manifest_str_list(loaded, "wrappedVendoredSkillNames")
+    )
+    owned_copied_vendored = _extract_manifest_str_list(loaded, "copiedVendoredSkills")
+    owned_skill_files = _extract_manifest_file_map(loaded, "ownedSkillFiles")
+    owned_protocols = _extract_manifest_str_list(loaded, "bundledProtocols")
+    owned_references = _extract_manifest_str_list(loaded, "bundledReferences")
+
+    # Remove installer-owned root files (never follow symlinks).
+    for root_file in ("plugin.json", "hooks.json", CONFIG_NAME, "mcp_config.json"):
+        file_path = destination / root_file
+        if file_path.is_file() and not file_path.is_symlink():
+            file_path.unlink()
+
+    # FUT-04: remove installer-owned assets (assets/logo.svg) while preserving user files.
+    owned_assets = _extract_manifest_str_list(loaded, "ownedAssets")
+    assets_dir = destination / "assets"
+    if assets_dir.is_dir() and not assets_dir.is_symlink():
+        asset_rel_paths = owned_assets if owned_assets else [LOGO_REL_PATH]
+        for rel_asset in asset_rel_paths:
+            asset_parts = Path(rel_asset).parts
+            if len(asset_parts) != 2 or asset_parts[0] != "assets":
+                continue
+            safe_asset = _validate_safe_entry_name(asset_parts[1], "asset")
+            asset_file = assets_dir / safe_asset
+            if asset_file.is_file() and not asset_file.is_symlink():
+                asset_file.unlink()
+        if not any(assets_dir.iterdir()):
+            assets_dir.rmdir()
+
+    # Remove scripts/pact-hook.py
+    scripts_dir = destination / "scripts"
+    if scripts_dir.is_dir() and not scripts_dir.is_symlink():
+        shim = scripts_dir / "pact-hook.py"
+        if shim.is_file() and not shim.is_symlink():
+            shim.unlink()
+        if not any(scripts_dir.iterdir()):
+            scripts_dir.rmdir()
+
+    # Remove rules/AGENTS.md
+    rules_dir = destination / "rules"
+    if rules_dir.is_dir() and not rules_dir.is_symlink():
+        rules_file = rules_dir / "AGENTS.md"
+        if rules_file.is_file() and not rules_file.is_symlink():
+            rules_file.unlink()
+        if not any(rules_dir.iterdir()):
+            rules_dir.rmdir()
+
+    # Remove owned agents/*.md
+    agents_dir = destination / "agents"
+    if agents_dir.is_dir() and not agents_dir.is_symlink():
+        if owned_agents:
+            for agent_name in owned_agents:
+                safe_name = _validate_safe_entry_name(agent_name, "agent")
+                agent_file = agents_dir / f"{safe_name}.md"
+                if agent_file.is_file() and not agent_file.is_symlink():
+                    agent_file.unlink()
+        else:
+            for agent_file in sorted(agents_dir.glob("*.md")):
+                if agent_file.is_file() and not agent_file.is_symlink():
+                    agent_file.unlink()
+        if not any(agents_dir.iterdir()):
+            agents_dir.rmdir()
+
+    # Remove bundled protocols/ and reference/ while preserving user-added files.
+    protocols_dir = destination / "protocols"
+    if owned_protocols and protocols_dir.is_dir() and not protocols_dir.is_symlink():
+        _remove_owned_copied_tree(
+            protocols_dir,
+            owned_protocols,
+            source_roots=source_roots,
+            notes=notes,
+        )
+    reference_dir = destination / "reference"
+    if owned_references and reference_dir.is_dir() and not reference_dir.is_symlink():
+        _remove_owned_copied_tree(
+            reference_dir,
+            owned_references,
+            source_roots=source_roots,
+            notes=notes,
+        )
+
+    # MIN-04 & F-01: remove only installer-owned skills (copied + legacy links + wrapped + commands)
+    # and preserve user-owned skills.
+    skills_dir = destination / "skills"
+    if skills_dir.is_dir() and not skills_dir.is_symlink():
+        for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+            if _is_owned_skill_link(entry, source_roots):
+                entry.unlink()
+        for copied_name in sorted(set(owned_copied_vendored)):
+            safe_name = _validate_safe_entry_name(copied_name, "vendored skill")
+            _remove_owned_copied_tree(
+                skills_dir / safe_name,
+                owned_skill_files.get(copied_name, ()),
+                source_roots=source_roots,
+                notes=notes,
+            )
+        for wrapped_name in sorted(owned_wrapped_vendored):
+            safe_name = _validate_safe_entry_name(wrapped_name, "vendored skill")
+            wrapped_dir = skills_dir / safe_name
+            if _is_owned_wrapped_vendored_dir(
+                wrapped_dir, safe_name, owned_wrapped_vendored, source_roots
+            ):
+                _remove_owned_wrapped_vendored_skill(wrapped_dir, source_roots, notes)
+        for cmd_name in owned_commands:
+            safe_name = _validate_safe_entry_name(cmd_name, "command skill")
+            _remove_owned_command_skill(skills_dir / safe_name, notes)
+        remaining_skills = sorted(entry.name for entry in skills_dir.iterdir())
+        if not remaining_skills:
+            skills_dir.rmdir()
+        else:
+            notes.append(
+                f"preserved user-owned skills in {skills_dir}: {', '.join(remaining_skills)}"
+            )
+
+    remaining_root = sorted(
+        entry.name for entry in destination.iterdir() if entry.name != MANIFEST_NAME
+    )
+    if not remaining_root:
+        manifest_path.unlink()
+        destination.rmdir()
+    else:
+        # Cold r02 S5: retain a valid empty ownership manifest when user-owned
+        # entries keep destination non-empty so future reinstalls succeed cleanly
+        # without touching the user's preserved skills.
+        stub_manifest = _build_manifest_payload(
+            scope=scope,
+            resolved_plugin_root=prev_source.strip() if isinstance(prev_source, str) else "",
+            agents=(),
+            command_skills=(),
+            vendored_skills_list=(),
+            wrapped_skills=(),
+            wrapped_vendored_skills=(),
+            include_mcp=False,
+            include_skills=False,
+            installed=False,
+        )
+        _write_text_nofollow(
+            manifest_path,
+            json.dumps(stub_manifest, indent=2, sort_keys=True) + "\n",
+        )
+        notes.append(
+            f"left {destination} intact with empty ownership manifest because "
+            f"non-installer entries remain: {', '.join(remaining_root)}"
+        )
+
+    return AntigravityUninstallResult(
+        scope=scope,
+        plugin_dir=destination,
+        removed=True,
+        manifest=loaded,
+        notes=tuple(notes),
+    )

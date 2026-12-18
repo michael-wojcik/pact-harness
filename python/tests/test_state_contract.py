@@ -48,7 +48,7 @@ def test_doc_and_code_rows_match() -> None:
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
     names = [row.path for row in state_contract.CONTRACT]
-    assert len(names) == len(set(names)) == 23
+    assert len(names) == len(set(names)) == 27
     for row in state_contract.CONTRACT:
         assert row.owner in state_contract.OWNERS, row.path
 
@@ -193,6 +193,25 @@ def test_kimi_board_and_journal_resolve_under_the_same_project_root(tmp_path: Pa
         ) == (projects,)
 
 
+def test_antigravity_board_and_journal_resolve_under_the_same_project_root(tmp_path: Path) -> None:
+    projects = tmp_path / "state" / "antigravity" / "board" / "projects"
+    for row_id in ("Antigravity PACT board", "Antigravity canonical HANDOFF journal"):
+        assert state_contract.resolve_row(
+            row_id,
+            state_root=tmp_path / "state",
+            env={},
+            home=tmp_path / "home",
+            cwd=tmp_path / "project",
+        ) == (projects,)
+    assert "antigravity" in state_contract.AUDITOR_ALLOWED_TOP
+    assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17
+    plugin_row = next(
+        row for row in state_contract.CONTRACT if row.path == "Antigravity plugin (host config)"
+    )
+    assert "installer destination override" in plugin_row.mechanism
+    assert "zero external symlinks" in plugin_row.mechanism
+
+
 def test_doctor_flags_a_missing_memory_compat_symlink(tmp_path: Path) -> None:
     state = tmp_path / "state"
     canonical = state / "memory" / "memory.db"
@@ -315,6 +334,20 @@ def test_install_paths_already_follow_pact_home_and_dsh_home(tmp_path: Path) -> 
         "DSH profile (host config)", state_root=state, env={}, home=tmp_path
     ) == (tmp_path / ".dsh" / "profiles",)
 
+    # Antigravity state contract entries bind to the real install resolver and pact-harness dir.
+    from pact_harness.install.antigravity import PLUGIN_NAME, resolve_antigravity_home
+
+    agy_env = {"ANTIGRAVITY_CONFIG_DIR": "~/custom-agy"}
+    assert state_contract.resolve_row(
+        "Antigravity plugin (host config)", state_root=state, env=agy_env, home=tmp_path
+    ) == (resolve_antigravity_home(env=agy_env, home=tmp_path) / "plugins" / PLUGIN_NAME,)
+    assert state_contract.resolve_row(
+        "Antigravity plugin (host config)", state_root=state, env={}, home=tmp_path
+    ) == (tmp_path / ".gemini" / "config" / "plugins" / PLUGIN_NAME,)
+    assert state_contract.resolve_row(
+        "antigravity bridge state", state_root=state, env={}, home=tmp_path
+    ) == (state / "pact-harness",)
+
 
 def test_the_auditor_allowlist_is_bound_to_the_contract() -> None:
     # T-B1: a contract row missing from the auditor, or an auditor top with no
@@ -404,11 +437,26 @@ def test_doctor_reports_the_contract_payload(
 
     monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+    for marker in (
+        "PACT_TEST_MEMORY_DIR",
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONFIG_DIR",
+        "AGY_SESSION_ID",
+        "CLAUDE_PLUGIN_ROOT",
+        "KIMI_PLUGIN_ROOT",
+    ):
+        monkeypatch.delenv(marker, raising=False)
     code = cli.main(["doctor", "--json"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert "compat_root" in payload
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
-    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 23
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 27
     assert payload["contract_artifact"] == "docs/state-contract.md"

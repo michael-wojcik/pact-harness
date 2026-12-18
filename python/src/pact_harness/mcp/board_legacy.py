@@ -1,4 +1,12 @@
-"""Authoritative, containment-safe projection of board state for vendored hooks."""
+"""Authoritative, containment-safe projection of board state for vendored hooks.
+
+Location: python/src/pact_harness/mcp/board_legacy.py
+Summary: Atomically projects canonical MCP board teams and tasks into
+         ``teams/<team>/config.json`` and ``tasks/<team>/<id>.json`` with
+         ``<namespace>/legacy-project.json`` ownership binding, rollback, and
+         Antigravity-only safe adoption of bridge-mirrored team configs.
+Used by: pact_harness.mcp.board (LegacyTransaction).
+"""
 
 from __future__ import annotations
 
@@ -15,12 +23,13 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Mapping
 
-from .board import BoardError
+from .board import BoardError, _validate_namespace
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_LEGACY_BYTES = 32 * 1024 * 1024
 BINDING_VERSION = 1
+ANTIGRAVITY_BRIDGE_MARKER = "antigravity-bridge"
 SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 CONFLICT_MESSAGE = (
     "this legacy root is bound to another canonical project; pass an empty absolute "
@@ -101,10 +110,14 @@ def _team_config(state: Mapping[str, Any], team: Mapping[str, Any]) -> dict[str,
 class LegacyTransaction:
     def __init__(
         self,
-        state_root: Path,
+        state_root: str | Path,
         state: dict[str, Any],
         requested_root: str | None = None,
+        *,
+        namespace: str = "kimi-code",
     ) -> None:
+        self.namespace = _validate_namespace(namespace)
+        self._marker_relative = f"{self.namespace}/legacy-project.json"
         self.state_root = Path(state_root)
         self.state = state
         self.requested_root = requested_root
@@ -124,7 +137,7 @@ class LegacyTransaction:
             self.root = self._select_root()
             try:
                 self.root_fd = os.open(str(self.root_open_path), _dir_flags())
-                self.control_fd = self._open_directory(("kimi-code",), create=True)
+                self.control_fd = self._open_directory((self.namespace,), create=True)
                 self.lock_fd = os.open(
                     "legacy.lock",
                     _file_flags(os.O_RDWR | os.O_CREAT),
@@ -250,7 +263,7 @@ class LegacyTransaction:
         raw = self._read_bytes(self.control_fd, "legacy-project.json")
         if raw is None:
             return None
-        self.snapshots["kimi-code/legacy-project.json"] = raw
+        self.snapshots[self._marker_relative] = raw
         try:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -275,6 +288,50 @@ class LegacyTransaction:
         if self.marker != expected:
             raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
+    def _assert_antigravity_bridge_team(self, teams_fd: int, entry: str) -> None:
+        """Verify that an existing teams/ entry is a real antigravity-bridge mirror."""
+        try:
+            link_info = os.stat(entry, dir_fd=teams_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: teams/{entry}",
+            ) from exc
+        if stat.S_ISLNK(link_info.st_mode):
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: teams/{entry}",
+            )
+        if not stat.S_ISDIR(link_info.st_mode):
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        try:
+            entry_fd = os.open(entry, _dir_flags(), dir_fd=teams_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOTDIR:
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: teams/{entry}",
+            ) from exc
+        try:
+            info = os.fstat(entry_fd)
+            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must be a real 0700 directory: teams/{entry}",
+                )
+            raw = self._read_bytes(entry_fd, "config.json", missing_ok=True)
+        finally:
+            os.close(entry_fd)
+        if raw is None:
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
+        if not isinstance(value, dict) or value.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+
     def _assert_unowned_root(self) -> None:
         for name in ("teams", "tasks"):
             try:
@@ -284,8 +341,14 @@ class LegacyTransaction:
                     continue
                 raise
             try:
-                if os.listdir(descriptor):
-                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+                entries = os.listdir(descriptor)
+                if not entries:
+                    continue
+                if self.namespace == "antigravity" and name == "teams":
+                    for entry in entries:
+                        self._assert_antigravity_bridge_team(descriptor, entry)
+                    continue
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
             finally:
                 os.close(descriptor)
 
@@ -303,7 +366,17 @@ class LegacyTransaction:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
-        if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
+        is_bridge_team_config = (
+            self.namespace == "antigravity"
+            and len(parts) == 3
+            and parts[0] == "teams"
+            and parts[2] == "config.json"
+            and isinstance(value, dict)
+            and value.get("mirroredBy") == ANTIGRAVITY_BRIDGE_MARKER
+        )
+        if not isinstance(value, dict) or (
+            value.get(identity[0]) != identity[1] and not is_bridge_team_config
+        ):
             raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
 
     def _validate_task_population(self, team_name: str, tasks: Mapping[str, Any]) -> None:
@@ -325,7 +398,7 @@ class LegacyTransaction:
         plans: list[tuple[str, bytes, tuple[str, str]]] = []
         owners: dict[str, str] = {}
         assert self.root is not None and self.marker is not None
-        marker_relative = "kimi-code/legacy-project.json"
+        marker_relative = self._marker_relative
         if marker_relative not in self.snapshots:
             plans.append((marker_relative, _encoded(self.marker), ("project_id", self.marker["project_id"])))
         for team in self.state["teams"].values():

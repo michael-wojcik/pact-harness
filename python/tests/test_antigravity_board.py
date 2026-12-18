@@ -1,0 +1,1135 @@
+"""Antigravity MCP PACT board lifecycle, isolation, bridge adoption, and stdio transport.
+
+Location: python/tests/test_antigravity_board.py
+Summary: Verifies the generalized MCP PACT board under ``namespace="antigravity"``
+         (full tool lifecycle, teachback/HANDOFF validation, canonical journal,
+         drain/ack roundtrips, strict namespace & digest isolation, path-traversal
+         rejection, Antigravity-only LegacyTransaction adoption of bridge-mirrored
+         team configs, and real stdio MCP server routing).
+Used by: pytest (Wave 1 WS-2 and full regression suite).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pact_harness.mcp import board_journal
+from pact_harness.mcp.board import (
+    Board,
+    BoardError,
+    _canonical_project,
+    _hook_binding_key,
+    _member_identity,
+    _message_identity,
+    _team_identity,
+    acknowledge_session,
+    drain_session,
+)
+from pact_harness.mcp.board_legacy import LegacyTransaction
+from pact_harness.mcp.board_tools import call_board_tool
+from pact_harness.mcp.tools import ToolOptions
+
+
+def _ok(result: dict[str, Any]) -> dict[str, Any]:
+    assert result["isError"] is False, result["content"][0]["text"]
+    assert result["structuredContent"] == json.loads(result["content"][0]["text"])
+    return result["structuredContent"]
+
+
+def _error(result: dict[str, Any], code: str) -> dict[str, Any]:
+    assert result["isError"] is True, result
+    error = result["structuredContent"]["error"]
+    assert error["code"] == code, error
+    assert error["message"]
+    return error
+
+
+def _teachback(marker: str = "initial", *, include_reconstruction: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "understanding": f"Understand {marker}",
+        "most_likely_wrong": "A boundary could be wrong",
+        "least_confident_item": "The integration assumption",
+        "first_action": "Confirm the interface",
+        "variety_acknowledgment": {
+            "rationale_articulates_this_dispatch": "yes",
+        },
+    }
+    if include_reconstruction:
+        payload["reasoning_reconstruction"] = {
+            "decision_attribution": "The lead chose namespace isolation for containment",
+            "assumption_trace": "Antigravity and Kimi Code run in separate namespaces",
+            "contingency_clause": "Use explicit legacy_root if sharing a state root",
+        }
+    return payload
+
+
+def _handoff(marker: str = "implementation") -> dict[str, Any]:
+    return {
+        "produced": f"Produced {marker}",
+        "decisions": "Kept durable raw evidence under antigravity namespace",
+        "reasoning_chain": "Evidence supports recovery and canonical harvest",
+        "uncertainty": "No areas of uncertainty flagged.",
+        "integration": "The lead accepts the same task",
+        "open_questions": "None.",
+    }
+
+
+def _wait() -> dict[str, str]:
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return {
+        "reason": "awaiting_lead_completion",
+        "expected_resolver": "lead",
+        "since": now,
+        "covers_since": now,
+    }
+
+
+def _write_bridge_team(
+    state_root: Path,
+    team_name: str,
+    *,
+    session_id: str = "bridge-session",
+    mirrored_by: str | None = "antigravity-bridge",
+    extra_entries: bool = True,
+) -> Path:
+    teams_dir = state_root / "teams"
+    team_dir = teams_dir / team_name
+    team_dir.mkdir(parents=True, exist_ok=True)
+    teams_dir.chmod(0o700)
+    team_dir.chmod(0o700)
+    payload: dict[str, Any] = {
+        "name": team_name,
+        "createdAt": 1734500000000,
+        "leadAgentId": f"team-lead@{team_name}",
+        "leadSessionId": session_id,
+        "members": [
+            {
+                "agentId": f"team-lead@{team_name}",
+                "name": "team-lead",
+                "agentType": "team-lead",
+                "joinedAt": 1734500000000,
+                "backendType": "in-process",
+            }
+        ],
+    }
+    if mirrored_by is not None:
+        payload["mirroredBy"] = mirrored_by
+    config_path = team_dir / "config.json"
+    config_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    config_path.chmod(0o600)
+    if extra_entries:
+        (team_dir / ".config.lock").write_bytes(b"")
+        (team_dir / ".config.lock").chmod(0o600)
+        inboxes_dir = team_dir / "inboxes"
+        inboxes_dir.mkdir(exist_ok=True)
+        inboxes_dir.chmod(0o700)
+        inbox_file = inboxes_dir / "team-lead.json"
+        inbox_file.write_text('{"name":"team-lead","messages":[]}\n', encoding="utf-8")
+        inbox_file.chmod(0o600)
+    return config_path
+
+
+@pytest.fixture(autouse=True)
+def hermetic_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "home-sentinel"
+    agy_config = tmp_path / "agy-config-sentinel"
+    pact_home = tmp_path / "pact-home"
+    for directory in (home, agy_config, pact_home):
+        directory.mkdir()
+    for var in (
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "ANTIGRAVITY_SESSION_ID",
+        "AGY_SESSION_ID",
+        "DSH_HOME",
+        "DSH_PROFILE",
+        "DSH_SESSION_ID",
+        "KIMI_CODE_HOME",
+        "KIMI_PLUGIN_ROOT",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_PLUGIN_ROOT",
+        "PACT_ADAPTER",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_config))
+    monkeypatch.setenv("PACT_HOME", str(pact_home))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    yield SimpleNamespace(home=home, agy_config=agy_config, pact_home=pact_home)
+    assert list(home.iterdir()) == []
+    assert list(agy_config.iterdir()) == []
+
+
+def test_full_lifecycle_via_call_board_tool_and_canonical_journal(tmp_path: Path) -> None:
+    project = tmp_path / "project-ag"
+    project.mkdir()
+    state_root = tmp_path / "pact-home"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    # Unsupported non-team-lead identity uses host-agnostic error message.
+    bad_lead = _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "session-ag-1",
+                "team": "pact-ag",
+                "lead_name": "main",
+            },
+            options,
+        ),
+        "unsupported_lead_name",
+    )
+    assert "host lead identity must be team-lead" in bad_lead["message"]
+    assert "Kimi" not in bad_lead["message"]
+
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "session-ag-1",
+                "team": "pact-ag",
+            },
+            options,
+        )
+    )
+    project_id = created["project_id"]
+    state_file = state_root / "antigravity" / "board" / "projects" / project_id / "state.json"
+    assert state_file.is_file()
+    assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(state_file.parent.stat().st_mode) == 0o700
+    assert (state_root / "antigravity" / "legacy-project.json").is_file()
+    assert not (state_root / "kimi-code").exists()
+
+    lead = {
+        "project_dir": str(project),
+        "session_id": "session-ag-1",
+        "team": "pact-ag",
+        "actor": {
+            "role": "lead",
+            "name": created["actor"]["name"],
+            "token": created["token"],
+        },
+    }
+
+    added = _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead, "name": "coder", "agent_type": "pact-backend-coder"},
+            options,
+        )
+    )
+    coder = {
+        **lead,
+        "actor": {
+            "role": "teammate",
+            "name": added["actor"]["name"],
+            "token": added["token"],
+        },
+    }
+    team_view = _ok(call_board_tool("pact_team_get", lead, options))["team"]
+    assert [m["name"] for m in team_view["members"]] == ["coder"]
+
+    # Member remove and reactivate preserves audit history.
+    removed = _ok(call_board_tool("pact_member_remove", {**lead, "name": "coder"}, options))
+    assert removed["removed"]["active"] is False
+    readded = _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead, "name": "coder", "agent_type": "pact-backend-coder"},
+            options,
+        )
+    )
+    coder["actor"]["token"] = readded["token"]
+
+    # High-variety Task A/B teachback and 6-field HANDOFF validation.
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {
+                **lead,
+                "task_id": "task-a",
+                "subject": "coder: TEACHBACK for task-b",
+                "description": "Teachback gate for high-variety task",
+                "owner": "coder",
+            },
+            options,
+        )
+    )
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {
+                **lead,
+                "task_id": "task-b",
+                "subject": "Implement Antigravity board",
+                "description": "Deliver generalized board",
+                "owner": "coder",
+                "metadata": {"variety": {"total": 13}},
+                "blockedBy": ["task-a"],
+            },
+            options,
+        )
+    )
+
+    _error(
+        call_board_tool(
+            "pact_task_update",
+            {**coder, "task_id": "task-a", "metadata": {"teachback_submit": _teachback()}},
+            options,
+        ),
+        "missing_reasoning_reconstruction",
+    )
+    _ok(
+        call_board_tool(
+            "pact_task_update",
+            {
+                **coder,
+                "task_id": "task-a",
+                "status": "in_progress",
+                "metadata": {
+                    "teachback_submit": _teachback(include_reconstruction=True),
+                    "intentional_wait": _wait(),
+                },
+            },
+            options,
+        )
+    )
+    _ok(call_board_tool("pact_task_update", {**lead, "task_id": "task-a", "status": "completed"}, options))
+    _ok(call_board_tool("pact_task_update", {**coder, "task_id": "task-b", "status": "in_progress"}, options))
+
+    _error(
+        call_board_tool(
+            "pact_task_update",
+            {**coder, "task_id": "task-b", "metadata": {"handoff": {"produced": "incomplete"}}},
+            options,
+        ),
+        "invalid_handoff",
+    )
+    _ok(
+        call_board_tool(
+            "pact_task_update",
+            {**coder, "task_id": "task-b", "metadata": {"handoff": _handoff("v1")}},
+            options,
+        )
+    )
+    accepted = _ok(
+        call_board_tool("pact_task_update", {**lead, "task_id": "task-b", "status": "completed"}, options)
+    )
+    assert accepted["task"]["accepted"] is True
+
+    # Canonical session-journal.jsonl lands under antigravity/board/projects/<hash>/sessions/<sid>/.
+    fetched = _ok(call_board_tool("pact_task_get", {**lead, "task_id": "task-b"}, options))
+    journal_path = Path(fetched["journal_path"])
+    expected_dir = board_journal.session_directory(
+        state_root, project_id, "session-ag-1", namespace="antigravity"
+    )
+    assert journal_path == expected_dir / "session-journal.jsonl"
+    assert journal_path.is_file()
+    assert stat.S_IMODE(journal_path.stat().st_mode) == 0o600
+    events = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+    assert any(event["type"] == "task_created" and event["task_id"] == "task-b" for event in events)
+    handoffs = [event for event in events if event["type"] == "agent_handoff"]
+    assert len(handoffs) == 1
+    assert handoffs[0]["handoff"]["produced"] == "Produced v1"
+    assert handoffs[0]["handoff"]["reasoning_chain"] == "Evidence supports recovery and canonical harvest"
+
+    # Message send, list, and ack lifecycle.
+    sent = _ok(
+        call_board_tool(
+            "pact_message_send",
+            {
+                **coder,
+                "to": "team-lead",
+                "message": "[coder->team-lead] HANDOFF ready",
+                "task_id": "task-b",
+                "payload": _handoff("v1"),
+            },
+            options,
+        )
+    )["message"]
+    inbox = _ok(call_board_tool("pact_message_list", lead, options))
+    assert [msg["id"] for msg in inbox["messages"]] == [sent["id"]]
+    _ok(call_board_tool("pact_message_ack", {**lead, "message_ids": [sent["id"]]}, options))
+    assert _ok(call_board_tool("pact_message_list", lead, options))["messages"] == []
+
+
+def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> None:
+    project = tmp_path / "project-drain"
+    project.mkdir()
+    state_root = tmp_path / "pact-home"
+    board = Board(state_root, namespace="antigravity")
+    created = board.create_team(project, "session-drain", "pact-ag")
+    lead = {
+        "project_dir": str(project),
+        "session_id": "session-drain",
+        "team": "pact-ag",
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    coder_a_added = board.add_member(lead, "coder-a", "pact-backend-coder")
+    board.add_member(lead, "coder-b", "pact-backend-coder")
+    coder_a = {
+        **lead,
+        "actor": {"role": "teammate", "name": "coder-a", "token": coder_a_added["token"]},
+    }
+
+    msg_a = board.send_message(lead, to="coder-a", message="Task for coder-a", payload={"slot": "a"})["message"]
+    msg_b = board.send_message(lead, to="coder-b", message="Task for coder-b", payload={"slot": "b"})["message"]
+    msg_lead = board.send_message(coder_a, to="team-lead", message="Report from coder-a")["message"]
+
+    with pytest.raises(BoardError) as ambiguous:
+        drain_session(
+            state_root,
+            project,
+            "session-drain",
+            "pact-backend-coder",
+            namespace="antigravity",
+        )
+    assert ambiguous.value.code == "hook_binding_ambiguous"
+
+    drained_a = drain_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        member_name="coder-a",
+        namespace="antigravity",
+    )
+    assert drained_a["team"] == "pact-ag"
+    assert drained_a["recipient"] == "coder-a"
+    assert drained_a["member_name"] == "coder-a"
+    assert drained_a["profile"] == "pact-backend-coder"
+    assert [m["id"] for m in drained_a["messages"]] == [msg_a["id"]]
+    assert drained_a["messages"][0]["payload"] == {"slot": "a"}
+
+    # Pass tuple to verify Sequence[str] support.
+    acked = acknowledge_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        (msg_a["id"],),
+        member_name="coder-a",
+        namespace="antigravity",
+    )
+    assert acked == {"acknowledged": [msg_a["id"]], "count": 1}
+
+    # coder-a is now empty while coder-b and team-lead retain their unread messages.
+    assert (
+        drain_session(
+            state_root,
+            project,
+            "session-drain",
+            "pact-backend-coder",
+            member_name="coder-a",
+            namespace="antigravity",
+        )["messages"]
+        == []
+    )
+    drained_b = drain_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        member_name="coder-b",
+        namespace="antigravity",
+    )
+    assert [m["id"] for m in drained_b["messages"]] == [msg_b["id"]]
+
+    drained_lead = drain_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-orchestrator",
+        member_name="team-lead",
+        namespace="antigravity",
+    )
+    assert [m["id"] for m in drained_lead["messages"]] == [msg_lead["id"]]
+
+    # Kimi namespace cannot see Antigravity's board state.
+    with pytest.raises(BoardError) as wrong_ns:
+        drain_session(
+            state_root,
+            project,
+            "session-drain",
+            "pact-orchestrator",
+            member_name="team-lead",
+            namespace="kimi-code",
+        )
+    assert wrong_ns.value.code == "state_not_found"
+
+
+def test_strict_namespace_isolation_and_digest_separation(tmp_path: Path) -> None:
+    project = tmp_path / "shared-project"
+    project.mkdir()
+
+    # All 5 digest helpers are domain-separated between kimi-code and antigravity.
+    _, proj_kimi = _canonical_project(project, namespace="kimi-code")
+    _, proj_ag = _canonical_project(project, namespace="antigravity")
+    assert proj_kimi != proj_ag
+
+    _, team_kimi = _team_identity(proj_kimi, "sess-1", "pact-demo", namespace="kimi-code")
+    _, team_ag = _team_identity(proj_kimi, "sess-1", "pact-demo", namespace="antigravity")
+    assert team_kimi != team_ag
+
+    assert _member_identity(team_kimi, "coder", "teammate", namespace="kimi-code") != _member_identity(
+        team_kimi, "coder", "teammate", namespace="antigravity"
+    )
+    assert _message_identity(team_kimi, 1, namespace="kimi-code") != _message_identity(
+        team_kimi, 1, namespace="antigravity"
+    )
+    assert _hook_binding_key("sess-1", "pact-backend-coder", "coder", namespace="kimi-code") != (
+        _hook_binding_key("sess-1", "pact-backend-coder", "coder", namespace="antigravity")
+    )
+
+    # Separate state roots: Antigravity writes 0 files under kimi-code/, and vice versa.
+    ag_state = tmp_path / "state-ag"
+    kimi_state = tmp_path / "state-kimi"
+    ag_created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sess-1", "team": "pact-demo"},
+            ToolOptions(adapter_id="antigravity", state_root=ag_state),
+        )
+    )
+    kimi_created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sess-1", "team": "pact-demo"},
+            ToolOptions(adapter_id="kimi-code", state_root=kimi_state),
+        )
+    )
+    assert ag_created["project_id"] == proj_ag
+    assert kimi_created["project_id"] == proj_kimi
+    assert (ag_state / "antigravity" / "board" / "projects" / proj_ag / "state.json").is_file()
+    assert not (ag_state / "kimi-code").exists()
+    assert (kimi_state / "kimi-code" / "board" / "projects" / proj_kimi / "state.json").is_file()
+    assert not (kimi_state / "antigravity").exists()
+
+    # Shared state root with distinct legacy_roots keeps both namespaces strictly isolated.
+    shared_state = tmp_path / "state-shared"
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sess-1",
+                "team": "pact-demo",
+                "legacy_root": str(tmp_path / "legacy-ag"),
+            },
+            ToolOptions(adapter_id="antigravity", state_root=shared_state),
+        )
+    )
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sess-1",
+                "team": "pact-demo",
+                "legacy_root": str(tmp_path / "legacy-kimi"),
+            },
+            ToolOptions(adapter_id="kimi-code", state_root=shared_state),
+        )
+    )
+    assert (shared_state / "antigravity" / "board" / "projects" / proj_ag / "state.json").is_file()
+    assert (shared_state / "kimi-code" / "board" / "projects" / proj_kimi / "state.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "bad_namespace",
+    [
+        "../escape",
+        "antigravity/../kimi-code",
+        "antigravity/sub",
+        "claude-code",
+        "dsh",
+        "",
+        "   ",
+        None,
+    ],
+)
+def test_invalid_namespace_rejected_across_all_entrypoints(
+    tmp_path: Path, bad_namespace: Any
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    state_root = tmp_path / "invalid-ns-state"
+    state_root.mkdir()
+
+    with pytest.raises(BoardError) as board_exc:
+        Board(state_root, namespace=bad_namespace)
+    assert board_exc.value.code == "invalid_namespace"
+
+    with pytest.raises(BoardError) as drain_exc:
+        drain_session(state_root, project, "s1", "pact-orchestrator", namespace=bad_namespace)
+    assert drain_exc.value.code == "invalid_namespace"
+
+    with pytest.raises(BoardError) as ack_exc:
+        acknowledge_session(
+            state_root, project, "s1", "pact-orchestrator", ["msg_1"], namespace=bad_namespace
+        )
+    assert ack_exc.value.code == "invalid_namespace"
+
+    with pytest.raises(BoardError) as legacy_exc:
+        LegacyTransaction(state_root, {"project": {"id": "p", "canonical_path": str(project)}}, namespace=bad_namespace)
+    assert legacy_exc.value.code == "invalid_namespace"
+
+    with pytest.raises(ValueError, match="unsupported board namespace"):
+        board_journal.session_directory(state_root, "proj", "s1", namespace=bad_namespace)
+
+    assert list(state_root.iterdir()) == []
+
+
+def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project-adopt"
+    project.mkdir()
+    state_root = tmp_path / "pact-home"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    # Pre-seed two bridge-mirrored teams with leadSessionId differing from MCP session_id.
+    first_config = _write_bridge_team(
+        state_root,
+        "session-abcd1234",
+        session_id="sanitized-abcd1234",
+        mirrored_by="antigravity-bridge",
+    )
+    second_config = _write_bridge_team(
+        state_root,
+        "session-efgh5678",
+        session_id="sanitized-efgh5678",
+        mirrored_by="antigravity-bridge",
+    )
+
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "full-uuid-abcd1234",
+                "team": "session-abcd1234",
+            },
+            options,
+        )
+    )
+    assert created["team"]["name"] == "session-abcd1234"
+    marker = json.loads((state_root / "antigravity" / "legacy-project.json").read_text(encoding="utf-8"))
+    assert marker["project_id"] == created["project_id"]
+
+    adopted_first = json.loads(first_config.read_text(encoding="utf-8"))
+    assert adopted_first["leadSessionId"] == "full-uuid-abcd1234"
+    assert "mirroredBy" not in adopted_first
+    assert stat.S_IMODE(first_config.stat().st_mode) == 0o600
+
+    # Transitioning the second pre-existing bridge mirror in the same project also works smoothly.
+    created_second = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "full-uuid-efgh5678",
+                "team": "session-efgh5678",
+            },
+            options,
+        )
+    )
+    assert created_second["team"]["name"] == "session-efgh5678"
+    adopted_second = json.loads(second_config.read_text(encoding="utf-8"))
+    assert adopted_second["leadSessionId"] == "full-uuid-efgh5678"
+    assert "mirroredBy" not in adopted_second
+
+    # Rollback test: failure during canonical commit restores exact pre-adoption bridge bytes.
+    rb_state = tmp_path / "rollback-state"
+    rb_state.mkdir()
+    rb_config = _write_bridge_team(
+        rb_state,
+        "session-rollback",
+        session_id="pre-adoption-sid",
+        mirrored_by="antigravity-bridge",
+    )
+    before_bytes = rb_config.read_bytes()
+
+    def fail_write(_directory_fd: int, _state: dict[str, Any]) -> None:
+        raise OSError("simulated canonical commit failure during adoption")
+
+    monkeypatch.setattr("pact_harness.mcp.board._write_state", fail_write)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "post-adoption-sid",
+                "team": "session-rollback",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=rb_state),
+        ),
+        "board_io_error",
+    )
+    assert rb_config.read_bytes() == before_bytes
+    assert not (rb_state / "antigravity" / "legacy-project.json").exists()
+
+
+def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirror(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project-refuse"
+    project.mkdir()
+
+    # (A) Foreign team config without mirroredBy -> legacy_root_unowned.
+    state_foreign = tmp_path / "state-foreign"
+    foreign_cfg = _write_bridge_team(state_foreign, "foreign-team", mirrored_by=None, extra_entries=False)
+    foreign_before = foreign_cfg.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_foreign),
+        ),
+        "legacy_root_unowned",
+    )
+    assert foreign_cfg.read_bytes() == foreign_before
+
+    # (B) Team config with wrong mirroredBy marker -> legacy_root_unowned.
+    state_wrong_marker = tmp_path / "state-wrong-marker"
+    wrong_cfg = _write_bridge_team(
+        state_wrong_marker, "other-team", mirrored_by="some-other-bridge", extra_entries=False
+    )
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_wrong_marker),
+        ),
+        "legacy_root_unowned",
+    )
+    assert wrong_cfg.is_file()
+
+    # (C) Stray regular file directly in teams/ -> legacy_root_unowned.
+    state_stray = tmp_path / "state-stray"
+    (state_stray / "teams").mkdir(parents=True)
+    (state_stray / "teams").chmod(0o700)
+    stray = state_stray / "teams" / "stray.txt"
+    stray.write_text("foreign\n", encoding="utf-8")
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_stray),
+        ),
+        "legacy_root_unowned",
+    )
+    assert stray.read_text(encoding="utf-8") == "foreign\n"
+
+    # (D) Empty directory in teams/ without config.json -> legacy_root_unowned.
+    state_empty_dir = tmp_path / "state-empty-dir"
+    (state_empty_dir / "teams" / "empty-team").mkdir(parents=True)
+    (state_empty_dir / "teams").chmod(0o700)
+    (state_empty_dir / "teams" / "empty-team").chmod(0o700)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_empty_dir),
+        ),
+        "legacy_root_unowned",
+    )
+
+    # (E) Valid bridge mirror in teams/ PLUS any file in tasks/ -> legacy_root_unowned.
+    state_tasks = tmp_path / "state-tasks"
+    _write_bridge_team(state_tasks, "session-valid")
+    task_dir = state_tasks / "tasks" / "session-valid"
+    task_dir.mkdir(parents=True)
+    (state_tasks / "tasks").chmod(0o700)
+    task_dir.chmod(0o700)
+    task_sentinel = task_dir / "1.json"
+    task_sentinel.write_text('{"id":"1"}\n', encoding="utf-8")
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_tasks),
+        ),
+        "legacy_root_unowned",
+    )
+    assert task_sentinel.read_text(encoding="utf-8") == '{"id":"1"}\n'
+
+    # (F) Symlinked team dir or symlinked config.json -> unsafe_state without reading/touching outside.
+    outside = tmp_path / "outside-bridge.json"
+    outside.write_text('{"mirroredBy":"antigravity-bridge","name":"evil"}\n', encoding="utf-8")
+    state_symlink_cfg = tmp_path / "state-symlink-cfg"
+    link_dir = state_symlink_cfg / "teams" / "session-evil"
+    link_dir.mkdir(parents=True)
+    (state_symlink_cfg / "teams").chmod(0o700)
+    link_dir.chmod(0o700)
+    (link_dir / "config.json").symlink_to(outside)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_symlink_cfg),
+        ),
+        "unsafe_state",
+    )
+    assert outside.read_text(encoding="utf-8") == '{"mirroredBy":"antigravity-bridge","name":"evil"}\n'
+
+    outside_dir = tmp_path / "outside-team-dir"
+    outside_dir.mkdir()
+    outside_dir.chmod(0o700)
+    (outside_dir / "config.json").write_text('{"mirroredBy":"antigravity-bridge"}\n', encoding="utf-8")
+    state_symlink_dir = tmp_path / "state-symlink-dir"
+    (state_symlink_dir / "teams").mkdir(parents=True)
+    (state_symlink_dir / "teams").chmod(0o700)
+    (state_symlink_dir / "teams" / "session-link").symlink_to(outside_dir, target_is_directory=True)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_symlink_dir),
+        ),
+        "unsafe_state",
+    )
+
+    # (G) namespace="kimi-code" MUST still refuse an antigravity-bridge mirrored team!
+    state_kimi_refuse = tmp_path / "state-kimi-refuse"
+    bridge_cfg = _write_bridge_team(state_kimi_refuse, "session-bridge-only")
+    bridge_before = bridge_cfg.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-kimi"},
+            ToolOptions(adapter_id="kimi-code", state_root=state_kimi_refuse),
+        ),
+        "legacy_root_unowned",
+    )
+    assert bridge_cfg.read_bytes() == bridge_before
+    assert not (state_kimi_refuse / "kimi-code" / "legacy-project.json").exists()
+
+
+def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespace(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "stdio-ag-project"
+    plugin = tmp_path / "plugin"
+    project.mkdir()
+    plugin.mkdir()
+    state_root = tmp_path / "stdio-pact-home"
+    env = dict(os.environ)
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pact_harness",
+            "mcp",
+            "serve",
+            "--adapter",
+            "antigravity",
+            "--plugin-root",
+            str(plugin),
+            "--state-root",
+            str(state_root),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    request_id = 0
+
+    def request(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        nonlocal request_id
+        request_id += 1
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps(payload) + "\n")
+        process.stdin.flush()
+        response = json.loads(process.stdout.readline())
+        assert response["id"] == request_id
+        assert "error" not in response, response
+        return response["result"]
+
+    try:
+        assert request("initialize", {})["serverInfo"]["name"] == "pact-harness"
+        created = request(
+            "tools/call",
+            {
+                "name": "pact_team_create",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                },
+            },
+        )
+        assert created["isError"] is False
+        actor = created["structuredContent"]["actor"]
+        token = created["structuredContent"]["token"]
+        task = request(
+            "tools/call",
+            {
+                "name": "pact_task_create",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "task_id": "ag-task",
+                    "subject": "Antigravity stdio task",
+                    "description": "Verify antigravity board namespace via stdio MCP",
+                },
+            },
+        )
+        assert task["isError"] is False
+        assert task["structuredContent"]["task"]["id"] == "ag-task"
+    finally:
+        if process.stdin is not None:
+            process.stdin.close()
+        returncode = process.wait(timeout=30)
+        stderr = process.stderr.read() if process.stderr is not None else ""
+        if returncode != 0:
+            raise AssertionError(stderr)
+
+    ag_states = list(state_root.glob("antigravity/board/projects/*/state.json"))
+    assert len(ag_states) == 1
+    assert stat.S_IMODE(ag_states[0].stat().st_mode) == 0o600
+    assert (state_root / "antigravity" / "legacy-project.json").is_file()
+    assert not (state_root / "kimi-code").exists()
+
+
+def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flush(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live unmocked E2E: antigravity_bridge drains MCP board on SessionStart/PreInvocation/PostInvocation and acks only after stdout flush."""
+    import io
+
+    from pact_harness import paths
+    from pact_harness.adapters.antigravity_bridge import (
+        record_spawned_children,
+        run_cli_hook,
+    )
+
+    root = paths.find_harness_root()
+    assert root is not None
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+
+    # Vendored session_init.py refreshes $HOME/.claude/protocols/pact-plugin on SessionStart;
+    # give the live hook execution its own isolated temp HOME while keeping hermetic_home's
+    # sentinel untouched and never touching the real user HOME.
+    bridge_home = tmp_path / "bridge-home"
+    bridge_home.mkdir()
+    monkeypatch.setenv("HOME", str(bridge_home))
+
+    project = tmp_path / "project-bridge-board"
+    project.mkdir()
+    state_root = tmp_path / "pact-home"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+    root_sid = "conv-root-live-e2e"
+    child_sid = "conv-child-live-e2e"
+
+    # Seed real MCP board team, teammate, and 3 unread messages (zero mocks).
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": root_sid, "team": "pact-live-e2e"},
+            options,
+        )
+    )
+    lead = {
+        "project_dir": str(project),
+        "session_id": root_sid,
+        "team": "pact-live-e2e",
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    added = _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead, "name": "coder-1", "agent_type": "pact-backend-coder"},
+            options,
+        )
+    )
+    coder = {
+        **lead,
+        "actor": {"role": "teammate", "name": "coder-1", "token": added["token"]},
+    }
+
+    msg_ss = _ok(
+        call_board_tool(
+            "pact_message_send",
+            {**coder, "to": "team-lead", "message": "SessionStart board notice"},
+            options,
+        )
+    )["message"]
+
+    # Real pact-config.json pointing at isolated state_root with cold engine.
+    cfg_path = tmp_path / "pact-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "defaultRole": "lead",
+                "pluginRoot": str(plugin),
+                "stateRoot": str(state_root),
+                "python": sys.executable,
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ss_frame = {
+        "hookEventName": "SessionStart",
+        "conversationId": root_sid,
+        "rootConversationId": root_sid,
+        "cwd": str(project),
+        "workspacePaths": [str(project)],
+        "source": "startup",
+    }
+
+    # (1) Simulated stdout write failure MUST leave the drained board message unacked!
+    class _BrokenStdout(io.StringIO):
+        def write(self, _s: str) -> int:
+            raise BrokenPipeError("simulated stdout pipe closed before flush")
+
+    with pytest.raises(BrokenPipeError):
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "SessionStart"],
+            stdin=io.StringIO(json.dumps(ss_frame)),
+            stdout=_BrokenStdout(),
+            stderr=io.StringIO(),
+        )
+    still_unread = _ok(call_board_tool("pact_message_list", lead, options))["messages"]
+    assert [m["id"] for m in still_unread] == [msg_ss["id"]]
+
+    # (2) Working stdout drains on SessionStart AND acknowledges post-flush.
+    out_ss = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "SessionStart"],
+            stdin=io.StringIO(json.dumps(ss_frame)),
+            stdout=out_ss,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    ss_resp = json.loads(out_ss.getvalue())
+    assert any(
+        msg_ss["id"] in step.get("systemMessage", {}).get("systemMessage", "")
+        and "SessionStart board notice"
+        in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in ss_resp.get("injectSteps", [])
+    ), ss_resp
+    assert _ok(call_board_tool("pact_message_list", lead, options))["messages"] == []
+
+    # (3) PreInvocation drains a fresh board message to lead and acks post-flush.
+    msg_pre = _ok(
+        call_board_tool(
+            "pact_message_send",
+            {**coder, "to": "team-lead", "message": "PreInvocation board directive"},
+            options,
+        )
+    )["message"]
+    pre_frame = {
+        "hookEventName": "PreInvocation",
+        "conversationId": root_sid,
+        "rootConversationId": root_sid,
+        "cwd": str(project),
+        "workspacePaths": [str(project)],
+        "invocationNum": 1,
+    }
+    out_pre = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "PreInvocation"],
+            stdin=io.StringIO(json.dumps(pre_frame)),
+            stdout=out_pre,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    pre_resp = json.loads(out_pre.getvalue())
+    assert any(
+        msg_pre["id"] in step.get("systemMessage", {}).get("systemMessage", "")
+        and "PreInvocation board directive"
+        in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in pre_resp.get("injectSteps", [])
+    ), pre_resp
+    assert _ok(call_board_tool("pact_message_list", lead, options))["messages"] == []
+
+    # (4) PostInvocation drains a child teammate's board message using rootConversationId +
+    # parent child-UUID persona mapping, acks post-flush, and a second PostInvocation returns {}.
+    record_spawned_children(
+        state_root,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+        result_text=f"Spawned subagent pact-backend-coder with conversation id: {child_sid}",
+        project_dir=str(project),
+    )
+    msg_post = _ok(
+        call_board_tool(
+            "pact_message_send",
+            {**lead, "to": "coder-1", "message": "PostInvocation wake for coder-1"},
+            options,
+        )
+    )["message"]
+    post_frame = {
+        "hookEventName": "PostInvocation",
+        "conversationId": child_sid,
+        "rootConversationId": root_sid,
+        "cwd": str(project),
+        "workspacePaths": [str(project)],
+    }
+    out_post = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "PostInvocation"],
+            stdin=io.StringIO(json.dumps(post_frame)),
+            stdout=out_post,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    post_resp = json.loads(out_post.getvalue())
+    assert any(
+        msg_post["id"] in step.get("systemMessage", {}).get("systemMessage", "")
+        and "PostInvocation wake for coder-1"
+        in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in post_resp.get("injectSteps", [])
+    ), post_resp
+    assert _ok(call_board_tool("pact_message_list", coder, options))["messages"] == []
+
+    out_post_again = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "PostInvocation"],
+            stdin=io.StringIO(json.dumps(post_frame)),
+            stdout=out_post_again,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_post_again.getvalue()) == {}

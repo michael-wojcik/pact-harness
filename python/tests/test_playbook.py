@@ -126,6 +126,26 @@ def test_platform_notes_explain_the_substitutions(playbook) -> None:
     assert "{team_config_path}" in playbook.platform_notes
 
 
+def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
+    antigravity = compile_playbook(
+        plugin_root(),
+        platform="antigravity",
+        pact_version=pin.pact_version,
+        commit=pin.commit,
+    )
+    notes = antigravity.platform_notes
+    assert antigravity.warnings == ()
+    assert "Team contract (PACT v4.9.5)" in notes
+    assert "{team_config_path}" in notes
+    assert "Boundary drain (PACT v4.9.5)" in notes
+    assert (
+        "boundary-drain: unavailable — mirrored inbox is an existence witness only, "
+        "not populated from native Antigravity messages"
+    ) in notes
+    assert "Peer-wait alarms & roster delivery (PACT v4.9.5)" in notes
+    assert "missed_wake_scan" in notes
+
+
 def test_the_document_serialises(playbook, pin) -> None:
     payload = playbook.to_dict()
     assert payload["v"] == 1

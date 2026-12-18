@@ -132,3 +132,6 @@ jobs:
 
       - name: Doctor at the lowest tier
         run: PYTHONPATH=python/src python -m pact_harness doctor --require-tier T0
+
+      - name: Doctor at Antigravity tier
+        run: PYTHONPATH=python/src python -m pact_harness doctor --adapter antigravity

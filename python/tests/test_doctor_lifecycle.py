@@ -23,6 +23,7 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PACT_HOME", str(state))
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-config"))
     for marker in (
         "PACT_TEST_MEMORY_DIR",
         "CLAUDE_CONFIG_DIR",
@@ -30,6 +31,12 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
         "PACT_ADAPTER",
         "DSH_SESSION_ID",
         "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
     ):
         monkeypatch.delenv(marker, raising=False)
     return home, state
@@ -266,6 +273,19 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["lifecycle"] is not None
     assert payload["wake_ledger"] is not None
     assert payload["agent_memory"] is not None
+
+    # G-61: antigravity also receives the PACT-generic journal block while
+    # keeping DSH-only lifecycle fields null.
+    code = cli.main(["doctor", "--json", "--adapter", "antigravity"])
+    assert code == 0
+    agy_payload = json.loads(capsys.readouterr().out)
+    assert agy_payload["lifecycle"] is None
+    assert agy_payload["wake_ledger"] is None
+    assert agy_payload["agent_memory"] is None
+    assert agy_payload["agent_memory_root"] is None
+    assert isinstance(agy_payload["journal"], dict)
+    assert agy_payload["journal"]["scanned"] is True
+    assert agy_payload["journal"]["journals"] == 0
 
 
 def test_doctor_adapter_auto_detection_is_controlled(
@@ -724,4 +744,35 @@ def test_doctor_journal_has_no_ignore_list_for_the_known_anomaly(
     strict_code, strict = run_doctor(capsys, "--strict-journal")
     assert strict_code == 1
     assert "work_outside_session" in journal_rules(strict["journal"])
+
+
+def test_doctor_reports_stale_antigravity_warm_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-06: doctor wires worker_identity.stale_worker_findings for adapter == 'antigravity'."""
+    from pact_harness import paths
+    from pact_harness.runtime import worker_identity
+
+    _home, state = prepare(tmp_path, monkeypatch)
+    root = paths.find_harness_root()
+    assert root is not None
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+
+    sock = state / "pact-harness" / "antigravity.sock"
+    worker_identity.write_identity_record(sock, plugin)
+    record_path = worker_identity.identity_record_path(sock)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["digest"] = "0" * 64
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(worker_identity, "_pid_owns_record", lambda _rec: True)
+
+    code, payload = run_doctor(capsys, adapter="antigravity")
+    assert code == 0, payload["errors"]
+    assert payload["worker_identity"] is not None
+    assert payload["worker_identity"]["findings"]
+    assert any(
+        item.startswith("stale_worker:") for item in payload["worker_identity"]["findings"]
+    )
+    assert any(item.startswith("stale_worker:") for item in payload["warnings"])
 

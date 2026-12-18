@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1331  # re-measured after rebasing onto current main
+P8_COLLECTED = 1524  # re-measured after Antigravity parity Wave 1+2 (WS-1..WS-4, PACT v4.9.5)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -208,6 +208,7 @@ P8_RELEASE_LINE = "v0.10.0"
 
 #: The P8 delivered tuple, phrased identically on the P8 ledger, the CHANGELOG
 #: and the roadmap P8 row. Written exactly once, at the release record (step 9).
+#: Frozen in Tier 1 now that v0.10.0 is released.
 P8_DELIVERED_TUPLE = (
     f"pre-slice {P8_PRE_SLICE_BASELINE}; slice +{P8_DELIVERED_TEST_DELTA} collected tests; "
     f"{P8_DELIVERED_COLLECTED} collected / {P8_DELIVERED_PASSED} passed + "
@@ -1010,8 +1011,8 @@ def test_the_p8_collected_count_is_self_measured() -> None:
     )
     measured = int(match.group(1))
     assert measured == P8_COLLECTED, (
-        f"the P8 current-tree pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
-        "re-measure and update P8_COLLECTED and the P8 ledger together"
+        f"the P8 collected pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
+        "re-measure and update P8_COLLECTED"
     )
 
 

@@ -1,4 +1,12 @@
-"""Canonical vendored PACT journal events contained by one board project."""
+"""Canonical vendored PACT journal events contained by one board project.
+
+Location: python/src/pact_harness/mcp/board_journal.py
+Summary: Builds canonical session-journal event records and appends pending
+         journal entries safely under ``<state_root>/<namespace>/board/projects/``
+         using dir_fd/O_NOFOLLOW containment and event_id deduplication.
+Used by: pact_harness.mcp.board (task_created_event, agent_handoff_event,
+         flush_pending, session_directory, VALID_NAMESPACES).
+"""
 
 from __future__ import annotations
 
@@ -14,6 +22,13 @@ from typing import Any, Mapping
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
+VALID_NAMESPACES: frozenset[str] = frozenset({"kimi-code", "antigravity"})
+
+
+def _validate_namespace(namespace: str) -> str:
+    if not isinstance(namespace, str) or namespace not in VALID_NAMESPACES:
+        raise ValueError(f"unsupported board namespace: {namespace!r}")
+    return namespace
 
 
 def session_component(session_id: str) -> str:
@@ -22,10 +37,17 @@ def session_component(session_id: str) -> str:
     return f"{safe}-{suffix}"
 
 
-def session_directory(root: Path, project_id: str, session_id: str) -> Path:
+def session_directory(
+    root: str | Path,
+    project_id: str,
+    session_id: str,
+    *,
+    namespace: str = "kimi-code",
+) -> Path:
+    validated = _validate_namespace(namespace)
     return (
         Path(root)
-        / "kimi-code"
+        / validated
         / "board"
         / "projects"
         / project_id
