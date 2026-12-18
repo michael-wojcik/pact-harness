@@ -1,0 +1,5461 @@
+"""Unit and integration tests for the Antigravity adapter and hook bridge."""
+
+from __future__ import annotations
+
+import ast
+import errno
+import io
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pact_harness import paths
+from pact_harness.adapters.antigravity import (
+    ANTIGRAVITY_TOOLS,
+    CANONICAL_TOOL_NAMES,
+    EMITTED_EVENTS,
+    LEAD_AGENT_TYPE,
+    TEAMMATE_FALLBACK_AGENT_TYPE,
+    UNSUPPORTED_EVENTS,
+    UNSUPPORTED_TOOLS,
+    AntigravityAdapter,
+    canonicalize_tool,
+    normalize_events,
+    normalize_tool_arguments,
+    sanitize_session_id,
+)
+from pact_harness.adapters.antigravity_bridge import (
+    ACTIVATION_FILENAME,
+    DEFAULT_ENFORCE_GATES,
+    DEFAULT_MODE,
+    DEFAULT_ROLE,
+    DEFAULT_SPAWN_WINDOW_SECONDS,
+    DEFAULT_WARM_TIMEOUT_S,
+    MAX_CONFIG_BYTES,
+    MAX_QUEUE_BYTES,
+    MAX_QUEUE_STEPS,
+    MAX_ROLES_ENTRIES,
+    MAX_SHADOW_LOG_BYTES,
+    MAX_SHADOW_REASON_CHARS,
+    MAX_STDIN_BYTES,
+    PENDING_LOCK_FILENAME,
+    PENDING_PREFIX,
+    PRE_TOOL_WARM_TIMEOUT_S,
+    ROLES_FILENAME,
+    SHADOW_LOG_FILENAME,
+    AntigravityBridgeError,
+    BridgeConfig,
+    UnsafeStatePathError,
+    _is_bootstrap_prompt_trigger,
+    _is_bootstrap_read_trigger,
+    _is_socket_connect_failure,
+    _validate_warm_socket,
+    any_gate_enforced,
+    append_shadow_log,
+    claim_lead_role,
+    directives_to_inject_steps,
+    drain_pending_steps,
+    enqueue_pending_steps,
+    ensure_team,
+    handle_hook_payload,
+    load_bridge_config,
+    mode_of,
+    pending_queue_path,
+    record_spawn_window,
+    record_team_member,
+    resolve_conversation_role,
+    resolve_session_team_name,
+    roles_state_path,
+    run_cli_hook,
+    should_enforce,
+    team_name_for_session,
+    write_activation_record,
+)
+from pact_harness.adapters.base import AdapterContext, PlatformAdapter
+from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.registry import (
+    ADAPTER_ALIASES,
+    available_adapters,
+    detect_adapter,
+    get_adapter,
+)
+from pact_harness.capabilities import Applies, Capability, Tier, applicability_for
+from pact_harness.contract import (
+    ActorRef,
+    Directive,
+    EnvelopeMeta,
+    EnvelopeV1,
+    EventV1,
+    SessionRef,
+    ToolRef,
+)
+from pact_harness.playbook.compile import compile_playbook
+from pact_harness.playbook.prose_declarations import declarations_for
+from pact_harness.runtime.decode import CONTEXT_MAX_CHARS, SYSTEM_MESSAGE_MAX_CHARS
+from pact_harness.runtime.env import build_hook_env
+from pact_harness.runtime.warm import (
+    RESPONSE_GRACE_S,
+    WarmTransport,
+    default_socket_path,
+    spawn_worker,
+)
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "pact_harness"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_home_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep real vendored hooks from touching the user's real $HOME or ambient env."""
+    fake_home = tmp_path / "_isolated_home"
+    fake_home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    for key in list(os.environ):
+        if key.startswith(("ANTIGRAVITY_", "DSH_", "CLAUDE_", "PACT_")):
+            monkeypatch.delenv(key, raising=False)
+
+
+def plugin_root() -> Path:
+    root = paths.find_harness_root()
+    assert root is not None, "tests must run inside the pact-harness checkout"
+    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert candidate is not None and candidate.is_dir(), (
+        "vendored pact-plugin submodule must be checked out"
+    )
+    return candidate
+
+
+def _base_frame(hook_event: str, **extra: Any) -> dict[str, Any]:
+    frame: dict[str, Any] = {
+        "hookEventName": hook_event,
+        "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        "workspacePaths": ["/workspace/repo"],
+        "transcriptPath": "/workspace/repo/.gemini/antigravity/transcript.jsonl",
+        "cwd": "/workspace/repo",
+    }
+    frame.update(extra)
+    return frame
+
+
+# ─── Adapter ABI, capabilities, registry, imports ────────────────────────────
+
+
+def test_adapter_protocol_and_honest_t2_capabilities() -> None:
+    adapter = AntigravityAdapter()
+    assert isinstance(adapter, PlatformAdapter)
+    assert adapter.id == "antigravity"
+    assert LEAD_AGENT_TYPE == "pact-orchestrator"
+    assert adapter.capabilities.tier is Tier.T2
+
+    expected = frozenset(
+        {
+            Capability.EVENT_SESSION_START,
+            Capability.EVENT_PROMPT_SUBMIT,
+            Capability.EVENT_TOOL_PRE,
+            Capability.EVENT_TOOL_POST,
+            Capability.EVENT_TOOL_FAIL,
+            Capability.EVENT_AGENT_SPAWN_PRE,
+            Capability.EVENT_TURN_STOP,
+            Capability.CONTROL_TOOL_VETO,
+            Capability.CONTROL_TOOL_ASK,
+            Capability.CONTROL_TURN_BLOCK,
+            Capability.UI_CONTEXT_INJECT,
+            Capability.UI_NOTIFY,
+            Capability.NATIVE_MESSAGING,
+            Capability.NATIVE_SKILLS,
+            Capability.NATIVE_COMMANDS,
+            Capability.NATIVE_SUBAGENTS_NAMED,
+        }
+    )
+    assert adapter.capabilities.capabilities == expected
+
+    forbidden = frozenset(
+        {
+            Capability.EVENT_SESSION_END,
+            Capability.EVENT_AGENT_START,
+            Capability.EVENT_AGENT_STOP,
+            Capability.EVENT_AGENT_IDLE,
+            Capability.EVENT_TASK_COMPLETED,
+            Capability.EVENT_COMPACT_PRE,
+            Capability.EVENT_COMPACT_POST,
+            Capability.UI_COMPACT_INSTRUCTIONS,
+            Capability.NATIVE_TASK_BOARD,
+            Capability.NATIVE_TRANSCRIPT,
+            Capability.NATIVE_INSTRUCTION_FILE,
+            Capability.CONTROL_TOOL_CANCEL,
+            Capability.CONTROL_TURN_STEER,
+            Capability.CONTROL_SPAWN_INJECT,
+        }
+    )
+    assert not (adapter.capabilities.capabilities & forbidden)
+
+
+def test_emitted_and_unsupported_events_and_applicability() -> None:
+    emitted_kinds = {item["kind"] for item in EMITTED_EVENTS}
+    assert emitted_kinds == {
+        "session.start",
+        "prompt.submit",
+        "tool.pre",
+        "agent.spawn.pre",
+        "tool.post",
+        "tool.fail",
+        "turn.stop",
+    }
+    unsupported_manifests = {item["manifest"] for item in UNSUPPORTED_EVENTS}
+    assert unsupported_manifests == {
+        "SessionEnd",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "TaskCompleted",
+        "TeammateIdle",
+    }
+    assert len(UNSUPPORTED_EVENTS) == 7
+    assert {item["tool"] for item in UNSUPPORTED_TOOLS} == {"TaskCreate", "TaskUpdate"}
+    assert all(item["capability"] == Capability.NATIVE_TASK_BOARD.value for item in UNSUPPORTED_TOOLS)
+    assert CANONICAL_TOOL_NAMES == frozenset(ANTIGRAVITY_TOOLS.values())
+
+    rows = applicability_for(plugin_root(), AntigravityAdapter().capabilities)
+    assert len(rows) == 29
+    assert sum(1 for row in rows if row.applies is Applies.RUN) == 21
+    assert sum(1 for row in rows if row.applies is Applies.DISABLE) == 8
+
+
+def test_antigravity_modules_import_no_other_concrete_adapter() -> None:
+    forbidden = {
+        "pact_harness.adapters.dsh",
+        "pact_harness.adapters.claude_code",
+        "pact_harness.adapters.portable",
+        "dsh",
+        "claude_code",
+        "portable",
+    }
+    for rel in ("adapters/antigravity.py", "adapters/antigravity_bridge.py"):
+        path = PACKAGE_ROOT / rel
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name not in forbidden, f"{rel} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert mod not in forbidden, f"{rel} imports from {mod}"
+                for alias in node.names:
+                    assert alias.name not in {"dsh", "claude_code", "portable"}
+
+
+def test_registry_wiring_and_detection_precedence() -> None:
+    assert "antigravity" in available_adapters()
+    assert ADAPTER_ALIASES == {"generic": "mcp"}
+    adapter = get_adapter("antigravity")
+    assert isinstance(adapter, AntigravityAdapter)
+    assert adapter.id == "antigravity"
+
+    assert detect_adapter({"PACT_ADAPTER": "antigravity", "DSH_SESSION_ID": "x"}) == "antigravity"
+    assert detect_adapter({"DSH_SESSION_ID": "x", "ANTIGRAVITY_SESSION_ID": "y"}) == "dsh"
+    assert detect_adapter({"DSH_PROFILE": "pact", "ANTIGRAVITY_APP_DATA_DIR": "/a"}) == "dsh"
+    assert detect_adapter({"ANTIGRAVITY_APP_DATA_DIR": "/a", "CLAUDE_PLUGIN_ROOT": "/p"}) == "antigravity"
+    assert detect_adapter({"ANTIGRAVITY_SESSION_ID": "s", "CLAUDE_PLUGIN_ROOT": "/p"}) == "antigravity"
+    assert detect_adapter({"CLAUDE_PLUGIN_ROOT": "/p"}) == "claude-code"
+    assert detect_adapter({}) == "mcp"
+
+
+def test_playbook_compile_antigravity_zero_warnings() -> None:
+    playbook = compile_playbook(plugin_root(), platform="antigravity")
+    assert playbook.warnings == ()
+    assert "run_command" in playbook.platform_notes
+    assert "invoke_subagent" in playbook.platform_notes
+    assert "ToolSearch" in playbook.platform_notes
+    assert "Tier T2" in playbook.platform_notes
+    by_pattern = {d.pattern: d.expected_count for d in declarations_for("antigravity")}
+    assert by_pattern == {"ToolSearch": 15, "python3": 135}
+
+
+def test_legacy_stdin_and_hook_env_match_abi_spec(tmp_path: Path) -> None:
+    adapter = AntigravityAdapter()
+    dsh = DshAdapter()
+    event = EventV1(
+        id="evt-1",
+        kind="tool.pre",
+        at="2026-12-09T00:00:00Z",
+        adapter="antigravity",
+        session=SessionRef(
+            id="sess-1",
+            cwd="/workspace/repo/sub",
+            project_dir="/workspace/repo",
+            transcript_path="/tmp/t.jsonl",
+        ),
+        actor=ActorRef(role="lead", name="lead", id="lead-1", type="pact-orchestrator"),
+        tool=ToolRef(
+            canonical="Bash",
+            native="run_command",
+            input={"CommandLine": "git status", "command": "git status"},
+            call_id="toolu_01",
+        ),
+    )
+    frame = adapter.legacy_stdin(event)
+    assert frame.source == "antigravity-synthesized"
+    assert frame.data == dsh.legacy_stdin(event).data
+
+    ctx = AdapterContext(
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "state",
+        python=sys.executable,
+        harness_pid=9999,
+        base_env={"HOME": str(tmp_path), "CLAUDE_ENV_FILE": "/drop/me"},
+    )
+    produced = adapter.hook_env(event, ctx)
+    expected = build_hook_env(
+        state_root=ctx.state_root,
+        plugin_root=ctx.plugin_root,
+        session_id=event.session.id,
+        project_dir=event.session.project_dir or event.session.cwd,
+        harness_pid=ctx.harness_pid,
+        base_env=ctx.base_env,
+    )
+    assert dict(produced.values) == dict(expected.values)
+    assert produced.suppressed == ("CLAUDE_ENV_FILE", "CLAUDE_CODE_TASK_LIST_ID")
+    assert "CLAUDE_ENV_FILE" not in produced.values
+    assert adapter.render([Directive.allow()], event) == [Directive.allow()]
+
+
+# ─── Tool / argument mapping, session ID, role & event normalization ─────────
+
+
+@pytest.mark.parametrize(
+    ("native", "raw_args", "expected_canonical", "expected_subset"),
+    [
+        ("run_command", {"CommandLine": "pytest -q"}, "Bash", {"command": "pytest -q"}),
+        ("send_command_input", {"Input": "y\n"}, "Bash", {"command": "y\n"}),
+        ("manage_task", {"Action": "send_input", "Input": "git status\n"}, "Bash", {"command": "git status\n"}),
+        ("manage_task", {"action": "send_input", "input": "git status\n"}, "Bash", {"command": "git status\n"}),
+        ("manage_task", {"Action": "list"}, "manage_task", {"Action": "list"}),
+        ("manage_task", {"Action": "status", "TaskId": "t1"}, "manage_task", {"Action": "status"}),
+        ("read_file", {"Path": "/a/b.py"}, "Read", {"file_path": "/a/b.py"}),
+        ("view_file", {"AbsolutePath": "/a/b.py"}, "Read", {"file_path": "/a/b.py"}),
+        ("write_file", {"Path": "/a/b.py", "Content": "x=1"}, "Write", {"file_path": "/a/b.py", "content": "x=1"}),
+        ("write_to_file", {"TargetFile": "/a/b.py", "CodeContent": "x=1"}, "Write", {"file_path": "/a/b.py", "content": "x=1"}),
+        (
+            "edit_file",
+            {"Path": "/a/b.py", "Target": "a", "Replacement": "b"},
+            "Edit",
+            {"file_path": "/a/b.py", "old_string": "a", "new_string": "b", "replace_all": True},
+        ),
+        (
+            "edit_file",
+            {
+                "Path": "/a/b.py",
+                "Edits": [
+                    {"Target": "x", "Replacement": "y"},
+                    {"Target": "z", "Replacement": "w"},
+                ],
+            },
+            "Edit",
+            {"file_path": "/a/b.py", "old_string": "x", "new_string": "y", "replace_all": True},
+        ),
+        (
+            "replace_file_content",
+            {"TargetFile": "/a/b.py", "TargetContent": "a", "ReplacementContent": "b", "AllowMultiple": True},
+            "Edit",
+            {"file_path": "/a/b.py", "old_string": "a", "new_string": "b", "replace_all": True},
+        ),
+        (
+            "multi_replace_file_content",
+            {"TargetFile": "/a/b.py", "ReplacementChunks": [{"TargetContent": "old", "ReplacementContent": "new"}]},
+            "Edit",
+            {"file_path": "/a/b.py", "old_string": "old", "new_string": "new"},
+        ),
+        (
+            "multi_replace_file_content",
+            {
+                "TargetFile": "/a/b.py",
+                "ReplacementChunks": [
+                    {"TargetContent": "a", "ReplacementContent": "b", "AllowMultiple": False},
+                    {"TargetContent": "c", "ReplacementContent": "d", "AllowMultiple": True},
+                ],
+            },
+            "Edit",
+            {"file_path": "/a/b.py", "old_string": "a", "new_string": "b", "replace_all": False},
+        ),
+        ("define_subagent", {"TypeName": "pact-coder", "Role": "coder", "Prompt": "go"}, "define_subagent", {"TypeName": "pact-coder", "Role": "coder", "Prompt": "go"}),
+        ("find_by_name", {"Pattern": "*.py", "SearchDirectory": "/src"}, "Glob", {"pattern": "*.py", "path": "/src"}),
+        ("list_dir", {"DirectoryPath": "/src"}, "Glob", {"path": "/src"}),
+        ("grep_search", {"Query": "TODO", "SearchPath": "/src"}, "Grep", {"pattern": "TODO", "path": "/src"}),
+        ("search_web", {"query": "pact harness"}, "WebSearch", {"query": "pact harness"}),
+        ("google_search", {"queries": ["pact", "antigravity"]}, "WebSearch", {"query": "pact antigravity"}),
+        ("read_url_content", {"Url": "https://example.com"}, "WebFetch", {"url": "https://example.com"}),
+        ("send_message", {"Recipient": "coder", "Message": "hi"}, "SendMessage", {"recipient": "coder", "message": "hi"}),
+        ("ask_question", {"questions": [{"question": "ok?"}]}, "AskUserQuestion", {"questions": [{"question": "ok?"}]}),
+        ("lookup_skill", {"skill_name": "pact-test"}, "Skill", {"skill": "pact-test"}),
+        ("lookup_skills", {"skill_names": ["pact-a", "pact-b"]}, "Skill", {"skill": "pact-a"}),
+        ("custom_mcp_tool", {"foo": "bar"}, "custom_mcp_tool", {"foo": "bar"}),
+    ],
+)
+def test_tool_and_argument_mapping_preserves_native_without_mutating(
+    native: str,
+    raw_args: dict[str, Any],
+    expected_canonical: str,
+    expected_subset: dict[str, Any],
+) -> None:
+    original_snapshot = json.loads(json.dumps(raw_args))
+    canonical = canonicalize_tool(native, raw_args)
+    assert canonical == expected_canonical
+
+    normalized = normalize_tool_arguments(native, raw_args, canonical)
+    # Caller dict never mutated
+    assert raw_args == original_snapshot
+    # Native keys preserved alongside canonical keys
+    for k, v in original_snapshot.items():
+        assert normalized[k] == v
+    for k, v in expected_subset.items():
+        assert normalized[k] == v
+
+
+def test_conversation_id_path_prefix_stripping() -> None:
+    uuid_a = "c1c4a7bf-8247-4aa7-aa39-d62d7a24d9bf"
+    uuid_b = "d2d5b8cf-9358-5bb8-bb4a-e73e8b35ea0c"
+    remote_a = f"v1/default/jetski_remote_agents_3p_devbox/{uuid_a}"
+    remote_b = f"v1/default/jetski_remote_agents_3p_devbox/{uuid_b}"
+    sid_a = sanitize_session_id(remote_a)
+    sid_b = sanitize_session_id(remote_b)
+    assert sid_a == uuid_a
+    assert sid_b == uuid_b
+    assert sid_a != sid_b
+    assert len(sid_a) <= 64
+    assert sanitize_session_id(f"v1/default/{uuid_a}/") == uuid_a
+    assert sanitize_session_id("") == "session"
+    assert sanitize_session_id("///") == "session"
+    assert sanitize_session_id("-starts-with-dash").startswith("x")
+
+
+def test_normalize_session_paths_roles_and_passthrough() -> None:
+    adapter = AntigravityAdapter()
+
+    # cwd fallback to workspacePaths[0], project_dir uses workspacePaths[0]
+    ev = adapter.normalize(
+        {
+            "hookEventName": "SessionStart",
+            "conversationId": "v1/default/org/abc-123",
+            "workspacePaths": ["/ws/root"],
+            "cwd": "",
+            "transcriptPath": "/ws/transcript.jsonl",
+        }
+    )
+    assert ev.kind == "session.start"
+    assert ev.session.id == "abc-123"
+    assert ev.session.cwd == "/ws/root"
+    assert ev.session.project_dir == "/ws/root"
+    assert ev.session.transcript_path == "/ws/transcript.jsonl"
+    assert ev.payload == {"source": "startup"}
+    assert ev.actor.role == "unknown"
+
+    # Explicit cwd under workspacePaths[0]
+    ev2 = adapter.normalize(_base_frame("SessionStart", cwd="/ws/root/sub", workspacePaths=["/ws/root"]))
+    assert ev2.session.cwd == "/ws/root/sub"
+    assert ev2.session.project_dir == "/ws/root"
+
+    # Role resolution precedence
+    assert adapter.normalize(_base_frame("SessionStart", parentConversationId="p1"), default_role="lead").actor.role == "teammate"
+    lead_a = adapter.normalize(_base_frame("SessionStart", agentType="pact-orchestrator"))
+    assert lead_a.actor.role == "lead" and lead_a.actor.type == "pact-orchestrator"
+    lead_b = adapter.normalize(_base_frame("SessionStart", agentType="PACT:pact-orchestrator"))
+    assert lead_b.actor.role == "lead" and lead_b.actor.type == "pact-orchestrator"
+    lead_c = adapter.normalize(_base_frame("SessionStart", role="lead"))
+    assert lead_c.actor.role == "lead" and lead_c.actor.type == "pact-orchestrator"
+    mate_a = adapter.normalize(_base_frame("SessionStart", agentType="pact-coder"))
+    assert mate_a.actor.role == "teammate" and mate_a.actor.type == "pact-coder"
+    mate_b = adapter.normalize(_base_frame("SessionStart", role="teammate"))
+    assert mate_b.actor.role == "teammate"
+    def_lead = adapter.normalize(_base_frame("SessionStart"), default_role="lead")
+    assert def_lead.actor.role == "lead" and def_lead.actor.type == "pact-orchestrator"
+
+    # Already-normalized pact.event.v1 dict passthrough
+    as_dict = ev.to_dict()
+    roundtripped = adapter.normalize(as_dict)
+    assert roundtripped == ev
+    assert normalize_events(as_dict) == [ev]
+
+
+def test_preinvocation_and_posttooluse_and_stop_normalization() -> None:
+    adapter = AntigravityAdapter()
+
+    # PreInvocation invocationNum == 0 and omitted
+    ev0 = adapter.normalize(_base_frame("PreInvocation", invocationNum=0, lastUserInput="Fix bug"))
+    assert ev0.kind == "prompt.submit"
+    assert ev0.payload == {"prompt": "Fix bug"}
+    ev_omitted = adapter.normalize(_base_frame("PreInvocation", lastUserInput="Hi"))
+    assert ev_omitted.kind == "prompt.submit"
+
+    # PreInvocation invocationNum > 0
+    with pytest.raises(ValueError, match="invocationNum=1"):
+        adapter.normalize(_base_frame("PreInvocation", invocationNum=1, lastUserInput="Fix bug"))
+    assert normalize_events(_base_frame("PreInvocation", invocationNum=1, lastUserInput="Fix bug")) == []
+
+    # PostToolUse without error -> tool.post with result=None
+    post_ok = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}},
+        )
+    )
+    assert post_ok.kind == "tool.post"
+    assert post_ok.tool is not None
+    assert post_ok.tool.canonical == "Bash"
+    assert post_ok.tool.result is None
+    assert post_ok.tool.error is None
+
+    # PostToolUse with error -> tool.fail
+    post_err = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            error="exit status 1",
+            toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "false"}},
+        )
+    )
+    assert post_err.kind == "tool.fail"
+    assert post_err.tool is not None
+    assert post_err.tool.error == {"message": "exit status 1"}
+    assert post_err.tool.result is None
+
+    # Stop -> turn.stop
+    stop_ev = adapter.normalize(
+        _base_frame(
+            "Stop",
+            continuationActive=True,
+            terminationReason="NO_TOOL_CALL",
+            fullyIdle=True,
+        )
+    )
+    assert stop_ev.kind == "turn.stop"
+    assert stop_ev.payload["stop_hook_active"] is True
+    assert stop_ev.raw["terminationReason"] == "NO_TOOL_CALL"
+    assert stop_ev.raw["fullyIdle"] is True
+
+
+def test_invoke_subagent_single_and_multi_subagents() -> None:
+    adapter = AntigravityAdapter()
+    frame = _base_frame(
+        "PreToolUse",
+        toolCall={
+            "id": "toolu_sub",
+            "name": "invoke_subagent",
+            "args": {
+                "Subagents": [
+                    {"TypeName": "pact-coder", "Role": "coder", "Prompt": "Build feature"},
+                    {"TypeName": "pact-tester", "Role": "tester", "Prompt": "Test feature"},
+                ]
+            },
+        },
+    )
+
+    single = adapter.normalize(frame, default_role="lead")
+    assert single.kind == "agent.spawn.pre"
+    assert single.tool is None
+    assert single.payload == {
+        "subagent_type": "pact-coder",
+        "name": "coder",
+        "description": "coder",
+        "prompt": "Build feature",
+    }
+
+    many = normalize_events(frame, default_role="lead")
+    assert len(many) == 2
+    assert many[0].kind == "agent.spawn.pre"
+    assert many[1].kind == "agent.spawn.pre"
+    assert many[0].id != many[1].id
+    assert many[0].payload["subagent_type"] == "pact-coder"
+    assert many[0].payload["name"] == "coder"
+    assert many[1].payload["subagent_type"] == "pact-tester"
+    assert many[1].payload["name"] == "tester"
+
+    # legacy_stdin renders canonical Agent call
+    stdin_obj = json.loads(adapter.legacy_stdin(many[1]).data.decode("utf-8"))
+    assert stdin_obj["hook_event_name"] == "PreToolUse"
+    assert stdin_obj["tool_name"] == "Agent"
+    assert stdin_obj["tool_input"]["subagent_type"] == "pact-tester"
+    assert stdin_obj["tool_input"]["name"] == "tester"
+    assert stdin_obj["tool_input"]["prompt"] == "Test feature"
+
+    # PostToolUse on multi-subagent invoke_subagent emits one tool.post per spec
+    post_frame = _base_frame(
+        "PostToolUse",
+        toolCall={
+            "id": "toolu_sub",
+            "name": "invoke_subagent",
+            "args": {
+                "Subagents": [
+                    {"TypeName": "pact-coder", "Role": "coder", "Prompt": "Build feature"},
+                    {"TypeName": "pact-tester", "Role": "tester", "Prompt": "Test feature"},
+                ]
+            },
+        },
+    )
+    post_many = normalize_events(post_frame, default_role="lead")
+    assert len(post_many) == 2
+    assert [ev.kind for ev in post_many] == ["tool.post", "tool.post"]
+    assert post_many[0].id != post_many[1].id
+    assert post_many[0].tool is not None and post_many[1].tool is not None
+    assert post_many[0].tool.canonical == "Agent"
+    assert post_many[1].tool.canonical == "Agent"
+    assert post_many[0].tool.input["subagent_type"] == "pact-coder"
+    assert post_many[0].tool.input["name"] == "coder"
+    assert post_many[1].tool.input["subagent_type"] == "pact-tester"
+    assert post_many[1].tool.input["name"] == "tester"
+
+    # PostToolUse failure on multi-subagent invoke_subagent emits tool.fail per spec
+    post_fail_many = normalize_events({**post_frame, "error": "spawn failed"}, default_role="lead")
+    assert len(post_fail_many) == 2
+    assert [ev.kind for ev in post_fail_many] == ["tool.fail", "tool.fail"]
+    assert post_fail_many[1].tool is not None
+    assert post_fail_many[1].tool.error == {"message": "spawn failed"}
+
+    # pact-secretary with title-case Antigravity Role canonicalizes name="secretary"
+    sec_frame = _base_frame(
+        "PreToolUse",
+        toolCall={
+            "id": "toolu_sec",
+            "name": "invoke_subagent",
+            "args": {
+                "TypeName": "pact-secretary",
+                "Role": "Session Secretary",
+                "Prompt": "Deliver session briefing",
+            },
+        },
+    )
+    sec_ev = adapter.normalize(sec_frame, default_role="lead")
+    assert sec_ev.payload["subagent_type"] == "pact-secretary"
+    assert sec_ev.payload["name"] == "secretary"
+    assert sec_ev.payload["description"] == "Session Secretary"
+
+
+# ─── Bridge: mode table, strict protojson, pending queue, symlinks, activation ─
+
+
+def test_mode_resolution_table_matches_dsh_decisions() -> None:
+    # Default shadow + enforce_gates=("git_commit_check",)
+    default_cfg = BridgeConfig()
+    assert default_cfg.mode == DEFAULT_MODE == "shadow"
+    assert default_cfg.enforce_gates == DEFAULT_ENFORCE_GATES == ("git_commit_check",)
+    assert mode_of("git_commit_check", default_cfg) == "enforce"
+    assert mode_of("merge_guard_pre", default_cfg) == "shadow"
+    assert mode_of("pact-harness", default_cfg) == "enforce"
+    assert any_gate_enforced(default_cfg) is True
+
+    # Shadow with empty enforce_gates
+    pure_shadow = BridgeConfig(mode="shadow", enforce_gates=())
+    assert mode_of("git_commit_check", pure_shadow) == "shadow"
+    assert mode_of("pact-harness", pure_shadow) == "shadow"
+    assert any_gate_enforced(pure_shadow) is False
+
+    # Off mode does NOT promote enforce_gates, but explicit gates[rule] wins
+    off_cfg = BridgeConfig(mode="off", enforce_gates=("git_commit_check",))
+    assert mode_of("git_commit_check", off_cfg) == "off"
+    assert mode_of("pact-harness", off_cfg) == "off"
+    assert any_gate_enforced(off_cfg) is False
+
+    off_with_override = BridgeConfig(
+        mode="off",
+        enforce_gates=(),
+        gates={"merge_guard_pre": "enforce"},
+    )
+    assert mode_of("merge_guard_pre", off_with_override) == "enforce"
+    assert mode_of("git_commit_check", off_with_override) == "off"
+    assert mode_of("pact-harness", off_with_override) == "enforce"
+    assert should_enforce("pact-harness", off_with_override) is True
+
+    # Explicit gates[rule] overrides both shadow enforce_gates and global enforce
+    demoted = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"git_commit_check": "shadow"},
+    )
+    assert mode_of("git_commit_check", demoted) == "shadow"
+    assert any_gate_enforced(demoted) is False
+
+    enforce_with_off = BridgeConfig(
+        mode="enforce",
+        gates={"worktree_guard": "off", "merge_guard_pre": "shadow"},
+    )
+    assert mode_of("worktree_guard", enforce_with_off) == "off"
+    assert mode_of("merge_guard_pre", enforce_with_off) == "shadow"
+    assert mode_of("git_commit_check", enforce_with_off) == "enforce"
+
+
+def test_strict_protojson_output_keys_for_all_five_events(tmp_path: Path) -> None:
+    state_root = tmp_path / "state"
+    cfg = BridgeConfig(mode="enforce", default_role="lead", state_root=state_root)
+
+    # 0. Default BridgeConfig has default_role="unknown": untyped SessionStart
+    # stays quiet ({}), writes activation, and skips evaluator & team mirror.
+    default_unknown_cfg = BridgeConfig(mode="enforce", state_root=tmp_path / "state-unk")
+    assert default_unknown_cfg.default_role == DEFAULT_ROLE == "unknown"
+    unk_calls: list[EventV1] = []
+    unk_ss = handle_hook_payload(
+        _base_frame("SessionStart"),
+        default_unknown_cfg,
+        evaluator=lambda e: (unk_calls.append(e) or [Directive.inject("should not run", target="user", source="pact")]),
+    )
+    assert unk_ss == {}
+    assert unk_calls == []
+    assert (tmp_path / "state-unk" / "pact-harness" / ACTIVATION_FILENAME).is_file()
+    assert not (tmp_path / "state-unk" / "teams").exists()
+
+    # 1. SessionStart (lead): only {} or {"injectSteps": [...]}
+    ss_empty = handle_hook_payload(
+        _base_frame("SessionStart"), cfg, evaluator=lambda _e: [Directive.silent()]
+    )
+    assert ss_empty == {}
+    ss_out = handle_hook_payload(
+        _base_frame("SessionStart"),
+        cfg,
+        evaluator=lambda _e: [
+            Directive.inject("ctx text", target="user", source="pact"),
+            Directive.notify("notice text", level="warning"),
+        ],
+    )
+    assert set(ss_out.keys()) == {"injectSteps"}
+    assert ss_out["injectSteps"] == [
+        {"systemMessage": {"systemMessage": "ctx text"}},
+        {"systemMessage": {"systemMessage": "notice text"}},
+    ]
+    for step in ss_out["injectSteps"]:
+        assert "metadata" not in step["systemMessage"]
+
+    # 2. PreInvocation: {} / {"injectSteps"} / {"injectSteps", "terminationBehavior"}
+    pi_empty = handle_hook_payload(
+        _base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"),
+        cfg,
+        evaluator=lambda _e: [Directive.silent()],
+    )
+    assert pi_empty == {}
+
+    pi_inject = handle_hook_payload(
+        _base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"),
+        cfg,
+        evaluator=lambda _e: [Directive.inject("remember", target="user", source="pact")],
+    )
+    assert set(pi_inject.keys()) == {"injectSteps"}
+    assert "terminationBehavior" not in pi_inject
+
+    pi_block = handle_hook_payload(
+        _base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"),
+        cfg,
+        evaluator=lambda _e: [Directive.deny("bootstrap required", rule="bootstrap_prompt_gate")],
+    )
+    assert set(pi_block.keys()) == {"injectSteps", "terminationBehavior"}
+    assert pi_block["terminationBehavior"] == "terminate"
+    assert {"errorMessage": {"userMessage": "bootstrap required"}} in pi_block["injectSteps"]
+
+    # 3. PreToolUse: {"decision": "allow"|"deny"|"ask", optional "reason"}
+    pre_frame = _base_frame(
+        "PreToolUse",
+        toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}},
+    )
+    pre_allow = handle_hook_payload(pre_frame, cfg, evaluator=lambda _e: [Directive.allow()])
+    assert pre_allow == {"decision": "allow"}
+
+    pre_deny = handle_hook_payload(
+        pre_frame,
+        cfg,
+        evaluator=lambda _e: [Directive.deny("secret staged", rule="git_commit_check")],
+    )
+    assert set(pre_deny.keys()) == {"decision", "reason"}
+    assert pre_deny == {"decision": "deny", "reason": "secret staged"}
+
+    pre_ask = handle_hook_payload(
+        pre_frame,
+        cfg,
+        evaluator=lambda _e: [Directive.ask("confirm?")],
+    )
+    assert set(pre_ask.keys()) == {"decision", "reason"}
+    assert pre_ask == {"decision": "ask", "reason": "confirm?"}
+
+    # G-47: shadowed deny BEFORE enforced deny must still deny
+    shadow_cfg = BridgeConfig(
+        mode="shadow", enforce_gates=("git_commit_check",), state_root=state_root
+    )
+    pre_multi = handle_hook_payload(
+        pre_frame,
+        shadow_cfg,
+        evaluator=lambda _e: [
+            Directive.deny("bootstrap not run", rule="bootstrap_gate"),
+            Directive.deny("secret found", rule="git_commit_check"),
+        ],
+    )
+    assert pre_multi == {"decision": "deny", "reason": "secret found"}
+
+    # Shadowed deny -> allow + shadow log
+    pre_shadow = handle_hook_payload(
+        pre_frame,
+        shadow_cfg,
+        evaluator=lambda _e: [Directive.deny("force push", rule="merge_guard_pre")],
+    )
+    assert pre_shadow == {"decision": "allow"}
+    shadow_log = state_root / "pact-harness" / SHADOW_LOG_FILENAME
+    assert shadow_log.is_file()
+    entries = [json.loads(line) for line in shadow_log.read_text(encoding="utf-8").splitlines()]
+    assert any(e["gate"] == "merge_guard_pre" and e["reason"] == "force push" for e in entries)
+
+    # 4. PostToolUse: ALWAYS {} (even with inject/notify directives)
+    post_frame = _base_frame(
+        "PostToolUse",
+        toolCall={"id": "t1", "name": "edit_file", "args": {"Path": "/workspace/repo/a.py"}},
+    )
+    post_out = handle_hook_payload(
+        post_frame,
+        cfg,
+        evaluator=lambda _e: [Directive.inject("post note", target="step", source="pact")],
+    )
+    assert post_out == {}
+
+    # 5. Stop: {"decision": "continue", "reason": ...} or {}
+    stop_frame = _base_frame("Stop", continuationActive=False, terminationReason="NO_TOOL_CALL")
+    stop_continue = handle_hook_payload(
+        stop_frame,
+        cfg,
+        evaluator=lambda _e: [Directive.block("bg job running", gate="stop_background_gate")],
+    )
+    assert set(stop_continue.keys()) == {"decision", "reason"}
+    assert stop_continue == {"decision": "continue", "reason": "bg job running"}
+
+    # Stop with continuationActive=True never loops
+    stop_active = handle_hook_payload(
+        _base_frame("Stop", continuationActive=True, terminationReason="NO_TOOL_CALL"),
+        cfg,
+        evaluator=lambda _e: [Directive.block("bg job running", gate="stop_background_gate")],
+    )
+    assert stop_active == {}
+
+    # Stop shadowed block logs and returns {}
+    stop_shadow = handle_hook_payload(
+        stop_frame,
+        shadow_cfg,
+        evaluator=lambda _e: [Directive.block("bg job shadow", gate="stop_background_gate")],
+    )
+    assert stop_shadow == {}
+    entries = [json.loads(line) for line in shadow_log.read_text(encoding="utf-8").splitlines()]
+    assert any(e["gate"] == "stop_background_gate" and e["kind"] == "block" for e in entries)
+
+
+def test_posttooluse_pending_queue_drains_on_preinvocation_and_refuses_symlinks(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    cfg = BridgeConfig(mode="shadow", state_root=state_root)
+    conv_id = "v1/default/devbox/11111111-2222-3333-4444-555555555555"
+
+    # PostToolUse queues visible inject + notify steps
+    post_out = handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            toolCall={"id": "t1", "name": "edit_file", "args": {"Path": "/workspace/repo/a.py"}},
+        ),
+        cfg,
+        evaluator=lambda _e: [
+            Directive.inject("step ctx", target="step", source="pact"),
+            Directive.notify("step warn", level="warning"),
+        ],
+    )
+    assert post_out == {}
+
+    q_path = pending_queue_path(state_root, conv_id)
+    assert q_path.name == f"{PENDING_PREFIX}11111111-2222-3333-4444-555555555555.jsonl"
+    assert q_path.is_file()
+    assert stat.S_IMODE(q_path.stat().st_mode) == 0o600
+
+    # Follow-up PreInvocation (invocationNum == 1) drains queue WITHOUT calling evaluator
+    eval_calls: list[EventV1] = []
+    pi1 = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=conv_id, invocationNum=1),
+        cfg,
+        evaluator=lambda e: (eval_calls.append(e) or []),
+    )
+    assert eval_calls == []
+    assert pi1 == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": "step ctx"}},
+            {"systemMessage": {"systemMessage": "step warn"}},
+        ]
+    }
+    assert not q_path.exists()
+
+    # Second PreInvocation returns {} (atomic drain happened once)
+    pi2 = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=conv_id, invocationNum=2),
+        cfg,
+        evaluator=lambda e: (eval_calls.append(e) or []),
+    )
+    assert pi2 == {}
+
+    # Symlink refusal on queue file
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-touch", encoding="utf-8")
+    q_path.symlink_to(victim)
+    with pytest.raises(UnsafeStatePathError):
+        enqueue_pending_steps(state_root, conv_id, [{"systemMessage": {"systemMessage": "bad"}}])
+    with pytest.raises(UnsafeStatePathError):
+        drain_pending_steps(state_root, conv_id)
+    assert victim.read_text(encoding="utf-8") == "do-not-touch"
+    q_path.unlink()
+
+    # Symlink refusal on state dir
+    sym_state = tmp_path / "sym-state"
+    sym_state.mkdir()
+    victim_dir = tmp_path / "victim-dir"
+    victim_dir.mkdir()
+    (sym_state / "pact-harness").symlink_to(victim_dir)
+    with pytest.raises(UnsafeStatePathError):
+        enqueue_pending_steps(sym_state, conv_id, [{"systemMessage": {"systemMessage": "bad"}}])
+    with pytest.raises(UnsafeStatePathError):
+        drain_pending_steps(sym_state, conv_id)
+    assert list(victim_dir.iterdir()) == []
+
+
+def test_session_start_writes_activation_record(tmp_path: Path) -> None:
+    state_root = tmp_path / "state"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"worktree_guard": "enforce"},
+        default_role="lead",
+        state_root=state_root,
+    )
+    out = handle_hook_payload(
+        _base_frame("SessionStart"),
+        cfg,
+        evaluator=lambda _e: [Directive.silent()],
+    )
+    assert out == {}
+    act_path = state_root / "pact-harness" / ACTIVATION_FILENAME
+    assert act_path.is_file()
+    assert stat.S_IMODE(act_path.stat().st_mode) == 0o600
+    record = json.loads(act_path.read_text(encoding="utf-8"))
+    assert record["schemaVersion"] == 1
+    assert record["adapter"] == "antigravity"
+    assert record["mode"] == "shadow"
+    assert record["enforceGates"] == ["git_commit_check"]
+    assert record["gates"] == {"worktree_guard": "enforce"}
+    assert record["defaultRole"] == "lead"
+    assert record["activatedAt"].endswith("Z")
+
+    # Also test direct writer refuses symlink
+    victim = tmp_path / "act-victim.json"
+    victim.write_text("keep", encoding="utf-8")
+    act_path.unlink()
+    act_path.symlink_to(victim)
+    with pytest.raises(UnsafeStatePathError):
+        write_activation_record(state_root, cfg)
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_warm_worker_success_and_fail_closed_on_worker_error(tmp_path: Path) -> None:
+    state_root = tmp_path / "state"
+    # macOS TMPDIR paths under /private/var/folders/... can exceed the 104-byte
+    # AF_UNIX sun_path limit, so host the test sockets under a short /tmp dir.
+    with tempfile.TemporaryDirectory(prefix="pact-sock-", dir="/tmp") as sock_dir_str:
+        sock_dir = Path(sock_dir_str)
+        sock_ok = sock_dir / "ok.sock"
+
+        # Mock warm worker returning a valid envelope with a deny
+        envelope = EnvelopeV1(
+            meta=EnvelopeMeta(hook="git_commit_check", event="tool.pre", adapter="antigravity", tier=Tier.T2),
+            directives=(Directive.deny("mock warm deny", rule="git_commit_check"),),
+        )
+
+        def serve_once(sock_path: Path, response_obj: dict[str, Any]) -> threading.Thread:
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(1)
+
+            def run() -> None:
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        data = b""
+                        while b"\n" not in data:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                break
+                            data += chunk
+                        conn.sendall((json.dumps(response_obj) + "\n").encode("utf-8"))
+                finally:
+                    srv.close()
+
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            return thread
+
+        t_ok = serve_once(sock_ok, {"type": "evaluate", "status": "ok", "envelope": envelope.to_dict()})
+        cfg_ok = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            state_root=state_root,
+            warm_socket=sock_ok,
+        )
+        pre_frame = _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        )
+        res_ok = handle_hook_payload(pre_frame, cfg_ok)
+        t_ok.join(timeout=5)
+        assert res_ok == {"decision": "deny", "reason": "mock warm deny"}
+
+        # Mock warm worker returning an error -> fail closed on PreToolUse when any gate enforced
+        sock_err = sock_dir / "err.sock"
+        t_err = serve_once(sock_err, {"type": "evaluate", "status": "error", "error": "worker crashed"})
+        cfg_err = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            state_root=state_root,
+            warm_socket=sock_err,
+        )
+        res_err = handle_hook_payload(pre_frame, cfg_err)
+        t_err.join(timeout=5)
+        assert res_err["decision"] == "deny"
+        assert "PACT harness unavailable:" in res_err["reason"]
+        assert "worker crashed" in res_err["reason"]
+
+        # Same worker error via run_cli_hook exits 0 with strict deny JSON!
+        sock_err2 = sock_dir / "err2.sock"
+        t_err2 = serve_once(sock_err2, {"type": "evaluate", "status": "error", "error": "boom"})
+        cfg_file = tmp_path / "pact-config.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "enforceGates": ["git_commit_check"],
+                    "stateRoot": str(state_root),
+                    "warmSocket": str(sock_err2),
+                }
+            ),
+            encoding="utf-8",
+        )
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        code = run_cli_hook(
+            ["--config", str(cfg_file)],
+            stdin=io.StringIO(json.dumps(pre_frame)),
+            stdout=stdout_buf,
+            stderr=stderr_buf,
+        )
+        t_err2.join(timeout=5)
+        assert code == 0
+        lines = stdout_buf.getvalue().splitlines()
+        assert len(lines) == 1
+        parsed = json.loads(lines[0])
+        assert parsed["decision"] == "deny"
+        assert "PACT harness unavailable:" in parsed["reason"]
+
+
+def test_load_bridge_config_and_cli_hook_error_handling(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "pact-config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {"worktree_guard": "enforce"},
+                "defaultRole": "unknown",
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(tmp_path / "state"),
+                "python": sys.executable,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_bridge_config(cfg_file)
+    assert loaded.mode == "shadow"
+    assert loaded.enforce_gates == ("git_commit_check",)
+    assert loaded.gates == {"worktree_guard": "enforce"}
+    assert loaded.default_role == "unknown"
+    assert loaded.plugin_root == plugin_root()
+
+    # Corrupt config on PreToolUse -> fail closed with exit 0
+    bad_cfg = tmp_path / "bad.json"
+    bad_cfg.write_text("{not-json", encoding="utf-8")
+    out = io.StringIO()
+    err = io.StringIO()
+    pre = _base_frame("PreToolUse", toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}})
+    rc = run_cli_hook(["--config", str(bad_cfg)], stdin=io.StringIO(json.dumps(pre)), stdout=out, stderr=err)
+    assert rc == 0
+    assert json.loads(out.getvalue())["decision"] == "deny"
+
+    # Malformed stdin -> {} and exit 0
+    out2 = io.StringIO()
+    err2 = io.StringIO()
+    rc2 = run_cli_hook(["--config", str(cfg_file)], stdin=io.StringIO("{broken"), stdout=out2, stderr=err2)
+    assert rc2 == 0
+    assert json.loads(out2.getvalue()) == {}
+
+
+# ─── Real vendored hook integration tests ────────────────────────────────────
+
+
+def _init_git_repo(repo_dir: Path) -> None:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True, env=env)
+    (repo_dir / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=repo_dir, check=True, env=env)
+
+
+def test_real_vendored_git_commit_check_blocks_staged_secret_via_run_command(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+
+    # Stage a .env file with a secret
+    (repo / ".env").write_text("OPENAI_API_KEY=sk-1234567890abcdef1234567890abcdef\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=repo, check=True)
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    frame = _base_frame(
+        "PreToolUse",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "toolu_commit",
+            "name": "run_command",
+            "args": {"CommandLine": "git commit -m 'add env'"},
+        },
+    )
+    out = io.StringIO()
+    err = io.StringIO()
+    rc = run_cli_hook(
+        [
+            "--plugin-root",
+            str(plugin_root()),
+            "--state-root",
+            str(state_root),
+            "--python",
+            sys.executable,
+        ],
+        stdin=io.StringIO(json.dumps(frame)),
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == 0
+    decision = json.loads(out.getvalue())
+    assert decision["decision"] == "deny"
+    assert ".env" in decision["reason"] or "SACROSANCT" in decision["reason"]
+
+    # Benign command is allowed
+    benign = _base_frame(
+        "PreToolUse",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "toolu_echo",
+            "name": "run_command",
+            "args": {"CommandLine": "echo ok"},
+        },
+    )
+    assert handle_hook_payload(benign, cfg) == {"decision": "allow"}
+
+
+def test_real_vendored_merge_guard_pre_force_push_shadow_vs_enforce(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+
+    frame = _base_frame(
+        "PreToolUse",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "toolu_push",
+            "name": "run_command",
+            "args": {"CommandLine": "git push --force origin main"},
+        },
+    )
+
+    # Default shadow mode (only git_commit_check enforced): merge_guard_pre is shadowed
+    shadow_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    assert handle_hook_payload(frame, shadow_cfg) == {"decision": "allow"}
+    shadow_log = state_root / "pact-harness" / SHADOW_LOG_FILENAME
+    assert shadow_log.is_file()
+    logged = [json.loads(line) for line in shadow_log.read_text(encoding="utf-8").splitlines()]
+    assert any(entry["gate"] == "merge_guard_pre" for entry in logged)
+
+    # Explicit per-gate enforce denies
+    enforce_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"merge_guard_pre": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    result = handle_hook_payload(frame, enforce_cfg)
+    assert result["decision"] == "deny"
+    assert result.get("reason")
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "make_args"),
+    [
+        ("edit_file", lambda p: {"Path": p, "Target": "x", "Replacement": "y"}),
+        (
+            "replace_file_content",
+            lambda p: {"TargetFile": p, "TargetContent": "x", "ReplacementContent": "y"},
+        ),
+        (
+            "multi_replace_file_content",
+            lambda p: {
+                "TargetFile": p,
+                "ReplacementChunks": [{"TargetContent": "x", "ReplacementContent": "y"}],
+            },
+        ),
+        ("write_file", lambda p: {"Path": p, "Content": "x = 1\n"}),
+        ("write_to_file", lambda p: {"TargetFile": p, "CodeContent": "x = 1\n"}),
+    ],
+)
+def test_real_vendored_worktree_guard_blocks_all_edit_and_write_tools(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    make_args,
+) -> None:
+    repo = tmp_path / "repo"
+    worktree = repo / ".worktrees" / "feat-a"
+    (repo / "src").mkdir(parents=True)
+    (worktree / "src").mkdir(parents=True)
+    outside_file = str(repo / "src" / "app.py")
+    inside_file = str(worktree / "src" / "app.py")
+    state_root = tmp_path / "state"
+
+    monkeypatch.setenv("PACT_WORKTREE_PATH", str(worktree))
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"worktree_guard": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    outside_frame = _base_frame(
+        "PreToolUse",
+        cwd=str(worktree),
+        workspacePaths=[str(repo)],
+        toolCall={"id": "t_out", "name": tool_name, "args": make_args(outside_file)},
+    )
+    denied = handle_hook_payload(outside_frame, cfg)
+    assert denied["decision"] == "deny"
+    assert "worktree" in denied["reason"].lower()
+
+    inside_frame = _base_frame(
+        "PreToolUse",
+        cwd=str(worktree),
+        workspacePaths=[str(repo)],
+        toolCall={"id": "t_in", "name": tool_name, "args": make_args(inside_file)},
+    )
+    allowed = handle_hook_payload(inside_frame, cfg)
+    assert allowed == {"decision": "allow"}
+
+
+# ─── Dogfood defect regressions (#2 notify, #3 bootstrap mirror, #4 PreToolUse) ─
+
+
+def test_directives_to_inject_steps_never_emits_user_markdown_metadata() -> None:
+    steps = directives_to_inject_steps(
+        [
+            Directive.inject("session context", target="user", source="session_init"),
+            Directive.notify("startup warning", level="warning"),
+        ]
+    )
+    assert steps == [
+        {"systemMessage": {"systemMessage": "session context"}},
+        {"systemMessage": {"systemMessage": "startup warning"}},
+    ]
+    for step in steps:
+        assert set(step["systemMessage"].keys()) == {"systemMessage"}
+
+
+def test_pretooluse_ask_passthrough_in_shadow_off_override_and_enforce_and_queues_inject_notify(
+    tmp_path: Path,
+) -> None:
+    """BLK-04: Directive.ask is interactive confirmation, never downgraded in shadow/off+override."""
+    state_root = tmp_path / "state"
+    conv_id = "conv-pretool-ask-queue"
+    pre_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "git push"}},
+    )
+
+    # Shadow mode: Directive.ask still prompts the user (NOT downgraded to allow)
+    # and PreToolUse inject/notify directives are queued to antigravity-pending-<session>.jsonl.
+    shadow_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        state_root=state_root,
+    )
+    res_shadow = handle_hook_payload(
+        pre_frame,
+        shadow_cfg,
+        evaluator=lambda _e: [
+            Directive.inject("dispatch advisory", target="step", source="dispatch_gate"),
+            Directive.notify("pretool notice", level="warning"),
+            Directive.ask("confirm merge?"),
+        ],
+    )
+    assert res_shadow == {"decision": "ask", "reason": "confirm merge?"}
+
+    shadow_log = state_root / "pact-harness" / SHADOW_LOG_FILENAME
+    assert not shadow_log.exists()
+
+    # Queued PreToolUse inject + notify steps drain on the next PreInvocation
+    pi_out = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=conv_id, invocationNum=1),
+        shadow_cfg,
+        evaluator=lambda _e: [],
+    )
+    assert pi_out == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": "dispatch advisory"}},
+            {"systemMessage": {"systemMessage": "pretool notice"}},
+        ]
+    }
+
+    # mode="off" with a per-gate override keeps Directive.ask visible and returns ask
+    off_override_cfg = BridgeConfig(
+        mode="off",
+        enforce_gates=(),
+        gates={"git_commit_check": "enforce"},
+        state_root=state_root,
+    )
+    res_off_override = handle_hook_payload(
+        pre_frame,
+        off_override_cfg,
+        evaluator=lambda _e: [Directive.ask("confirm under off+override?")],
+    )
+    assert res_off_override == {
+        "decision": "ask",
+        "reason": "confirm under off+override?",
+    }
+
+    # Pure mode="off" (no overrides) suppresses evaluation completely and allows
+    pure_off_cfg = BridgeConfig(mode="off", enforce_gates=(), state_root=state_root)
+    off_calls: list[EventV1] = []
+    res_pure_off = handle_hook_payload(
+        pre_frame,
+        pure_off_cfg,
+        evaluator=lambda e: (off_calls.append(e) or [Directive.ask("should not fire")]),
+    )
+    assert res_pure_off == {"decision": "allow"}
+    assert off_calls == []
+
+    # Enforce mode: ask prompts the user AND still queues any accompanying inject advisory
+    enforce_cfg = BridgeConfig(
+        mode="enforce",
+        state_root=state_root,
+    )
+    res_enforced_ask = handle_hook_payload(
+        pre_frame,
+        enforce_cfg,
+        evaluator=lambda _e: [
+            Directive.inject("enforced advisory", target="step", source="pact"),
+            Directive.ask("approve push?"),
+        ],
+    )
+    assert res_enforced_ask == {"decision": "ask", "reason": "approve push?"}
+    pi_out2 = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=conv_id, invocationNum=1),
+        enforce_cfg,
+        evaluator=lambda _e: [],
+    )
+    assert pi_out2 == {
+        "injectSteps": [{"systemMessage": {"systemMessage": "enforced advisory"}}]
+    }
+
+
+def test_real_vendored_bootstrap_lifecycle_unstucks_bootstrap_complete_marker(
+    tmp_path: Path,
+) -> None:
+    """End-to-end regression for the bootstrap-complete deadlock.
+
+    Proves that:
+      1. SessionStart runs session_init.py and mirrors teams/{team}/config.json
+         with team-lead only (no secretary yet) and emits no metadata.user_markdown.
+      2. Pre-bootstrap PreToolUse(edit_file) is DENIED when bootstrap_gate is enforced,
+         while PreToolUse(invoke_subagent pact-secretary) is ALLOWED via the carve-out.
+      3. PostToolUse(invoke_subagent pact-secretary) mirrors `secretary` into
+         teams/{team}/config.json + inboxes/secretary.json BEFORE unmodified
+         bootstrap_marker_writer.py runs, stamping a valid bootstrap-complete marker.
+      4. Post-bootstrap PreToolUse(edit_file) is ALLOWED with bootstrap_gate enforced
+         and subsequent PreInvocation turns emit NO bootstrap reminder spam.
+    """
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    conv_id = "ab12cd34-5678-49ab-cdef-0123456789ab"
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    # 1. SessionStart -> session_init runs + team mirror created (lead only)
+    ss_out = handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    for step in ss_out.get("injectSteps", []):
+        if "systemMessage" in step:
+            assert "metadata" not in step["systemMessage"]
+
+    team_name = resolve_session_team_name(state_root, conv_id, str(repo))
+    assert team_name == team_name_for_session(conv_id) == "session-ab12cd34"
+    team_cfg_path = state_root / "teams" / team_name / "config.json"
+    assert team_cfg_path.is_file()
+    assert stat.S_IMODE(team_cfg_path.stat().st_mode) == 0o600
+    initial_team = json.loads(team_cfg_path.read_text(encoding="utf-8"))
+    assert [m["name"] for m in initial_team["members"]] == ["team-lead"]
+
+    session_dir = state_root / "pact-sessions" / "repo" / conv_id
+    marker_path = session_dir / "bootstrap-complete"
+    assert not marker_path.exists()
+
+    # 2. Pre-bootstrap PreInvocation injects the bootstrap prompt reminder
+    pre_inv_before = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=conv_id,
+            invocationNum=0,
+            lastUserInput="Hello",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    before_text = "\n".join(
+        step.get("systemMessage", {}).get("systemMessage", "")
+        for step in pre_inv_before.get("injectSteps", [])
+    )
+    assert "bootstrap" in before_text.lower()
+
+    # 3. Pre-bootstrap edit_file is DENIED by enforced bootstrap_gate
+    edit_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "toolu_edit_1",
+            "name": "edit_file",
+            "args": {"Path": str(repo / "README.md"), "Target": "hello", "Replacement": "hi"},
+        },
+    )
+    pre_edit_denied = handle_hook_payload(edit_frame, cfg)
+    assert pre_edit_denied["decision"] == "deny"
+    assert "bootstrap" in pre_edit_denied["reason"].lower()
+
+    # 4. Canonical secretary spawn via invoke_subagent is ALLOWED by bootstrap_gate carve-out
+    sec_tool_call = {
+        "id": "toolu_sec_1",
+        "name": "invoke_subagent",
+        "args": {
+            "TypeName": "pact-secretary",
+            "Role": "Session Secretary",
+            "Prompt": "Deliver session briefing.",
+        },
+    }
+    pre_sec = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall=sec_tool_call,
+        ),
+        cfg,
+    )
+    assert pre_sec == {"decision": "allow"}
+
+    # Failed PostToolUse(invoke_subagent) must NOT mirror secretary or stamp marker
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            error="subagent launch failed",
+            toolCall=sec_tool_call,
+        ),
+        cfg,
+    )
+    assert not marker_path.exists()
+    assert not (state_root / "teams" / team_name / "inboxes" / "secretary.json").exists()
+
+    # 5. Successful PostToolUse(invoke_subagent) mirrors secretary AND stamps bootstrap-complete!
+    post_sec = handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall=sec_tool_call,
+        ),
+        cfg,
+    )
+    assert post_sec == {}
+
+    updated_team = json.loads(team_cfg_path.read_text(encoding="utf-8"))
+    assert "secretary" in [m["name"] for m in updated_team["members"]]
+    sec_inbox = state_root / "teams" / team_name / "inboxes" / "secretary.json"
+    assert sec_inbox.is_file()
+    assert stat.S_IMODE(sec_inbox.stat().st_mode) == 0o600
+    assert marker_path.is_file(), "bootstrap_marker_writer.py should stamp bootstrap-complete"
+
+    # 6. Post-bootstrap edit_file is now ALLOWED even with bootstrap_gate enforced!
+    pre_edit_allowed = handle_hook_payload(edit_frame, cfg)
+    assert pre_edit_allowed == {"decision": "allow"}
+
+    # 7. Next PreInvocation turn no longer spams the bootstrap reminder!
+    pre_inv_after = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=conv_id,
+            invocationNum=0,
+            lastUserInput="Proceed with implementation",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    after_text = "\n".join(
+        step.get("systemMessage", {}).get("systemMessage", "")
+        for step in pre_inv_after.get("injectSteps", [])
+    )
+    assert "PACT:bootstrap" not in after_text
+
+
+def test_team_mirror_refuses_symlinks_and_handles_multi_subagent_posttooluse(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    victim_dir = tmp_path / "victim"
+    victim_dir.mkdir()
+    state_root.mkdir()
+    (state_root / "teams").symlink_to(victim_dir)
+
+    with pytest.raises(UnsafeStatePathError):
+        ensure_team(state_root, team_name="session-12345678", session_id="12345678", cwd="/repo")
+    with pytest.raises(UnsafeStatePathError):
+        record_team_member(
+            state_root,
+            team_name="session-12345678",
+            session_id="12345678",
+            cwd="/repo",
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+    assert list(victim_dir.iterdir()) == []
+
+    # Clean state: untyped unknown role does NOT mirror; lead role mirrors BOTH subagents
+    clean_state = tmp_path / "clean-state"
+    conv_id = "11223344-5566-7788-99aa-bbccddeeff00"
+    post_multi = _base_frame(
+        "PostToolUse",
+        conversationId=conv_id,
+        toolCall={
+            "id": "toolu_multi",
+            "name": "invoke_subagent",
+            "args": {
+                "Subagents": [
+                    {"TypeName": "pact-preparer", "Role": "preparer", "Prompt": "Research"},
+                    {"TypeName": "pact-secretary", "Role": "Session Secretary", "Prompt": "Brief"},
+                ]
+            },
+        },
+    )
+    unknown_cfg = BridgeConfig(mode="shadow", state_root=clean_state)
+    assert handle_hook_payload(post_multi, unknown_cfg, evaluator=lambda _e: []) == {}
+    assert not (clean_state / "teams").exists()
+
+    cfg = BridgeConfig(mode="shadow", default_role="lead", state_root=clean_state)
+    assert handle_hook_payload(post_multi, cfg, evaluator=lambda _e: []) == {}
+    team_cfg = json.loads(
+        (clean_state / "teams" / "session-11223344" / "config.json").read_text(encoding="utf-8")
+    )
+    member_names = [m["name"] for m in team_cfg["members"]]
+    assert "preparer" in member_names
+    assert "secretary" in member_names
+    assert (clean_state / "teams" / "session-11223344" / "inboxes" / "preparer.json").is_file()
+    assert (clean_state / "teams" / "session-11223344" / "inboxes" / "secretary.json").is_file()
+
+
+# ─── Wave 2 Remediation Regressions & Non-Mocked Seam-Integration Gate ──────
+
+
+def test_multi_hunk_edit_expansion_and_real_pin_caps_gate_denial(tmp_path: Path) -> None:
+    """BLK-05: multi-hunk edit_file / multi_replace_file_content expand per-hunk and cannot bypass pin_caps_gate."""
+    # 1. Unit check: normalize_events expands multi-hunk PreToolUse into per-hunk tool.pre events
+    ef_frame = _base_frame(
+        "PreToolUse",
+        toolCall={
+            "id": "toolu_ef",
+            "name": "edit_file",
+            "args": {
+                "Path": "/repo/.claude/CLAUDE.md",
+                "Edits": [
+                    {"Target": "alpha", "Replacement": "ALPHA"},
+                    {"Target": "beta", "Replacement": "BETA"},
+                ],
+            },
+        },
+    )
+    ef_events = normalize_events(ef_frame, default_role="lead")
+    assert len(ef_events) == 2
+    assert ef_events[0].id != ef_events[1].id
+    assert [e.kind for e in ef_events] == ["tool.pre", "tool.pre"]
+    assert ef_events[0].tool is not None and ef_events[1].tool is not None
+    assert ef_events[0].tool.input["old_string"] == "alpha"
+    assert ef_events[0].tool.input["new_string"] == "ALPHA"
+    assert ef_events[0].tool.input["replace_all"] is True
+    assert ef_events[1].tool.input["old_string"] == "beta"
+    assert ef_events[1].tool.input["new_string"] == "BETA"
+    assert ef_events[1].tool.input["replace_all"] is True
+
+    mr_frame = _base_frame(
+        "PreToolUse",
+        toolCall={
+            "id": "toolu_mr",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": "/repo/.claude/CLAUDE.md",
+                "ReplacementChunks": [
+                    {"TargetContent": "one", "ReplacementContent": "ONE", "AllowMultiple": False},
+                    {"TargetContent": "two", "ReplacementContent": "TWO", "AllowMultiple": True},
+                ],
+            },
+        },
+    )
+    mr_events = normalize_events(mr_frame, default_role="lead")
+    assert len(mr_events) == 2
+    assert mr_events[0].id != mr_events[1].id
+    assert mr_events[0].tool is not None and mr_events[1].tool is not None
+    assert mr_events[0].tool.input["old_string"] == "one"
+    assert mr_events[0].tool.input["replace_all"] is False
+    assert mr_events[1].tool.input["old_string"] == "two"
+    assert mr_events[1].tool.input["replace_all"] is True
+
+    # 2. Real vendored pin_caps_gate.py seam test: benign hunk 1 + oversized pin in hunk 2 MUST deny
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    conv_id = "cc112233-4455-6677-8899-aabbccddeeff"
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    # Run real SessionStart so session_init.py scaffolds .claude/CLAUDE.md with canonical markers
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    assert claude_md.is_file()
+    original = claude_md.read_text(encoding="utf-8")
+    assert "## Pinned Context" in original
+
+    # Prepend a benign user note outside PACT_MANAGED and insert a small valid pin anchor
+    seed_pin = "<!-- pinned: 2026-12-01 -->\n### Anchor Pin\nSmall body.\n"
+    seeded = "# Project Notes\nBenign note alpha.\n\n" + original.replace(
+        "## Pinned Context\n", f"## Pinned Context\n\n{seed_pin}\n", 1
+    )
+    claude_md.write_text(seeded, encoding="utf-8")
+
+    oversized_pin = (
+        "<!-- pinned: 2026-12-09 -->\n"
+        "### Oversized Pin\n"
+        + ("x" * 1700)
+        + "\n"
+    )
+    small_pin = "<!-- pinned: 2026-12-09 -->\n### Anchor Pin\nUpdated small body.\n"
+
+    # Multi-hunk edit_file: hunk 0 benign, hunk 1 breaches 1500-char per-pin size cap
+    denied_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "toolu_pin_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "Benign note alpha.", "Replacement": "Benign note beta."},
+                        {"Target": seed_pin, "Replacement": oversized_pin},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert denied_ef["decision"] == "deny"
+    assert "1500" in denied_ef["reason"] or "pin" in denied_ef["reason"].lower()
+
+    # Multi-hunk multi_replace_file_content: chunk 0 benign, chunk 1 breaches cap
+    denied_mr = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "toolu_pin_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {"TargetContent": "Benign note alpha.", "ReplacementContent": "Benign note gamma."},
+                        {"TargetContent": seed_pin, "ReplacementContent": oversized_pin},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert denied_mr["decision"] == "deny"
+    assert "1500" in denied_mr["reason"] or "pin" in denied_mr["reason"].lower()
+
+    # Negative control: multi-hunk edit within cap is ALLOWED
+    allowed_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "toolu_pin_ok",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "Benign note alpha.", "Replacement": "Benign note delta."},
+                        {"Target": seed_pin, "Replacement": small_pin},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert allowed_ef == {"decision": "allow"}
+
+
+def test_real_enforce_mode_with_t2_shadow_overrides_full_lifecycle(tmp_path: Path) -> None:
+    """BLK-02: mode='enforce' with dispatch_gate & merge_guard_pre shadowed completes full PACT lifecycle."""
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    conv_id = "e1e2e3e4-1111-4222-8333-444455556666"
+
+    cfg = BridgeConfig(
+        mode="enforce",
+        enforce_gates=(),
+        gates={"dispatch_gate": "shadow", "merge_guard_pre": "shadow"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    # 1. SessionStart initializes session & team mirror
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+
+    # 2. Pre-bootstrap edit_file denied by enforced bootstrap_gate
+    edit_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "toolu_edit",
+            "name": "edit_file",
+            "args": {"Path": str(repo / "README.md"), "Target": "hello", "Replacement": "world"},
+        },
+    )
+    assert handle_hook_payload(edit_frame, cfg)["decision"] == "deny"
+
+    # 3. /pact-bootstrap spawns pact-secretary and stamps bootstrap-complete
+    sec_call = {
+        "id": "toolu_sec",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-secretary", "Role": "Session Secretary", "Prompt": "Brief"},
+    }
+    assert (
+        handle_hook_payload(
+            _base_frame("PreToolUse", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sec_call),
+            cfg,
+        )
+        == {"decision": "allow"}
+    )
+    assert (
+        handle_hook_payload(
+            _base_frame("PostToolUse", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sec_call),
+            cfg,
+        )
+        == {}
+    )
+
+    # 4. Specialist spawn succeeds (dispatch_gate shadowed because T2 lacks TaskCreate)
+    spec_call = {
+        "id": "toolu_spec",
+        "name": "invoke_subagent",
+        "args": {
+            "TypeName": "pact-backend-coder",
+            "Role": "backend-coder",
+            "Prompt": "Implement endpoint.",
+        },
+    }
+    assert (
+        handle_hook_payload(
+            _base_frame("PreToolUse", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)], toolCall=spec_call),
+            cfg,
+        )
+        == {"decision": "allow"}
+    )
+    shadow_log = state_root / "pact-harness" / SHADOW_LOG_FILENAME
+    assert shadow_log.is_file()
+    assert any(
+        json.loads(line)["gate"] == "dispatch_gate"
+        for line in shadow_log.read_text(encoding="utf-8").splitlines()
+    )
+    assert (
+        handle_hook_payload(
+            _base_frame("PostToolUse", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)], toolCall=spec_call),
+            cfg,
+        )
+        == {}
+    )
+
+    # 5. Post-bootstrap edit_file is ALLOWED under enforce mode
+    assert handle_hook_payload(edit_frame, cfg) == {"decision": "allow"}
+
+    # 6. Staged .env git commit is still DENIED by enforced git_commit_check
+    (repo / ".env").write_text("API_KEY=sk-1234567890abcdef1234567890abcdef\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=repo, check=True)
+    commit_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "toolu_commit",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m 'oops'"},
+            },
+        ),
+        cfg,
+    )
+    assert commit_res["decision"] == "deny"
+    assert ".env" in commit_res["reason"] or "SACROSANCT" in commit_res["reason"]
+
+
+def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLK-18: real spawn_worker seam, stale/missing fallback, explicit-only socket, timeouts & validation."""
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    (repo / ".env").write_text("SECRET=sk-1234567890abcdef1234567890abcdef\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=repo, check=True)
+
+    commit_frame = _base_frame(
+        "PreToolUse",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={"id": "toolu_c", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+    )
+    benign_frame = _base_frame(
+        "PreToolUse",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={"id": "toolu_b", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+    )
+
+    with tempfile.TemporaryDirectory(prefix="pact-warm-", dir="/tmp") as sock_dir_str:
+        sock_dir = Path(sock_dir_str)
+        worker_sock = sock_dir / "worker.sock"
+
+        # 1. Real spawn_worker blocks staged .env and allows echo ok
+        worker = spawn_worker(
+            python=sys.executable,
+            plugin_root=plugin_root(),
+            socket_path=worker_sock,
+        )
+        try:
+            warm_cfg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=state_root,
+                warm_socket=worker.socket_path,
+                python=sys.executable,
+            )
+            denied = handle_hook_payload(commit_frame, warm_cfg)
+            assert denied["decision"] == "deny"
+            assert ".env" in denied["reason"] or "SACROSANCT" in denied["reason"]
+            assert handle_hook_payload(benign_frame, warm_cfg) == {"decision": "allow"}
+            assert _validate_warm_socket(worker.socket_path) is True
+        finally:
+            worker.stop()
+
+        # 2. Stale socket (dead AF_UNIX socket -> ECONNREFUSED / macOS errno 61) falls back to cold engine
+        stale_sock = sock_dir / "stale.sock"
+        dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        dead.bind(str(stale_sock))
+        dead.close()
+        assert stale_sock.exists()
+        stale_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=state_root,
+            warm_socket=stale_sock,
+            python=sys.executable,
+        )
+        stale_res = handle_hook_payload(commit_frame, stale_cfg)
+        assert stale_res["decision"] == "deny"
+
+        # Missing socket (ENOENT) also falls back cleanly to cold engine
+        missing_sock = sock_dir / "missing.sock"
+        assert _validate_warm_socket(missing_sock) is False
+        missing_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=state_root,
+            warm_socket=missing_sock,
+            python=sys.executable,
+        )
+        assert handle_hook_payload(commit_frame, missing_cfg)["decision"] == "deny"
+
+        # macOS errno 61 and standard connect failure classifier (requires warm-worker prefix)
+        assert _is_socket_connect_failure("warm worker unreachable: [Errno 61] Connection refused") is True
+        assert _is_socket_connect_failure("warm worker unreachable: [Errno 111] Connection refused") is True
+        assert _is_socket_connect_failure(f"warm worker unreachable: [Errno {errno.ENOENT}] No such file or directory") is True
+        assert _is_socket_connect_failure("[Errno 61] Connection refused") is False
+        assert _is_socket_connect_failure("worker crashed") is False
+
+        # 3. Explicit-only warm_socket: ambient default_socket_path(state_root) is NEVER hijacked
+        ambient_state = sock_dir / "ambient-state"
+        rogue_sock = default_socket_path(ambient_state)
+        rogue_sock.parent.mkdir(parents=True, exist_ok=True)
+        rogue_contacted = threading.Event()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(rogue_sock))
+        srv.listen(1)
+        srv.settimeout(0.2)
+        stop_flag = threading.Event()
+
+        def watch_rogue() -> None:
+            try:
+                while not stop_flag.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except socket.timeout:
+                        continue
+                    rogue_contacted.set()
+                    conn.close()
+                    break
+            finally:
+                srv.close()
+
+        watcher = threading.Thread(target=watch_rogue, daemon=True)
+        watcher.start()
+        try:
+            cold_only_cfg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=ambient_state,
+                warm_socket=None,
+                python=sys.executable,
+            )
+            assert handle_hook_payload(benign_frame, cold_only_cfg) == {"decision": "allow"}
+            assert not rogue_contacted.is_set(), "unconfigured default_socket_path must not be contacted"
+        finally:
+            stop_flag.set()
+            watcher.join(timeout=2)
+
+        # 4. _validate_warm_socket refuses symlinks, regular files, and directories
+        sym_sock = sock_dir / "sym.sock"
+        sym_sock.symlink_to(stale_sock)
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(sym_sock)
+        reg_file = sock_dir / "not-a-sock.txt"
+        reg_file.write_text("hi", encoding="utf-8")
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(reg_file)
+        sub_dir = sock_dir / "not-a-sock-dir"
+        sub_dir.mkdir()
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(sub_dir)
+
+        # 5. Cold r03 S4: WarmTransport.evaluate receives PRE_TOOL_WARM_TIMEOUT_S (50s) vs
+        # DEFAULT_WARM_TIMEOUT_S (20s), leaving headroom below hooks.json's 60s/30s budgets
+        # after RESPONSE_GRACE_S (5s).
+        assert PRE_TOOL_WARM_TIMEOUT_S == 50.0
+        assert DEFAULT_WARM_TIMEOUT_S == 20.0
+        assert PRE_TOOL_WARM_TIMEOUT_S + RESPONSE_GRACE_S < 60.0
+        assert DEFAULT_WARM_TIMEOUT_S + RESPONSE_GRACE_S < 30.0
+        seen_timeouts: list[tuple[str, float | None]] = []
+
+        def fake_evaluate(
+            self: WarmTransport,
+            event: dict[str, Any],
+            *,
+            adapter: str,
+            state_root: str | None = None,
+            timeout_s: float | None = None,
+        ) -> dict[str, Any]:
+            seen_timeouts.append((event["kind"], timeout_s))
+            env = EnvelopeV1(
+                meta=EnvelopeMeta(hook="test", event=event["kind"], adapter=adapter, tier=Tier.T2),
+                directives=(Directive.allow(),),
+            )
+            return {"type": "evaluate", "status": "ok", "envelope": env.to_dict()}
+
+        monkeypatch.setattr(WarmTransport, "evaluate", fake_evaluate)
+        timeout_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            state_root=state_root,
+            warm_socket=stale_sock,
+        )
+        handle_hook_payload(benign_frame, timeout_cfg)
+        handle_hook_payload(
+            _base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"),
+            timeout_cfg,
+        )
+        assert seen_timeouts == [("tool.pre", 50.0), ("prompt.submit", 20.0)]
+
+
+def test_non_mocked_real_hook_pending_queue_drain_and_stop_background_gate(
+    tmp_path: Path,
+) -> None:
+    """BLK-18: non-mocked vendored dispatch_gate -> pending queue -> PreInvocation drain, and real stop_background_gate."""
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    conv_id = "d1d2d3d4-5555-4666-8777-888899990000"
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"stop_background_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    # Bootstrap session with real hooks (no evaluator mock)
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    sec_call = {
+        "id": "toolu_sec",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-secretary", "Role": "Session Secretary", "Prompt": "Brief"},
+    }
+    handle_hook_payload(
+        _base_frame("PostToolUse", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sec_call),
+        cfg,
+    )
+    team_name = resolve_session_team_name(state_root, conv_id, str(repo))
+
+    # Create a real task assigned to backend-coder-1 so dispatch_gate passes rule 8 and fires rule 9 WARN
+    task_dir = state_root / "tasks" / team_name
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / "1.json").write_text(
+        json.dumps({"id": "1", "subject": "Implement parser", "owner": "backend-coder-1", "status": "in_progress"}),
+        encoding="utf-8",
+    )
+
+    inline_mission = (
+        "Please implement the full HTTP parser with retry logic, exponential backoff, "
+        "detailed header validation, streaming chunk decoding, and comprehensive metrics. "
+        * 12
+    )
+    assert len(inline_mission) > 800
+    pre_spawn = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "toolu_warn",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-backend-coder",
+                    "Role": "backend-coder-1",
+                    "Prompt": inline_mission,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert pre_spawn == {"decision": "allow"}
+    q_path = pending_queue_path(state_root, conv_id)
+    assert q_path.is_file(), "real dispatch_gate WARN should enqueue into pending queue"
+
+    # Non-mocked PreInvocation(invocationNum=1) drains the real queued advisory
+    drained = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=conv_id,
+            invocationNum=1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert "injectSteps" in drained and len(drained["injectSteps"]) >= 1
+    drained_text = "\n".join(
+        step["systemMessage"]["systemMessage"] for step in drained["injectSteps"]
+    )
+    assert "dispatch" in drained_text.lower() or "prompt" in drained_text.lower() or "task" in drained_text.lower()
+    assert not q_path.exists()
+
+    # Real stop_background_gate.py on Stop: continuationActive=False -> continue
+    stop_res = handle_hook_payload(
+        _base_frame(
+            "Stop",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            continuationActive=False,
+            terminationReason="NO_TOOL_CALL",
+            background_tasks=[
+                {"id": "bg-real-1", "status": "running", "type": "shell", "command": "pytest -q"}
+            ],
+        ),
+        cfg,
+    )
+    assert stop_res.get("decision") == "continue"
+    assert "background" in stop_res.get("reason", "").lower()
+
+    # continuationActive=True with a fresh job ID never loops
+    stop_active = handle_hook_payload(
+        _base_frame(
+            "Stop",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            continuationActive=True,
+            terminationReason="NO_TOOL_CALL",
+            background_tasks=[
+                {"id": "bg-real-2", "status": "running", "type": "shell", "command": "pytest -q"}
+            ],
+        ),
+        cfg,
+    )
+    assert stop_active == {}
+
+
+def test_blk12_quiet_non_pact_claim_on_bootstrap_and_immutable_spawn_window_pinning(
+    tmp_path: Path,
+) -> None:
+    """BLK-12 (A + B): quiet non-PACT default, Claim-on-Bootstrap, and immutable spawn-window teammate pinning."""
+    # (a) Non-PACT conversation stays quiet under default_role="unknown": zero CLAUDE.md or teams/ writes
+    plain_repo = tmp_path / "plain-repo"
+    plain_state = tmp_path / "plain-state"
+    _init_git_repo(plain_repo)
+    plain_conv = "aa000001-1111-4222-8333-000000000001"
+    plain_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        plugin_root=plugin_root(),
+        state_root=plain_state,
+        python=sys.executable,
+    )
+    assert plain_cfg.default_role == "unknown"
+    assert (
+        handle_hook_payload(
+            _base_frame("SessionStart", conversationId=plain_conv, cwd=str(plain_repo), workspacePaths=[str(plain_repo)]),
+            plain_cfg,
+        )
+        == {}
+    )
+    assert (plain_state / "pact-harness" / ACTIVATION_FILENAME).is_file()
+    assert not (plain_repo / ".claude" / "CLAUDE.md").exists()
+    assert not (plain_state / "teams").exists()
+    # Non-PACT edit is NOT blocked by enforced bootstrap_gate
+    assert (
+        handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=plain_conv,
+                cwd=str(plain_repo),
+                workspacePaths=[str(plain_repo)],
+                toolCall={
+                    "id": "t_plain_edit",
+                    "name": "edit_file",
+                    "args": {"Path": str(plain_repo / "README.md"), "Target": "hello", "Replacement": "hi"},
+                },
+            ),
+            plain_cfg,
+        )
+        == {"decision": "allow"}
+    )
+
+    # (b) Claim-on-Bootstrap via read_file(.../skills/pact-bootstrap/SKILL.md) promotes to lead
+    pact_repo = tmp_path / "pact-repo"
+    pact_state = tmp_path / "pact-state"
+    _init_git_repo(pact_repo)
+    lead_conv = "bb000002-1111-4222-8333-000000000002"
+    pact_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        plugin_root=plugin_root(),
+        state_root=pact_state,
+        python=sys.executable,
+    )
+    # Untyped SessionStart stays quiet first
+    assert (
+        handle_hook_payload(
+            _base_frame("SessionStart", conversationId=lead_conv, cwd=str(pact_repo), workspacePaths=[str(pact_repo)]),
+            pact_cfg,
+        )
+        == {}
+    )
+    assert not (pact_repo / ".claude" / "CLAUDE.md").exists()
+
+    # Reading pact-bootstrap/SKILL.md claims lead, runs late session_init, and queues steps
+    boot_read = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=lead_conv,
+            cwd=str(pact_repo),
+            workspacePaths=[str(pact_repo)],
+            toolCall={
+                "id": "t_boot_read",
+                "name": "read_file",
+                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+            },
+        ),
+        pact_cfg,
+    )
+    assert boot_read == {"decision": "allow"}
+    assert (pact_repo / ".claude" / "CLAUDE.md").is_file()
+    lead_team = resolve_session_team_name(pact_state, lead_conv, str(pact_repo))
+    assert (pact_state / "teams" / lead_team / "config.json").is_file()
+    roles_data = json.loads(roles_state_path(pact_state).read_text(encoding="utf-8"))
+    assert roles_data["sessions"][lead_conv]["role"] == "lead"
+
+    # Next PreInvocation(invocationNum=1) drains late session_init injections
+    boot_drain = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=lead_conv, invocationNum=1, cwd=str(pact_repo), workspacePaths=[str(pact_repo)]),
+        pact_cfg,
+    )
+    assert "injectSteps" in boot_drain and len(boot_drain["injectSteps"]) >= 1
+
+    # Spawning pact-secretary completes bootstrap and stamps bootstrap-complete marker
+    sec_call = {
+        "id": "t_sec",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-secretary", "Role": "Session Secretary", "Prompt": "Brief"},
+    }
+    assert (
+        handle_hook_payload(
+            _base_frame("PreToolUse", conversationId=lead_conv, cwd=str(pact_repo), workspacePaths=[str(pact_repo)], toolCall=sec_call),
+            pact_cfg,
+        )
+        == {"decision": "allow"}
+    )
+    assert (
+        handle_hook_payload(
+            _base_frame("PostToolUse", conversationId=lead_conv, cwd=str(pact_repo), workspacePaths=[str(pact_repo)], toolCall=sec_call),
+            pact_cfg,
+        )
+        == {}
+    )
+    assert (pact_state / "pact-sessions" / "pact-repo" / lead_conv / "bootstrap-complete").is_file()
+
+    # Also verify /pact-bootstrap PreInvocation prompt trigger promotes a fresh unpinned session
+    # (use a separate state_root so the prior secretary spawn window on pact_state is not active)
+    prompt_state = tmp_path / "prompt-boot-state"
+    prompt_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        plugin_root=plugin_root(),
+        state_root=prompt_state,
+        python=sys.executable,
+    )
+    prompt_conv = "bb000003-1111-4222-8333-000000000003"
+    prompt_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=prompt_conv,
+            invocationNum=0,
+            lastUserInput="/pact-bootstrap",
+            cwd=str(pact_repo),
+            workspacePaths=[str(pact_repo)],
+        ),
+        prompt_cfg,
+    )
+    assert "injectSteps" in prompt_out and len(prompt_out["injectSteps"]) >= 1
+    assert json.loads(roles_state_path(prompt_state).read_text(encoding="utf-8"))["sessions"][prompt_conv]["role"] == "lead"
+
+    # (c) Spawn-window immutable teammate pinning:
+    # Lead spawns a specialist -> untyped child SessionStart pins as teammate
+    claude_md_before = (pact_repo / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    spec_call = {
+        "id": "t_spawn_coder",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-backend-coder", "Role": "coder", "Prompt": "Do task"},
+    }
+    handle_hook_payload(
+        _base_frame("PreToolUse", conversationId=lead_conv, cwd=str(pact_repo), workspacePaths=[str(pact_repo)], toolCall=spec_call),
+        pact_cfg,
+    )
+
+    child_conv = "cc000004-1111-4222-8333-000000000004"
+    child_ss = handle_hook_payload(
+        _base_frame("SessionStart", conversationId=child_conv, cwd=str(pact_repo), workspacePaths=[str(pact_repo)]),
+        pact_cfg,
+    )
+    roles_after_child = json.loads(roles_state_path(pact_state).read_text(encoding="utf-8"))
+    assert roles_after_child["sessions"][child_conv]["role"] == "teammate"
+    assert (pact_repo / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == claude_md_before
+    assert not (pact_state / "teams" / team_name_for_session(child_conv)).exists()
+    child_ss_text = "\n".join(
+        step.get("systemMessage", {}).get("systemMessage", "")
+        for step in child_ss.get("injectSteps", [])
+    )
+    assert "unknown" not in child_ss_text.lower() or "role" not in child_ss_text.lower()
+
+    # Pinned teammate CANNOT self-promote by reading pact-bootstrap/SKILL.md or sending /pact-bootstrap
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=child_conv,
+            cwd=str(pact_repo),
+            workspacePaths=[str(pact_repo)],
+            toolCall={
+                "id": "t_child_boot",
+                "name": "read_file",
+                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+            },
+        ),
+        pact_cfg,
+    )
+    assert claim_lead_role(pact_state, session_id=child_conv) == ("teammate", False)
+    assert json.loads(roles_state_path(pact_state).read_text(encoding="utf-8"))["sessions"][child_conv]["role"] == "teammate"
+
+    # Pinned teammate is NOT blocked by enforced bootstrap_gate on write_file
+    child_write = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=child_conv,
+            cwd=str(pact_repo),
+            workspacePaths=[str(pact_repo)],
+            toolCall={
+                "id": "t_child_write",
+                "name": "write_file",
+                "args": {"Path": str(pact_repo / "child.txt"), "Content": "ok\n"},
+            },
+        ),
+        pact_cfg,
+    )
+    assert child_write == {"decision": "allow"}
+
+    # (d) --role lead opt-in STILL pins spawned untyped subagents as teammate
+    lead_opt_state = tmp_path / "lead-opt-state"
+    lead_opt_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=lead_opt_state,
+        python=sys.executable,
+    )
+    opt_lead = "dd000005-1111-4222-8333-000000000005"
+    opt_child = "dd000006-1111-4222-8333-000000000006"
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=opt_lead, cwd=str(pact_repo), workspacePaths=[str(pact_repo)]),
+        lead_opt_cfg,
+    )
+    record_spawn_window(
+        lead_opt_state,
+        lead_session_id=opt_lead,
+        project_dir=str(pact_repo),
+        agent_type="pact-tester",
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=opt_child, cwd=str(pact_repo), workspacePaths=[str(pact_repo)]),
+        lead_opt_cfg,
+    )
+    assert resolve_conversation_role(lead_opt_state, session_id=opt_child, default_role="lead")[0] == "teammate"
+    assert not (lead_opt_state / "teams" / team_name_for_session(opt_child)).exists()
+
+    # (e) parentConversationId without agentType emits TEAMMATE_FALLBACK_AGENT_TYPE per ABI §4.3
+    adapter = AntigravityAdapter()
+    parent_ev = adapter.normalize(
+        _base_frame("SessionStart", conversationId="ee000007-1111-4222-8333-000000000007", parentConversationId=lead_conv)
+    )
+    assert parent_ev.actor.role == "teammate"
+    legacy_obj = json.loads(adapter.legacy_stdin(parent_ev).data.decode("utf-8"))
+    assert legacy_obj["agent_type"] == TEAMMATE_FALLBACK_AGENT_TYPE == "pact-teammate"
+    assert adapter.legacy_stdin(parent_ev).data == DshAdapter().legacy_stdin(parent_ev).data
+    parent_ss = handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId="ee000007-1111-4222-8333-000000000007",
+            parentConversationId=lead_conv,
+            cwd=str(pact_repo),
+            workspacePaths=[str(pact_repo)],
+        ),
+        pact_cfg,
+    )
+    assert isinstance(parent_ss, dict)
+
+
+def test_blk08_fifo_dos_refusal_early_deny_fail_closed_guards_and_size_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLK-08 / MIN-08 / MIN-12: early deny before FIFO queue, FIFO/dir refusal without leaks, fail-closed guards & caps."""
+    state_root = tmp_path / "state"
+    state_dir = state_root / "pact-harness"
+    state_dir.mkdir(parents=True)
+    conv_id = "f1f2f3f4-1111-4222-8333-444455556666"
+
+    # 1. PreToolUse enforced deny returns BEFORE touching a hostile FIFO at pending queue path
+    q_path = pending_queue_path(state_root, conv_id)
+    os.mkfifo(q_path)
+    cfg = BridgeConfig(mode="shadow", enforce_gates=("git_commit_check",), state_root=state_root)
+    pre_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+    )
+    t0 = time.monotonic()
+    res = handle_hook_payload(
+        pre_frame,
+        cfg,
+        evaluator=lambda _e: [
+            Directive.inject("would hang if queued", target="step", source="pact"),
+            Directive.deny("secret blocked", rule="git_commit_check"),
+        ],
+    )
+    assert time.monotonic() - t0 < 2.0
+    assert res == {"decision": "deny", "reason": "secret blocked"}
+
+    # 2. FIFO & directory refusal across queue, config, shadow log, team config with 0 .drain.* or FD leaks
+    def _fd_count() -> int | None:
+        return len(os.listdir("/dev/fd")) if os.path.isdir("/dev/fd") else None
+
+    fds_before = _fd_count()
+    for _ in range(5):
+        with pytest.raises(UnsafeStatePathError):
+            enqueue_pending_steps(state_root, conv_id, [{"systemMessage": {"systemMessage": "hi"}}])
+        with pytest.raises(UnsafeStatePathError):
+            drain_pending_steps(state_root, conv_id)
+    assert not list(state_dir.glob("*.drain.*"))
+    q_path.unlink()
+
+    # Directory standing at pending queue path
+    q_path.mkdir()
+    with pytest.raises(UnsafeStatePathError):
+        enqueue_pending_steps(state_root, conv_id, [{"systemMessage": {"systemMessage": "hi"}}])
+    with pytest.raises(UnsafeStatePathError):
+        drain_pending_steps(state_root, conv_id)
+    assert not list(state_dir.glob("*.drain.*"))
+    q_path.rmdir()
+
+    # FIFO at config, shadow log, and team config
+    fifo_cfg = tmp_path / "cfg.fifo"
+    os.mkfifo(fifo_cfg)
+    with pytest.raises(UnsafeStatePathError):
+        load_bridge_config(fifo_cfg)
+
+    fifo_shadow = state_dir / SHADOW_LOG_FILENAME
+    os.mkfifo(fifo_shadow)
+    with pytest.raises(UnsafeStatePathError):
+        append_shadow_log(state_root, {"gate": "test", "reason": "x"})
+    fifo_shadow.unlink()
+
+    team_dir = state_root / "teams" / "session-fifo"
+    team_dir.mkdir(parents=True)
+    os.mkfifo(team_dir / "config.json")
+    with pytest.raises(UnsafeStatePathError):
+        ensure_team(state_root, team_name="session-fifo", session_id="fifo", cwd="/repo")
+    with pytest.raises(UnsafeStatePathError):
+        record_team_member(
+            state_root,
+            team_name="session-fifo",
+            session_id="fifo",
+            cwd="/repo",
+            name="coder",
+            agent_type="pact-backend-coder",
+        )
+    (team_dir / "config.json").unlink()
+
+    fds_after = _fd_count()
+    if fds_before is not None and fds_after is not None:
+        assert fds_after <= fds_before + 2, f"possible FD leak: before={fds_before}, after={fds_after}"
+
+    # 3. Outer fail-closed guards in run_cli_hook: whitespace-padded " PreToolUse " + corrupt config
+    bad_cfg = tmp_path / "corrupt.json"
+    bad_cfg.write_text("{corrupt", encoding="utf-8")
+    ws_pre = _base_frame(" PreToolUse ", toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}})
+    out = io.StringIO()
+    err = io.StringIO()
+    assert run_cli_hook(["--config", str(bad_cfg)], stdin=io.StringIO(json.dumps(ws_pre)), stdout=out, stderr=err) == 0
+    assert json.loads(out.getvalue())["decision"] == "deny"
+
+    # _resolve_state_root failure -> fail-closed deny on enforced PreToolUse, allow when pure shadow, {} on SessionStart
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    monkeypatch.setattr(bridge_mod, "_resolve_state_root", lambda _c: (_ for _ in ()).throw(RuntimeError("state boom")))
+    out_sr = io.StringIO()
+    assert run_cli_hook([], stdin=io.StringIO(json.dumps(ws_pre)), stdout=out_sr, stderr=io.StringIO()) == 0
+    parsed_sr = json.loads(out_sr.getvalue())
+    assert parsed_sr["decision"] == "deny"
+    assert "state boom" in parsed_sr["reason"]
+
+    # Pure shadow config (no enforced gates) allows on unexpected error
+    pure_shadow_cfg = tmp_path / "pure-shadow.json"
+    pure_shadow_cfg.write_text(json.dumps({"mode": "shadow", "enforceGates": []}), encoding="utf-8")
+    out_sh = io.StringIO()
+    assert run_cli_hook(["--config", str(pure_shadow_cfg)], stdin=io.StringIO(json.dumps(ws_pre)), stdout=out_sh, stderr=io.StringIO()) == 0
+    assert json.loads(out_sh.getvalue()) == {"decision": "allow"}
+
+    # Non-PreToolUse returns {} on unexpected error
+    out_ss = io.StringIO()
+    assert run_cli_hook([], stdin=io.StringIO(json.dumps(_base_frame("SessionStart"))), stdout=out_ss, stderr=io.StringIO()) == 0
+    assert json.loads(out_ss.getvalue()) == {}
+
+    # 4. Stdin 8 MiB and config 256 KiB caps
+    assert MAX_STDIN_BYTES == 8 * 1024 * 1024
+    assert MAX_CONFIG_BYTES == 256 * 1024
+
+    big_cfg = tmp_path / "oversized-cfg.json"
+    big_cfg.write_text(json.dumps({"mode": "shadow", "pad": "x" * (MAX_CONFIG_BYTES + 128)}), encoding="utf-8")
+    with pytest.raises(ValueError, match="exceeds"):
+        load_bridge_config(big_cfg)
+    out_big_cfg = io.StringIO()
+    assert run_cli_hook(["--config", str(big_cfg)], stdin=io.StringIO(json.dumps(ws_pre)), stdout=out_big_cfg, stderr=io.StringIO()) == 0
+    assert json.loads(out_big_cfg.getvalue())["decision"] == "deny"
+
+    monkeypatch.setattr(bridge_mod, "MAX_STDIN_BYTES", 256)
+    out_big = io.StringIO()
+    err_big = io.StringIO()
+    rc_big = run_cli_hook([], stdin=io.StringIO("x" * 300), stdout=out_big, stderr=err_big)
+    assert rc_big == 0
+    assert json.loads(out_big.getvalue()) == {}
+    assert "exceeds" in err_big.getvalue()
+
+
+def test_blk10_resolve_session_team_name_refuses_intermediate_symlinks_and_handles_dotted_nonhex(
+    tmp_path: Path,
+) -> None:
+    """BLK-10 & MIN-17: resolve_session_team_name refuses symlinks at every chain level and handles dotted repos / non-hex IDs."""
+    poison_dir = tmp_path / "poison"
+    poison_dir.mkdir()
+    poison_ctx = poison_dir / "pact-session-context.json"
+    poison_ctx.write_text(json.dumps({"team_name": "poisoned-team"}), encoding="utf-8")
+
+    sid = "1234abcd-5678-49ab-cdef-0123456789ab"
+    fallback = team_name_for_session(sid)
+
+    # 1. Symlink at pact-sessions
+    s1 = tmp_path / "s1"
+    s1.mkdir()
+    (s1 / "pact-sessions").symlink_to(poison_dir)
+    assert resolve_session_team_name(s1, sid, "/ws/repo") == fallback
+
+    # 2. Symlink at <slug>
+    s2 = tmp_path / "s2"
+    (s2 / "pact-sessions").mkdir(parents=True)
+    (s2 / "pact-sessions" / "repo").symlink_to(poison_dir)
+    assert resolve_session_team_name(s2, sid, "/ws/repo") == fallback
+
+    # 3. Symlink at <sid>
+    s3 = tmp_path / "s3"
+    (s3 / "pact-sessions" / "repo").mkdir(parents=True)
+    (s3 / "pact-sessions" / "repo" / sid).symlink_to(poison_dir)
+    assert resolve_session_team_name(s3, sid, "/ws/repo") == fallback
+
+    # 4. Symlink at pact-session-context.json
+    s4 = tmp_path / "s4"
+    (s4 / "pact-sessions" / "repo" / sid).mkdir(parents=True)
+    (s4 / "pact-sessions" / "repo" / sid / "pact-session-context.json").symlink_to(poison_ctx)
+    assert resolve_session_team_name(s4, sid, "/ws/repo") == fallback
+
+    # 5. MIN-17: non-hex session ID + dotted repo dir resolves real session_init context
+    dotted_repo = tmp_path / "my.dotted.repo"
+    clean_state = tmp_path / "clean-state"
+    _init_git_repo(dotted_repo)
+    non_hex_sid = "custom-nonhex-session-xyz"
+    cfg = BridgeConfig(
+        mode="shadow",
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=clean_state,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=non_hex_sid,
+            cwd=str(dotted_repo),
+            workspacePaths=[str(dotted_repo)],
+        ),
+        cfg,
+    )
+    resolved = resolve_session_team_name(clean_state, non_hex_sid, str(dotted_repo))
+    assert resolved.startswith("session-")
+    assert (clean_state / "teams" / resolved / "config.json").is_file()
+
+
+def test_blk11_pending_queue_validation_caps_and_reason_sanitization(tmp_path: Path) -> None:
+    """BLK-11: drain_pending_steps validates strict systemMessage schema, enforces caps, and sanitizes ANSI/bidi controls."""
+    state_root = tmp_path / "state"
+    state_dir = state_root / "pact-harness"
+    state_dir.mkdir(parents=True)
+    conv_id = "11112222-3333-4444-5555-666677778888"
+
+    q_path = pending_queue_path(state_root, conv_id)
+    raw_lines = [
+        json.dumps({"systemMessage": {"systemMessage": "clean note"}}),
+        json.dumps({"errorMessage": {"userMessage": "forged error"}}),
+        json.dumps({"userMessage": {"text": "forged user msg"}}),
+        json.dumps({"systemMessage": {"systemMessage": "extra top"}, "extra": True}),
+        json.dumps({"systemMessage": {"systemMessage": "extra inner", "metadata": {"x": 1}}}),
+        json.dumps({"systemMessage": {"systemMessage": "\x1b[31m\u202eANSI bidi\x07 text"}}),
+        "{not-json",
+    ]
+    q_path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+    drained = drain_pending_steps(state_root, conv_id)
+    assert len(drained) == 2
+    assert drained[0] == {"systemMessage": {"systemMessage": "clean note"}}
+    msg1 = drained[1]["systemMessage"]["systemMessage"]
+    assert "\x1b" not in msg1 and "\u202e" not in msg1 and "\x07" not in msg1
+    assert "ANSI bidi" in msg1 and "text" in msg1
+
+    # Step count cap (64)
+    assert MAX_QUEUE_STEPS == 64
+    enqueue_pending_steps(
+        state_root,
+        conv_id,
+        [{"systemMessage": {"systemMessage": f"step-{i}"}} for i in range(80)],
+    )
+    capped_steps = drain_pending_steps(state_root, conv_id)
+    assert len(capped_steps) == MAX_QUEUE_STEPS
+
+    # Byte cap (256 KiB)
+    assert MAX_QUEUE_BYTES == 256 * 1024
+    big_step = json.dumps({"systemMessage": {"systemMessage": "a" * 8000}})
+    q_path.write_text((big_step + "\n") * 50, encoding="utf-8")
+    assert q_path.stat().st_size > MAX_QUEUE_BYTES
+    byte_capped = drain_pending_steps(state_root, conv_id)
+    assert 0 < len(byte_capped) < 50
+
+    # Deny & bridge error reasons strip ANSI/bidi control sequences
+    cfg = BridgeConfig(mode="enforce", state_root=state_root)
+    pre_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}},
+    )
+    deny_out = handle_hook_payload(
+        pre_frame,
+        cfg,
+        evaluator=lambda _e: [
+            Directive.deny("\x1b[31m\u202espoofed\x07 deny", rule="git_commit_check")
+        ],
+    )
+    assert deny_out["decision"] == "deny"
+    assert "\x1b" not in deny_out["reason"] and "\u202e" not in deny_out["reason"] and "\x07" not in deny_out["reason"]
+    assert "spoofed" in deny_out["reason"]
+
+    # Error reason path in run_cli_hook strips ANSI/bidi controls
+    bad_cfg_path = tmp_path / "bad-\x1b[31m\u202ecfg.json"
+    bad_cfg_path.write_text("{broken", encoding="utf-8")
+    out = io.StringIO()
+    run_cli_hook(["--config", str(bad_cfg_path)], stdin=io.StringIO(json.dumps(pre_frame)), stdout=out, stderr=io.StringIO())
+    err_reason = json.loads(out.getvalue())["reason"]
+    assert "\x1b" not in err_reason and "\u202e" not in err_reason
+
+
+def test_blk13_multiprocess_concurrent_team_mirror_and_pending_queue(tmp_path: Path) -> None:
+    """BLK-13: concurrent multiprocess record_team_member and enqueue/drain lose zero updates; corrupt config not clobbered."""
+    state_root = tmp_path / "state"
+    team_name = "session-conc0001"
+    sid = "conc0001-1111-4222-8333-444455556666"
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    sub_env = {**os.environ, "PYTHONPATH": src_root}
+
+    # 1. Eight concurrent subprocesses calling record_team_member
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from pathlib import Path; "
+                    "from pact_harness.adapters.antigravity_bridge import record_team_member; "
+                    f"record_team_member(Path({str(state_root)!r}), team_name={team_name!r}, "
+                    f"session_id={sid!r}, cwd='/repo', name='worker-{i}', agent_type='pact-backend-coder')"
+                ),
+            ],
+            env=sub_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for i in range(8)
+    ]
+    for proc in procs:
+        _, stderr = proc.communicate(timeout=15)
+        assert proc.returncode == 0, stderr.decode("utf-8", errors="replace")
+
+    cfg_path = state_root / "teams" / team_name / "config.json"
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    names = {m["name"] for m in data["members"]}
+    assert "team-lead" in names
+    for i in range(8):
+        assert f"worker-{i}" in names
+        assert (state_root / "teams" / team_name / "inboxes" / f"worker-{i}.json").is_file()
+
+    # 2. Unreadable / corrupt non-empty config.json raises and is NOT clobbered
+    corrupt_bytes = "{not valid json -- preserve me!"
+    cfg_path.write_text(corrupt_bytes, encoding="utf-8")
+    with pytest.raises(AntigravityBridgeError):
+        ensure_team(state_root, team_name=team_name, session_id=sid, cwd="/repo")
+    with pytest.raises(AntigravityBridgeError):
+        record_team_member(
+            state_root,
+            team_name=team_name,
+            session_id=sid,
+            cwd="/repo",
+            name="worker-99",
+            agent_type="pact-backend-coder",
+        )
+    assert cfg_path.read_text(encoding="utf-8") == corrupt_bytes
+
+    # 3. Concurrent multiprocess enqueue_pending_steps vs drain_pending_steps loses 0 steps
+    q_sid = "concq001-1111-4222-8333-444455556666"
+    num_producers = 6
+    per_producer = 10
+    expected_tokens = {f"p{p}-s{s}" for p in range(num_producers) for s in range(per_producer)}
+    producers = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from pathlib import Path\n"
+                    "from pact_harness.adapters.antigravity_bridge import enqueue_pending_steps\n"
+                    f"sr = Path({str(state_root)!r})\n"
+                    f"for s in range({per_producer}):\n"
+                    f"    enqueue_pending_steps(sr, {q_sid!r}, [{{'systemMessage': {{'systemMessage': f'p{p}-s{{s}}'}}}}])\n"
+                ),
+            ],
+            env=sub_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for p in range(num_producers)
+    ]
+    drained_tokens: list[str] = []
+    while any(p.poll() is None for p in producers):
+        for step in drain_pending_steps(state_root, q_sid):
+            drained_tokens.append(step["systemMessage"]["systemMessage"])
+        time.sleep(0.01)
+    for proc in producers:
+        _, stderr = proc.communicate(timeout=15)
+        assert proc.returncode == 0, stderr.decode("utf-8", errors="replace")
+    # Final drain after all producers exit
+    for step in drain_pending_steps(state_root, q_sid):
+        drained_tokens.append(step["systemMessage"]["systemMessage"])
+
+    assert len(drained_tokens) == len(expected_tokens)
+    assert set(drained_tokens) == expected_tokens
+
+
+def test_minor_regressions_subagent_filtering_cwd_shadow_log_stop_off_and_manage_task(
+    tmp_path: Path,
+) -> None:
+    """MIN-03/09/10/11/15/17/20: define_subagent, general-purpose, secretary role, Cwd, shadow log, Stop, mode=off, manage_task."""
+    adapter = AntigravityAdapter()
+    state_root = tmp_path / "state"
+    conv_id = "aa112233-4455-4666-8777-888899990000"
+
+    # Explicit role="unknown" is NOT overridden by default_role="lead"
+    ev_explicit_unk = adapter.normalize(_base_frame("SessionStart", role="unknown"), default_role="lead")
+    assert ev_explicit_unk.actor.role == "unknown"
+
+    # _is_event_v1_dict ignored whenever hookEventName is present (cannot spoof passthrough)
+    crafted = _base_frame(
+        "PreToolUse",
+        schema="pact.event.v1",
+        kind="session.start",
+        toolCall={"id": "t_craft", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+    )
+    ev_crafted = adapter.normalize(crafted, default_role="lead")
+    assert ev_crafted.kind == "tool.pre"
+    assert ev_crafted.tool is not None and ev_crafted.tool.canonical == "Bash"
+
+    # pact-secretary with Role="scribe" normalizes name="secretary" consistently
+    scribe_pre = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            toolCall={
+                "id": "t_sc",
+                "name": "invoke_subagent",
+                "args": {"TypeName": "pact-secretary", "Role": "scribe", "Prompt": "Brief"},
+            },
+        ),
+        default_role="lead",
+    )
+    assert scribe_pre.payload["name"] == "secretary"
+
+    lead_cfg = BridgeConfig(mode="shadow", default_role="lead", state_root=state_root)
+    # define_subagent and general-purpose are NOT mirrored into team config.json
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            toolCall={
+                "id": "t_def",
+                "name": "define_subagent",
+                "args": {"TypeName": "pact-coder", "Role": "custom-coder", "Prompt": "Define"},
+            },
+        ),
+        lead_cfg,
+        evaluator=lambda _e: [],
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            toolCall={
+                "id": "t_gp",
+                "name": "invoke_subagent",
+                "args": {"TypeName": "general-purpose", "Role": "helper", "Prompt": "Help"},
+            },
+        ),
+        lead_cfg,
+        evaluator=lambda _e: [],
+    )
+    assert not (state_root / "teams").exists()
+
+    # PostToolUse on pact-secretary with Role="scribe" mirrors as "secretary"
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            toolCall={
+                "id": "t_sc_post",
+                "name": "invoke_subagent",
+                "args": {"TypeName": "pact-secretary", "Role": "scribe", "Prompt": "Brief"},
+            },
+        ),
+        lead_cfg,
+        evaluator=lambda _e: [],
+    )
+    team_cfg = json.loads(
+        (state_root / "teams" / team_name_for_session(conv_id) / "config.json").read_text(encoding="utf-8")
+    )
+    assert "secretary" in [m["name"] for m in team_cfg["members"]]
+    assert "scribe" not in [m["name"] for m in team_cfg["members"]]
+
+    # Legacy run_command Cwd and manage_task(Action="send_input") trigger real git_commit_check
+    clean_dir = tmp_path / "clean-outer"
+    clean_dir.mkdir()
+    dirty_repo = tmp_path / "dirty-repo"
+    _init_git_repo(dirty_repo)
+    (dirty_repo / ".env").write_text("KEY=sk-1234567890abcdef1234567890abcdef\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=dirty_repo, check=True)
+    real_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    cwd_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(clean_dir),
+            workspacePaths=[str(clean_dir)],
+            toolCall={
+                "id": "t_cwd",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m 'leak'", "Cwd": str(dirty_repo)},
+            },
+        ),
+        real_cfg,
+    )
+    assert cwd_res["decision"] == "deny"
+
+    for action_key in ("Action", "action"):
+        mt_res = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(dirty_repo),
+                workspacePaths=[str(dirty_repo)],
+                toolCall={
+                    "id": f"t_mt_{action_key}",
+                    "name": "manage_task",
+                    "args": {action_key: "send_input", "Input": "git commit -m 'leak'\n"},
+                },
+            ),
+            real_cfg,
+        )
+        assert mt_res["decision"] == "deny"
+
+    # Stop queues visible inject/notify directives for next PreInvocation(invocationNum=1)
+    stop_sid = "bb112233-4455-4666-8777-888899990001"
+    assert (
+        handle_hook_payload(
+            _base_frame("Stop", conversationId=stop_sid, continuationActive=False),
+            lead_cfg,
+            evaluator=lambda _e: [
+                Directive.inject("stop advisory", target="step", source="pact"),
+                Directive.notify("stop notice", level="info"),
+            ],
+        )
+        == {}
+    )
+    stop_drain = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=stop_sid, invocationNum=1),
+        lead_cfg,
+        evaluator=lambda _e: [],
+    )
+    assert stop_drain == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": "stop advisory"}},
+            {"systemMessage": {"systemMessage": "stop notice"}},
+        ]
+    }
+
+    # mode="off" (no overrides) short-circuits all 5 events without calling evaluator
+    off_cfg = BridgeConfig(mode="off", enforce_gates=(), default_role="lead", state_root=tmp_path / "off-state")
+    off_eval_calls: list[EventV1] = []
+    for ev_frame, expected_out in [
+        (_base_frame("SessionStart"), {}),
+        (_base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"), {}),
+        (_base_frame("PreToolUse", toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}}), {"decision": "allow"}),
+        (_base_frame("PostToolUse", toolCall={"id": "t1", "name": "run_command", "args": {"CommandLine": "ls"}}), {}),
+        (_base_frame("Stop", continuationActive=False), {}),
+    ]:
+        assert handle_hook_payload(ev_frame, off_cfg, evaluator=lambda e: (off_eval_calls.append(e) or [])) == expected_out
+    assert off_eval_calls == []
+
+    # Shadow-log secret redaction, 500-char cap, 2 MiB rotation, and symlink refusal
+    sh_state = tmp_path / "shadow-state"
+    secret_reason = (
+        "leaked sk-1234567890abcdef123456 "
+        "ghp_1234567890abcdef1234567890 "
+        "AKIA1234567890ABCDEF "
+        "Bearer eyJhbGciOiJIUzI1NiJ9.payload "
+        "xoxb-1234567890-abcdef "
+        "AIzaSyD12345678901234567890123456789012 "
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY----- "
+        + ("z" * 800)
+    )
+    log_path = append_shadow_log(sh_state, {"gate": "test", "reason": secret_reason})
+    rec = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    for leaked in ("sk-1234567890", "ghp_1234567890", "AKIA1234567890", "eyJhbGciOiJIUzI1NiJ9", "xoxb-1234567890", "AIzaSyD123456", "MIIEowIBAAK"):
+        assert leaked not in rec["reason"]
+    assert "[REDACTED]" in rec["reason"]
+    assert len(rec["reason"]) <= MAX_SHADOW_REASON_CHARS
+
+    # 2 MiB rotation to antigravity-shadow.jsonl.1
+    assert MAX_SHADOW_LOG_BYTES == 2 * 1024 * 1024
+    log_path.write_bytes(b"x" * MAX_SHADOW_LOG_BYTES)
+    append_shadow_log(sh_state, {"gate": "after_rotate", "reason": "ok"})
+    rotated = log_path.parent / f"{SHADOW_LOG_FILENAME}.1"
+    assert rotated.is_file() and rotated.stat().st_size == MAX_SHADOW_LOG_BYTES
+    assert json.loads(log_path.read_text(encoding="utf-8"))["gate"] == "after_rotate"
+
+    # Symlink refusal on both active and rotated shadow log
+    victim = tmp_path / "shadow-victim.txt"
+    victim.write_text("safe", encoding="utf-8")
+    rotated.unlink()
+    rotated.symlink_to(victim)
+    with pytest.raises(UnsafeStatePathError):
+        append_shadow_log(sh_state, {"gate": "sym_rot", "reason": "bad"})
+    rotated.unlink()
+    log_path.unlink()
+    log_path.symlink_to(victim)
+    with pytest.raises(UnsafeStatePathError):
+        append_shadow_log(sh_state, {"gate": "sym_act", "reason": "bad"})
+    assert victim.read_text(encoding="utf-8") == "safe"
+
+
+# ─── Cycle 2 Regression Coverage ─────────────────────────────────────────────
+
+
+def test_r02_min01_legacy_stdin_teammate_parity_with_dsh_adapter() -> None:
+    """R02-MIN-01: AntigravityAdapter.legacy_stdin matches DshAdapter byte-for-byte per ABI §4.3."""
+    agy = AntigravityAdapter()
+    dsh = DshAdapter()
+    assert TEAMMATE_FALLBACK_AGENT_TYPE == "pact-teammate"
+
+    actors = [
+        ActorRef(role="teammate", name="coder", id="ag-1", type="pact-backend-coder"),
+        ActorRef(role="teammate", name="reviewer", id="ag-2", type="custom-reviewer"),
+        ActorRef(role="teammate", name="reviewer", id="ag-3", type=None),
+        ActorRef(role="teammate", name=None, id="ag-4", type=None),
+        ActorRef(role="lead", name="lead", id="ag-5", type=None),
+        ActorRef(role="unknown", name=None, id=None, type=None),
+    ]
+    for idx, actor in enumerate(actors):
+        ev = EventV1(
+            id=f"evt-parity-{idx}",
+            kind="session.start",
+            at="2026-12-10T00:00:00Z",
+            adapter="antigravity",
+            session=SessionRef(id="sess-parity", cwd="/ws/repo", project_dir="/ws/repo"),
+            actor=actor,
+            payload={"source": "startup"},
+        )
+        assert agy.legacy_stdin(ev).data == dsh.legacy_stdin(ev).data
+    # Verify typeless teammate specifically emits "pact-teammate"
+    typeless_ev = EventV1(
+        id="evt-typeless",
+        kind="session.start",
+        at="2026-12-10T00:00:00Z",
+        adapter="antigravity",
+        session=SessionRef(id="sess-parity", cwd="/ws/repo", project_dir="/ws/repo"),
+        actor=ActorRef(role="teammate", name=None, id=None, type=None),
+        payload={"source": "startup"},
+    )
+    assert json.loads(agy.legacy_stdin(typeless_ev).data.decode("utf-8"))["agent_type"] == "pact-teammate"
+
+
+def test_r02_blk03_pretooluse_oversized_malformed_empty_stdin_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R02-BLK-03: oversized/malformed/truncated/empty PreToolUse stdin fails closed via --event or 4 KiB prefix."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    assert MAX_STDIN_BYTES == 8 * 1024 * 1024
+
+    enforced_cfg = tmp_path / "enforced.json"
+    enforced_cfg.write_text(
+        json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}),
+        encoding="utf-8",
+    )
+    pure_shadow_cfg = tmp_path / "pure-shadow.json"
+    pure_shadow_cfg.write_text(
+        json.dumps({"mode": "shadow", "enforceGates": []}),
+        encoding="utf-8",
+    )
+    corrupt_cfg = tmp_path / "corrupt.json"
+    corrupt_cfg.write_text("{not-json", encoding="utf-8")
+
+    # Shrink MAX_STDIN_BYTES temporarily so oversized-payload tests run instantaneously
+    monkeypatch.setattr(bridge_mod, "MAX_STDIN_BYTES", 512)
+
+    # 1. Oversized PreToolUse via --event PreToolUse (no prefix hint needed) -> deny at exit 0
+    for argv, kw in [
+        (["--config", str(enforced_cfg), "--event", "PreToolUse"], {}),
+        (["--config", str(enforced_cfg)], {"event_hint": "PreToolUse"}),
+    ]:
+        out = io.StringIO()
+        rc = run_cli_hook(argv, stdin=io.StringIO("x" * 700), stdout=out, stderr=io.StringIO(), **kw)
+        assert rc == 0
+        parsed = json.loads(out.getvalue())
+        assert parsed["decision"] == "deny"
+        assert "exceeds" in parsed["reason"]
+
+    # 2. Oversized PreToolUse detected via leading 4 KiB prefix (no --event flag!) -> deny at exit 0
+    oversized_prefixed = '{"hookEventName": "PreToolUse", "pad": "' + ("a" * 700) + '"}'
+    out_pfx = io.StringIO()
+    assert run_cli_hook(["--config", str(enforced_cfg)], stdin=io.StringIO(oversized_prefixed), stdout=out_pfx, stderr=io.StringIO()) == 0
+    assert json.loads(out_pfx.getvalue())["decision"] == "deny"
+
+    # 3. Malformed, truncated, non-object, empty, and missing-hookEventName PreToolUse -> deny
+    for bad_input, argv in [
+        ("{broken-json", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ('{"hookEventName": "PreToolUse", "toolCall": {"name":', ["--config", str(enforced_cfg)]),
+        ("[]", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ("", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ("   \n", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ("{}", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ("{broken-json", ["--config", str(corrupt_cfg), "--event", "PreToolUse"]),
+        ('{"hookEventName": "PreToolUse", truncated', ["--config", str(corrupt_cfg)]),
+    ]:
+        out_bad = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(bad_input), stdout=out_bad, stderr=io.StringIO()) == 0
+        assert json.loads(out_bad.getvalue())["decision"] == "deny", (bad_input, argv)
+
+    # 4. Pure shadow (no gate enforced) returns {"decision": "allow"} on PreToolUse stdin errors
+    for bad_input, argv in [
+        ("x" * 700, ["--config", str(pure_shadow_cfg), "--event", "PreToolUse"]),
+        ('{"hookEventName": "PreToolUse", truncated', ["--config", str(pure_shadow_cfg)]),
+        ("", ["--config", str(pure_shadow_cfg), "--event", "PreToolUse"]),
+    ]:
+        out_sh = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(bad_input), stdout=out_sh, stderr=io.StringIO()) == 0
+        assert json.loads(out_sh.getvalue()) == {"decision": "allow"}
+
+    # 5. Non-PreToolUse oversized/malformed/empty stdin returns {} at exit 0
+    for bad_input, argv in [
+        ("x" * 700, ["--config", str(enforced_cfg), "--event", "SessionStart"]),
+        ('{"hookEventName": "SessionStart", "pad": "' + ("a" * 700), ["--config", str(enforced_cfg)]),
+        ("{broken", ["--config", str(enforced_cfg), "--event", "PreInvocation"]),
+        ("", ["--config", str(enforced_cfg), "--event", "Stop"]),
+    ]:
+        out_non = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(bad_input), stdout=out_non, stderr=io.StringIO()) == 0
+        assert json.loads(out_non.getvalue()) == {}
+
+
+def test_r02_blk04_spawn_window_5s_no_posttooluse_refresh_and_bootstrap_prompt_precedence(
+    tmp_path: Path,
+) -> None:
+    """R02-BLK-04: 5s spawn window, no PostToolUse refresh, /pact-bootstrap promotes unpinned sessions during window."""
+    assert DEFAULT_SPAWN_WINDOW_SECONDS == 5.0
+
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    lead_conv = "aa000010-1111-4222-8333-000000000010"
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    # 1. PostToolUse(invoke_subagent) alone does NOT create or refresh a spawn window
+    post_only_state = tmp_path / "post-only-state"
+    post_only_cfg = BridgeConfig(
+        mode="shadow",
+        default_role="lead",
+        state_root=post_only_state,
+    )
+    sub_call = {
+        "id": "t_sub_post",
+        "name": "invoke_subagent",
+        "args": {"TypeName": "pact-backend-coder", "Role": "coder", "Prompt": "Work"},
+    }
+    handle_hook_payload(
+        _base_frame("PostToolUse", conversationId=lead_conv, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sub_call),
+        post_only_cfg,
+        evaluator=lambda _e: [],
+    )
+    rp_post = roles_state_path(post_only_state)
+    if rp_post.exists():
+        assert json.loads(rp_post.read_text(encoding="utf-8")).get("spawnWindows", []) == []
+
+    # PreToolUse creates one window; subsequent PostToolUse does NOT add/extend it
+    handle_hook_payload(
+        _base_frame("PreToolUse", conversationId=lead_conv, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sub_call),
+        post_only_cfg,
+        evaluator=lambda _e: [],
+    )
+    windows_before = json.loads(rp_post.read_text(encoding="utf-8"))["spawnWindows"]
+    assert len(windows_before) == 1
+    time.sleep(0.05)
+    handle_hook_payload(
+        _base_frame("PostToolUse", conversationId=lead_conv, cwd=str(repo), workspacePaths=[str(repo)], toolCall=sub_call),
+        post_only_cfg,
+        evaluator=lambda _e: [],
+    )
+    windows_after = json.loads(rp_post.read_text(encoding="utf-8"))["spawnWindows"]
+    assert windows_after == windows_before
+
+    # 2. Active spawn window in same workspace: an UNPINNED session running /pact-bootstrap promotes to lead
+    record_spawn_window(
+        state_root,
+        lead_session_id=lead_conv,
+        project_dir=str(repo),
+        agent_type="pact-backend-coder",
+    )
+    fresh_boot_conv = "bb000011-1111-4222-8333-000000000011"
+    boot_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=fresh_boot_conv,
+            invocationNum=0,
+            lastUserInput="/pact-bootstrap",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert "injectSteps" in boot_out and len(boot_out["injectSteps"]) >= 1
+    roles_doc = json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))
+    assert roles_doc["sessions"][fresh_boot_conv]["role"] == "lead"
+    assert roles_doc["sessions"][fresh_boot_conv]["bootstrappedSessionInit"] is True
+
+    # 3. An ALREADY-pinned teammate (pinned via SessionStart during window) is STILL refused /pact-bootstrap
+    record_spawn_window(
+        state_root,
+        lead_session_id=lead_conv,
+        project_dir=str(repo),
+        agent_type="pact-tester",
+    )
+    pinned_mate_conv = "cc000012-1111-4222-8333-000000000012"
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=pinned_mate_conv, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][pinned_mate_conv]["role"] == "teammate"
+
+    handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=pinned_mate_conv,
+            invocationNum=0,
+            lastUserInput="/pact-bootstrap",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][pinned_mate_conv]["role"] == "teammate"
+
+
+def test_cold_r02_s1_cumulative_multi_hunk_pin_caps_gate_count_size_and_fallback(
+    tmp_path: Path,
+) -> None:
+    """Cold r02 S1: cumulative multi-hunk simulation catches split pin-count (11+2=13/12) and split size (800+800>1500), with safe fallback."""
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    conv_id = "c1c2c3c4-1111-4222-8333-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+    assert "## Pinned Context" in base_doc
+
+    # (a) Cumulative pin COUNT: 11 existing pins + 2 hunks adding pin 12 and pin 13 -> DENY (13/12)
+    eleven_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Existing Pin {i}\nBody {i}."
+        for i in range(1, 12)
+    )
+    doc_11 = base_doc.replace(
+        "## Pinned Context\n",
+        f"## Pinned Context\n\n{eleven_pins}\n\nSLOT_A\n\nSLOT_B\n",
+        1,
+    )
+    claude_md.write_text(doc_11, encoding="utf-8")
+
+    pin12 = "<!-- pinned: 2026-12-09 -->\n### Pin Twelve\nBody 12."
+    pin13 = "<!-- pinned: 2026-12-09 -->\n### Pin Thirteen\nBody 13."
+
+    # Single hunk adding only pin 12 (12/12) is ALLOWED
+    assert (
+        handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv_id,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": "t_pin12_ok",
+                    "name": "edit_file",
+                    "args": {"Path": str(claude_md), "Target": "SLOT_A", "Replacement": pin12},
+                },
+            ),
+            cfg,
+        )
+        == {"decision": "allow"}
+    )
+
+    # Multi-hunk edit_file adding BOTH pin 12 and pin 13 (13/12) is DENIED
+    deny_count_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_pin13_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": pin12},
+                        {"Target": "SLOT_B", "Replacement": pin13},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_count_ef["decision"] == "deny"
+    assert "12" in deny_count_ef["reason"] or "cap" in deny_count_ef["reason"].lower()
+
+    # Multi-hunk multi_replace_file_content adding BOTH pin 12 and pin 13 is DENIED
+    deny_count_mr = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_pin13_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {"TargetContent": "SLOT_A", "ReplacementContent": pin12},
+                        {"TargetContent": "SLOT_B", "ReplacementContent": pin13},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_count_mr["decision"] == "deny"
+
+    # (b) Cumulative pin SIZE: 2 hunks each growing one pin by 800 chars (800+800=1600 > 1500) -> DENY
+    doc_size = base_doc.replace(
+        "## Pinned Context\n",
+        "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Grow Pin\nPART_ONE\nPART_TWO\n",
+        1,
+    )
+    claude_md.write_text(doc_size, encoding="utf-8")
+
+    chunk_a = "A" * 800
+    chunk_b = "B" * 800
+    deny_size_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_size_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "PART_ONE", "Replacement": chunk_a},
+                        {"Target": "PART_TWO", "Replacement": chunk_b},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_size_ef["decision"] == "deny"
+    assert "1500" in deny_size_ef["reason"] or "size" in deny_size_ef["reason"].lower()
+
+    deny_size_mr = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_size_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {"TargetContent": "PART_ONE", "ReplacementContent": chunk_a},
+                        {"TargetContent": "PART_TWO", "ReplacementContent": chunk_b},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_size_mr["decision"] == "deny"
+
+    # (c) Symlinked and missing CLAUDE.md fall back cleanly to per-hunk expansion (2 events)
+    sym_dir = tmp_path / "sym-claude-dir"
+    sym_dir.mkdir()
+    sym_target = sym_dir / "CLAUDE.md"
+    sym_target.symlink_to(claude_md)
+    missing_claude = tmp_path / "missing-claude-dir" / "CLAUDE.md"
+    for fallback_path in (str(sym_target), str(missing_claude)):
+        ev_list = normalize_events(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": "t_fb",
+                    "name": "edit_file",
+                    "args": {
+                        "Path": fallback_path,
+                        "Edits": [
+                            {"Target": "PART_ONE", "Replacement": "one"},
+                            {"Target": "PART_TWO", "Replacement": "two"},
+                        ],
+                    },
+                },
+            ),
+            default_role="lead",
+        )
+        assert len(ev_list) == 2
+        assert ev_list[0].tool is not None and ev_list[0].tool.input["old_string"] == "PART_ONE"
+        assert ev_list[1].tool is not None and ev_list[1].tool.input["old_string"] == "PART_TWO"
+
+
+def test_cold_r02_s3_pretooluse_ask_logs_sibling_shadowed_denies(tmp_path: Path) -> None:
+    """Cold r02 S3: PreToolUse returning ask ALSO logs sibling shadowed denies to antigravity-shadow.jsonl."""
+    state_root = tmp_path / "state"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        state_root=state_root,
+    )
+    pre_frame = _base_frame(
+        "PreToolUse",
+        toolCall={"id": "t_ask_sh", "name": "run_command", "args": {"CommandLine": "git push --force"}},
+    )
+    res = handle_hook_payload(
+        pre_frame,
+        cfg,
+        evaluator=lambda _e: [
+            Directive.deny("shadowed force-push denial", rule="merge_guard_pre"),
+            Directive.ask("confirm push?"),
+        ],
+    )
+    assert res == {"decision": "ask", "reason": "confirm push?"}
+    shadow_log = state_root / "pact-harness" / SHADOW_LOG_FILENAME
+    assert shadow_log.is_file()
+    entries = [json.loads(line) for line in shadow_log.read_text(encoding="utf-8").splitlines()]
+    assert any(
+        entry["gate"] == "merge_guard_pre"
+        and entry["kind"] == "deny"
+        and "shadowed force-push denial" in entry["reason"]
+        for entry in entries
+    )
+
+
+def test_cold_r02_s4_bootstrap_md_does_not_promote_and_transient_late_init_retries(
+    tmp_path: Path,
+) -> None:
+    """Cold r02 S4: commands/bootstrap.md does not promote; transient late SessionStart error retries cleanly."""
+    repo = tmp_path / "repo"
+    state_root = tmp_path / "state"
+    _init_git_repo(repo)
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+
+    # 1. Reading commands/bootstrap.md in an "unknown" session does NOT promote to lead
+    conv_cmd = "d4000001-1111-4222-8333-000000000001"
+    for path_arg in (
+        "/Users/dev/pact-plugin/commands/bootstrap.md",
+        "commands/bootstrap.md",
+    ):
+        res = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv_cmd,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={"id": "t_cmd_md", "name": "read_file", "args": {"Path": path_arg}},
+            ),
+            cfg,
+        )
+        assert res == {"decision": "allow"}
+    assert not (repo / ".claude" / "CLAUDE.md").exists()
+    assert not (state_root / "teams").exists()
+    assert resolve_conversation_role(state_root, session_id=conv_cmd, default_role="unknown")[0] == "unknown"
+
+    # 2. Transient error during run_late_session_start leaves bootstrappedSessionInit=False so retry succeeds
+    conv_retry = "d4000002-1111-4222-8333-000000000002"
+    session_start_calls = 0
+
+    def flaky_eval(ev: EventV1) -> list[Directive]:
+        nonlocal session_start_calls
+        if ev.kind == "session.start":
+            session_start_calls += 1
+            if session_start_calls == 1:
+                raise RuntimeError("transient warm glitch")
+            return [Directive.inject("late session init ok", target="user", source="session_init")]
+        return [Directive.silent()]
+
+    boot_frame = _base_frame(
+        "PreInvocation",
+        conversationId=conv_retry,
+        invocationNum=0,
+        lastUserInput="/pact-bootstrap",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+    )
+    first_out = handle_hook_payload(boot_frame, cfg, evaluator=flaky_eval)
+    assert first_out == {}
+    assert session_start_calls == 1
+    roles_after_fail = json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))
+    assert roles_after_fail["sessions"][conv_retry]["role"] == "lead"
+    assert roles_after_fail["sessions"][conv_retry]["bootstrappedSessionInit"] is False
+
+    # Retry succeeds and marks bootstrappedSessionInit=True
+    retry_out = handle_hook_payload(boot_frame, cfg, evaluator=flaky_eval)
+    assert session_start_calls == 2
+    assert retry_out == {"injectSteps": [{"systemMessage": {"systemMessage": "late session init ok"}}]}
+    roles_after_ok = json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))
+    assert roles_after_ok["sessions"][conv_retry]["bootstrappedSessionInit"] is True
+
+
+def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_cwd(
+    tmp_path: Path,
+) -> None:
+    """Cold r02 N1 & N2: whitespace-padded explicit role/agentType parity and PostToolUse run_command Cwd."""
+    adapter = AntigravityAdapter()
+    state_root = tmp_path / "state"
+
+    # N1: whitespace-padded role / agentType normalize cleanly and match bridge identity check
+    ev_ws_lead = adapter.normalize(_base_frame("SessionStart", role=" lead "))
+    assert ev_ws_lead.actor.role == "lead" and ev_ws_lead.actor.type == LEAD_AGENT_TYPE
+
+    ev_ws_mate = adapter.normalize(_base_frame("SessionStart", role=" teammate "))
+    assert ev_ws_mate.actor.role == "teammate"
+
+    ev_ws_unk = adapter.normalize(_base_frame("SessionStart", role=" unknown "), default_role="lead")
+    assert ev_ws_unk.actor.role == "unknown"
+
+    ev_ws_type = adapter.normalize(_base_frame("SessionStart", agentType=" pact-orchestrator "))
+    assert ev_ws_type.actor.role == "lead" and ev_ws_type.actor.type == LEAD_AGENT_TYPE
+
+    ev_ws_spec = adapter.normalize(_base_frame("SessionStart", agentType=" pact-backend-coder "))
+    assert ev_ws_spec.actor.role == "teammate" and ev_ws_spec.actor.type == "pact-backend-coder"
+
+    # Bridge agrees with adapter: explicit " role ": " lead " runs SessionStart even with default_role="unknown"
+    unk_cfg = BridgeConfig(mode="shadow", default_role="unknown", state_root=state_root)
+    lead_calls: list[EventV1] = []
+    ss_lead = handle_hook_payload(
+        _base_frame("SessionStart", conversationId="n1000001-1111-4222-8333-000000000001", role=" lead "),
+        unk_cfg,
+        evaluator=lambda e: (lead_calls.append(e) or [Directive.inject("ws lead ok", target="user", source="pact")]),
+    )
+    assert len(lead_calls) == 1 and lead_calls[0].actor.role == "lead"
+    assert ss_lead == {"injectSteps": [{"systemMessage": {"systemMessage": "ws lead ok"}}]}
+
+    # Bridge agrees with adapter: explicit "role": " unknown " stays quiet even with default_role="lead"
+    lead_cfg = BridgeConfig(mode="shadow", default_role="lead", state_root=state_root)
+    unk_calls: list[EventV1] = []
+    ss_unk = handle_hook_payload(
+        _base_frame("SessionStart", conversationId="n1000002-1111-4222-8333-000000000002", role=" unknown "),
+        lead_cfg,
+        evaluator=lambda e: (unk_calls.append(e) or [Directive.inject("nope", target="user", source="pact")]),
+    )
+    assert ss_unk == {}
+    assert unk_calls == []
+
+    # N2: PostToolUse run_command propagates Cwd / cwd into event.session.cwd (both tool.post and tool.fail)
+    for key in ("Cwd", "cwd"):
+        post_ev = adapter.normalize(
+            _base_frame(
+                "PostToolUse",
+                cwd="/workspace/repo",
+                toolCall={
+                    "id": f"t_post_{key}",
+                    "name": "run_command",
+                    "args": {"CommandLine": "git status", key: "/workspace/repo/sub"},
+                },
+            )
+        )
+        assert post_ev.kind == "tool.post"
+        assert post_ev.session.cwd == "/workspace/repo/sub"
+
+        fail_ev = adapter.normalize(
+            _base_frame(
+                "PostToolUse",
+                cwd="/workspace/repo",
+                error="exit status 1",
+                toolCall={
+                    "id": f"t_fail_{key}",
+                    "name": "run_command",
+                    "args": {"CommandLine": "false", key: "/workspace/repo/sub2"},
+                },
+            )
+        )
+        assert fail_ev.kind == "tool.fail"
+        assert fail_ev.session.cwd == "/workspace/repo/sub2"
+
+
+# ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
+
+
+def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) -> None:
+    """R03-BLK-01: invalid UTF-8 bytes and lone surrogates fail closed on PreToolUse at exit 0."""
+    enforced_cfg = tmp_path / "enforced.json"
+    enforced_cfg.write_text(
+        json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}),
+        encoding="utf-8",
+    )
+    pure_shadow_cfg = tmp_path / "pure-shadow.json"
+    pure_shadow_cfg.write_text(
+        json.dumps({"mode": "shadow", "enforceGates": []}),
+        encoding="utf-8",
+    )
+
+    # 1. Invalid UTF-8 bytes with and without --event PreToolUse via TextIOWrapper
+    for raw_bytes, argv in [
+        (b'{"hookEventName":"PreToolUse","bad":\xff}', ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        (b'{"hookEventName":"PreToolUse","bad":\xff}', ["--config", str(enforced_cfg)]),
+        (b"\xff\xfe\xfd", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+    ]:
+        in_stream = io.TextIOWrapper(io.BytesIO(raw_bytes), encoding="utf-8")
+        out = io.StringIO()
+        rc = run_cli_hook(argv, stdin=in_stream, stdout=out, stderr=io.StringIO())
+        assert rc == 0
+        parsed = json.loads(out.getvalue())
+        assert parsed["decision"] == "deny"
+        assert "PACT harness unavailable:" in parsed["reason"]
+
+    # 2. Lone surrogate inside StringIO (no .buffer) fails closed on PreToolUse
+    for surrogate_text, argv in [
+        ("\ud800", ["--config", str(enforced_cfg), "--event", "PreToolUse"]),
+        ('{"hookEventName":"PreToolUse","s":"\ud800"}', ["--config", str(enforced_cfg)]),
+    ]:
+        out_sur = io.StringIO()
+        rc_sur = run_cli_hook(argv, stdin=io.StringIO(surrogate_text), stdout=out_sur, stderr=io.StringIO())
+        assert rc_sur == 0
+        parsed_sur = json.loads(out_sur.getvalue())
+        assert parsed_sur["decision"] == "deny"
+        assert "PACT harness unavailable:" in parsed_sur["reason"]
+
+    # 3. Pure shadow (no gate enforced) allows on invalid UTF-8 PreToolUse
+    out_sh = io.StringIO()
+    rc_sh = run_cli_hook(
+        ["--config", str(pure_shadow_cfg), "--event", "PreToolUse"],
+        stdin=io.TextIOWrapper(io.BytesIO(b"\xff\xfe\xfd"), encoding="utf-8"),
+        stdout=out_sh,
+        stderr=io.StringIO(),
+    )
+    assert rc_sh == 0
+    assert json.loads(out_sh.getvalue()) == {"decision": "allow"}
+
+    # 4. Non-PreToolUse invalid UTF-8 returns {} at exit 0
+    for raw_bytes, argv in [
+        (b'{"hookEventName":"SessionStart","bad":\xff}', ["--config", str(enforced_cfg)]),
+        (b"\xff\xfe\xfd", ["--config", str(enforced_cfg), "--event", "SessionStart"]),
+    ]:
+        out_non = io.StringIO()
+        rc_non = run_cli_hook(
+            argv,
+            stdin=io.TextIOWrapper(io.BytesIO(raw_bytes), encoding="utf-8"),
+            stdout=out_non,
+            stderr=io.StringIO(),
+        )
+        assert rc_non == 0
+        assert json.loads(out_non.getvalue()) == {}
+
+    # 5. Real subprocess piping invalid UTF-8 bytes into `pact antigravity hook`
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    sub_env = {**os.environ, "PYTHONPATH": src_root}
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "pact_harness",
+            "antigravity",
+            "hook",
+            "--config",
+            str(enforced_cfg),
+            "--event",
+            "PreToolUse",
+        ],
+        input=b'{"hookEventName":"PreToolUse","bad":\xff}',
+        capture_output=True,
+        env=sub_env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    sub_parsed = json.loads(proc.stdout.decode("utf-8").strip())
+    assert sub_parsed["decision"] == "deny"
+
+
+def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
+    """R03-BLK-02: CRLF .claude/CLAUDE.md multi-hunk edits still trigger real pin_caps_gate denials."""
+    repo = tmp_path / "repo-crlf"
+    state_root = tmp_path / "state-crlf"
+    _init_git_repo(repo)
+    conv_id = "c3000001-1111-4222-8333-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # (a) CRLF cumulative pin COUNT: 11 existing pins + 2 hunks adding pins 12 & 13 -> DENY
+    eleven_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Existing Pin {i}\nBody {i}."
+        for i in range(1, 12)
+    )
+    doc_11_lf = base_doc.replace(
+        "## Pinned Context\n",
+        f"## Pinned Context\n\n{eleven_pins}\n\nSLOT_A\n\nSLOT_B\n",
+        1,
+    )
+    claude_md.write_bytes(doc_11_lf.replace("\n", "\r\n").encode("utf-8"))
+    assert b"\r\n" in claude_md.read_bytes()
+
+    pin12 = "<!-- pinned: 2026-12-09 -->\n### Pin Twelve\nBody 12."
+    pin13 = "<!-- pinned: 2026-12-09 -->\n### Pin Thirteen\nBody 13."
+
+    deny_cnt_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_cnt_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": pin12},
+                        {"Target": "SLOT_B", "Replacement": pin13},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_cnt_ef["decision"] == "deny"
+
+    deny_cnt_mr = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_cnt_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {"TargetContent": "SLOT_A", "ReplacementContent": pin12},
+                        {"TargetContent": "SLOT_B", "ReplacementContent": pin13},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_cnt_mr["decision"] == "deny"
+
+    # (b) CRLF cumulative pin SIZE: 800 + 800 = 1600 > 1500 chars -> DENY
+    doc_size_lf = base_doc.replace(
+        "## Pinned Context\n",
+        "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Grow Pin\nPART_ONE\nPART_TWO\n",
+        1,
+    )
+    claude_md.write_bytes(doc_size_lf.replace("\n", "\r\n").encode("utf-8"))
+    assert b"\r\n" in claude_md.read_bytes()
+
+    deny_sz_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_sz_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "PART_ONE", "Replacement": "A" * 800},
+                        {"Target": "PART_TWO", "Replacement": "B" * 800},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_sz_ef["decision"] == "deny"
+
+    deny_sz_mr = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_sz_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {"TargetContent": "PART_ONE", "ReplacementContent": "A" * 800},
+                        {"TargetContent": "PART_TWO", "ReplacementContent": "B" * 800},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_sz_mr["decision"] == "deny"
+
+
+def test_cold_r03_s5_s6_n7_n9_lookup_skill_bootstrap_lead_eviction_errno_and_bool_inv(
+    tmp_path: Path,
+) -> None:
+    """Cold r03 S5/S6/N7/N9: lookup_skill Claim-on-Bootstrap, >200 subagent lead survival, errno word-boundary, bool invocationNum."""
+    # N7: _is_socket_connect_failure enforces word boundaries on errno codes
+    assert _is_socket_connect_failure("warm worker unreachable: [Errno 2] No such file") is True
+    assert _is_socket_connect_failure("warm worker unreachable: [Errno 61] Connection refused") is True
+    assert _is_socket_connect_failure("warm worker unreachable: [Errno 111] Connection refused") is True
+    assert _is_socket_connect_failure("warm worker unreachable: [Errno 22] Invalid argument") is False
+    assert _is_socket_connect_failure("warm worker unreachable: [Errno 24] Too many open files") is False
+
+    # N9: _is_bootstrap_prompt_trigger rejects boolean False (since False == 0 in Python)
+    assert _is_bootstrap_prompt_trigger({"invocationNum": False, "lastUserInput": "/pact-bootstrap"}) is False
+    assert _is_bootstrap_prompt_trigger({"invocationNum": True, "lastUserInput": "/pact-bootstrap"}) is False
+    assert _is_bootstrap_prompt_trigger({"invocationNum": 0, "lastUserInput": "/pact-bootstrap"}) is True
+    assert _is_bootstrap_prompt_trigger({"lastUserInput": "/pact-bootstrap"}) is True
+
+    # S5: lookup_skill / lookup_skills Claim-on-Bootstrap (accepts pact-bootstrap, rejects unrelated skills)
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "pact-bootstrap"}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["pact-memory", "pact-bootstrap"]}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "pact-memory"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["pact-coding-standards"]}}}) is False
+
+    repo = tmp_path / "repo-s5"
+    _init_git_repo(repo)
+    for idx, tool_name, tool_args in [
+        (1, "lookup_skill", {"skill_name": "pact-bootstrap"}),
+        (2, "lookup_skills", {"skill_names": ["pact-memory", "pact-bootstrap"]}),
+    ]:
+        sr = tmp_path / f"state-s5-{idx}"
+        conv = f"e500000{idx}-1111-4222-8333-00000000000{idx}"
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            plugin_root=plugin_root(),
+            state_root=sr,
+            python=sys.executable,
+        )
+        res = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={"id": f"t_lk_{idx}", "name": tool_name, "args": tool_args},
+            ),
+            cfg,
+        )
+        assert res == {"decision": "allow"}
+        roles_doc = json.loads(roles_state_path(sr).read_text(encoding="utf-8"))
+        assert roles_doc["sessions"][conv]["role"] == "lead"
+        assert roles_doc["sessions"][conv]["bootstrappedSessionInit"] is True
+
+    # Unrelated lookup_skill does NOT promote
+    sr_neg = tmp_path / "state-s5-neg"
+    conv_neg = "e5000009-1111-4222-8333-000000000009"
+    cfg_neg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        plugin_root=plugin_root(),
+        state_root=sr_neg,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_neg,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": "t_lk_neg", "name": "lookup_skill", "args": {"skill_name": "pact-memory"}},
+        ),
+        cfg_neg,
+    )
+    assert resolve_conversation_role(sr_neg, session_id=conv_neg, default_role="unknown")[0] == "unknown"
+
+    # S6: active lead spawning >200 subagents (210 > MAX_ROLES_ENTRIES) is NEVER evicted; stale updatedAt refreshes
+    assert MAX_ROLES_ENTRIES == 200
+    sr_s6 = tmp_path / "state-s6"
+    lead_id = "e6000000-1111-4222-8333-000000000000"
+    base_ts = 1_700_000_000.0
+    claim_lead_role(
+        sr_s6,
+        session_id=lead_id,
+        project_dir=str(repo),
+        mark_session_init=True,
+        now=base_ts,
+    )
+    for i in range(1, 211):
+        t_spawn = base_ts + 1.0 + i * 10.0
+        record_spawn_window(
+            sr_s6,
+            lead_session_id=lead_id,
+            project_dir=str(repo),
+            agent_type="pact-backend-coder",
+            now=t_spawn,
+        )
+        child_id = f"e6{i:06d}-1111-4222-8333-000000000000"
+        role, _atype, _boot = resolve_conversation_role(
+            sr_s6,
+            session_id=child_id,
+            project_dir=str(repo),
+            default_role="unknown",
+            now=t_spawn + 0.5,
+        )
+        assert role == "teammate"
+
+    roles_after = json.loads(roles_state_path(sr_s6).read_text(encoding="utf-8"))
+    assert len(roles_after["sessions"]) <= MAX_ROLES_ENTRIES
+    assert lead_id in roles_after["sessions"], "active lead must never be evicted after >200 subagents"
+    assert roles_after["sessions"][lead_id]["role"] == "lead"
+
+    # Stale lead updatedAt (> 60s old) refreshes on resolve_conversation_role
+    old_updated = roles_after["sessions"][lead_id]["updatedAt"]
+    later_ts = float(old_updated) + 120.0
+    role_refreshed, _, _ = resolve_conversation_role(
+        sr_s6,
+        session_id=lead_id,
+        project_dir=str(repo),
+        default_role="unknown",
+        now=later_ts,
+    )
+    assert role_refreshed == "lead"
+    roles_refreshed = json.loads(roles_state_path(sr_s6).read_text(encoding="utf-8"))
+    assert roles_refreshed["sessions"][lead_id]["updatedAt"] == later_ts
+
+
+# ─── Cycle 4 Regression Coverage ─────────────────────────────────────────────
+
+
+def test_r04_blk02_edit_file_protobuf_default_empty_target_with_edits_and_blank_file_init(
+    tmp_path: Path,
+) -> None:
+    """R04-BLK-02: protobuf-default Target='' + Edits=[...] is not dropped and triggers real pin_caps_gate."""
+    # 1. Unit checks: Target='' with single-hunk Edits populates old_string/new_string from Edits[0]
+    norm_single = normalize_tool_arguments(
+        "edit_file",
+        {
+            "Path": "/repo/.claude/CLAUDE.md",
+            "Target": "",
+            "Replacement": "",
+            "Edits": [{"Target": "old-anchor", "Replacement": "new-anchor"}],
+        },
+        "Edit",
+    )
+    assert norm_single["old_string"] == "old-anchor"
+    assert norm_single["new_string"] == "new-anchor"
+    assert norm_single["replace_all"] is True
+
+    # True blank-file initialization (Target='' with NO Edits) is still preserved
+    norm_blank = normalize_tool_arguments(
+        "edit_file",
+        {"Path": "/repo/new.py", "Target": "", "Replacement": "init = 1\n"},
+        "Edit",
+    )
+    assert norm_blank["old_string"] == ""
+    assert norm_blank["new_string"] == "init = 1\n"
+    assert norm_blank["replace_all"] is True
+
+    # 2. Real vendored pin_caps_gate.py seam test: protobuf-default Target='' + Edits=[...] MUST deny
+    repo = tmp_path / "repo-r04-blk02"
+    state_root = tmp_path / "state-r04-blk02"
+    _init_git_repo(repo)
+    conv_id = "c4000001-1111-4222-8333-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # (a) Single-hunk Edits with protobuf-default Target="" / Replacement="" exceeding size cap
+    seed_pin = "<!-- pinned: 2026-12-01 -->\n### Anchor Pin\nSmall body.\n"
+    oversized_pin = "<!-- pinned: 2026-12-09 -->\n### Anchor Pin\n" + ("X" * 1700) + "\n"
+    claude_md.write_text(
+        base_doc.replace("## Pinned Context\n", f"## Pinned Context\n\n{seed_pin}\n", 1),
+        encoding="utf-8",
+    )
+    deny_single = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_proto_single",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Target": "",
+                    "Replacement": "",
+                    "Edits": [{"Target": seed_pin, "Replacement": oversized_pin}],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_single["decision"] == "deny"
+    assert "1500" in deny_single["reason"] or "pin" in deny_single["reason"].lower()
+
+    # (b) Multi-hunk Edits with protobuf-default Target="" / Replacement="" exceeding 12-pin count cap
+    eleven_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Pin {i}\nBody {i}."
+        for i in range(1, 12)
+    )
+    claude_md.write_text(
+        base_doc.replace(
+            "## Pinned Context\n",
+            f"## Pinned Context\n\n{eleven_pins}\n\nSLOT_A\n\nSLOT_B\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    pin12 = "<!-- pinned: 2026-12-09 -->\n### Pin 12\nBody 12."
+    pin13 = "<!-- pinned: 2026-12-09 -->\n### Pin 13\nBody 13."
+    deny_multi = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_proto_multi",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Target": "",
+                    "Replacement": "",
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": pin12},
+                        {"Target": "SLOT_B", "Replacement": pin13},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_multi["decision"] == "deny"
+    assert "12" in deny_multi["reason"] or "cap" in deny_multi["reason"].lower()
+
+
+def test_cold_r04_s1_multi_replace_line_slicing_decoy_and_bottom_to_top_stability(
+    tmp_path: Path,
+) -> None:
+    """Cold r04 S1: multi_replace_file_content StartLine/EndLine targets inside Pinned Context despite identical decoy."""
+    repo = tmp_path / "repo-r04-s1"
+    state_root = tmp_path / "state-r04-s1"
+    _init_git_repo(repo)
+    conv_id = "c4000002-1111-4222-8333-000000000002"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # Identical decoy line near top outside PACT_MANAGED, plus two identical target lines inside Pinned Context
+    doc = (
+        "# Top Notes\n"
+        "SHARED_LINE\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Sliced Pin\nSHARED_LINE\nMID_SPACER\nSHARED_LINE\n",
+            1,
+        )
+    )
+    claude_md.write_text(doc, encoding="utf-8")
+    lines = doc.splitlines()
+    shared_line_nums = [idx + 1 for idx, line in enumerate(lines) if line == "SHARED_LINE"]
+    assert len(shared_line_nums) == 3
+    decoy_ln, pin_ln_1, pin_ln_2 = shared_line_nums
+
+    # Multi-line chunk 1 (800+ chars across 6 lines) + chunk 2 (800+ chars) -> > 1500 chars total.
+    # If applied top-to-bottom instead of bottom-to-top, chunk 1 would shift pin_ln_2 out of range.
+    multiline_expand_1 = "\n".join(f"LINE_{k}_" + ("A" * 140) for k in range(6))
+    expand_2 = "SECOND_" + ("B" * 800)
+
+    ranged_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_ranged_s1",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "StartLine": pin_ln_1,
+                        "EndLine": pin_ln_1,
+                        "TargetContent": "SHARED_LINE",
+                        "ReplacementContent": multiline_expand_1,
+                        "AllowMultiple": False,
+                    },
+                    {
+                        "StartLine": pin_ln_2,
+                        "EndLine": pin_ln_2,
+                        "TargetContent": "SHARED_LINE",
+                        "ReplacementContent": expand_2,
+                        "AllowMultiple": False,
+                    },
+                ],
+            },
+        },
+    )
+
+    # Verify cumulative simulation preserved decoy line untouched and updated BOTH pinned lines
+    sim_events = normalize_events(ranged_frame, default_role="lead")
+    assert len(sim_events) == 1
+    assert sim_events[0].tool is not None
+    sim_after = sim_events[0].tool.input["new_string"]
+    assert sim_after.splitlines()[decoy_ln - 1] == "SHARED_LINE"
+    assert multiline_expand_1 in sim_after
+    assert expand_2 in sim_after
+
+    # Real vendored pin_caps_gate.py denies the ranged cumulative growth (> 1500 chars)
+    denied = handle_hook_payload(ranged_frame, cfg)
+    assert denied["decision"] == "deny"
+    assert "1500" in denied["reason"] or "size" in denied["reason"].lower()
+
+    # Negative control: replacing ONLY the decoy line outside Pinned Context is ALLOWED
+    decoy_only = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_decoy_ok",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {
+                            "StartLine": decoy_ln,
+                            "EndLine": decoy_ln,
+                            "TargetContent": "SHARED_LINE",
+                            "ReplacementContent": "X" * 1700,
+                            "AllowMultiple": False,
+                        },
+                        {
+                            "StartLine": 1,
+                            "EndLine": 1,
+                            "TargetContent": "# Top Notes",
+                            "ReplacementContent": "# Top Notes Updated",
+                            "AllowMultiple": False,
+                        },
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert decoy_only == {"decision": "allow"}
+
+
+def test_cold_r04_s2_single_hunk_crlf_edit_file_and_replace_file_content_denied(
+    tmp_path: Path,
+) -> None:
+    """Cold r04 S2: single-hunk CRLF edit_file and replace_file_content against CRLF CLAUDE.md are denied by real pin_caps_gate."""
+    repo = tmp_path / "repo-r04-s2"
+    state_root = tmp_path / "state-r04-s2"
+    _init_git_repo(repo)
+    conv_id = "c4000003-1111-4222-8333-000000000003"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    seed_pin_lf = "<!-- pinned: 2026-12-01 -->\n### CRLF Single Pin\nSmall body.\n"
+    seed_pin_crlf = seed_pin_lf.replace("\n", "\r\n")
+    oversized_crlf = (
+        "<!-- pinned: 2026-12-09 -->\r\n"
+        "### CRLF Single Pin\r\n"
+        + ("Q" * 1700)
+        + "\r\n"
+    )
+    doc_lf = base_doc.replace("## Pinned Context\n", f"## Pinned Context\n\n{seed_pin_lf}\n", 1)
+    claude_md.write_bytes(doc_lf.replace("\n", "\r\n").encode("utf-8"))
+    assert b"\r\n" in claude_md.read_bytes()
+
+    deny_ef = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_single_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Target": seed_pin_crlf,
+                    "Replacement": oversized_crlf,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_ef["decision"] == "deny"
+
+    deny_rfc = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_crlf_single_rfc",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "TargetContent": seed_pin_crlf,
+                    "ReplacementContent": oversized_crlf,
+                    "AllowMultiple": False,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_rfc["decision"] == "deny"
+
+
+def test_cold_r04_s3_real_pin_marker_writer_preinvocation_and_lookup_skills(
+    tmp_path: Path,
+) -> None:
+    """Cold r04 S3: real vendored pin_marker_writer.py inserts PACT_MEMORY_PINNED_START/END across all Antigravity routes."""
+    start_marker = "<!-- PACT_MEMORY_PINNED_START -->"
+    end_marker = "<!-- PACT_MEMORY_PINNED_END -->"
+
+    def _fresh_unmarked_repo(label: str) -> tuple[Path, Path, str, BridgeConfig, Path]:
+        repo = tmp_path / f"repo-{label}"
+        state_root = tmp_path / f"state-{label}"
+        _init_git_repo(repo)
+        conv_id = f"c4s3{hash(label) & 0xFFFF:04x}-1111-4222-8333-000000000001"
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=state_root,
+            python=sys.executable,
+        )
+        handle_hook_payload(
+            _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+            cfg,
+        )
+        claude_md = repo / ".claude" / "CLAUDE.md"
+        assert claude_md.is_file()
+        # Seed one existing pin (pin_marker_writer skips empty sections as noop_empty_section)
+        # and ensure neither marker is present before the trigger runs.
+        cleaned_lines = [
+            line
+            for line in claude_md.read_text(encoding="utf-8").splitlines(keepends=True)
+            if start_marker not in line and end_marker not in line
+        ]
+        seeded = "".join(cleaned_lines).replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Existing Pin\nKeep this fact.\n",
+            1,
+        )
+        claude_md.write_text(seeded, encoding="utf-8")
+        before = claude_md.read_text(encoding="utf-8")
+        assert start_marker not in before and end_marker not in before
+        return repo, state_root, conv_id, cfg, claude_md
+
+    # (a) PreInvocation /pact-pin-memory and /pact-prune-memory
+    for label, prompt_text in (
+        ("prompt-pin", "/pact-pin-memory Keep this architecture note"),
+        ("prompt-prune", "/pact-prune-memory"),
+    ):
+        repo, _sr, conv_id, cfg, claude_md = _fresh_unmarked_repo(label)
+        handle_hook_payload(
+            _base_frame(
+                "PreInvocation",
+                conversationId=conv_id,
+                invocationNum=0,
+                lastUserInput=prompt_text,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+            ),
+            cfg,
+        )
+        after = claude_md.read_text(encoding="utf-8")
+        assert start_marker in after and end_marker in after, f"{label} did not trigger pin_marker_writer.py"
+
+    # (b) PostToolUse lookup_skill for pact-pin-memory and pact-prune-memory
+    for label, skill_name in (
+        ("skill-pin", "pact-pin-memory"),
+        ("skill-prune", "pact-prune-memory"),
+    ):
+        repo, _sr, conv_id, cfg, claude_md = _fresh_unmarked_repo(label)
+        handle_hook_payload(
+            _base_frame(
+                "PostToolUse",
+                conversationId=conv_id,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": f"t_{label}",
+                    "name": "lookup_skill",
+                    "args": {"skill_name": skill_name},
+                },
+            ),
+            cfg,
+        )
+        after = claude_md.read_text(encoding="utf-8")
+        assert start_marker in after and end_marker in after, f"{label} did not trigger pin_marker_writer.py"
+
+    # (c) PostToolUse lookup_skills with ["pact-memory", "pact-pin-memory"]
+    repo, _sr, conv_id, cfg, claude_md = _fresh_unmarked_repo("skills-multi")
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_skills_multi",
+                "name": "lookup_skills",
+                "args": {"skill_names": ["pact-memory", "pact-pin-memory"]},
+            },
+        ),
+        cfg,
+    )
+    after_multi = claude_md.read_text(encoding="utf-8")
+    assert start_marker in after_multi and end_marker in after_multi
+
+    # (d) Negative control: non-matching prefix /pact-pin-memory-other is untouched
+    repo_neg, _sr_neg, conv_neg, cfg_neg, claude_md_neg = _fresh_unmarked_repo("prompt-other")
+    neg_frame = _base_frame(
+        "PreInvocation",
+        conversationId=conv_neg,
+        invocationNum=0,
+        lastUserInput="/pact-pin-memory-other hello",
+        cwd=str(repo_neg),
+        workspacePaths=[str(repo_neg)],
+    )
+    ev_neg = AntigravityAdapter().normalize(neg_frame, default_role="lead")
+    assert ev_neg.payload["prompt"] == "/pact-pin-memory-other hello"
+    handle_hook_payload(neg_frame, cfg_neg)
+    after_neg = claude_md_neg.read_text(encoding="utf-8")
+    assert start_marker not in after_neg and end_marker not in after_neg
+
+
+def test_cold_r04_s5_and_n2_non_claude_md_skips_simulation_read_and_whitespace_secretary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cold r04 S5 & N2: non-CLAUDE.md multi-hunk edits never read disk; whitespace TypeName normalizes cleanly."""
+    import pact_harness.adapters.antigravity as agy_mod
+
+    # S5: multi-hunk edit_file and multi_replace_file_content on src/app.py make 0 simulation reads
+    app_file = tmp_path / "src" / "app.py"
+    app_file.parent.mkdir(parents=True)
+    app_file.write_text("alpha = 1\nbeta = 2\n", encoding="utf-8")
+
+    read_calls: list[str] = []
+    real_reader = agy_mod._read_regular_file_for_simulation
+
+    def spy_reader(file_path: str, *, base_dir: str | None = None) -> str | None:
+        read_calls.append(file_path)
+        return real_reader(file_path, base_dir=base_dir)
+
+    monkeypatch.setattr(agy_mod, "_read_regular_file_for_simulation", spy_reader)
+
+    ef_events = normalize_events(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(tmp_path),
+            workspacePaths=[str(tmp_path)],
+            toolCall={
+                "id": "t_app_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(app_file),
+                    "Edits": [
+                        {"Target": "alpha = 1", "Replacement": "alpha = 10"},
+                        {"Target": "beta = 2", "Replacement": "beta = 20"},
+                    ],
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert read_calls == [], f"non-CLAUDE.md target must not trigger disk read: {read_calls}"
+    # Cold r05 S2: non-CLAUDE.md multi-hunk edits emit 1 tool.pre event (avoiding N-fold hook latency)
+    assert len(ef_events) == 1
+    assert ef_events[0].tool is not None and ef_events[0].tool.input["old_string"] == "alpha = 1"
+
+    mr_events = normalize_events(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(tmp_path),
+            workspacePaths=[str(tmp_path)],
+            toolCall={
+                "id": "t_app_mr",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(app_file),
+                    "ReplacementChunks": [
+                        {"TargetContent": "alpha = 1", "ReplacementContent": "alpha = 11"},
+                        {"TargetContent": "beta = 2", "ReplacementContent": "beta = 22"},
+                    ],
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert read_calls == []
+    assert len(mr_events) == 1
+    assert mr_events[0].tool is not None and mr_events[0].tool.input["old_string"] == "alpha = 1"
+
+    # N2: invoke_subagent with leading/trailing whitespace around TypeName=" pact-secretary "
+    adapter = AntigravityAdapter()
+    for role_val in ("Session Secretary", "scribe"):
+        pre_ev = adapter.normalize(
+            _base_frame(
+                "PreToolUse",
+                toolCall={
+                    "id": "t_ws_sec",
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": " pact-secretary ",
+                        "Role": role_val,
+                        "Prompt": "Brief",
+                    },
+                },
+            ),
+            default_role="lead",
+        )
+        assert pre_ev.kind == "agent.spawn.pre"
+        assert pre_ev.payload["subagent_type"] == "pact-secretary"
+        assert pre_ev.payload["name"] == "secretary"
+
+        post_ev = adapter.normalize(
+            _base_frame(
+                "PostToolUse",
+                toolCall={
+                    "id": "t_ws_sec_post",
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": " pact-secretary ",
+                        "Role": role_val,
+                        "Prompt": "Brief",
+                    },
+                },
+            ),
+            default_role="lead",
+        )
+        assert post_ev.kind == "tool.post"
+        assert post_ev.tool is not None
+        assert post_ev.tool.input["subagent_type"] == "pact-secretary"
+        assert post_ev.tool.input["name"] == "secretary"
+
+
+# ─── Cycle 5 Regression Coverage ─────────────────────────────────────────────
+
+
+def test_r05_blk01_inject_uses_context_max_chars_8000_and_real_session_init_untruncated(
+    tmp_path: Path,
+) -> None:
+    """R05-BLK-01: inject keeps CONTEXT_MAX_CHARS (8,000) while notify stays at 2,000; real session_init >2k passes untruncated."""
+    assert CONTEXT_MAX_CHARS == 8000
+    assert SYSTEM_MESSAGE_MAX_CHARS == 2000
+
+    # 1. Unit check: directives_to_inject_steps separates inject (8k) vs notify (2k) bounds
+    long_inject = "I" * 3500
+    long_notify = "N" * 3500
+    steps = directives_to_inject_steps(
+        [
+            Directive.inject(long_inject, target="user", source="session_init"),
+            Directive.notify(long_notify, level="warning"),
+        ]
+    )
+    assert len(steps) == 2
+    assert steps[0]["systemMessage"]["systemMessage"] == long_inject
+    notify_msg = steps[1]["systemMessage"]["systemMessage"]
+    assert "[text truncated; showing first 2000 characters]" in notify_msg
+    assert len(notify_msg) < 2100
+
+    # Over-8k inject still bounds at CONTEXT_MAX_CHARS (8000)
+    huge_steps = directives_to_inject_steps(
+        [Directive.inject("H" * (CONTEXT_MAX_CHARS + 400), target="user", source="session_init")]
+    )
+    assert "[text truncated; showing first 8000 characters]" in huge_steps[0]["systemMessage"]["systemMessage"]
+
+    # 2. Real vendored session_init.py seam test: seed isolated $HOME/.claude/pact-backlog
+    #    with 25 active items so real session_init emits >2,000 chars of context.
+    repo = tmp_path / "repo-r05-blk01"
+    _init_git_repo(repo)
+    backlog_dir = Path(os.environ["HOME"]) / ".claude" / "pact-backlog"
+    backlog_dir.mkdir(parents=True, exist_ok=True)
+    backlog_doc = {
+        "version": 1,
+        "project": repo.name,
+        "project_path": str(repo.resolve()),
+        "roots": [str(repo.resolve())],
+        "updated": "2026-12-10T00:00:00Z",
+        "items": [
+            {
+                "id": f"{i:04x}",
+                "status": "active",
+                "title": f"Workstream {i:02d}: " + ("architecture verification detail " * 3),
+                "added": "2026-12-01",
+            }
+            for i in range(1, 26)
+        ],
+    }
+    (backlog_dir / f"{repo.name}.json").write_text(json.dumps(backlog_doc), encoding="utf-8")
+
+    # (a) Direct lead SessionStart passes >2,000-char session_init context untruncated
+    sr_direct = tmp_path / "state-direct"
+    cfg_direct = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=sr_direct,
+        python=sys.executable,
+    )
+    ss_out = handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId="c5000001-1111-4222-8333-000000000001",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg_direct,
+    )
+    direct_msgs = [s["systemMessage"]["systemMessage"] for s in ss_out.get("injectSteps", [])]
+    assert any(len(m) > 2000 for m in direct_msgs), [len(m) for m in direct_msgs]
+    for msg in direct_msgs:
+        assert "[text truncated; showing first 2000 characters]" not in msg
+    assert any("Workstream 25:" in m for m in direct_msgs)
+
+    # (b) Claim-on-Bootstrap pending queue enqueue + drain preserves >2,000-char context untruncated
+    sr_boot = tmp_path / "state-boot"
+    conv_boot = "c5000002-1111-4222-8333-000000000002"
+    cfg_boot = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=sr_boot,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_boot,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_boot_r05",
+                "name": "read_file",
+                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+            },
+        ),
+        cfg_boot,
+    )
+    drained = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=conv_boot,
+            invocationNum=1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg_boot,
+    )
+    drained_msgs = [s["systemMessage"]["systemMessage"] for s in drained.get("injectSteps", [])]
+    assert any(len(m) > 2000 for m in drained_msgs), [len(m) for m in drained_msgs]
+    for msg in drained_msgs:
+        assert "[text truncated; showing first 2000 characters]" not in msg
+    assert any("Workstream 25:" in m for m in drained_msgs)
+
+
+def test_r05_blk02_single_and_one_chunk_ranged_replace_with_decoy_denied_by_pin_caps_gate(
+    tmp_path: Path,
+) -> None:
+    """R05-BLK-02: single ranged replace_file_content and 1-chunk ranged multi_replace_file_content bypass decoy and trigger real pin_caps_gate."""
+    repo = tmp_path / "repo-r05-blk02"
+    state_root = tmp_path / "state-r05-blk02"
+    _init_git_repo(repo)
+    conv_id = "c5000003-1111-4222-8333-000000000003"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    doc = (
+        "# Decoy Section\n"
+        "DUPLICATE_ANCHOR\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Ranged Pin\nDUPLICATE_ANCHOR\n",
+            1,
+        )
+    )
+    claude_md.write_text(doc, encoding="utf-8")
+    anchor_lines = [idx + 1 for idx, line in enumerate(doc.splitlines()) if line == "DUPLICATE_ANCHOR"]
+    assert len(anchor_lines) == 2
+    decoy_ln, pin_ln = anchor_lines
+
+    # (a) Single ranged replace_file_content targeting pin_ln -> DENIED by real pin_caps_gate.py
+    deny_single = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_rfc_ranged",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "StartLine": pin_ln,
+                    "EndLine": pin_ln,
+                    "TargetContent": "DUPLICATE_ANCHOR",
+                    "ReplacementContent": "X" * 1700,
+                    "AllowMultiple": False,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_single["decision"] == "deny"
+    assert "1500" in deny_single["reason"] or "size" in deny_single["reason"].lower()
+
+    # (b) 1-chunk ranged multi_replace_file_content targeting pin_ln -> DENIED by real pin_caps_gate.py
+    deny_one_chunk = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_mr_one_ranged",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {
+                            "StartLine": pin_ln,
+                            "EndLine": pin_ln,
+                            "TargetContent": "DUPLICATE_ANCHOR",
+                            "ReplacementContent": "Y" * 1700,
+                            "AllowMultiple": False,
+                        }
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_one_chunk["decision"] == "deny"
+
+    # (c) Negative control: single ranged replace_file_content targeting ONLY decoy_ln -> ALLOWED
+    allow_decoy = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_rfc_decoy",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "StartLine": decoy_ln,
+                    "EndLine": decoy_ln,
+                    "TargetContent": "DUPLICATE_ANCHOR",
+                    "ReplacementContent": "Z" * 1700,
+                    "AllowMultiple": False,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert allow_decoy == {"decision": "allow"}
+
+    # (d) Missing CLAUDE.md graceful fallback: emits 1 plain tool.pre event cleanly
+    missing_evs = normalize_events(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_rfc_missing",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(tmp_path / "absent-dir" / "CLAUDE.md"),
+                    "StartLine": 2,
+                    "EndLine": 2,
+                    "TargetContent": "DUPLICATE_ANCHOR",
+                    "ReplacementContent": "new",
+                    "AllowMultiple": False,
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert len(missing_evs) == 1
+    assert missing_evs[0].tool is not None
+    assert missing_evs[0].tool.input["old_string"] == "DUPLICATE_ANCHOR"
+
+
+def test_r05_blk03_teammate_never_escalates_via_lead_agent_type_or_tampered_roles_json(
+    tmp_path: Path,
+) -> None:
+    """R05-BLK-03: teammate with lead agentType or tampered roles.json never escalates to lead."""
+    adapter = AntigravityAdapter()
+
+    # 1. Explicit role="teammate" with lead agentType strips type and emits pact-teammate
+    for lead_type in ("pact-orchestrator", "PACT:pact-orchestrator"):
+        ev = adapter.normalize(
+            _base_frame("SessionStart", role="teammate", agentType=lead_type),
+            default_role="lead",
+        )
+        assert ev.actor.role == "teammate"
+        assert ev.actor.type is None
+        legacy = json.loads(adapter.legacy_stdin(ev).data.decode("utf-8"))
+        assert legacy["agent_type"] == "pact-teammate"
+
+    # 2. record_spawn_window with agent_type="pact-orchestrator" sanitizes to None
+    repo = tmp_path / "repo-r05-blk03"
+    state_root = tmp_path / "state-r05-blk03"
+    _init_git_repo(repo)
+    lead_id = "c5000010-1111-4222-8333-000000000010"
+    child_id = "c5000011-1111-4222-8333-000000000011"
+    record_spawn_window(
+        state_root,
+        lead_session_id=lead_id,
+        project_dir=str(repo),
+        agent_type="pact-orchestrator",
+    )
+    role, inferred_type, _boot = resolve_conversation_role(
+        state_root,
+        session_id=child_id,
+        project_dir=str(repo),
+        default_role="unknown",
+    )
+    assert role == "teammate"
+    assert inferred_type is None
+
+    # 3. Tampered antigravity-roles.json giving a pinned teammate agentType="pact-orchestrator"
+    #    must NEVER promote back to lead, run lead session_init, or create a rogue team dir!
+    tampered_child = "c5000012-1111-4222-8333-000000000012"
+    rpath = roles_state_path(state_root)
+    roles_doc = json.loads(rpath.read_text(encoding="utf-8"))
+    roles_doc["sessions"][tampered_child] = {
+        "role": "teammate",
+        "agentType": "pact-orchestrator",
+        "projectDir": str(repo.resolve()),
+        "bootstrappedSessionInit": False,
+        "updatedAt": time.time(),
+    }
+    rpath.write_text(json.dumps(roles_doc), encoding="utf-8")
+
+    t_role, t_type, _t_boot = resolve_conversation_role(
+        state_root,
+        session_id=tampered_child,
+        project_dir=str(repo),
+        default_role="lead",
+    )
+    assert t_role == "teammate"
+    assert t_type is None
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=tampered_child,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert not (repo / ".claude" / "CLAUDE.md").exists(), "tampered teammate must not run lead session_init"
+    assert not (state_root / "teams" / team_name_for_session(tampered_child)).exists()
+
+
+def test_cold_r05_s1_and_s3_shared_pending_lock_zero_idle_leaks_and_mixed_spawn_windows(
+    tmp_path: Path,
+) -> None:
+    """Cold r05 S1 & S3: zero lock-file leaks on quiet sessions, single shared pending lock, mixed spawn windows yield None."""
+    # S1 (part 1): PreInvocation on quiet non-PACT sessions creates ZERO files in pact-harness/
+    idle_state = tmp_path / "idle-state"
+    idle_cfg = BridgeConfig(mode="shadow", default_role="unknown", state_root=idle_state)
+    for i in range(3):
+        sid = f"c5s1000{i}-1111-4222-8333-00000000000{i}"
+        assert handle_hook_payload(
+            _base_frame("PreInvocation", conversationId=sid, invocationNum=0, lastUserInput="hello"),
+            idle_cfg,
+            evaluator=lambda _e: [],
+        ) == {}
+        assert handle_hook_payload(
+            _base_frame("PreInvocation", conversationId=sid, invocationNum=1),
+            idle_cfg,
+            evaluator=lambda _e: [],
+        ) == {}
+    harness_dir = idle_state / "pact-harness"
+    assert not harness_dir.exists() or list(harness_dir.iterdir()) == []
+
+    # Quiet SessionStart + PreInvocation leaves ONLY antigravity-activation.json (zero .lock files!)
+    for i in range(3):
+        sid = f"c5s1001{i}-1111-4222-8333-00000000001{i}"
+        assert handle_hook_payload(_base_frame("SessionStart", conversationId=sid), idle_cfg, evaluator=lambda _e: []) == {}
+        assert handle_hook_payload(_base_frame("PreInvocation", conversationId=sid, invocationNum=1), idle_cfg, evaluator=lambda _e: []) == {}
+    assert [p.name for p in harness_dir.iterdir()] == [ACTIVATION_FILENAME]
+
+    # S1 (part 2): multiple active sessions share ONE .antigravity-pending.lock (never per-session lock files)
+    active_state = tmp_path / "active-state"
+    for i in range(4):
+        sid = f"c5s1002{i}-1111-4222-8333-00000000002{i}"
+        enqueue_pending_steps(active_state, sid, [{"systemMessage": {"systemMessage": f"msg-{i}"}}])
+        drained = drain_pending_steps(active_state, sid)
+        assert drained == [{"systemMessage": {"systemMessage": f"msg-{i}"}}]
+    lock_files = sorted(p.name for p in (active_state / "pact-harness").glob("*.lock"))
+    assert lock_files == [PENDING_LOCK_FILENAME] == [".antigravity-pending.lock"]
+
+    # S3: overlapping spawn windows [pact-secretary, None] resolve inferred_type=None;
+    #     unanimous [pact-secretary, pact-secretary] still infers "pact-secretary".
+    s3_state = tmp_path / "s3-state"
+    proj = str(tmp_path / "proj-s3")
+    t0 = 1_700_100_000.0
+    record_spawn_window(s3_state, lead_session_id="lead-a", project_dir=proj, agent_type="pact-secretary", now=t0)
+    record_spawn_window(s3_state, lead_session_id="lead-b", project_dir=proj, agent_type=None, now=t0 + 0.1)
+    role_mixed, type_mixed, _ = resolve_conversation_role(
+        s3_state,
+        session_id="child-mixed",
+        project_dir=proj,
+        default_role="unknown",
+        now=t0 + 0.2,
+    )
+    assert role_mixed == "teammate"
+    assert type_mixed is None, "mixed typed+untyped windows must not mislabel child as pact-secretary"
+
+    s3_unanimous = tmp_path / "s3-unanimous"
+    record_spawn_window(s3_unanimous, lead_session_id="lead-a", project_dir=proj, agent_type="pact-secretary", now=t0)
+    record_spawn_window(s3_unanimous, lead_session_id="lead-b", project_dir=proj, agent_type="pact-secretary", now=t0 + 0.1)
+    role_unam, type_unam, _ = resolve_conversation_role(
+        s3_unanimous,
+        session_id="child-unam",
+        project_dir=proj,
+        default_role="unknown",
+        now=t0 + 0.2,
+    )
+    assert role_unam == "teammate"
+    assert type_unam == "pact-secretary"
+
+
+# ─── Cycle 6 Regression Coverage (R06-S1..S4, R06-N1..N2, FUT-03) ───────────
+
+
+def test_r06_s1_simultaneous_edit_file_hunks_against_real_pin_caps_gate(
+    tmp_path: Path,
+) -> None:
+    """R06-S1: simultaneous pre-call edit_file(Edits) stops chained rewrite bypasses and avoids false denials."""
+    from pact_harness.adapters.antigravity import _simulate_cumulative_edit
+
+    repo = tmp_path / "repo-r06-s1"
+    state_root = tmp_path / "state-r06-s1"
+    _init_git_repo(repo)
+    conv_id = "c6000001-1111-4222-8333-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # 1. Size-cap bypass attempt: [SLOT_A -> TAG_*450 (1800 chars), TAG_ -> x].
+    #    Sequential replacement would shrink TAG_*450 down to 450 chars and bypass the 1500 cap;
+    #    simultaneous pre-call matching leaves the pin at 1800 chars -> DENIED by real pin_caps_gate.
+    bypass_doc = (
+        "# Header\nTAG_\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Bypass Pin\nSLOT_A\n",
+            1,
+        )
+    )
+    claude_md.write_text(bypass_doc, encoding="utf-8")
+    deny_bypass = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_r06_s1_bypass",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": "TAG_" * 450},
+                        {"Target": "TAG_", "Replacement": "x"},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_bypass["decision"] == "deny"
+    assert "1500" in deny_bypass["reason"] or "size" in deny_bypass["reason"].lower()
+
+    # 2. Benign simultaneous rename: [OLD_REF -> OUTSIDE_SECTION, OUTSIDE_SECTION -> Z*1700].
+    #    Simultaneous pre-call matching keeps the pin short ("OUTSIDE_SECTION") and expands only
+    #    the non-pinned section outside PACT_MANAGED -> ALLOWED by real pin_caps_gate.
+    benign_doc = (
+        "# Header\nOUTSIDE_SECTION\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Short Pin\nOLD_REF\n",
+            1,
+        )
+    )
+    claude_md.write_text(benign_doc, encoding="utf-8")
+    allow_rename = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_r06_s1_benign",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "OLD_REF", "Replacement": "OUTSIDE_SECTION"},
+                        {"Target": "OUTSIDE_SECTION", "Replacement": "Z" * 1700},
+                    ],
+                },
+            },
+        ),
+        cfg,
+    )
+    assert allow_rename == {"decision": "allow"}
+
+    # 3. Overlapping, duplicate-target, and unmatched edit_file hunks return None
+    sim_md = tmp_path / "sim" / "CLAUDE.md"
+    sim_md.parent.mkdir()
+    sim_md.write_text("abcd foo bar\n", encoding="utf-8")
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "abc", "Replacement": "X"}, {"Target": "bcd", "Replacement": "Y"}],
+    ) is None
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "foo", "Replacement": "X"}, {"Target": "foo", "Replacement": "Y"}],
+    ) is None
+    assert _simulate_cumulative_edit(
+        "edit_file",
+        str(sim_md),
+        [{"Target": "foo", "Replacement": "X"}, {"Target": "nonexistent", "Replacement": "Y"}],
+    ) is None
+
+
+def test_r06_s2_write_file_append_claude_md_pin_caps_credit_staleness_and_guards(
+    tmp_path: Path,
+) -> None:
+    """R06-S2: write_file(Append=True) on CLAUDE.md enforces pin_caps_gate, pin_credit, pin_staleness_gate, and guards."""
+    repo = tmp_path / "repo-r06-s2"
+    state_root = tmp_path / "state-r06-s2"
+    _init_git_repo(repo)
+    conv_id = "c6000002-1111-4222-8333-000000000002"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce", "pin_staleness_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    # (a) Real pin_caps_gate.py denies appending Pin 13 onto a 12-pin CLAUDE.md
+    #     (without append synthesis, pin_caps_gate would see only the 1 appended pin and allow)
+    twelve_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Existing Pin {i}\nBody {i}."
+        for i in range(1, 13)
+    )
+    doc_12_open = (
+        "<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->\n"
+        "<!-- PACT_MEMORY_START -->\n"
+        "## Pinned Context\n\n"
+        f"{twelve_pins}\n"
+    )
+    claude_md.write_text(doc_12_open, encoding="utf-8")
+    pin13_append = (
+        "\n<!-- pinned: 2026-12-09 -->\n"
+        "### Pin 13\nAppended pin.\n"
+        "<!-- PACT_MEMORY_END -->\n"
+        "<!-- PACT_MANAGED_END -->\n"
+    )
+    deny_append_13 = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_append_13",
+                "name": "write_file",
+                "args": {"Path": str(claude_md), "Content": pin13_append, "Append": True},
+            },
+        ),
+        cfg,
+    )
+    assert deny_append_13["decision"] == "deny"
+    assert "12" in deny_append_13["reason"] or "cap" in deny_append_13["reason"].lower()
+
+    # (b) Real pin_caps_gate.py preserves pin_credit across:
+    #     remove Pin 13 (edit_file) -> write_file(Append=True, footer) -> re-insert Pin 13 (edit_file)
+    pin13_block = "<!-- pinned: 2026-12-01 -->\n### Moveable Pin 13\nBody 13."
+    thirteen_pins = twelve_pins + "\n\n" + pin13_block
+    doc_13 = base_doc.replace(
+        "## Pinned Context\n",
+        f"## Pinned Context\n\n{thirteen_pins}\n\nREINSERT_SLOT\n",
+        1,
+    )
+    claude_md.write_text(doc_13, encoding="utf-8")
+
+    # Step 1: remove Pin 13 (13 -> 12, ALLOWED, earns 1 pin credit)
+    rem_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_rm",
+                "name": "edit_file",
+                "args": {"Path": str(claude_md), "Target": pin13_block, "Replacement": ""},
+            },
+        ),
+        cfg,
+    )
+    assert rem_res == {"decision": "allow"}
+    after_rm = doc_13.replace(pin13_block, "")
+    claude_md.write_text(after_rm, encoding="utf-8")
+
+    # Step 2: write_file(Append=True, footer) outside Pinned Context preserves pin_credit hash chain
+    footer = "\n<!-- appended footer -->\n"
+    app_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_app",
+                "name": "write_file",
+                "args": {"Path": str(claude_md), "Content": footer, "Append": True},
+            },
+        ),
+        cfg,
+    )
+    assert app_res == {"decision": "allow"}
+    claude_md.write_text(after_rm + footer, encoding="utf-8")
+
+    # Step 3: re-insert Pin 13 (12 -> 13) is ALLOWED because pin_credit survived the append!
+    reinsert_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_credit_reinsert",
+                "name": "edit_file",
+                "args": {"Path": str(claude_md), "Target": "REINSERT_SLOT", "Replacement": pin13_block},
+            },
+        ),
+        cfg,
+    )
+    assert reinsert_res == {"decision": "allow"}
+
+    # (c) Real pin_staleness_gate.py denies appending a new pin via write_file(Append=True)
+    #     when pin-staleness-pending marker is present in session_dir.
+    doc_stale_open = (
+        "<!-- PACT_MANAGED_START: Managed by pact-plugin - do not edit this block -->\n"
+        "<!-- PACT_MEMORY_START -->\n"
+        "## Pinned Context\n\n"
+        "<!-- pinned: 2026-01-01 -->\n### Old Pin\nBody.\n"
+    )
+    claude_md.write_text(doc_stale_open, encoding="utf-8")
+    session_dir = state_root / "pact-sessions" / repo.name / conv_id
+    assert session_dir.is_dir()
+    (session_dir / "pin-staleness-pending").write_text("stale\n", encoding="utf-8")
+    deny_stale = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_stale_app",
+                "name": "write_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Content": (
+                        "\n<!-- pinned: 2026-12-09 -->\n"
+                        "### New Pin\nBlocked by staleness.\n"
+                        "<!-- PACT_MEMORY_END -->\n"
+                        "<!-- PACT_MANAGED_END -->\n"
+                    ),
+                    "Append": True,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert deny_stale["decision"] == "deny"
+    assert "stale" in deny_stale["reason"].lower()
+
+    # (d) Missing target, symlink target, and PostToolUse guards
+    adapter = AntigravityAdapter()
+    missing_path = str(tmp_path / "missing-sub" / "CLAUDE.md")
+    ev_missing = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_miss", "name": "write_file", "args": {"Path": missing_path, "Content": "fresh\r\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_missing.tool is not None and ev_missing.tool.input["content"] == "fresh\n"
+
+    sym_dir = tmp_path / "sym-append"
+    sym_dir.mkdir()
+    sym_md = sym_dir / "CLAUDE.md"
+    sym_md.symlink_to(claude_md)
+    ev_sym = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_sym", "name": "write_file", "args": {"Path": str(sym_md), "Content": "tail\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_sym.tool is not None and ev_sym.tool.input["content"] == "tail\n"
+
+    ev_post = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            cwd=str(repo),
+            toolCall={"id": "t_post_app", "name": "write_file", "args": {"Path": str(claude_md), "Content": "tail\n", "Append": True}},
+        ),
+        default_role="lead",
+    )
+    assert ev_post.kind == "tool.post"
+    assert ev_post.tool is not None and ev_post.tool.input["content"] == "tail\n"
+
+
+def test_r06_s3_s4_n1_n2_fut03_bridge_and_adapter_hardening(tmp_path: Path) -> None:
+    """R06-S3/S4/N1/N2 & FUT-03: spawn batch typing, mismatched hookEventName, agentName spoofing, SKILL.md race, define_subagent."""
+    from pact_harness.adapters.antigravity_bridge import _unambiguous_spawn_agent_type
+
+    adapter = AntigravityAdapter()
+
+    # R06-S3: _unambiguous_spawn_agent_type returns None on empty/mixed/blank/lead batches, type on homogeneous
+    def _spawn_ev(stype: Any) -> EventV1:
+        payload = {"name": "w", "prompt": "p"}
+        if stype is not None:
+            payload["subagent_type"] = stype
+        return EventV1(
+            id="evt-s3",
+            kind="agent.spawn.pre",
+            at="2026-12-10T00:00:00Z",
+            adapter="antigravity",
+            session=SessionRef(id="s3", cwd="/repo", project_dir="/repo"),
+            actor=ActorRef(role="lead", name="lead", id="l1", type=LEAD_AGENT_TYPE),
+            payload=payload,
+        )
+
+    assert _unambiguous_spawn_agent_type([]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev(None)]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("   ")]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("pact-orchestrator")]) is None
+    assert _unambiguous_spawn_agent_type([_spawn_ev("pact-secretary"), _spawn_ev("pact-secretary")]) == "pact-secretary"
+
+    # R06-S4: run_cli_hook --event PreToolUse with non-empty mismatched hookEventName fails closed
+    enforced_cfg = tmp_path / "enforced.json"
+    enforced_cfg.write_text(json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}), encoding="utf-8")
+    off_cfg = tmp_path / "off.json"
+    off_cfg.write_text(json.dumps({"mode": "off", "enforceGates": []}), encoding="utf-8")
+    for wrong_name in ("PRE_TOOL_USE", "PostToolUse"):
+        wrong_payload = json.dumps(_base_frame(wrong_name))
+        out_enf = io.StringIO()
+        assert run_cli_hook(["--config", str(enforced_cfg), "--event", "PreToolUse"], stdin=io.StringIO(wrong_payload), stdout=out_enf, stderr=io.StringIO()) == 0
+        parsed_enf = json.loads(out_enf.getvalue())
+        assert parsed_enf["decision"] == "deny"
+        assert "mismatched hookEventName" in parsed_enf["reason"]
+
+        out_off = io.StringIO()
+        assert run_cli_hook(["--config", str(off_cfg), "--event", "PreToolUse"], stdin=io.StringIO(wrong_payload), stdout=out_off, stderr=io.StringIO()) == 0
+        assert json.loads(out_off.getvalue()) == {"decision": "allow"}
+
+    # R06-N1: teammate frame with agentName="pact-orchestrator" or "PACT:pact-orchestrator" emits pact-teammate
+    for spoof_name in ("pact-orchestrator", "PACT:pact-orchestrator"):
+        ev_n1 = adapter.normalize(
+            _base_frame("SessionStart", role="teammate", agentName=spoof_name),
+            default_role="unknown",
+        )
+        assert ev_n1.actor.role == "teammate"
+        legacy_n1 = json.loads(adapter.legacy_stdin(ev_n1).data.decode("utf-8"))
+        assert legacy_n1["agent_type"] == "pact-teammate"
+
+    # R06-N2: during active 5s spawn window from lead-1, unpinned lead-2 reading skills/pact-bootstrap/SKILL.md
+    # promotes to lead and queues late SessionStart injectSteps, while pinned teammate stays teammate.
+    repo = tmp_path / "repo-r06-n2"
+    state_root = tmp_path / "state-r06-n2"
+    _init_git_repo(repo)
+    lead1 = "c6n20001-1111-4222-8333-000000000001"
+    lead2 = "c6n20002-1111-4222-8333-000000000002"
+    mate1 = "c6n20003-1111-4222-8333-000000000003"
+    cfg_n2 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+    )
+    record_spawn_window(state_root, lead_session_id=lead1, project_dir=str(repo), agent_type="pact-backend-coder")
+    boot_read_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=lead2,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": "t_n2_boot", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+        ),
+        cfg_n2,
+    )
+    assert boot_read_res == {"decision": "allow"}
+    roles_n2 = json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))
+    assert roles_n2["sessions"][lead2]["role"] == "lead"
+    drained_n2 = handle_hook_payload(
+        _base_frame("PreInvocation", conversationId=lead2, invocationNum=1, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg_n2,
+    )
+    assert "injectSteps" in drained_n2 and len(drained_n2["injectSteps"]) >= 1
+
+    # Already-pinned teammate (pinned via SessionStart during window) is still refused SKILL.md promotion
+    record_spawn_window(state_root, lead_session_id=lead1, project_dir=str(repo), agent_type="pact-tester")
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=mate1, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg_n2,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][mate1]["role"] == "teammate"
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=mate1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": "t_n2_mate_try", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+        ),
+        cfg_n2,
+    )
+    assert json.loads(roles_state_path(state_root).read_text(encoding="utf-8"))["sessions"][mate1]["role"] == "teammate"
+
+    # FUT-03: PreToolUse(define_subagent) emits tool.pre (not agent.spawn.pre), allows under enforced
+    # dispatch_gate, and does NOT open a 5s spawn window.
+    fut_state = tmp_path / "state-fut03"
+    fut_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"dispatch_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=fut_state,
+        python=sys.executable,
+    )
+    def_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c6fut003-1111-4222-8333-000000000003",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_fut03_def",
+            "name": "define_subagent",
+            "args": {"TypeName": "custom-dynamic-worker", "Prompt": "Define dynamic template"},
+        },
+    )
+    def_events = normalize_events(def_frame, default_role="lead")
+    assert len(def_events) == 1
+    assert def_events[0].kind == "tool.pre"
+    assert def_events[0].tool is not None and def_events[0].tool.canonical == "define_subagent"
+    assert handle_hook_payload(def_frame, fut_cfg) == {"decision": "allow"}
+    fut_roles = roles_state_path(fut_state)
+    if fut_roles.exists():
+        assert json.loads(fut_roles.read_text(encoding="utf-8")).get("spawnWindows", []) == []

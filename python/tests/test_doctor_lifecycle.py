@@ -30,6 +30,8 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
         "PACT_ADAPTER",
         "DSH_SESSION_ID",
         "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
     ):
         monkeypatch.delenv(marker, raising=False)
     return home, state
@@ -266,6 +268,19 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["lifecycle"] is not None
     assert payload["wake_ledger"] is not None
     assert payload["agent_memory"] is not None
+
+    # G-61: antigravity also receives the PACT-generic journal block while
+    # keeping DSH-only lifecycle fields null.
+    code = cli.main(["doctor", "--json", "--adapter", "antigravity"])
+    assert code == 0
+    agy_payload = json.loads(capsys.readouterr().out)
+    assert agy_payload["lifecycle"] is None
+    assert agy_payload["wake_ledger"] is None
+    assert agy_payload["agent_memory"] is None
+    assert agy_payload["agent_memory_root"] is None
+    assert isinstance(agy_payload["journal"], dict)
+    assert agy_payload["journal"]["scanned"] is True
+    assert agy_payload["journal"]["journals"] == 0
 
 
 def test_doctor_adapter_auto_detection_is_controlled(

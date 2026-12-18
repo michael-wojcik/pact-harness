@@ -57,6 +57,7 @@ DOC_TIER_CLAIMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("docs/platforms/generic.md", r"\(tier (T\d)\)"),
     ),
     "dsh": (("docs/platforms/dsh.md", r"declares \*\*(T\d)\*\*"),),
+    "antigravity": (("docs/platforms/antigravity.md", r"declares \*\*(T\d)\*\*"),),
     "claude-code": (("docs/platforms/claude-code.md", r"# (T\d), the reference tier"),),
     "kimi-code": (("docs/platforms/kimi-code.md", r"declares \*\*(T\d)\*\*"),),
 }
@@ -70,6 +71,8 @@ def _hermetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "PACT_ADAPTER",
         "DSH_SESSION_ID",
         "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
         "CLAUDE_PLUGIN_ROOT",
         "CLAUDE_CONFIG_DIR",
         "KIMI_PLUGIN_ROOT",
@@ -97,6 +100,7 @@ def test_the_portable_adapter_claims_nothing_that_could_observe_or_veto() -> Non
 def test_each_shipped_adapter_derives_the_documented_tier() -> None:
     assert get_adapter("mcp").capabilities.tier is Tier.T0
     assert get_adapter("dsh").capabilities.tier is Tier.T2
+    assert get_adapter("antigravity").capabilities.tier is Tier.T2
     assert get_adapter("claude-code").capabilities.tier is Tier.T3
     assert get_adapter("kimi-code").capabilities.tier is Tier.T2
     assert not get_adapter("kimi-code").capabilities.has(Capability.NATIVE_TASK_BOARD)
@@ -106,7 +110,7 @@ def test_doctor_reports_the_derived_tier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _hermetic(monkeypatch, tmp_path)
-    for adapter_id in ("mcp", "dsh", "claude-code", "kimi-code"):
+    for adapter_id in ("mcp", "dsh", "antigravity", "claude-code", "kimi-code"):
         _code, payload = doctor_payload(capsys, adapter_id)
         assert payload["tier"] == get_adapter(adapter_id).capabilities.tier.value
         assert payload["adapter_implemented"] is True
@@ -137,6 +141,8 @@ def test_detection_returns_shipped_ids_except_an_explicit_typo() -> None:
         ({"PACT_ADAPTER": "generic"}, "mcp"),
         ({"PACT_ADAPTER": " dsh "}, "dsh"),
         ({"DSH_SESSION_ID": "s"}, "dsh"),
+        ({"ANTIGRAVITY_APP_DATA_DIR": "/tmp/agy"}, "antigravity"),
+        ({"ANTIGRAVITY_SESSION_ID": "s"}, "antigravity"),
         ({"CLAUDE_PLUGIN_ROOT": "/tmp/plugin"}, "claude-code"),
         ({"KIMI_PLUGIN_ROOT": "/tmp/plugin"}, "kimi-code"),
         ({"KIMI_CODE_HOME": "/tmp/kimi"}, "mcp"),

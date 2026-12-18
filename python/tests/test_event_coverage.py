@@ -726,3 +726,213 @@ def test_the_declared_mutating_flags_are_bound_to_the_absorbed_gate() -> None:
     assert wrappers == {"REPL", "Poll"}
     assert not (wrappers & counted)
 
+
+def test_antigravity_event_coverage_is_honest_and_mutations_fail(tmp_path: Path) -> None:
+    import sys
+
+    from pact_harness.install.antigravity import _render_hooks_json
+    from pact_harness.runtime.vocabulary import CANONICAL_TOOLS
+
+    inventory = coverage.read_antigravity_inventory()
+    assert len(inventory.emitted) == 7
+    assert len(inventory.unsupported) == 7
+    assert len(inventory.unsupported_tools) == 2
+    assert {item.tool for item in inventory.unsupported_tools} == {
+        "TaskCreate",
+        "TaskUpdate",
+    }
+
+    # MIN-01: every canonical tool mapped by Antigravity must belong to CANONICAL_TOOLS.
+    missing_vocab = sorted(set(inventory.canonical_tools) - CANONICAL_TOOLS)
+    assert missing_vocab == [], missing_vocab
+
+    # MIN-01: every EMITTED_EVENTS host_hook must be registered in _render_hooks_json().
+    registered_hooks = set(_render_hooks_json(sys.executable)["pact-harness"].keys())
+    emitted_hooks = {item.host_hook for item in inventory.emitted}
+    assert emitted_hooks == registered_hooks
+
+    report = evaluate_coverage(plugin_root(), "antigravity", inventory)
+    assert report.registrations == 35
+    assert report.failures == (), report.failures
+    summary = summarize(report)
+    assert summary["reachable"] == 25
+    assert summary["declared_unsupported"] == 10
+    unsupported_rows = [row for row in report.rows if row.verdict == DECLARE_UNSUPPORTED]
+    assert len(unsupported_rows) == 10
+
+    # Anchored v4.9.4 launcher matcher mixes supported, declared-unsupported, and
+    # upstream-only tools: stays EMITTED with both partial-support and unemittable detail.
+    launcher_rows = [
+        row for row in report.rows if row.hook == "acceptance_stall_launcher"
+    ]
+    assert len(launcher_rows) == 1
+    assert launcher_rows[0].verdict == EMITTED
+    assert "declared unsupported: TaskCreate, TaskUpdate" in launcher_rows[0].detail
+    assert "; antigravity adapter cannot emit: " in launcher_rows[0].detail
+    assert "CronCreate" in launcher_rows[0].detail
+
+    # Mutation: dropping unsupported_tools removes the DECLARE-UNSUPPORTED accounting
+    # for TaskCreate/TaskUpdate (10 -> 8) and leaves unemittable adapter notes instead.
+    without_tools = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=(),
+    )
+    dropped = evaluate_coverage(plugin_root(), "antigravity", without_tools)
+    assert summarize(dropped)["declared_unsupported"] == 8
+    by_hook = {row.hook: row for row in dropped.rows}
+    assert by_hook["handoff_ordering_gate"].verdict == EMITTED
+    assert (
+        "; antigravity adapter cannot emit: TaskUpdate"
+        in by_hook["handoff_ordering_gate"].detail
+    )
+    assert by_hook["task_lifecycle_gate"].verdict == EMITTED
+    assert (
+        "; antigravity adapter cannot emit: TaskCreate, TaskUpdate"
+        in by_hook["task_lifecycle_gate"].detail
+    )
+
+    # Mutation: a matcher naming a token outside gate_vocabulary() fails with MATCHER-GAP.
+    gap_plugin = tmp_path / "gap-plugin"
+    (gap_plugin / "hooks").mkdir(parents=True)
+    (gap_plugin / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "NotAVocabTool",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/fake_gate.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    gap_report = evaluate_coverage(gap_plugin, "antigravity", inventory)
+    assert any(
+        "matcher_gap: PreToolUse (fake_gate): not a gate vocabulary name: NotAVocabTool"
+        in f
+        for f in gap_report.failures
+    )
+
+    # Mutation: declaring a mapped tool as unsupported fails with declaration_conflict.
+    conflicting = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=inventory.unsupported_tools
+        + (
+            coverage.UnsupportedToolDeclaration(
+                tool="Bash",
+                capability=Capability.NATIVE_TASK_BOARD.value,
+                reason="conflict test",
+                warning="conflict warning",
+            ),
+        ),
+    )
+    conflict_report = evaluate_coverage(plugin_root(), "antigravity", conflicting)
+    assert any("declaration_conflict: tool Bash" in f for f in conflict_report.failures)
+
+    # MIN-01: dead unsupported_tools declaration (not in any vendored matcher) fails.
+    dead_tool = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=inventory.unsupported_tools
+        + (
+            coverage.UnsupportedToolDeclaration(
+                tool="GhostTool",
+                capability=Capability.NATIVE_TASK_BOARD.value,
+                reason="dead declaration",
+                warning="dead warning",
+            ),
+        ),
+    )
+    dead_report = evaluate_coverage(plugin_root(), "antigravity", dead_tool)
+    assert any("unsupported_tool_unknown: GhostTool" in f for f in dead_report.failures)
+
+    # MIN-01: unsupported tool naming a claimed capability fails.
+    claimed_cap = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=(
+            coverage.UnsupportedToolDeclaration(
+                tool="TaskCreate",
+                capability=Capability.NATIVE_SKILLS.value,
+                reason="wrong cap",
+                warning="wrong warning",
+            ),
+            inventory.unsupported_tools[1],
+        ),
+    )
+    claimed_report = evaluate_coverage(plugin_root(), "antigravity", claimed_cap)
+    assert any(
+        "unsupported_capability_claimed: native.skills" in f for f in claimed_report.failures
+    )
+
+    # MIN-01: unsupported tool naming an unknown capability or empty reason/warning fails.
+    malformed_tool = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=(
+            coverage.UnsupportedToolDeclaration(
+                tool="TaskCreate",
+                capability="not.a.capability",
+                reason="   ",
+                warning="",
+            ),
+            inventory.unsupported_tools[1],
+        ),
+    )
+    malformed_report = evaluate_coverage(plugin_root(), "antigravity", malformed_tool)
+    assert any(
+        "unsupported_capability_unknown: not.a.capability" in f
+        for f in malformed_report.failures
+    )
+    assert any("unsupported_reason_empty: TaskCreate" in f for f in malformed_report.failures)
+    assert any("unsupported_warning_empty: TaskCreate" in f for f in malformed_report.failures)
+
+    # MIN-01: mixed compound matcher (Bash|TaskUpdate) stays EMITTED with partial detail.
+    mixed_plugin = tmp_path / "mixed-plugin"
+    (mixed_plugin / "hooks").mkdir(parents=True)
+    (mixed_plugin / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash|TaskUpdate",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/mixed_gate.py",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    mixed_inventory = BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=inventory.canonical_tools,
+        unsupported_tools=(inventory.unsupported_tools[1],),  # TaskUpdate only
+    )
+    mixed_report = evaluate_coverage(mixed_plugin, "antigravity", mixed_inventory)
+    assert len(mixed_report.rows) == 1
+    assert mixed_report.rows[0].verdict == EMITTED
+    assert "supported: Bash" in mixed_report.rows[0].detail
+    assert "declared unsupported: TaskUpdate" in mixed_report.rows[0].detail

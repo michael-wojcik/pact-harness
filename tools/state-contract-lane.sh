@@ -716,8 +716,8 @@ compat_writes = data.get("compat_writes") or {}
 if set(compat_writes) != {"memory-db", "project-memory", "backlog", "agent-memory"}:
     problems.append("compat writes differ from the four declared classes: %r" % sorted(compat_writes))
 rows = data.get("state_contract") or []
-if len(rows) != 23:
-    problems.append("state_contract has %d rows, expected 23" % len(rows))
+if len(rows) != 25:
+    problems.append("state_contract has %d rows, expected 25" % len(rows))
 filler = [row for row in rows if row.get("path") == "filler + acceptance-wait state"]
 if len(filler) != 1 or filler[0].get("owner") != "PACT_HOME":
     problems.append("filler state is missing or not PACT_HOME-owned: %r" % filler)
@@ -727,6 +727,12 @@ if len(board) != 1 or board[0].get("owner") != "PACT_HOME":
 journal = [row for row in rows if row.get("path") == "Kimi canonical HANDOFF journal"]
 if len(journal) != 1 or journal[0].get("owner") != "PACT_HOME":
     problems.append("Kimi canonical journal is missing or not PACT_HOME-owned: %r" % journal)
+antigravity_state = [row for row in rows if row.get("path") == "antigravity bridge state"]
+if len(antigravity_state) != 1 or antigravity_state[0].get("owner") != "PACT_HOME":
+    problems.append("antigravity bridge state is missing or not PACT_HOME-owned: %r" % antigravity_state)
+antigravity_plugin = [row for row in rows if row.get("path") == "Antigravity plugin (host config)"]
+if len(antigravity_plugin) != 1 or antigravity_plugin[0].get("owner") != "HOST":
+    problems.append("Antigravity plugin row is missing or not HOST-owned: %r" % antigravity_plugin)
 if problems:
     print("; ".join(problems))
     raise SystemExit(1)

@@ -10,7 +10,7 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 |---|---|---|---|---|
 | sessions | `PACT_HOME/pact-sessions/{slug}/{sid}/` | PACT_HOME | `CLAUDE_CONFIG_DIR=PACT_HOME` (the bridge exports the state root at activation) | `adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 23/23 (G-38); `docs/platforms/dsh.md:142-146` |
 | journal + session context | same dir (`session-journal.jsonl`, `pact-session-context.json`) | PACT_HOME | same redirect | `pact_harvest.py:64-110` resolves the harvest root |
-| teams + roster | `PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`) | PACT_HOME | redirect + Claude-shaped roster mirror | `docs/platforms/dsh.md` roster section; bootstrap-marker regression |
+| teams + roster | `PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`) | PACT_HOME | redirect + Claude-shaped roster mirror | `docs/platforms/dsh.md` roster section; `adapters/antigravity_bridge.py` (`ensure_team`, `record_team_member`); bootstrap-marker regression |
 | tasks | `PACT_HOME/tasks/{team}/{id}.json` | PACT_HOME | redirect + write-through mirror | `docs/platforms/dsh.md:118-126`; `test_task_mirror_emit`, `test_task_gate_vocabulary` |
 | session tracking | `PACT_HOME/pact-memory/session-tracking/` | PACT_HOME | redirect (`track_files.py:50`, accessor B1) | vendor `config.py` docstring: the tracker reads `CLAUDE_CONFIG_DIR` |
 | filler + acceptance-wait state | `PACT_HOME/pact-filler-state/` | PACT_HOME | `CLAUDE_CONFIG_DIR=PACT_HOME` redirect; per-session counters and watcher locks | vendor `wait_filler_gate.py:61,129`; `acceptance_stall_gate.py:1504,1863`; `pact_wait.py:250`; `session_end.py:1367-1402` |
@@ -31,13 +31,15 @@ Owner vocabulary: **PACT_HOME** (canonical, harness-resolved), **VENDOR-HARDCODE
 | Kimi canonical HANDOFF journal | `PACT_HOME/kimi-code/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl` | PACT_HOME | state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW; event_id dedup recovers pending_journal after crashes | `test_kimi_code_board.py` vendored schema/harvest revision and crash/dedup recovery witnesses (M10) |
 | xdg config root | `PACT_HOME/config/` (`XDG_CONFIG_HOME` in the sandbox) | PACT_HOME | the sandbox pins XDG_CONFIG_HOME/XDG_CACHE_HOME under PACT_HOME; production keeps the user's XDG roots | state-contract lane (design 2.3 env); S4 aligned the auditor allowance |
 | DSH profile (host config) | `$DSH_HOME/profiles/{profile}` | HOST | `DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link) | `install/dsh.py:123-128,338` |
+| antigravity bridge state | `PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-roles.json`) | PACT_HOME | written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation | `adapters/antigravity_bridge.py`; `cli.py` doctor reads `antigravity-activation.json` |
+| Antigravity plugin (host config) | `$ANTIGRAVITY_CONFIG_DIR/plugins/pact` (default `~/.gemini/config/plugins/pact`; workspace `<project>/.agents/plugins/pact`) | HOST | `ANTIGRAVITY_CONFIG_DIR` env (or `--antigravity-home` / `--scope workspace`); skill symlinks resolve into the vendored tree | `install/antigravity.py` (`resolve_antigravity_home`, `resolve_plugin_target`) |
 
 ## Rules
 
 (a) One owner per path; two owners is a table violation.
 (b) The four compat classes are the ceiling; a fifth write needs a docs change reviewed with this table.
 (c) A vendor-hardcoded path without a compat class fails the state-contract lane's audit.
-(d) The canonical root is the adapter-resolved state root: `PACT_HOME` when set, otherwise the adapter default (`~/.pact` for DSH; `~/.claude` for Claude Code, or `CLAUDE_CONFIG_DIR`). `pact migrate-memory --to` defaults to `PACT_HOME/memory`; a production target outside the resolved root is refused (`TARGET_OUTSIDE_STATE_ROOT`), while temp-root lanes stay allowed.
+(d) The canonical root is the adapter-resolved state root: `PACT_HOME` when set, otherwise the adapter default (`~/.pact` for DSH and Antigravity; `~/.claude` for Claude Code, or `CLAUDE_CONFIG_DIR`). `pact migrate-memory --to` defaults to `PACT_HOME/memory`; a production target outside the resolved root is refused (`TARGET_OUTSIDE_STATE_ROOT`), while temp-root lanes stay allowed.
 (e) A symlink resolving into the read-only checkout (the plugin tree the bridge links in) is an asset link, not durable state; the lane allows one only when its `PACT_HOME` top-level component is `agents`, `protocols` or `dsh`, or when it sits under `claude-compat/home/.claude/protocols/`. A checkout-targeting symlink anywhere else is an ESCAPE.
 (f) A dangling symlink under the declared cache class is allowed (it writes nothing); a symlinked `teams` or `tasks` component is refused outright as `SYMLINKED_TEAM`.
 (g) The canonical memory path must not be a symlink and must resolve inside PACT_HOME, and the pinned compat target must resolve inside PACT_HOME (S2).
