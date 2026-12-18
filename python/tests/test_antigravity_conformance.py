@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -62,6 +63,7 @@ def _live_mcp_names() -> list[str]:
     ]
 
 
+@pytest.fixture(autouse=True)
 def _isolate_antigravity_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[Path, Path, Path]:
@@ -258,6 +260,74 @@ def test_direct_claude_vs_antigravity_real_vendored_git_commit_check_parity(
     assert bridge_out["decision"] == "deny"
     assert ".env" in bridge_out.get("reason", "")
 
+    # Clean-repo allow parity control: .env ignored in .gitignore + benign staged file -> allow.
+    clean_repo = tmp_path / "clean-repo"
+    clean_repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=clean_repo, check=True)
+    (clean_repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (clean_repo / "README.md").write_text("# benign\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore", "README.md"], cwd=clean_repo, check=True)
+
+    ag_clean_native = copy.deepcopy(ag_native)
+    ag_clean_native["cwd"] = str(clean_repo)
+    ag_clean_native["workspacePaths"] = [str(clean_repo)]
+    ag_clean_native["toolCall"]["id"] = "call-parity-clean"
+    ag_clean_env = evaluate(
+        ag_adapter.normalize(ag_clean_native),
+        EngineConfig(
+            adapter_id="antigravity",
+            plugin_root=plugin,
+            state_root=tmp_path / "state-ag-clean",
+            python=sys.executable,
+            base_env=clean_env,
+        ),
+        adapter=ag_adapter,
+    )
+    claude_clean_env = evaluate(
+        claude_adapter.normalize(
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": "sess-ag-parity",
+                "cwd": str(clean_repo),
+                "tool_name": "Bash",
+                "tool_input": {"command": 'git commit -m "parity test"'},
+                "agent_type": "pact-orchestrator",
+                "tool_use_id": "call-parity-clean",
+            }
+        ),
+        EngineConfig(
+            adapter_id="claude-code",
+            plugin_root=plugin,
+            state_root=tmp_path / "state-claude-clean",
+            python=sys.executable,
+            base_env=clean_env,
+        ),
+        adapter=claude_adapter,
+    )
+    ag_clean_verdicts = [
+        (d.kind, d.rule, d.reason)
+        for d in ag_clean_env.directives
+        if d.rule == "git_commit_check"
+    ]
+    claude_clean_verdicts = [
+        (d.kind, d.rule, d.reason)
+        for d in claude_clean_env.directives
+        if d.rule == "git_commit_check"
+    ]
+    assert ag_clean_verdicts == claude_clean_verdicts == []
+    bridge_clean_out = handle_hook_payload(
+        ag_clean_native,
+        BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            plugin_root=plugin,
+            state_root=tmp_path / "state-bridge-clean",
+            python=sys.executable,
+            warm_worker=False,
+        ),
+    )
+    assert bridge_clean_out.get("decision") != "deny", bridge_clean_out
+
 
 def test_antigravity_tool_catalog_evaluates_clean_with_all_mutating_tools_and_mcp() -> None:
     root = _harness_root()
@@ -426,6 +496,27 @@ def test_antigravity_conformance_mutations_fail_loudly() -> None:
     )
     assert "gate_unsupported_event_claimed: validate_handoff" in unsupported_report.failures
 
+    # 2b) REM-19: a parity=='proven' row must NEVER be exempted from emitter validation
+    # by unsupported_events (even if its event is listed unsupported).
+    forged_proven_unsupported = copy.deepcopy(matrix.to_dict())
+    for row in forged_proven_unsupported["rows"]:  # type: ignore[index]
+        if row["gate"] == "validate_handoff":
+            row["parity"] = "proven"
+            row["witness"] = ["python/tests/test_antigravity_conformance.py"]
+    proven_unsupported_report = gates.evaluate_matrix(
+        gates.matrix_from_dict(forged_proven_unsupported),
+        registry=registry,
+        emitted_kinds=[item.kind for item in inventory.emitted],
+        emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
+        adapter_id="antigravity",
+        unsupported_events=[item.manifest for item in inventory.unsupported],
+    )
+    assert "gate_unsupported_event_claimed: validate_handoff" in proven_unsupported_report.failures
+    assert any(
+        item.startswith("gate_emitter_unwitnessed: validate_handoff")
+        for item in proven_unsupported_report.failures
+    ), proven_unsupported_report.failures
+
     # 3) Tool catalog live MCP drift & unobserved native tool fail loudly.
     cat_payload = catalog.read_catalog(catalog.catalog_path(root, "antigravity"))
     live_mcp = _live_mcp_names()
@@ -474,10 +565,12 @@ def test_antigravity_conformance_mutations_fail_loudly() -> None:
 
 
 def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Doctor validates installed plugin health, 0 skill symlinks, live MCP tools, and drift."""
-    home, agy_config, state = _isolate_antigravity_env(monkeypatch, tmp_path)
+    home, agy_config, state = _isolate_antigravity_env
     plugin = _plugin_root()
 
     # Fresh uninstalled checkout: installed=False cleanly, exit 0, full conformance blocks.
@@ -510,6 +603,8 @@ def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
     assert ag_plugin["installed"] is True
     assert len(ag_plugin["hooks_events"]) == 6
     assert ag_plugin["mcp_enabled"] is True
+    assert ag_plugin["mcp_probe"]["ok"] is True
+    assert len(ag_plugin["mcp_probe"]["tools"]) == 19
     assert ag_plugin["skill_symlinks"] == []
     assert doc_installed["gates"]["source"] == "profile"
     assert doc_installed["tool_catalog"]["summary"]["observed"] == 19
@@ -567,3 +662,221 @@ def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
         "antigravity_hooks_incomplete: missing PostInvocation" in err
         for err in doc_hooks["errors"]
     ), doc_hooks["errors"]
+
+
+def test_doctor_antigravity_no_mcp_and_broken_mcp_probe_and_corrupt_configs(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Doctor handles --no-mcp cleanly and fails loudly on broken MCP probes or corrupt configs."""
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+
+    # 1) --no-mcp install passes doctor cleanly with mcp_enabled=False and live_mcp_tools=None.
+    res_no_mcp = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=False,
+        home=home,
+        env=os.environ,
+    )
+    code_no_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_no_mcp = json.loads(capsys.readouterr().out)
+    assert code_no_mcp == 0, doc_no_mcp["errors"]
+    assert doc_no_mcp["antigravity_plugin"]["installed"] is True
+    assert doc_no_mcp["antigravity_plugin"]["mcp_enabled"] is False
+    assert doc_no_mcp["antigravity_plugin"]["live_mcp_tools"] is None
+    assert doc_no_mcp["errors"] == []
+
+    # 2) Reinstall with MCP enabled, then point command at a nonexistent binary -> exit 1.
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    assert res.plugin_dir == res_no_mcp.plugin_dir
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    broken_cmd = copy.deepcopy(orig_mcp)
+    broken_cmd["mcpServers"]["pact"]["command"] = str(tmp_path / "nonexistent-python")
+    mcp_path.write_text(json.dumps(broken_cmd, indent=2) + "\n", encoding="utf-8")
+    code_bad_cmd = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad_cmd = json.loads(capsys.readouterr().out)
+    assert code_bad_cmd == 1
+    assert any(
+        err.startswith("antigravity_mcp_command_invalid:") for err in doc_bad_cmd["errors"]
+    ), doc_bad_cmd["errors"]
+    assert doc_bad_cmd["antigravity_plugin"]["live_mcp_tools"] is None
+
+    # 3) Executable failing script triggers real subprocess probe failure -> exit 1.
+    fail_script = tmp_path / "fail-mcp.sh"
+    fail_script.write_text("#!/bin/sh\necho 'boom' >&2\nexit 1\n", encoding="utf-8")
+    fail_script.chmod(0o755)
+    failing_probe = copy.deepcopy(orig_mcp)
+    failing_probe["mcpServers"]["pact"]["command"] = str(fail_script)
+    mcp_path.write_text(json.dumps(failing_probe, indent=2) + "\n", encoding="utf-8")
+    code_fail_probe = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_fail_probe = json.loads(capsys.readouterr().out)
+    assert code_fail_probe == 1
+    assert any(
+        err.startswith("antigravity_mcp_probe_failed:") for err in doc_fail_probe["errors"]
+    ), doc_fail_probe["errors"]
+    assert doc_fail_probe["antigravity_plugin"]["mcp_probe"]["ok"] is False
+
+    # 4) Corrupt mcp_config.json -> exit 1.
+    mcp_path.write_text("{corrupt-mcp", encoding="utf-8")
+    code_corrupt_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_corrupt_mcp = json.loads(capsys.readouterr().out)
+    assert code_corrupt_mcp == 1
+    assert any(
+        err.startswith("antigravity_mcp_config_invalid:") for err in doc_corrupt_mcp["errors"]
+    ), doc_corrupt_mcp["errors"]
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+    # 5) Invalid gates in pact-config.json leaves profile_settings=None and fails doctor.
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    bad_gates_cfg = copy.deepcopy(orig_cfg)
+    bad_gates_cfg["gates"] = {"git_commit_check": "bogus"}
+    cfg_path.write_text(json.dumps(bad_gates_cfg, indent=2) + "\n", encoding="utf-8")
+    code_bad_gates = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad_gates = json.loads(capsys.readouterr().out)
+    assert code_bad_gates == 1
+    assert doc_bad_gates["antigravity_plugin"]["profile_settings"] is None
+    assert any(
+        err.startswith("antigravity_config_invalid:") for err in doc_bad_gates["errors"]
+    ), doc_bad_gates["errors"]
+
+    # 6) Corrupt pact-config.json -> exit 1.
+    cfg_path.write_text("{not-json", encoding="utf-8")
+    code_corrupt_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_corrupt_cfg = json.loads(capsys.readouterr().out)
+    assert code_corrupt_cfg == 1
+    assert any(
+        err.startswith("antigravity_config_invalid:") for err in doc_corrupt_cfg["errors"]
+    ), doc_corrupt_cfg["errors"]
+
+
+def test_doctor_antigravity_honors_config_state_root_eacces_symlink_skills_and_dsh_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Doctor honors pact-config.json stateRoot, catches EACCES activation & symlinked skills/, and isolates DSH_HOME."""
+    home, agy_config, env_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+
+    # Plant a conflicting DSH_HOME profile to prove DSH settings never leak into Antigravity doctor.
+    dsh_home = tmp_path / "planted-dsh"
+    dsh_profile = dsh_home / "profiles" / "pact.yaml"
+    dsh_profile.parent.mkdir(parents=True, exist_ok=True)
+    dsh_profile.write_text(
+        "# pact-harness:begin\nmode: enforce\ngates:\n  worktree_guard: enforce\n# pact-harness:end\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DSH_HOME", str(dsh_home))
+
+    # Install with explicit custom stateRoot distinct from PACT_HOME env var.
+    cfg_state = tmp_path / "config-state-root"
+    cfg_state.mkdir()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=cfg_state,
+        home=home,
+        env=os.environ,
+    )
+
+    # Write activation under cfg_state (NOT env_state) -> doctor must read it via pact-config.json stateRoot.
+    act_path = cfg_state / "pact-harness" / "antigravity-activation.json"
+    act_path.parent.mkdir(parents=True, exist_ok=True)
+    act_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "adapter": "antigravity",
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "defaultRole": "unknown",
+                "activatedAt": "2026-12-18T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    code_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_ok = json.loads(capsys.readouterr().out)
+    assert code_ok == 0, doc_ok["errors"]
+    assert doc_ok["errors"] == []
+    assert doc_ok["antigravity_plugin"]["effective_state_root"] == str(cfg_state)
+    assert doc_ok["activation"] is not None
+    assert doc_ok["activation"]["activatedAt"] == "2026-12-18T10:00:00Z"
+    assert doc_ok["gates"]["enforced"] == ["git_commit_check"]
+
+    # Mismatched mcp_config.json PACT_HOME != CLAUDE_CONFIG_DIR emits warning.
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    split_mcp = copy.deepcopy(orig_mcp)
+    split_mcp["mcpServers"]["pact"]["env"]["CLAUDE_CONFIG_DIR"] = str(env_state)
+    mcp_path.write_text(json.dumps(split_mcp, indent=2) + "\n", encoding="utf-8")
+    code_split = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_split = json.loads(capsys.readouterr().out)
+    assert code_split == 0, doc_split["errors"]
+    assert any(
+        w.startswith("antigravity_mcp_state_root_mismatch:") for w in doc_split["warnings"]
+    ), doc_split["warnings"]
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+    # Unreadable activation file (chmod 000 -> EACCES) fails doctor with exit 1.
+    act_path.chmod(0o000)
+    try:
+        code_eacces = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_eacces = json.loads(capsys.readouterr().out)
+    finally:
+        act_path.chmod(0o600)
+    assert code_eacces == 1
+    assert any(
+        err.startswith("antigravity_activation_unreadable:") for err in doc_eacces["errors"]
+    ), doc_eacces["errors"]
+    act_path.unlink()
+
+    # Replacing skills/ itself with a symlink fails doctor via dir_fd O_NOFOLLOW scan.
+    skills_dir = res.plugin_dir / "skills"
+    outside_skills = tmp_path / "outside-skills"
+    shutil.move(str(skills_dir), str(outside_skills))
+    skills_dir.symlink_to(outside_skills, target_is_directory=True)
+    code_sym_root = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_sym_root = json.loads(capsys.readouterr().out)
+    assert code_sym_root == 1
+    assert "skills" in doc_sym_root["antigravity_plugin"]["skill_symlinks"]
+    assert any(
+        "antigravity_skill_symlink_detected: skills" in err
+        for err in doc_sym_root["errors"]
+    ), doc_sym_root["errors"]
+
+
+def test_coverage_empty_supported_detail_formats_cleanly() -> None:
+    """REM-19: empty supported tool list does not emit '(supported: ; declared unsupported: ...)'."""
+    plugin = _plugin_root()
+    inventory = coverage.read_antigravity_inventory()
+    stripped = coverage.BridgeInventory(
+        emitted=inventory.emitted,
+        unsupported=inventory.unsupported,
+        canonical_tools=frozenset(),
+        native_tools=inventory.native_tools,
+        unsupported_tools=inventory.unsupported_tools,
+        evidence=inventory.evidence,
+    )
+    report = coverage.evaluate_coverage(plugin, "antigravity", stripped)
+    for row in report.rows:
+        assert "(supported: ;" not in row.detail, row.detail

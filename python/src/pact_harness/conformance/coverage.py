@@ -734,11 +734,13 @@ def evaluate_coverage(
                         for token in _adapter_unemittable(tokens, inventory, adapter_id)
                         if token not in unsupported_tools_by_name
                     ]
-                    detail = (
-                        f"emitted by {label} {', '.join(kinds)} "
-                        f"(supported: {', '.join(supported)}; "
-                        f"declared unsupported: {', '.join(declared_unsupported_tokens)})"
+                    parts: list[str] = []
+                    if supported:
+                        parts.append(f"supported: {', '.join(supported)}")
+                    parts.append(
+                        f"declared unsupported: {', '.join(declared_unsupported_tokens)}"
                     )
+                    detail = f"emitted by {label} {', '.join(kinds)} ({'; '.join(parts)})"
                     if other_unemittable:
                         detail += f"; {adapter_id} adapter cannot emit: " + ", ".join(
                             other_unemittable

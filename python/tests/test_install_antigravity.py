@@ -45,6 +45,7 @@ def pin_plugin_root() -> Path:
 
 
 _ISOLATED_ENV_PREFIXES: tuple[str, ...] = (
+    "AGY_",
     "ANTIGRAVITY_",
     "DSH_",
     "CLAUDE_",
@@ -1971,7 +1972,6 @@ def test_cold_r02_n3_wrapped_vendored_skill_handles_ds_store_dotfiles_and_reject
     (src_skill / "references" / "_ref.md").write_text("# Ref\n", encoding="utf-8")
 
     dest_skill = tmp_path / "dest-skill"
-    notes: list[str] = []
     _install_wrapped_vendored_skill(
         skill_name="synthetic-big",
         source_skill_dir=src_skill,
@@ -1979,7 +1979,6 @@ def test_cold_r02_n3_wrapped_vendored_skill_handles_ds_store_dotfiles_and_reject
         frontmatter=fm,
         body=body_text,
         previous_source_roots=(),
-        notes=notes,
     )
     assert (dest_skill / "SKILL.md").is_file() and not (dest_skill / "SKILL.md").is_symlink()
     assert not (dest_skill / ".DS_Store").exists()
@@ -2006,7 +2005,6 @@ def test_cold_r02_n3_wrapped_vendored_skill_handles_ds_store_dotfiles_and_reject
             frontmatter=fm,
             body=body_text,
             previous_source_roots=(),
-            notes=[],
         )
 
     # Also test escaping symlink inside references/
@@ -2020,7 +2018,6 @@ def test_cold_r02_n3_wrapped_vendored_skill_handles_ds_store_dotfiles_and_reject
             frontmatter=fm,
             body=body_text,
             previous_source_roots=(),
-            notes=[],
         )
 
 
@@ -2575,11 +2572,9 @@ def test_f01_copy_skill_tree_rejects_escaping_symlink_in_unwrapped_skill(tmp_pat
 def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     tmp_path: Path,
 ) -> None:
-    """F-02: scripts/pact-hook.py fails closed on PreToolUse when pact_harness cannot be imported."""
+    """F-02 & REM-01: scripts/pact-hook.py mirrors load_bridge_config() fail-closed rules, redacts secrets/controls, honors --config, and peeks stdin when --event omitted."""
     from pact_harness.install.antigravity import _render_hook_shim
 
-    # Build a synthetic plugin directory whose shim points at a nonexistent checkout src
-    # and run with a stripped PYTHONPATH so importing pact_harness always fails.
     plugin_dir = tmp_path / "broken-plugin"
     (plugin_dir / "scripts").mkdir(parents=True)
     shim_path = plugin_dir / "scripts" / "pact-hook.py"
@@ -2587,23 +2582,34 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     shim_path.chmod(0o755)
     config_path = plugin_dir / CONFIG_NAME
 
-    # Use system python3 (or sys.executable with -I/-P without pact_harness on sys.path)
-    # To guarantee import failure even if pact_harness is editable-installed in sys.executable,
-    # inject a hostile sys.meta_path blocker via -c wrapper? Better: use a small decoy
-    # directory on PYTHONPATH containing a crashing pact_harness/__init__.py!
     broken_pkg_root = tmp_path / "broken-src"
     (broken_pkg_root / "pact_harness").mkdir(parents=True)
-    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+    broken_init = broken_pkg_root / "pact_harness" / "__init__.py"
+    broken_init.write_text(
         'raise ImportError("simulated broken pact_harness\\nsecond line")\n',
         encoding="utf-8",
     )
     broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     broken_env["PYTHONPATH"] = str(broken_pkg_root)
 
-    def _invoke(event: str) -> tuple[int, dict, str]:
+    def _invoke(
+        event: str | None = "PreToolUse",
+        *,
+        extra_args: list[str] | None = None,
+        stdin_text: str = "{}",
+        use_equals: bool = False,
+    ) -> tuple[int, dict, str]:
+        cmd = [sys.executable, "-P", "./scripts/pact-hook.py"]
+        if event is not None:
+            if use_equals:
+                cmd.append(f"--event={event}")
+            else:
+                cmd.extend(["--event", event])
+        if extra_args:
+            cmd.extend(extra_args)
         proc = subprocess.run(
-            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", event],
-            input="{}",
+            cmd,
+            input=stdin_text,
             capture_output=True,
             text=True,
             cwd=str(plugin_dir),
@@ -2615,7 +2621,7 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         assert "\n" not in line, f"stdout must be single-line JSON: {proc.stdout!r}"
         return proc.returncode, json.loads(line), proc.stderr
 
-    # 1) Default shadow + enforceGates=["git_commit_check"] -> PreToolUse DENY
+    # 1) Default shadow + enforceGates=["git_commit_check"] -> PreToolUse DENY (both --event and --event=)
     config_path.write_text(
         json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"], "gates": {}}),
         encoding="utf-8",
@@ -2627,12 +2633,28 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     assert len(out["reason"]) <= 400
     assert "shim startup failure" in err
 
-    # 2) mode="enforce" -> PreToolUse DENY
+    _, out_eq, _ = _invoke("PreToolUse", use_equals=True)
+    assert out_eq["decision"] == "deny"
+
+    # 2) Empty dict {} and {"mode": "shadow"} omit enforceGates -> default to ("git_commit_check",) -> DENY!
+    for default_enforced_cfg in ({}, {"mode": "shadow"}):
+        config_path.write_text(json.dumps(default_enforced_cfg), encoding="utf-8")
+        _, out_def, _ = _invoke("PreToolUse")
+        assert out_def["decision"] == "deny", default_enforced_cfg
+
+    # 2b) Explicit gates["git_commit_check"] = "shadow" overrides default enforceGates -> ALLOW
+    config_path.write_text(
+        json.dumps({"mode": "shadow", "gates": {"git_commit_check": "shadow"}}),
+        encoding="utf-8",
+    )
+    _, out_overridden, _ = _invoke("PreToolUse")
+    assert out_overridden == {"decision": "allow"}
+
+    # 3) mode="enforce" -> DENY; shadow with per-gate gates={"worktree_guard": "enforce"} -> DENY
     config_path.write_text(json.dumps({"mode": "enforce", "enforceGates": []}), encoding="utf-8")
     _, out_enf, _ = _invoke("PreToolUse")
     assert out_enf["decision"] == "deny"
 
-    # 3) shadow with per-gate gates={"worktree_guard": "enforce"} -> PreToolUse DENY
     config_path.write_text(
         json.dumps({"mode": "shadow", "enforceGates": [], "gates": {"worktree_guard": "enforce"}}),
         encoding="utf-8",
@@ -2640,17 +2662,46 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     _, out_gate, _ = _invoke("PreToolUse")
     assert out_gate["decision"] == "deny"
 
-    # 4) Corrupt JSON config -> PreToolUse DENY (fail closed)
+    # 4) Exact-case modes & invalid shapes fail closed (matching load_bridge_config 1:1)
+    for bad_cfg in (
+        {"mode": "OFF"},
+        {"mode": "SHADOW"},
+        {"mode": " off "},
+        {"mode": "turbo"},
+        {"mode": 123},
+        {"mode": "shadow", "enforceGates": "git_commit_check"},
+        {"mode": "shadow", "enforceGates": [""]},
+        {"mode": "shadow", "enforceGates": [123]},
+        {"mode": "off", "enforceGates": "not-a-list"},
+        {"mode": "off", "gates": "not-a-dict"},
+        {"mode": "off", "gates": {"git_commit_check": "ENFORCE"}},
+        {"mode": "off", "gates": {"": "off"}},
+        [],
+    ):
+        config_path.write_text(json.dumps(bad_cfg), encoding="utf-8")
+        _, out_bad, _ = _invoke("PreToolUse")
+        assert out_bad["decision"] == "deny", f"expected fail-closed deny for {bad_cfg!r}"
+
+    # 5) Corrupt JSON, oversized (>256 KiB), missing, FIFO, and symlinked configs -> DENY (no hang)
     config_path.write_text("{corrupt", encoding="utf-8")
     _, out_corrupt, _ = _invoke("PreToolUse")
     assert out_corrupt["decision"] == "deny"
 
-    # 5) Missing config -> PreToolUse DENY (fail closed)
+    config_path.write_text(
+        json.dumps({"mode": "off", "pad": "x" * 270000}), encoding="utf-8"
+    )
+    _, out_huge, _ = _invoke("PreToolUse")
+    assert out_huge["decision"] == "deny"
+
     config_path.unlink()
     _, out_missing, _ = _invoke("PreToolUse")
     assert out_missing["decision"] == "deny"
 
-    # 6) Symlinked config -> PreToolUse DENY (fail closed, never follows symlink)
+    os.mkfifo(config_path)
+    _, out_fifo, _ = _invoke("PreToolUse")
+    assert out_fifo["decision"] == "deny"
+    config_path.unlink()
+
     off_target = tmp_path / "off-target.json"
     off_target.write_text(json.dumps({"mode": "off"}), encoding="utf-8")
     config_path.symlink_to(off_target)
@@ -2658,7 +2709,7 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     assert out_sym["decision"] == "deny"
     config_path.unlink()
 
-    # 7) mode="off" (even with stale gates) -> PreToolUse ALLOW
+    # 6) Valid mode="off" (even with valid gates) and shadow with empty/null enforceGates -> ALLOW
     config_path.write_text(
         json.dumps({"mode": "off", "enforceGates": ["git_commit_check"], "gates": {"git_commit_check": "enforce"}}),
         encoding="utf-8",
@@ -2666,13 +2717,49 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     _, out_off, _ = _invoke("PreToolUse")
     assert out_off == {"decision": "allow"}
 
-    # 8) mode="shadow" with no enforced gates -> PreToolUse ALLOW
-    config_path.write_text(
-        json.dumps({"mode": "shadow", "enforceGates": [], "gates": {}}),
-        encoding="utf-8",
+    for allow_cfg in (
+        {"mode": "shadow", "enforceGates": [], "gates": {}},
+        {"mode": "shadow", "enforceGates": None, "gates": None},
+    ):
+        config_path.write_text(json.dumps(allow_cfg), encoding="utf-8")
+        _, out_sh, _ = _invoke("PreToolUse")
+        assert out_sh == {"decision": "allow"}, allow_cfg
+
+    # 7) --config override (honors LAST --config flag even when default pact-config.json is mode="off")
+    config_path.write_text(json.dumps({"mode": "off"}), encoding="utf-8")
+    enf_cfg = tmp_path / "enforced-override.json"
+    enf_cfg.write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+    _, out_cfg_flag, _ = _invoke("PreToolUse", extra_args=["--config", str(enf_cfg)])
+    assert out_cfg_flag["decision"] == "deny"
+    _, out_cfg_eq, _ = _invoke(
+        "PreToolUse",
+        extra_args=["--config", str(off_target), f"--config={enf_cfg}"],
     )
-    _, out_sh, _ = _invoke("PreToolUse")
-    assert out_sh == {"decision": "allow"}
+    assert out_cfg_eq["decision"] == "deny"
+    _, out_cfg_last_off, _ = _invoke(
+        "PreToolUse",
+        extra_args=["--config", str(enf_cfg), "--config", str(off_target)],
+    )
+    assert out_cfg_last_off == {"decision": "allow"}
+
+    # 8) Omitted --event stdin peek: detects PreToolUse (full & truncated) and Stop without blocking
+    config_path.write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+    _, out_peek_full, _ = _invoke(
+        None,
+        stdin_text=json.dumps({"hookEventName": "PreToolUse", "toolCall": {"name": "run_command"}}),
+    )
+    assert out_peek_full["decision"] == "deny"
+    _, out_peek_trunc, _ = _invoke(None, stdin_text='{"hookEventName": "PreToolUse", "tool')
+    assert out_peek_trunc["decision"] == "deny"
+    _, out_peek_stop, _ = _invoke(None, stdin_text=json.dumps({"hookEventName": "Stop"}))
+    assert out_peek_stop == {"decision": "allow"}
+    _, out_peek_ss, _ = _invoke(
+        None,
+        stdin_text=json.dumps({"hookEventName": "SessionStart", "lastUserInput": "ask PreToolUse"}),
+    )
+    assert out_peek_ss == {}
+    _, out_peek_empty, _ = _invoke(None, stdin_text="")
+    assert out_peek_empty == {}
 
     # 9) Stop -> {"decision": "allow"}, other events -> {}
     _, out_stop, _ = _invoke("Stop")
@@ -2681,9 +2768,43 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         _, out_other, _ = _invoke(non_blocking)
         assert out_other == {}, (non_blocking, out_other)
 
+    # 10) Control-char stripping (ANSI/C0/C1/bidi) + secret redaction in BOTH deny reason and stderr
+    secret_samples = [
+        "AKIA" + "IOSFODNN7EXAMPLE",
+        "ASIA" + "IOSFODNN7EXAMPLE",
+        "sk-" + "1234567890abcdef1234",
+        "sk_live_" + "1234567890abcdef",
+        "sk_test_" + "1234567890abcdef",
+        "ghp_" + "A1B2C3D4E5F6G7H8I9J0KL",
+        "xoxb-" + "1234567890-abcdef",
+        "AIza" + "SyA12345678901234567890123456789012",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        "Bearer mySuperSecretToken12345",
+        "password=topSecretPassword99",
+        "api_key=myPrivateApiKey77",
+    ]
+    for sample in secret_samples:
+        broken_init.write_text(
+            f'raise RuntimeError("\\x1b[31m\\x1b]0;evil\\x07\\u202e\\x00\\x85crash {sample} end")\n',
+            encoding="utf-8",
+        )
+        _, out_sec, err_sec = _invoke("PreToolUse")
+        assert out_sec["decision"] == "deny"
+        for channel_name, text in (("reason", out_sec["reason"]), ("stderr", err_sec)):
+            assert "\x1b" not in text, (channel_name, sample, text)
+            assert "\u202e" not in text, (channel_name, sample, text)
+            assert "\x00" not in text, (channel_name, sample, text)
+            assert "\x85" not in text, (channel_name, sample, text)
+            # Raw secret value (or key=value tail) must never appear unredacted
+            sensitive_val = sample.split("=", 1)[-1].split()[-1]
+            assert sensitive_val not in text, f"unredacted secret in {channel_name}: {text!r}"
+            assert "[REDACTED]" in text, f"missing [REDACTED] marker in {channel_name}: {text!r}"
+
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
-    """F-07: workspace install emits portable paths with zero host-local leaks across plugin files."""
+    """F-07, REM-02 & REM-04: workspace install has zero host-local paths in ANY file (including manifest) and runnable skill script paths."""
+    from pact_harness.install.antigravity import _relativize_plugin_refs
+
     source = pin_plugin_root()
     workspace = tmp_path / "portable-repo"
     workspace.mkdir()
@@ -2710,11 +2831,16 @@ def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path:
     shim_text = (plugin_dir / "scripts" / "pact-hook.py").read_text(encoding="utf-8")
     assert "_CHECKOUT_SRC = None" in shim_text
 
-    # pact-config.json omits machine-local pluginRoot and uses portable python3
+    # pact-config.json omits machine-local pluginRoot, uses portable python3, emits warmWorker=True
     cfg = json.loads((plugin_dir / CONFIG_NAME).read_text(encoding="utf-8"))
     assert "pluginRoot" not in cfg
     assert "stateRoot" not in cfg
     assert cfg["python"] == "python3"
+    assert cfg["warmWorker"] is True
+
+    # REM-02: workspace .pact-antigravity.json omits sourcePlugin completely
+    ws_manifest = json.loads((plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "sourcePlugin" not in ws_manifest
 
     # mcp_config.json uses portable python3, omits --plugin-root / PYTHONPATH / PACT_HOME,
     # and uses ${PLUGIN_ROOT} only in env (never command)
@@ -2725,25 +2851,52 @@ def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path:
     assert pact_mcp["args"] == ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"]
     assert pact_mcp["env"] == {"ANTIGRAVITY_PLUGIN_ROOT": "${PLUGIN_ROOT}"}
 
-    # Zero machine-local paths (source checkout root, tmp_path, sys.executable) in portable artifacts
+    # Zero machine-local paths in EVERY regular file under workspace plugin_dir (including manifest!)
     forbidden_needles = (str(source.resolve()), str(tmp_path), sys.executable)
-    portable_files = [
-        plugin_dir / "hooks.json",
-        plugin_dir / "scripts" / "pact-hook.py",
-        plugin_dir / CONFIG_NAME,
-        plugin_dir / "mcp_config.json",
-        *(plugin_dir / "agents").glob("*.md"),
-        *(p for p in (plugin_dir / "skills").rglob("*.md")),
-    ]
-    for path in portable_files:
-        text = path.read_text(encoding="utf-8")
+    all_files = sorted(p for p in plugin_dir.rglob("*") if p.is_file())
+    assert (plugin_dir / MANIFEST_NAME) in all_files
+    for path in all_files:
+        text = path.read_text(encoding="utf-8", errors="replace")
         for needle in forbidden_needles:
             assert needle not in text, f"machine-local path {needle!r} leaked into {path}"
+
+    # REM-04: workspace pact-prune-memory/references/full.md has portable repo-root-relative cli.py path
+    ws_prune_full = (plugin_dir / "skills" / "pact-prune-memory" / "references" / "full.md").read_text(
+        encoding="utf-8"
+    )
+    assert ".agents/plugins/pact/skills/pact-memory/scripts/cli.py" in ws_prune_full
+    assert (workspace / ".agents/plugins/pact/skills/pact-memory/scripts/cli.py").is_file()
+
+    # REM-04: bare root_str (without trailing slash) is also replaced on workspace scope
+    assert (
+        _relativize_plugin_refs(
+            f"root={source.resolve()} file={source.resolve()}/hooks/x.py",
+            source.resolve(),
+            portable_workspace=True,
+        )
+        == "root=${PACT_PLUGIN_ROOT} file=${PACT_PLUGIN_ROOT}/hooks/x.py"
+    )
+
+    # REM-04: global install rewrites skill script path to installed plugin's own cli.py
+    global_res = install_antigravity(source, scope="global", antigravity_home=tmp_path / "agy-global-cli")
+    global_prune_full = (
+        global_res.plugin_dir / "skills" / "pact-prune-memory" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    expected_global_cli = str((global_res.plugin_dir.resolve() / "skills" / "pact-memory" / "scripts" / "cli.py"))
+    assert expected_global_cli in global_prune_full
+    assert Path(expected_global_cli).is_file()
 
     # Protocols and reference bundled as real files, zero symlinks anywhere under plugin_dir
     assert len(list((plugin_dir / "protocols").glob("*.md"))) == 22
     assert len(list((plugin_dir / "reference").glob("*.md"))) == 3
     assert [p for p in plugin_dir.rglob("*") if p.is_symlink()] == []
+
+    # REM-02: workspace reinstall & uninstall remain 100% functional without sourcePlugin
+    reinstalled = install_antigravity(source, scope="workspace", target=workspace)
+    assert "sourcePlugin" not in json.loads((reinstalled.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    uninstalled = uninstall_antigravity(scope="workspace", target=workspace)
+    assert uninstalled.removed is True
+    assert not plugin_dir.exists()
 
 
 def test_f09_f18_f19_f28_f31_playbook_notes_dynamic_rules_mcp_isolation_and_logo(
@@ -2848,6 +3001,7 @@ def test_f24_rollback_cleans_children_when_destination_preexisted_as_empty_dir(
     original_render = agy_install_mod._render_agent_md
 
     def _boom(*args, **kwargs):
+        assert any(preexisting.iterdir()), "rollback test must fail AFTER children were written"
         raise RuntimeError("simulated mid-install failure on empty dir")
 
     monkeypatch.setattr(agy_install_mod, "_render_agent_md", _boom)
@@ -2864,17 +3018,125 @@ def test_f24_rollback_cleans_children_when_destination_preexisted_as_empty_dir(
     assert (recovered.plugin_dir / "plugin.json").is_file()
 
 
-def test_f22_autouse_isolation_strips_host_env_prefixes_and_preserves_pact_gh() -> None:
-    """F-22: autouse fixture strips host adapter env vars, sets PACT_ANTIGRAVITY_WARM=0, and preserves PACT_GH."""
+def test_f22_autouse_isolation_strips_host_env_prefixes_and_preserves_pact_gh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-22 & REM-07: autouse isolation & _strip_host_adapter_env strip AGY_/ANTIGRAVITY_/DSH_/CLAUDE_/KIMI_/PACT_* while preserving PACT_GH."""
     assert os.environ.get("PACT_ANTIGRAVITY_WARM") == "0"
-    assert os.environ.get("PACT_GH"), "conftest.py PACT_GH mock must be preserved"
-    for leaked in (
-        "ANTIGRAVITY_CONFIG_DIR",
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "ANTIGRAVITY_SESSION_ID",
-        "DSH_SESSION_ID",
-        "CLAUDE_CONFIG_DIR",
-        "KIMI_CODE_HOME",
-    ):
-        assert leaked not in os.environ
+    original_gh = os.environ.get("PACT_GH")
+    assert original_gh, "conftest.py PACT_GH mock must be preserved"
+
+    dirty_vars = {
+        "AGY_SESSION_ID": "dirty-agy",
+        "ANTIGRAVITY_CONFIG_DIR": "/dirty/agy",
+        "ANTIGRAVITY_CONVERSATION_ID": "dirty-conv",
+        "ANTIGRAVITY_SESSION_ID": "dirty-sess",
+        "DSH_SESSION_ID": "dirty-dsh",
+        "CLAUDE_CONFIG_DIR": "/dirty/claude",
+        "KIMI_CODE_HOME": "/dirty/kimi",
+        "PACT_ADAPTER": "dirty-adapter",
+    }
+    for key, val in dirty_vars.items():
+        monkeypatch.setenv(key, val)
+        assert os.environ.get(key) == val
+
+    _strip_host_adapter_env(monkeypatch)
+    for key in dirty_vars:
+        assert key not in os.environ, f"{key} was not stripped"
+    assert os.environ.get("PACT_GH") == original_gh
+
+
+def test_rem03_warm_worker_config_emitted_preserved_and_discarded_on_workspace(
+    tmp_path: Path,
+) -> None:
+    """REM-03: warmWorker defaults to True, preserves False on global reinstall, rejects non-bool, and reports discard on workspace reinstall."""
+    source = pin_plugin_root()
+
+    # Global fresh install emits warmWorker=True
+    agy_home = tmp_path / "agy-warm"
+    first = install_antigravity(source, scope="global", antigravity_home=agy_home)
+    cfg = json.loads(first.config_path.read_text(encoding="utf-8"))
+    assert cfg["warmWorker"] is True
+
+    # Global reinstall preserves explicit warmWorker=False
+    cfg["warmWorker"] = False
+    first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    second = install_antigravity(source, scope="global", antigravity_home=agy_home)
+    cfg2 = json.loads(second.config_path.read_text(encoding="utf-8"))
+    assert cfg2["warmWorker"] is False
+
+    # Invalid non-bool warmWorker is rejected on global reinstall until --reset
+    cfg2["warmWorker"] = "false"
+    second.config_path.write_text(json.dumps(cfg2, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="warmWorker.*boolean"):
+        install_antigravity(source, scope="global", antigravity_home=agy_home)
+
+    # --reset restores warmWorker=True
+    reset_res = install_antigravity(source, scope="global", antigravity_home=agy_home, reset=True)
+    assert json.loads(reset_res.config_path.read_text(encoding="utf-8"))["warmWorker"] is True
+
+    # Workspace reinstall discards warmWorker=False and reports it under config-only note
+    ws = tmp_path / "ws-warm"
+    ws.mkdir()
+    ws_first = install_antigravity(source, scope="workspace", target=ws)
+    ws_cfg = json.loads(ws_first.config_path.read_text(encoding="utf-8"))
+    assert ws_cfg["warmWorker"] is True
+    ws_cfg["warmWorker"] = False
+    ws_first.config_path.write_text(json.dumps(ws_cfg, indent=2) + "\n", encoding="utf-8")
+
+    ws_re = install_antigravity(source, scope="workspace", target=ws)
+    assert json.loads(ws_re.config_path.read_text(encoding="utf-8"))["warmWorker"] is True
+    assert any(
+        "workspace reinstall did not carry forward" in note and "warmWorker" in note
+        for note in ws_re.notes
+    ), ws_re.notes
+
+
+def test_rem05_read_only_allowlist_protocols_subdir_and_escaping_skill_md(tmp_path: Path) -> None:
+    """REM-05: read-only allowlist excludes Agent/invoke_subagent; protocols/ subdir reinstalls cleanly; escaping SKILL.md symlink is rejected."""
+    import shutil
+
+    # 1) Read-only reviewer allowlist excludes Agent/invoke_subagent even when declared in metadata
+    for role in ("pact-auditor", "pact-security-engineer"):
+        persona = Persona(
+            name=role,
+            description="Reviewer",
+            body="Review body",
+            source=Path("agents") / f"{role}.md",
+            metadata={"tools": ["Read", "Write", "Edit", "Bash", "Agent", "WebSearch"]},
+        )
+        tools = _tools_for_persona(persona)
+        assert set(tools) == {"read_file", "search_web", "send_message", "ask_question"}
+        assert "invoke_subagent" not in tools
+        assert "define_subagent" not in tools
+
+    # 2) Protocols subdirectory inside plugin source reinstalls cleanly and fails pre-flight if blocked by file
+    source = pin_plugin_root()
+    synth_plugin = tmp_path / "synth-plugin"
+    shutil.copytree(source, synth_plugin, symlinks=True)
+    nested_proto_dir = synth_plugin / "protocols" / "nested"
+    nested_proto_dir.mkdir(parents=True, exist_ok=True)
+    (nested_proto_dir / "extra.md").write_text("# Nested protocol\n", encoding="utf-8")
+
+    agy_home = tmp_path / "agy-proto-sub"
+    first = install_antigravity(synth_plugin, antigravity_home=agy_home)
+    assert (first.plugin_dir / "protocols" / "nested" / "extra.md").is_file()
+    # Reinstall over existing protocols/nested directory must succeed (pre-flight treats dir as dir)
+    second = install_antigravity(synth_plugin, antigravity_home=agy_home)
+    assert (second.plugin_dir / "protocols" / "nested" / "extra.md").is_file()
+    # Replacing protocols/nested with a regular file triggers pre-flight failure
+    shutil.rmtree(second.plugin_dir / "protocols" / "nested")
+    (second.plugin_dir / "protocols" / "nested").write_text("file blocking dir", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not a directory"):
+        install_antigravity(synth_plugin, antigravity_home=agy_home)
+
+    # 3) Escaping symlink at a vendored skill's SKILL.md is rejected before reading
+    outside_md = tmp_path / "outside-skill.md"
+    outside_md.write_text("---\nname: evil\ndescription: x\n---\nsecret\n", encoding="utf-8")
+    evil_skill_md = synth_plugin / "skills" / "pact-teachback" / "SKILL.md"
+    evil_skill_md.unlink()
+    evil_skill_md.symlink_to(outside_md)
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        install_antigravity(synth_plugin, antigravity_home=tmp_path / "agy-evil-skill")
+
 

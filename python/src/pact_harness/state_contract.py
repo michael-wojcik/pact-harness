@@ -225,10 +225,10 @@ CONTRACT: tuple[ContractRow, ...] = (
     ),
     ContractRow(
         path="antigravity bridge state",
-        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-roles.json`)",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`)",
         owner=PACT_HOME,
-        mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation",
-        evidence="`adapters/antigravity_bridge.py`; `cli.py` doctor reads `antigravity-activation.json`",
+        mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation and PostInvocation; warm-worker socket/identity/start-lock and shared legacy-projection lock live here",
+        evidence="`adapters/antigravity_bridge.py`; `mcp/board_legacy.py`; `cli.py` doctor reads `antigravity-activation.json` and worker identity",
     ),
     ContractRow(
         path="Antigravity plugin (host config)",
@@ -239,10 +239,10 @@ CONTRACT: tuple[ContractRow, ...] = (
     ),
     ContractRow(
         path="Antigravity PACT board",
-        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`)",
+        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`) + `PACT_HOME/antigravity/` (`legacy-project.json`, `legacy.lock`)",
         owner=PACT_HOME,
-        mechanism="domain-separated SHA-256 of the canonical project dir (`namespace='antigravity'`); strict 0700 dirs, 0600 files, O_NOFOLLOW, project-scoped flock",
-        evidence="`test_antigravity_board.py` lifecycle, isolation, bridge-adoption, symlink, and mode witnesses",
+        mechanism="domain-separated SHA-256 of the canonical project dir (`namespace='antigravity'`); strict 0700 dirs, 0600 files, O_NOFOLLOW/O_NONBLOCK, project-scoped flock, shared `.legacy-projection.lock`",
+        evidence="`test_antigravity_board.py` lifecycle, isolation, bridge-adoption, symlink, FIFO, and mode witnesses",
     ),
     ContractRow(
         path="Antigravity canonical HANDOFF journal",

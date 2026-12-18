@@ -552,3 +552,154 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
             err.startswith(expected_prefix) for err in payload["errors"]
         ), (expected_prefix, payload["errors"])
 
+
+def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """REM-17: CLI install forwards --state-root, --python, workspace --python, and --venv."""
+    from pact_harness.install.venv import VenvResult
+
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-home"
+    custom_state = tmp_path / "custom-state"
+    workspace_dir = tmp_path / "workspace-repo"
+    for directory in (home, agy_home, custom_state, workspace_dir):
+        directory.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+
+    custom_python = "/opt/custom/bin/python3.12"
+    code_global = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(custom_state),
+            "--python",
+            custom_python,
+            "--json",
+        ]
+    )
+    assert code_global == cli.EXIT_OK
+    global_res = json.loads(capsys.readouterr().out)
+    global_cfg = json.loads(Path(global_res["config_path"]).read_text(encoding="utf-8"))
+    assert global_cfg["stateRoot"] == str(custom_state)
+    assert global_cfg["python"] == custom_python
+    global_mcp = json.loads(Path(global_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    assert global_mcp["mcpServers"]["pact"]["command"] == custom_python
+    assert global_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] == str(custom_state)
+
+    # Workspace install forwards explicit --python cleanly.
+    ws_python = "/opt/ws/bin/python3.12"
+    code_ws = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(workspace_dir),
+            "--python",
+            ws_python,
+            "--json",
+        ]
+    )
+    assert code_ws == cli.EXIT_OK
+    ws_res = json.loads(capsys.readouterr().out)
+    ws_cfg = json.loads(Path(ws_res["config_path"]).read_text(encoding="utf-8"))
+    assert ws_cfg["python"] == ws_python
+
+    # --venv --state-root creates/resolves venv under --state-root and passes venv Python.
+    seen_venv_paths: list[Path] = []
+
+    def fake_ensure_venv(path: Path, **_kwargs: object) -> VenvResult:
+        seen_venv_paths.append(path)
+        return VenvResult(
+            path=path,
+            created=True,
+            interpreter=sys.executable,
+            python_version="3.12.3",
+        )
+
+    from pact_harness.install import venv as venv_mod
+
+    monkeypatch.setattr(venv_mod, "ensure_venv", fake_ensure_venv)
+    venv_state = tmp_path / "venv-state"
+    venv_state.mkdir()
+    agy_venv_home = tmp_path / "agy-venv-home"
+    agy_venv_home.mkdir()
+    code_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_venv_home),
+            "--state-root",
+            str(venv_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_venv == cli.EXIT_OK
+    venv_res = json.loads(capsys.readouterr().out)
+    assert seen_venv_paths == [venv_state / "venv"]
+    expected_venv_python = str(
+        venv_state
+        / "venv"
+        / ("Scripts" if os.name == "nt" else "bin")
+        / ("python.exe" if os.name == "nt" else "python")
+    )
+    venv_cfg = json.loads(Path(venv_res["config_path"]).read_text(encoding="utf-8"))
+    assert venv_cfg["python"] == expected_venv_python
+    assert venv_cfg["stateRoot"] == str(venv_state)
+
+
+def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Security M7: bogus flags on `pact antigravity hook` fail closed (deny, exit 0) while --help works."""
+    code = cli.main(["antigravity", "hook", "--event", "PreToolUse", "--bogus"])
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_OK
+    payload = json.loads(out)
+    assert payload["decision"] == "deny"
+    assert "PACT harness unavailable" in payload.get("reason", "")
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["antigravity", "hook", "--help"])
+    assert exc_info.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--event" in help_out
+
+
+def test_cli_serve_idle_timeout_validation_and_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-17: `pact serve --idle-timeout` rejects non-positive/non-finite floats and forwards valid values."""
+    from pact_harness.runtime import warm as warm_mod
+
+    recorded: list[tuple[Path, Path, float | None]] = []
+
+    def fake_serve(
+        socket_path: Path, plugin_root: Path, *, idle_timeout_s: float | None = None
+    ) -> None:
+        recorded.append((socket_path, plugin_root, idle_timeout_s))
+
+    monkeypatch.setattr(warm_mod, "serve", fake_serve)
+    sock = tmp_path / "warm.sock"
+
+    for bad in ("0", "-5", "nan", "inf"):
+        code = cli.main(["serve", "--socket", str(sock), "--idle-timeout", bad])
+        assert code == cli.EXIT_USAGE, bad
+    assert recorded == []
+
+    code_ok = cli.main(["serve", "--socket", str(sock), "--idle-timeout", "42.5"])
+    assert code_ok == cli.EXIT_OK
+    assert len(recorded) == 1
+    assert recorded[0][0] == sock
+    assert recorded[0][2] == 42.5
+
+

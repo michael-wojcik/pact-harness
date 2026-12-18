@@ -210,6 +210,18 @@ def test_antigravity_board_and_journal_resolve_under_the_same_project_root(tmp_p
     )
     assert "installer destination override" in plugin_row.mechanism
     assert "zero external symlinks" in plugin_row.mechanism
+    bridge_row = next(
+        row for row in state_contract.CONTRACT if row.path == "antigravity bridge state"
+    )
+    assert "PostInvocation" in bridge_row.mechanism
+    assert ".legacy-projection.lock" in bridge_row.resolved_under
+    assert ".antigravity-worker.start.lock" in bridge_row.resolved_under
+    assert "*.identity.json" in bridge_row.resolved_under
+    board_row = next(
+        row for row in state_contract.CONTRACT if row.path == "Antigravity PACT board"
+    )
+    assert "legacy-project.json" in board_row.resolved_under
+    assert "legacy.lock" in board_row.resolved_under
 
 
 def test_doctor_flags_a_missing_memory_compat_symlink(tmp_path: Path) -> None:

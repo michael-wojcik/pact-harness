@@ -317,8 +317,25 @@ def _state_root(options: Any) -> Any:
     return resolve_state_root(adapter=options.adapter_id).path
 
 
+#: Explicit adapter-to-board-namespace table. Generic MCP callers
+#: (``adapter_id`` of ``"mcp"`` or ``None``) default to ``"kimi-code"`` for
+#: backwards compatibility with existing MCP and Kimi Code clients.
+_ADAPTER_BOARD_NAMESPACES: Mapping[str | None, str] = {
+    "antigravity": "antigravity",
+    "kimi-code": "kimi-code",
+    "mcp": "kimi-code",
+    None: "kimi-code",
+}
+
+
 def _board_namespace(options: Any) -> str:
-    return "antigravity" if getattr(options, "adapter_id", None) == "antigravity" else "kimi-code"
+    adapter_id = getattr(options, "adapter_id", None)
+    if adapter_id not in _ADAPTER_BOARD_NAMESPACES:
+        raise BoardError(
+            "invalid_namespace",
+            f"unsupported adapter for MCP board namespace: {adapter_id!r}",
+        )
+    return _ADAPTER_BOARD_NAMESPACES[adapter_id]
 
 
 def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> dict[str, Any]:

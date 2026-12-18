@@ -63,17 +63,19 @@ def detect_adapter(env: Mapping[str, str] | None = None) -> str:
         return normalize_adapter_id(explicit)
     if (environ.get("DSH_SESSION_ID") or "").strip() or (environ.get("DSH_PROFILE") or "").strip():
         return "dsh"
-    if (
-        (environ.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
-        or (environ.get("ANTIGRAVITY_SESSION_ID") or "").strip()
-        or (environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
-        or (environ.get("ANTIGRAVITY_AGENT") or "").strip()
-    ):
-        return "antigravity"
     if (environ.get("KIMI_PLUGIN_ROOT") or "").strip():
         return "kimi-code"
     if (environ.get("CLAUDE_PLUGIN_ROOT") or "").strip():
         return "claude-code"
+    if (
+        (environ.get("ANTIGRAVITY_PLUGIN_ROOT") or "").strip()
+        or (environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+        or (environ.get("ANTIGRAVITY_SESSION_ID") or "").strip()
+        or (environ.get("AGY_SESSION_ID") or "").strip()
+        or (environ.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
+        or (environ.get("ANTIGRAVITY_AGENT") or "").strip()
+    ):
+        return "antigravity"
     return "mcp"
 
 

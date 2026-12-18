@@ -82,9 +82,9 @@ PROVIDER_PID=""
 
 # C1 (cold review): a leg that aborts mid-phase must not report green. Each leg
 # declares how many checks it emits; the dispatcher turns a short count into a
-# failure (the whole-run totals are --selftest 9, --state 21, --migration 22,
-# and --all 34).
-EXPECTED_SELFTEST_CHECKS=8
+# failure (the whole-run totals are --selftest 10, --state 22, --migration 23,
+# and --all 35).
+EXPECTED_SELFTEST_CHECKS=9
 EXPECTED_STATE_CHECKS=11
 EXPECTED_MIGRATION_CHECKS=13
 
@@ -575,6 +575,16 @@ selftest() {
     bad "selftest-filler-symlink: refused without the ESCAPE code"
   fi
   rm -f "$state/pact-filler-state/escape"
+
+  ln -s "$sel/outside" "$state/antigravity/board/escape"
+  if audit "$state" "$project" "selftest-antigravity-board-symlink"; then
+    bad "selftest-antigravity-board-symlink: an antigravity board symlink escape was accepted"
+  elif grep -q "^ESCAPE" "$ART/audit-selftest-antigravity-board-symlink.txt"; then
+    ok "selftest-antigravity-board-symlink: an antigravity board symlink escape was refused with ESCAPE"
+  else
+    bad "selftest-antigravity-board-symlink: refused without the ESCAPE code"
+  fi
+  rm -f "$state/antigravity/board/escape"
 
   mkdir -p "$state/agents"
   ln -s "$ROOT/adapters" "$state/agents/asset-link"

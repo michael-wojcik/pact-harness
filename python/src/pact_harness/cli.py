@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import math
 import os
 import shutil
 import stat
@@ -611,25 +612,55 @@ _ANTIGRAVITY_ACTIVATION_FIELDS: tuple[str, ...] = (
 )
 
 
+def _sanitize_projected_value(value: Any, *, bound: int = 240) -> Any:
+    """Recursively sanitize untrusted strings projected from JSON before stdout."""
+    if isinstance(value, str):
+        return _forge_display_text(value, bound=bound)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, list):
+        return [_sanitize_projected_value(item, bound=bound) for item in value]
+    if isinstance(value, dict):
+        return {
+            _forge_display_text(str(k), bound=120): _sanitize_projected_value(v, bound=bound)
+            for k, v in value.items()
+        }
+    return _forge_display_text(str(value), bound=bound)
+
+
 def _read_antigravity_activation(
     state_root: Path,
 ) -> tuple[dict[str, object] | None, str | None, list[str]]:
     """Read ``antigravity-activation.json`` safely (BLK-10 / G-49 / Cold r05 S4).
 
-    Refuses symlinks on both ``pact-harness/`` and ``antigravity-activation.json``,
-    opens ``pact-harness/`` with ``O_DIRECTORY | O_NOFOLLOW`` and opens
-    ``antigravity-activation.json`` relative to that directory descriptor with
-    ``O_NOFOLLOW | O_NONBLOCK`` (closing the ancestor-symlink TOCTOU window),
-    checks ``S_ISDIR`` and ``S_ISREG``, caps the read at 64 KiB, and projects
-    only the known activation schema fields so arbitrary symlinked or unexpected
-    JSON fields are never disclosed by ``pact doctor``.
+    Refuses symlinks on ``state_root``, ``pact-harness/``, and
+    ``antigravity-activation.json``, opens ``pact-harness/`` with
+    ``O_DIRECTORY | O_NOFOLLOW`` and opens ``antigravity-activation.json``
+    relative to that directory descriptor with ``O_NOFOLLOW | O_NONBLOCK``
+    (closing the ancestor-symlink TOCTOU window), checks ``S_ISDIR`` and
+    ``S_ISREG``, caps the read at 64 KiB, fails closed on any non-ENOENT
+    ``OSError``, and projects and sanitizes only the known activation schema
+    fields so arbitrary or control-injected JSON fields are never disclosed by
+    ``pact doctor``.
     """
     errors: list[str] = []
-    harness_dir = Path(state_root) / "pact-harness"
+    state_path = Path(state_root)
+    if state_path.is_symlink():
+        msg = (
+            "antigravity_activation_symlink_state_root: state root is a symlink: "
+            f"{_forge_display_text(str(state_path))}"
+        )
+        errors.append(msg)
+        return None, msg, errors
+
+    harness_dir = state_path / "pact-harness"
     activation_path = harness_dir / "antigravity-activation.json"
 
     if harness_dir.is_symlink():
-        msg = f"antigravity activation directory is a symlink, not a directory: {harness_dir}"
+        msg = (
+            "antigravity activation directory is a symlink, not a directory: "
+            f"{_forge_display_text(str(harness_dir))}"
+        )
         errors.append(msg)
         return None, msg, errors
 
@@ -642,7 +673,7 @@ def _read_antigravity_activation(
         if exc.errno == errno.ELOOP:
             msg = (
                 "antigravity activation directory is a symlink, not a directory: "
-                f"{harness_dir}"
+                f"{_forge_display_text(str(harness_dir))}"
             )
             errors.append(msg)
             return None, msg, errors
@@ -650,21 +681,37 @@ def _read_antigravity_activation(
             if harness_dir.is_symlink():
                 msg = (
                     "antigravity activation directory is a symlink, not a directory: "
-                    f"{harness_dir}"
+                    f"{_forge_display_text(str(harness_dir))}"
                 )
             else:
-                msg = f"antigravity activation directory is not a directory: {harness_dir}"
+                msg = (
+                    "antigravity activation directory is not a directory: "
+                    f"{_forge_display_text(str(harness_dir))}"
+                )
             errors.append(msg)
             return None, msg, errors
-        return None, f"cannot read {harness_dir}: {exc}", errors
+        msg = (
+            f"antigravity_activation_unreadable: cannot read "
+            f"{_forge_display_text(str(harness_dir))}: {_forge_display_text(str(exc))}"
+        )
+        errors.append(msg)
+        return None, msg, errors
 
     try:
         try:
             dir_st = os.fstat(dir_fd)
         except OSError as exc:
-            return None, f"cannot stat {harness_dir}: {exc}", errors
+            msg = (
+                f"antigravity_activation_unreadable: cannot stat "
+                f"{_forge_display_text(str(harness_dir))}: {_forge_display_text(str(exc))}"
+            )
+            errors.append(msg)
+            return None, msg, errors
         if not stat.S_ISDIR(dir_st.st_mode):
-            msg = f"antigravity activation directory is not a directory: {harness_dir}"
+            msg = (
+                "antigravity activation directory is not a directory: "
+                f"{_forge_display_text(str(harness_dir))}"
+            )
             errors.append(msg)
             return None, msg, errors
 
@@ -681,24 +728,37 @@ def _read_antigravity_activation(
             if exc.errno == errno.ELOOP:
                 msg = (
                     "antigravity activation file is a symlink, not a regular file: "
-                    f"{activation_path}"
+                    f"{_forge_display_text(str(activation_path))}"
                 )
                 errors.append(msg)
                 return None, msg, errors
-            return None, f"cannot read {activation_path}: {exc}", errors
+            msg = (
+                f"antigravity_activation_unreadable: cannot read "
+                f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+            )
+            errors.append(msg)
+            return None, msg, errors
 
         fd_owned = True
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                msg = f"antigravity activation file is not a regular file: {activation_path}"
+                msg = (
+                    "antigravity activation file is not a regular file: "
+                    f"{_forge_display_text(str(activation_path))}"
+                )
                 errors.append(msg)
                 return None, msg, errors
             fd_owned = False
             with os.fdopen(fd, "rb") as handle:
                 raw_bytes = handle.read(_MAX_ACTIVATION_BYTES + 1)
         except OSError as exc:
-            return None, f"cannot read {activation_path}: {exc}", errors
+            msg = (
+                f"antigravity_activation_unreadable: cannot read "
+                f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+            )
+            errors.append(msg)
+            return None, msg, errors
         finally:
             if fd_owned:
                 try:
@@ -713,7 +773,8 @@ def _read_antigravity_activation(
 
     if len(raw_bytes) > _MAX_ACTIVATION_BYTES:
         msg = (
-            f"antigravity_activation_oversized: cannot read {activation_path}: "
+            f"antigravity_activation_oversized: cannot read "
+            f"{_forge_display_text(str(activation_path))}: "
             f"exceeds {_MAX_ACTIVATION_BYTES} bytes"
         )
         errors.append(msg)
@@ -721,18 +782,21 @@ def _read_antigravity_activation(
     try:
         loaded = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        msg = f"antigravity_activation_corrupt: cannot read {activation_path}: {exc}"
+        msg = (
+            f"antigravity_activation_corrupt: cannot read "
+            f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+        )
         errors.append(msg)
         return None, msg, errors
     if not isinstance(loaded, dict):
         msg = (
             "antigravity_activation_invalid_shape: "
-            f"{activation_path} is not a JSON object"
+            f"{_forge_display_text(str(activation_path))} is not a JSON object"
         )
         errors.append(msg)
         return None, msg, errors
     projected: dict[str, object] = {
-        key: loaded[key]
+        key: _sanitize_projected_value(loaded[key])
         for key in _ANTIGRAVITY_ACTIVATION_FIELDS
         if key in loaded
     }
@@ -749,6 +813,207 @@ _ANTIGRAVITY_REQUIRED_HOOKS: tuple[str, ...] = (
 )
 _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES = 256 * 1024
 _ANTIGRAVITY_VALID_MODES: frozenset[str] = frozenset({"off", "shadow", "enforce"})
+_ANTIGRAVITY_MCP_PROBE_TIMEOUT_S = 15.0
+_ANTIGRAVITY_MCP_SAFE_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SYSTEMROOT",
+)
+
+
+def _expand_antigravity_tokens(text: str, plugin_dir: Path) -> str:
+    """Expand Antigravity plugin path placeholders (``${PLUGIN_ROOT}``, ``${PLUGIN_DATA}``)."""
+    root_str = str(plugin_dir)
+    return text.replace("${PLUGIN_ROOT}", root_str).replace("${PLUGIN_DATA}", root_str)
+
+
+def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]]:
+    """Walk ``subdir`` relative to an already-open ``parent_fd`` without TOCTOU."""
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        root_fd = os.open(subdir, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return [], []
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return [_forge_display_text(subdir)], []
+        if exc.errno == errno.ENOTDIR:
+            try:
+                st = os.lstat(subdir, dir_fd=parent_fd)
+                if stat.S_ISLNK(st.st_mode):
+                    return [_forge_display_text(subdir)], []
+            except OSError:
+                pass
+            return [], [
+                f"antigravity_skills_invalid: {_forge_display_text(subdir)} is not a directory"
+            ]
+        return [], [
+            f"antigravity_skills_unreadable: {_forge_display_text(subdir)}: "
+            f"{_forge_display_text(str(exc))}"
+        ]
+
+    symlinks: list[str] = []
+    scan_errors: list[str] = []
+    stack: list[tuple[int, str]] = [(root_fd, subdir)]
+    try:
+        while stack:
+            cur_fd, rel_prefix = stack.pop()
+            try:
+                try:
+                    names = sorted(os.listdir(cur_fd))
+                except OSError as exc:
+                    scan_errors.append(
+                        f"antigravity_skills_unreadable: {_forge_display_text(rel_prefix)}: "
+                        f"{_forge_display_text(str(exc))}"
+                    )
+                    continue
+                for name in names:
+                    rel_path = f"{rel_prefix}/{name}"
+                    try:
+                        entry_st = os.lstat(name, dir_fd=cur_fd)
+                    except OSError as exc:
+                        scan_errors.append(
+                            f"antigravity_skills_unreadable: {_forge_display_text(rel_path)}: "
+                            f"{_forge_display_text(str(exc))}"
+                        )
+                        continue
+                    if stat.S_ISLNK(entry_st.st_mode):
+                        symlinks.append(_forge_display_text(rel_path, bound=512))
+                    elif stat.S_ISDIR(entry_st.st_mode):
+                        try:
+                            child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
+                        except OSError as exc:
+                            if exc.errno == errno.ELOOP:
+                                symlinks.append(_forge_display_text(rel_path, bound=512))
+                            else:
+                                scan_errors.append(
+                                    f"antigravity_skills_unreadable: "
+                                    f"{_forge_display_text(rel_path)}: "
+                                    f"{_forge_display_text(str(exc))}"
+                                )
+                        else:
+                            stack.append((child_fd, rel_path))
+            finally:
+                try:
+                    os.close(cur_fd)
+                except OSError:
+                    pass
+    finally:
+        for pending_fd, _ in stack:
+            try:
+                os.close(pending_fd)
+            except OSError:
+                pass
+    return sorted(symlinks), scan_errors
+
+
+def _probe_antigravity_mcp_server(
+    command: str,
+    expanded_args: list[str],
+    expanded_env: Mapping[str, str],
+    *,
+    cwd: str,
+    base_env: Mapping[str, str],
+) -> dict[str, Any]:
+    """Run a bounded JSON-RPC ``initialize`` + ``tools/list`` subprocess probe."""
+    child_env: dict[str, str] = {}
+    for key in _ANTIGRAVITY_MCP_SAFE_ENV_KEYS:
+        val = base_env.get(key)
+        if isinstance(val, str):
+            child_env[key] = val
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if "PYTHONPATH" not in expanded_env and isinstance(base_env.get("PYTHONPATH"), str):
+        child_env["PYTHONPATH"] = base_env["PYTHONPATH"]
+    child_env.update(expanded_env)
+
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    try:
+        completed = subprocess.run(
+            [command, *expanded_args],
+            input="".join(json.dumps(item) + "\n" for item in requests),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_ANTIGRAVITY_MCP_PROBE_TIMEOUT_S,
+            check=False,
+            cwd=cwd,
+            env=child_env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "ok": False,
+            "initialized": False,
+            "tools": [],
+            "error": f"MCP process failed: {_forge_display_text(str(exc))}",
+        }
+
+    responses: list[dict[str, Any]] = []
+    for line in completed.stdout.splitlines()[:100]:
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            responses.append(value)
+
+    initialized = any(
+        item.get("id") == 1
+        and isinstance(item.get("result"), dict)
+        and "error" not in item
+        for item in responses
+    )
+    tools: list[str] = []
+    for item in responses:
+        if (
+            item.get("id") == 2
+            and isinstance(item.get("result"), dict)
+            and "error" not in item
+        ):
+            listed = item["result"].get("tools")
+            if isinstance(listed, list):
+                tools = [
+                    _forge_display_text(tool["name"], bound=120)
+                    for tool in listed
+                    if isinstance(tool, dict)
+                    and isinstance(tool.get("name"), str)
+                    and tool["name"].strip()
+                ]
+    ok = completed.returncode == 0 and initialized and bool(tools)
+    result: dict[str, Any] = {
+        "ok": ok,
+        "initialized": initialized,
+        "tools": sorted(tools),
+    }
+    if not ok:
+        detail = _forge_display_text(completed.stderr, bound=240)
+        result["error"] = (
+            f"MCP initialize/tools/list failed: {detail or completed.returncode}"
+        )
+    return result
+
+
+def _resolve_antigravity_default_socket(
+    state_root: Path, plugin_root: Path | None
+) -> Path:
+    """Resolve the default Antigravity warm socket, tolerating pre/post Track B signatures."""
+    from .adapters.antigravity_bridge import default_antigravity_socket_path
+
+    try:
+        return default_antigravity_socket_path(state_root, plugin_root)  # type: ignore[call-arg]
+    except TypeError:
+        return default_antigravity_socket_path(state_root)
 
 
 def _read_plugin_json_nofollow(
@@ -770,7 +1035,7 @@ def _read_plugin_json_nofollow(
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             return None, f"{filename} is a symlink, not a regular file", True
-        return None, f"cannot open {filename}: {exc}", True
+        return None, f"cannot open {filename}: {_forge_display_text(str(exc))}", True
 
     fd_owned = True
     try:
@@ -781,7 +1046,7 @@ def _read_plugin_json_nofollow(
         with os.fdopen(fd, "rb") as handle:
             raw_bytes = handle.read(max_bytes + 1)
     except OSError as exc:
-        return None, f"cannot read {filename}: {exc}", True
+        return None, f"cannot read {filename}: {_forge_display_text(str(exc))}", True
     finally:
         if fd_owned:
             try:
@@ -794,38 +1059,58 @@ def _read_plugin_json_nofollow(
     try:
         loaded = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        return None, f"{filename} is not valid JSON: {exc}", True
+        return (
+            None,
+            f"{filename} is not valid JSON: {_forge_display_text(str(exc))}",
+            True,
+        )
     if not isinstance(loaded, dict):
         return None, f"{filename} must be a JSON object", True
     return loaded, None, True
 
 
 def _doctor_antigravity_plugin(
-    state_root: Path, env: Mapping[str, str] | None = None
+    state_root: Path,
+    env: Mapping[str, str] | None = None,
+    *,
+    explicit_state_root: bool = False,
 ) -> dict[str, Any]:
-    """Inspect an installed global Antigravity native plugin without mutating it (F-01/F-11)."""
+    """Inspect an installed global Antigravity native plugin without mutating it (F-01/F-11/Cold S3)."""
     from .install.antigravity import PLUGIN_NAME, resolve_antigravity_home
 
-    _ = state_root
-    plugin_dir = resolve_antigravity_home(env=env) / "plugins" / PLUGIN_NAME
+    environ = os.environ if env is None else env
+    agy_home = resolve_antigravity_home(env=environ)
+    plugins_dir = agy_home / "plugins"
+    plugin_dir = plugins_dir / PLUGIN_NAME
     errors: list[str] = []
     warnings: list[str] = []
     notes: list[str] = []
     payload: dict[str, Any] = {
         "installed": False,
-        "plugin_dir": str(plugin_dir),
+        "plugin_dir": _forge_display_text(str(plugin_dir), bound=512),
         "hooks_events": [],
         "mcp_enabled": False,
+        "mcp_probe": None,
         "live_mcp_tools": None,
         "skill_symlinks": [],
         "profile_settings": None,
+        "config_state_root": None,
+        "config_plugin_root": None,
+        "effective_state_root": str(state_root),
         "errors": errors,
         "warnings": warnings,
         "notes": notes,
     }
 
+    if plugins_dir.is_symlink():
+        errors.append(
+            f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+        )
+        return payload
     if plugin_dir.is_symlink():
-        errors.append(f"antigravity_plugin_symlink: {plugin_dir} is a symlink")
+        errors.append(
+            f"antigravity_plugin_symlink: {_forge_display_text(str(plugin_dir))} is a symlink"
+        )
         return payload
 
     dir_flags = (
@@ -834,26 +1119,65 @@ def _doctor_antigravity_plugin(
         | getattr(os, "O_NOFOLLOW", 0)
     )
     try:
-        dir_fd = os.open(str(plugin_dir), dir_flags)
+        plugins_fd = os.open(str(plugins_dir), dir_flags)
     except FileNotFoundError:
         return payload
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            errors.append(f"antigravity_plugin_symlink: {plugin_dir} is a symlink")
+            errors.append(
+                f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+            )
         elif exc.errno == errno.ENOTDIR:
-            errors.append(f"antigravity_plugin_invalid: {plugin_dir} is not a directory")
+            errors.append(
+                f"antigravity_plugin_invalid: {_forge_display_text(str(plugins_dir))} is not a directory"
+            )
         else:
-            errors.append(f"antigravity_plugin_unreadable: {plugin_dir}: {exc}")
+            errors.append(
+                f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
+                f"{_forge_display_text(str(exc))}"
+            )
         return payload
 
     try:
         try:
+            dir_fd = os.open(PLUGIN_NAME, dir_flags, dir_fd=plugins_fd)
+        except FileNotFoundError:
+            return payload
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                errors.append(
+                    f"antigravity_plugin_symlink: {_forge_display_text(str(plugin_dir))} is a symlink"
+                )
+            elif exc.errno == errno.ENOTDIR:
+                errors.append(
+                    f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
+                )
+            else:
+                errors.append(
+                    f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
+                    f"{_forge_display_text(str(exc))}"
+                )
+            return payload
+    finally:
+        try:
+            os.close(plugins_fd)
+        except OSError:
+            pass
+
+    effective_state_root = Path(state_root)
+    try:
+        try:
             dir_st = os.fstat(dir_fd)
         except OSError as exc:
-            errors.append(f"antigravity_plugin_unreadable: {plugin_dir}: {exc}")
+            errors.append(
+                f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
+                f"{_forge_display_text(str(exc))}"
+            )
             return payload
         if not stat.S_ISDIR(dir_st.st_mode):
-            errors.append(f"antigravity_plugin_invalid: {plugin_dir} is not a directory")
+            errors.append(
+                f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
+            )
             return payload
 
         payload["installed"] = True
@@ -863,7 +1187,9 @@ def _doctor_antigravity_plugin(
             dir_fd, "plugin.json"
         )
         if not plugin_exists:
-            errors.append(f"antigravity_plugin_manifest_missing: {plugin_dir / 'plugin.json'}")
+            errors.append(
+                f"antigravity_plugin_manifest_missing: {_forge_display_text(str(plugin_dir / 'plugin.json'))}"
+            )
         elif plugin_err is not None or plugin_doc is None:
             errors.append(f"antigravity_plugin_manifest_invalid: {plugin_err}")
         elif not isinstance(plugin_doc.get("name"), str) or not str(plugin_doc["name"]).strip():
@@ -872,7 +1198,9 @@ def _doctor_antigravity_plugin(
         # 2) hooks.json (all 6 Antigravity lifecycle events)
         hooks_doc, hooks_err, hooks_exists = _read_plugin_json_nofollow(dir_fd, "hooks.json")
         if not hooks_exists:
-            errors.append(f"antigravity_hooks_missing: {plugin_dir / 'hooks.json'}")
+            errors.append(
+                f"antigravity_hooks_missing: {_forge_display_text(str(plugin_dir / 'hooks.json'))}"
+            )
         elif hooks_err is not None or hooks_doc is None:
             errors.append(f"antigravity_hooks_invalid: {hooks_err}")
         else:
@@ -883,7 +1211,7 @@ def _doctor_antigravity_plugin(
                 )
             else:
                 wired = sorted(
-                    key
+                    _forge_display_text(key, bound=80)
                     for key, value in harness_hooks.items()
                     if isinstance(key, str) and isinstance(value, list) and value
                 )
@@ -896,56 +1224,105 @@ def _doctor_antigravity_plugin(
                         f"antigravity_hooks_incomplete: missing {', '.join(missing)}"
                     )
 
-        # 3) pact-config.json -> profile_settings for config-vs-activation drift
+        # 3) pact-config.json -> profile_settings, stateRoot, pluginRoot
         cfg_doc, cfg_err, cfg_exists = _read_plugin_json_nofollow(dir_fd, "pact-config.json")
         if not cfg_exists:
-            errors.append(f"antigravity_config_missing: {plugin_dir / 'pact-config.json'}")
+            errors.append(
+                f"antigravity_config_missing: {_forge_display_text(str(plugin_dir / 'pact-config.json'))}"
+            )
         elif cfg_err is not None or cfg_doc is None:
             errors.append(f"antigravity_config_invalid: {cfg_err}")
         else:
+            config_valid = True
+            profile: dict[str, Any] = {}
             raw_mode = cfg_doc.get("mode")
             if not isinstance(raw_mode, str) or raw_mode not in _ANTIGRAVITY_VALID_MODES:
                 errors.append(
-                    f"antigravity_config_invalid: pact-config.json invalid mode {raw_mode!r}"
+                    "antigravity_config_invalid: pact-config.json invalid mode "
+                    f"{_forge_display_text(repr(raw_mode), bound=80)}"
                 )
+                config_valid = False
             else:
-                profile: dict[str, Any] = {"mode": raw_mode}
-                raw_gates = cfg_doc.get("gates")
-                if raw_gates is not None:
-                    if not isinstance(raw_gates, dict):
+                profile["mode"] = _forge_display_text(raw_mode, bound=32)
+
+            raw_gates = cfg_doc.get("gates")
+            if raw_gates is not None:
+                if not isinstance(raw_gates, dict):
+                    errors.append(
+                        "antigravity_config_invalid: pact-config.json gates must be an object"
+                    )
+                    config_valid = False
+                else:
+                    bad_gate = next(
+                        (
+                            f"{_forge_display_text(repr(k), bound=60)}="
+                            f"{_forge_display_text(repr(v), bound=60)}"
+                            for k, v in raw_gates.items()
+                            if not isinstance(k, str)
+                            or not isinstance(v, str)
+                            or v not in _ANTIGRAVITY_VALID_MODES
+                        ),
+                        None,
+                    )
+                    if bad_gate is not None:
                         errors.append(
-                            "antigravity_config_invalid: pact-config.json gates must be an object"
+                            f"antigravity_config_invalid: pact-config.json invalid gate mode {bad_gate}"
                         )
+                        config_valid = False
                     else:
-                        bad_gate = next(
-                            (
-                                f"{k}={v!r}"
-                                for k, v in raw_gates.items()
-                                if not isinstance(k, str)
-                                or not isinstance(v, str)
-                                or v not in _ANTIGRAVITY_VALID_MODES
-                            ),
-                            None,
-                        )
-                        if bad_gate is not None:
-                            errors.append(
-                                f"antigravity_config_invalid: pact-config.json invalid gate mode {bad_gate}"
-                            )
-                        else:
-                            profile["gates"] = dict(raw_gates)
-                raw_enforce = cfg_doc.get("enforceGates")
-                if raw_enforce is not None:
-                    if not isinstance(raw_enforce, list) or not all(
-                        isinstance(item, str) for item in raw_enforce
-                    ):
+                        profile["gates"] = {
+                            _forge_display_text(k, bound=80): _forge_display_text(v, bound=32)
+                            for k, v in raw_gates.items()
+                        }
+
+            raw_enforce = cfg_doc.get("enforceGates")
+            if raw_enforce is None and "enforce_gates" in cfg_doc:
+                raw_enforce = cfg_doc.get("enforce_gates")
+            if raw_enforce is not None:
+                if not isinstance(raw_enforce, list) or not all(
+                    isinstance(item, str) for item in raw_enforce
+                ):
+                    errors.append(
+                        "antigravity_config_invalid: pact-config.json enforceGates must be a string list"
+                    )
+                    config_valid = False
+                else:
+                    profile["enforceGates"] = [
+                        _forge_display_text(item, bound=80) for item in raw_enforce
+                    ]
+
+            raw_cfg_state = cfg_doc.get("stateRoot")
+            if raw_cfg_state is not None:
+                if not isinstance(raw_cfg_state, str) or not raw_cfg_state.strip():
+                    errors.append(
+                        "antigravity_config_invalid: pact-config.json stateRoot must be a non-empty string"
+                    )
+                    config_valid = False
+                else:
+                    cfg_state_path = Path(raw_cfg_state.strip()).expanduser()
+                    payload["config_state_root"] = _forge_display_text(
+                        str(cfg_state_path), bound=512
+                    )
+                    if cfg_state_path.is_symlink():
                         errors.append(
-                            "antigravity_config_invalid: pact-config.json enforceGates must be a string list"
+                            "antigravity_config_invalid: pact-config.json stateRoot is a symlink: "
+                            f"{_forge_display_text(str(cfg_state_path))}"
                         )
-                    else:
-                        profile["enforceGates"] = list(raw_enforce)
+                        config_valid = False
+                    elif not explicit_state_root:
+                        effective_state_root = cfg_state_path
+                        payload["effective_state_root"] = str(effective_state_root)
+
+            raw_cfg_plugin = cfg_doc.get("pluginRoot")
+            if isinstance(raw_cfg_plugin, str) and raw_cfg_plugin.strip():
+                payload["config_plugin_root"] = _forge_display_text(
+                    raw_cfg_plugin.strip(), bound=512
+                )
+
+            if config_valid:
                 payload["profile_settings"] = profile
 
-        # 4) mcp_config.json (optional when installed with --no-mcp)
+        # 4) mcp_config.json (optional when installed with --no-mcp) + real subprocess probe
         mcp_doc, mcp_err, mcp_exists = _read_plugin_json_nofollow(dir_fd, "mcp_config.json")
         if mcp_exists:
             if mcp_err is not None or mcp_doc is None:
@@ -958,55 +1335,151 @@ def _doctor_antigravity_plugin(
                     )
                 else:
                     pact_server = servers.get("pact")
-                    if isinstance(pact_server, dict):
+                    if not isinstance(pact_server, dict):
+                        errors.append(
+                            "antigravity_mcp_config_invalid: mcp_config.json missing pact server object"
+                        )
+                    else:
                         payload["mcp_enabled"] = True
-                        env_block = pact_server.get("env")
-                        if not isinstance(env_block, dict) or not (
-                            isinstance(env_block.get("PACT_HOME"), str)
-                            and env_block["PACT_HOME"].strip()
-                            and isinstance(env_block.get("CLAUDE_CONFIG_DIR"), str)
-                            and env_block["CLAUDE_CONFIG_DIR"].strip()
+                        mcp_shape_ok = True
+
+                        command = pact_server.get("command")
+                        if not isinstance(command, str) or not command.strip():
+                            errors.append(
+                                "antigravity_mcp_config_invalid: mcp_config.json pact server missing command"
+                            )
+                            mcp_shape_ok = False
+                        else:
+                            command = command.strip()
+                            cmd_path = Path(command)
+                            if cmd_path.is_absolute():
+                                if not os.path.isfile(command) or not os.access(command, os.X_OK):
+                                    errors.append(
+                                        "antigravity_mcp_command_invalid: "
+                                        f"{_forge_display_text(command)} is missing or not executable"
+                                    )
+                                    mcp_shape_ok = False
+                            elif shutil.which(command, path=environ.get("PATH")) is None:
+                                errors.append(
+                                    "antigravity_mcp_command_invalid: "
+                                    f"{_forge_display_text(command)} not found on PATH"
+                                )
+                                mcp_shape_ok = False
+
+                        raw_args = pact_server.get("args", [])
+                        expanded_args: list[str] = []
+                        if not isinstance(raw_args, list) or not all(
+                            isinstance(item, str) for item in raw_args
                         ):
+                            errors.append(
+                                "antigravity_mcp_config_invalid: mcp_config.json pact server args must be a string list"
+                            )
+                            mcp_shape_ok = False
+                        else:
+                            expanded_args = [
+                                _expand_antigravity_tokens(item, plugin_dir)
+                                for item in raw_args
+                            ]
+                            has_ag_adapter = any(
+                                (
+                                    expanded_args[i] == "--adapter"
+                                    and i + 1 < len(expanded_args)
+                                    and expanded_args[i + 1] == "antigravity"
+                                )
+                                or expanded_args[i] == "--adapter=antigravity"
+                                for i in range(len(expanded_args))
+                            )
+                            has_mcp_module = "pact_harness.mcp.server" in expanded_args
+                            if not (has_ag_adapter or has_mcp_module):
+                                errors.append(
+                                    "antigravity_mcp_args_invalid: mcp_config.json pact server args "
+                                    "must include --adapter antigravity or pact_harness.mcp.server"
+                                )
+                                mcp_shape_ok = False
+
+                        raw_env = pact_server.get("env")
+                        expanded_env: dict[str, str] = {}
+                        if raw_env is not None:
+                            if not isinstance(raw_env, dict) or not all(
+                                isinstance(k, str) and isinstance(v, str)
+                                for k, v in raw_env.items()
+                            ):
+                                errors.append(
+                                    "antigravity_mcp_config_invalid: mcp_config.json pact server env must be a string map"
+                                )
+                                mcp_shape_ok = False
+                            else:
+                                expanded_env = {
+                                    k: _expand_antigravity_tokens(v, plugin_dir)
+                                    for k, v in raw_env.items()
+                                }
+
+                        mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
+                        mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
+                        if not (mcp_pact_home and mcp_claude_cfg):
                             warnings.append(
                                 "antigravity_mcp_env_incomplete: mcp_config.json pact server "
                                 "missing PACT_HOME or CLAUDE_CONFIG_DIR"
                             )
-                        from .mcp.tools import TOOL_DEFINITIONS
+                        else:
+                            try:
+                                resolved_pact = Path(mcp_pact_home).expanduser().resolve()
+                                resolved_claude = Path(mcp_claude_cfg).expanduser().resolve()
+                                resolved_eff = effective_state_root.expanduser().resolve()
+                            except OSError:
+                                resolved_pact = Path(mcp_pact_home).expanduser()
+                                resolved_claude = Path(mcp_claude_cfg).expanduser()
+                                resolved_eff = effective_state_root.expanduser()
+                            if resolved_pact != resolved_claude:
+                                warnings.append(
+                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                    "PACT_HOME differs from CLAUDE_CONFIG_DIR"
+                                )
+                            elif resolved_pact != resolved_eff:
+                                warnings.append(
+                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                    "state root disagrees with effective state root "
+                                    f"{_forge_display_text(str(effective_state_root))}"
+                                )
 
-                        payload["live_mcp_tools"] = [
-                            f"mcp__pact__{item['name']}"
-                            for item in TOOL_DEFINITIONS
-                            if isinstance(item, dict) and isinstance(item.get("name"), str)
-                        ]
+                        raw_cwd = pact_server.get("cwd")
+                        probe_cwd = (
+                            _expand_antigravity_tokens(raw_cwd.strip(), plugin_dir)
+                            if isinstance(raw_cwd, str) and raw_cwd.strip()
+                            else str(plugin_dir)
+                        )
+                        if mcp_shape_ok and isinstance(command, str):
+                            probe = _probe_antigravity_mcp_server(
+                                command,
+                                expanded_args,
+                                expanded_env,
+                                cwd=probe_cwd,
+                                base_env=environ,
+                            )
+                            payload["mcp_probe"] = probe
+                            if not probe.get("ok"):
+                                errors.append(
+                                    "antigravity_mcp_probe_failed: "
+                                    f"{probe.get('error', 'MCP probe failed')}"
+                                )
+                            else:
+                                payload["live_mcp_tools"] = [
+                                    f"mcp__pact__{name}"
+                                    for name in probe.get("tools", [])
+                                    if isinstance(name, str) and name
+                                ]
+
+        # 5) Scan skills/ relative to open dir_fd for any symlinks (no TOCTOU, F-01)
+        symlinks, skill_errors = _scan_symlinks_at(dir_fd, "skills")
+        payload["skill_symlinks"] = symlinks
+        errors.extend(skill_errors)
+        for rel_link in symlinks:
+            errors.append(f"antigravity_skill_symlink_detected: {rel_link}")
     finally:
         try:
             os.close(dir_fd)
         except OSError:
             pass
-
-    # 5) Scan skills/ for any symlinks (F-01: agy skips external/broken symlinks)
-    skills_dir = plugin_dir / "skills"
-    symlinks: list[str] = []
-    if skills_dir.is_symlink():
-        symlinks.append("skills")
-    elif skills_dir.is_dir():
-        for dirpath, dirnames, filenames in os.walk(skills_dir, followlinks=False):
-            current = Path(dirpath)
-            safe_dirs: list[str] = []
-            for name in sorted(dirnames):
-                candidate = current / name
-                if candidate.is_symlink():
-                    symlinks.append(candidate.relative_to(plugin_dir).as_posix())
-                else:
-                    safe_dirs.append(name)
-            dirnames[:] = safe_dirs
-            for name in sorted(filenames):
-                candidate = current / name
-                if candidate.is_symlink():
-                    symlinks.append(candidate.relative_to(plugin_dir).as_posix())
-    payload["skill_symlinks"] = sorted(symlinks)
-    for rel_link in payload["skill_symlinks"]:
-        errors.append(f"antigravity_skill_symlink_detected: {rel_link}")
 
     return payload
 
@@ -1653,13 +2126,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+    cli_state_root = (
+        Path(args.state_root).expanduser()
+        if getattr(args, "state_root", None)
+        else None
+    )
+    effective_state_root = cli_state_root if cli_state_root is not None else state.path
     kimi_code_payload: dict[str, Any] | None = None
     if adapter == "kimi-code":
         from .install.kimi_code import doctor_kimi_code
 
         kimi_code_payload = doctor_kimi_code(
             kimi_home=resolve_kimi_code_home(),
-            state_root=state.path,
+            state_root=effective_state_root,
             env=os.environ,
         )
         errors.extend(kimi_code_payload["errors"])
@@ -1667,9 +2146,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         notes.extend(kimi_code_payload["notes"])
 
     antigravity_plugin_payload: dict[str, Any] | None = None
+    effective_plugin_root = plugin
     if adapter == "antigravity":
         antigravity_plugin_payload = _doctor_antigravity_plugin(
-            state.path, env=os.environ
+            effective_state_root,
+            env=os.environ,
+            explicit_state_root=cli_state_root is not None,
+        )
+        if isinstance(antigravity_plugin_payload.get("effective_state_root"), str):
+            effective_state_root = Path(
+                antigravity_plugin_payload["effective_state_root"]
+            )
+        cfg_plugin_raw = antigravity_plugin_payload.get("config_plugin_root")
+        if isinstance(cfg_plugin_raw, str) and cfg_plugin_raw.strip():
+            cfg_plugin_candidate = Path(cfg_plugin_raw.strip()).expanduser()
+            if (cfg_plugin_candidate / "hooks" / "hooks.json").is_file():
+                effective_plugin_root = cfg_plugin_candidate
+        antigravity_plugin_payload["warm_socket"] = str(
+            _resolve_antigravity_default_socket(
+                effective_state_root, effective_plugin_root
+            )
         )
         errors.extend(antigravity_plugin_payload["errors"])
         warnings.extend(antigravity_plugin_payload["warnings"])
@@ -1681,7 +2177,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # root only, and the digest covers hooks/** only; both limits are stated in
     # the payload so a reader is not misled by the check's coverage.
     worker_identity_payload: dict[str, Any] | None = None
-    if adapter in {"dsh", "antigravity"} and plugin is not None:
+    if adapter in {"dsh", "antigravity"} and effective_plugin_root is not None:
         from .runtime.worker_identity import (
             TreeUnstableError,
             stale_worker_findings,
@@ -1694,7 +2190,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "limit": worker_identity_limit(),
         }
         try:
-            worker_findings = stale_worker_findings(state.path, plugin)
+            worker_findings = stale_worker_findings(
+                effective_state_root, effective_plugin_root
+            )
         except (OSError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
@@ -1707,7 +2205,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
     # flag promotes findings and unreadable journals to errors (exit 1).
-    journal_payload = _journal_report(state.path)
+    journal_payload = _journal_report(effective_state_root)
     journal_entry = _journal_summary_entry(journal_payload)
     if journal_entry is not None:
         journal_findings = (
@@ -1804,7 +2302,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     plugin, adapter, read_antigravity_inventory()
                 )
             except (CoverageError, PactHarnessError) as exc:
-                warnings.append(f"event coverage unavailable: {exc}")
+                errors.append(f"event_coverage_load_failed: {exc}")
             else:
                 event_coverage_payload = summarize(report)
                 for declaration in report.unsupported:
@@ -1837,7 +2335,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     activation_error: str | None = None
     if adapter == "antigravity":
         activation_payload, activation_error, activation_errors = _read_antigravity_activation(
-            state.path
+            effective_state_root
         )
         errors.extend(activation_errors)
     elif adapter == "dsh":
@@ -2453,17 +2951,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"hook modules : {len(modules_payload)}")
             if activation_payload is not None:
                 if activation_payload:
-                    print(
-                        "activation   : "
-                        f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
+                    mode_text = _forge_display_text(
+                        str(activation_payload.get("mode")), bound=64
                     )
+                    at_text = _forge_display_text(
+                        str(activation_payload.get("activatedAt")), bound=80
+                    )
+                    print(f"activation   : mode {mode_text} at {at_text}")
                 else:
                     print("activation   : recorded (no allowlisted fields)")
             elif activation_error:
-                print(f"activation   : error ({activation_error})")
+                print(
+                    f"activation   : error ({_forge_display_text(activation_error, bound=240)})"
+                )
             else:
                 print("activation   : none recorded for this adapter")
         if antigravity_plugin_payload is not None:
+            plugin_dir_text = _forge_display_text(
+                str(antigravity_plugin_payload.get("plugin_dir", "")), bound=240
+            )
             if antigravity_plugin_payload.get("installed"):
                 hooks_count = len(antigravity_plugin_payload.get("hooks_events", []))
                 mcp_state = (
@@ -2472,14 +2978,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 link_count = len(antigravity_plugin_payload.get("skill_symlinks", []))
                 print(
                     "antigravity  : "
-                    f"{antigravity_plugin_payload.get('plugin_dir')} "
+                    f"{plugin_dir_text} "
                     f"(installed, {hooks_count} hooks, mcp {mcp_state}, "
                     f"{link_count} skill symlink(s))"
                 )
             else:
-                print(
-                    f"antigravity  : {antigravity_plugin_payload.get('plugin_dir')} (not installed)"
-                )
+                print(f"antigravity  : {plugin_dir_text} (not installed)")
         if kimi_code_payload is not None:
             activation = kimi_code_payload.get("activation", {})
             coverage = kimi_code_payload.get("coverage", {})
@@ -2609,7 +3113,9 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
     return None
 
 
-def _cmd_install_antigravity(args: argparse.Namespace) -> int:
+def _cmd_install_antigravity(
+    args: argparse.Namespace, *, venv_python: str | None = None
+) -> int:
     """Install or update PACT as a native Antigravity plugin."""
     from .install.antigravity import AntigravityInstallError, install_antigravity
 
@@ -2630,6 +3136,13 @@ def _cmd_install_antigravity(args: argparse.Namespace) -> int:
     antigravity_home = (
         Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
     )
+    state_root = (
+        Path(args.state_root).expanduser()
+        if getattr(args, "state_root", None)
+        else None
+    )
+    explicit_python = getattr(args, "python", None)
+    effective_python = explicit_python if explicit_python else venv_python
     try:
         result = install_antigravity(
             plugin_root,
@@ -2642,6 +3155,8 @@ def _cmd_install_antigravity(args: argparse.Namespace) -> int:
             reset=getattr(args, "reset", False),
             include_mcp=not getattr(args, "no_mcp", False),
             include_skills=not getattr(args, "no_skills", False),
+            python=effective_python,
+            state_root=state_root,
         )
     except (AntigravityInstallError, PactHarnessError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
@@ -2729,21 +3244,36 @@ def _cmd_install(args: argparse.Namespace) -> int:
         if scope_error is not None:
             return scope_error
 
+    venv_python: str | None = None
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
 
-        state = resolve_state_root(adapter=args.platform)
+        explicit_state = (
+            Path(args.state_root).expanduser()
+            if getattr(args, "state_root", None)
+            else None
+        )
+        venv_state = (
+            explicit_state
+            if explicit_state is not None
+            else resolve_state_root(adapter=args.platform).path
+        )
         try:
-            venv = ensure_venv(venv_root(state_root=state.path))
+            venv = ensure_venv(venv_root(state_root=venv_state))
         except VenvError as exc:
             print(f"pact: {exc}", file=sys.stderr)
             return EXIT_PROBLEM
+        venv_python = str(
+            venv.path
+            / ("Scripts" if os.name == "nt" else "bin")
+            / ("python.exe" if os.name == "nt" else "python")
+        )
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
         print(line, file=sys.stderr if args.json else sys.stdout)
 
     if args.platform == "antigravity":
-        return _cmd_install_antigravity(args)
+        return _cmd_install_antigravity(args, venv_python=venv_python)
     if args.platform == "generic":
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
@@ -3996,6 +4526,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
     from .runtime.warm import WarmTransportError, serve
 
+    idle_timeout = getattr(args, "idle_timeout", None)
+    if idle_timeout is not None and (
+        not math.isfinite(idle_timeout) or idle_timeout <= 0
+    ):
+        print(
+            f"pact: --idle-timeout must be a finite number > 0, got {idle_timeout!r}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     plugin_root = _plugin_root_from(args.plugin_root)
     if plugin_root is None:
         print(
@@ -4005,7 +4544,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     try:
-        serve(Path(args.socket), plugin_root)
+        serve(Path(args.socket), plugin_root, idle_timeout_s=idle_timeout)
     except WarmTransportError as exc:
         print(f"pact: {exc}", file=sys.stderr)
         return EXIT_PROBLEM
@@ -4061,6 +4600,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = subparsers.add_parser("doctor", help="report what is actually wired")
     doctor.add_argument("--json", action="store_true", help="print JSON")
     doctor.add_argument("--adapter", metavar="ID", help="report this adapter")
+    doctor.add_argument(
+        "--state-root",
+        metavar="DIR",
+        help="explicit PACT state root override (takes precedence over pact-config.json stateRoot)",
+    )
     doctor.add_argument(
         "--require-tier",
         metavar="TIER",
@@ -4431,6 +4975,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
     )
+    serve.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="exit cleanly after this many idle seconds (must be finite and > 0)",
+    )
     serve.set_defaults(func=_cmd_serve)
 
     antigravity = subparsers.add_parser("antigravity", help="Antigravity platform hook bridge")
@@ -4458,6 +5009,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if _should_passthrough(arguments):
         return _launch_claude(arguments)
+    if (
+        len(arguments) >= 2
+        and arguments[0] == "antigravity"
+        and arguments[1] == "hook"
+        and not (len(arguments) == 3 and arguments[2] in ("-h", "--help"))
+    ):
+        from .adapters.antigravity_bridge import run_cli_hook
+
+        return int(run_cli_hook(arguments[2:]))
     parser = build_parser()
     args = parser.parse_args(arguments)
     try:

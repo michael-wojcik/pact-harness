@@ -730,9 +730,13 @@ def evaluate_matrix(
             row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
         ):
             failures.append(f"gate_unsupported_event_claimed: {row.gate}")
+        exempt_unsupported_emitter = row_unsupported and row.parity == "blocked"
         if kinds:
             for emitter in row.emitters:
-                if MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set:
+                if (
+                    exempt_unsupported_emitter
+                    and MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set
+                ):
                     continue
                 if emitter.kind not in kinds:
                     bridge = (
@@ -749,7 +753,10 @@ def evaluate_matrix(
         # look wired in the matrix and never fire.
         if emitted_hooks is not None:
             for emitter in row.emitters:
-                if MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set:
+                if (
+                    exempt_unsupported_emitter
+                    and MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set
+                ):
                     continue
                 expected_hook = emitted_hooks.get(emitter.kind)
                 if expected_hook is not None and expected_hook != emitter.dsh_hook:

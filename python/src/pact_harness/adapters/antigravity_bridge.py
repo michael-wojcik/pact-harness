@@ -33,6 +33,7 @@ import argparse
 import contextlib
 import datetime as _datetime
 import errno
+import hashlib
 import json
 import os
 import re
@@ -65,6 +66,7 @@ from ..runtime.decode import (
 )
 from ..runtime.transport import warm_supported
 from ..runtime.warm import WarmTransport
+from ..runtime.worker_identity import identity_record_path
 from .antigravity import (
     LEAD_AGENT_TYPE,
     LEAD_AGENT_TYPES,
@@ -72,6 +74,7 @@ from .antigravity import (
     AntigravityAdapter,
     _extract_subagent_specs,
     canonicalize_tool,
+    is_child_conversation,
     normalize_tool_arguments,
     root_conversation_id,
     sanitize_id,
@@ -83,8 +86,8 @@ DEFAULT_MODE = "shadow"
 
 #: Default gates promoted to enforce while global mode is shadow.
 #: merge_guard_pre is deliberately omitted from the default list because
-#: Antigravity PostToolUse does not supply tool output on stdin (so
-#: merge_guard_post cannot read ask_question replies to mint a merge token).
+#: interactive ask_question reply wire syntax remains unverified (Probe E3),
+#: so merge_guard_post cannot reliably mint merge approval tokens.
 DEFAULT_ENFORCE_GATES: tuple[str, ...] = ("git_commit_check",)
 
 #: Default actor role when hook stdin omits agent identity and no pinned role exists.
@@ -110,9 +113,39 @@ ACTIVATION_FILENAME = "antigravity-activation.json"
 #: <state_root>/pact-harness/.
 WARM_SOCKET_FILENAME = "antigravity.sock"
 WARM_START_LOCK_FILENAME = ".antigravity-worker.start.lock"
+LEGACY_PROJECTION_LOCK_FILENAME = ".legacy-projection.lock"
 WARM_ENV_VAR = "PACT_ANTIGRAVITY_WARM"
 WARM_SPAWN_TIMEOUT_S = 2.5
 WARM_STALE_WAIT_S = 0.5
+WARM_IDLE_TIMEOUT_S = 600
+_AF_UNIX_MAX_PATH_BYTES = 100
+
+#: Session/worktree environment variables stripped when spawning a detached warm worker
+#: so per-conversation state never leaks into the shared long-lived worker process.
+_WARM_STRIPPED_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ANTIGRAVITY_SESSION_ID",
+        "AGY_SESSION_ID",
+        "PLUGIN_ROOT",
+        "PLUGIN_DATA",
+        "PACT_WORKTREE_PATH",
+    }
+)
+
+#: OS-standard root symlinks resolved before descending unanchored user directories
+#: (longest prefix first so /var/run resolves ahead of /var).
+_OS_ROOT_SYMLINKS: tuple[Path, ...] = (
+    Path("/var/run"),
+    Path("/tmp"),
+    Path("/var"),
+    Path("/etc"),
+)
+
+#: Strict board member slug regex matching mcp/board.py::_slug.
+_BOARD_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
 #: Tag written into bridge-mirrored teams/<team>/config.json so the MCP board
 #: can safely adopt bridge-created mirrors while refusing foreign directories.
@@ -212,6 +245,7 @@ _BOOTSTRAP_SKILL_NAMES: frozenset[str] = frozenset(
     {"pact-bootstrap", "pact:bootstrap", "pact:pact-bootstrap"}
 )
 _PRETOOLUSE_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*PreToolUse\s*"')
+_STOP_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*Stop\s*"')
 _SPAWN_CHILD_JSON_ID_RE = re.compile(
     r'"conversation(?:Id|_id)"\s*:\s*"([^"]+)"', re.IGNORECASE
 )
@@ -229,12 +263,18 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
     ),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+    re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{16,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(
+        r"(?i)\b(?:[A-Za-z0-9_]*_)?(?:password|passwd|secret|api_key|access_token)"
+        r"(?:_[A-Za-z0-9_]*)?\s*=\s*(?:'[^'\r\n]*'|\"[^\"\r\n]*\"|[^\s,;\"'\]})]+)"
+    ),
 )
 
 #: Type for a custom event evaluator hook (mainly for testing).
@@ -257,15 +297,52 @@ def _utc_now_iso() -> str:
     )
 
 
-def _optional_path(value: Any, name: str) -> Path | None:
+def _assert_no_dot_segments(
+    value: str | Path,
+    *,
+    error_cls: type[Exception] = UnsafeStatePathError,
+    label: str = "state path",
+) -> None:
+    """Reject ``.`` or ``..`` path traversal segments before any path resolution."""
+    raw = os.fspath(value)
+    if not isinstance(raw, str):
+        raise error_cls(f"invalid {label}: {value!r}")
+    segments = [seg for seg in raw.replace("\\", "/").split("/") if seg]
+    if any(seg in (".", "..") for seg in segments) or any(
+        part in (".", "..") for part in Path(raw).parts
+    ):
+        raise error_cls(f"refusing relative dot segment in {label}: {raw!r}")
+
+
+def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) -> Path | None:
     if value is None:
         return None
     if isinstance(value, Path):
+        if reject_dot_segments:
+            _assert_no_dot_segments(value, error_cls=ValueError, label=name)
         return value.expanduser()
     if isinstance(value, str):
         stripped = value.strip()
-        return Path(stripped).expanduser() if stripped else None
+        if not stripped:
+            return None
+        if reject_dot_segments:
+            _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
+        return Path(stripped).expanduser()
     raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
+
+
+def _redact_secrets(text: str) -> str:
+    """Replace common secret/credential patterns in ``text`` with ``[REDACTED]``."""
+    redacted = text
+    for pattern in _SECRET_REDACTION_PATTERNS:
+        redacted = pattern.sub("[REDACTED]", redacted)
+    return redacted
+
+
+def _stderr_log(stream: TextIO | None, message: str) -> None:
+    """Emit a secret-redacted diagnostic line to ``stream`` when non-None."""
+    if stream is not None:
+        print(_redact_secrets(message), file=stream)
 
 
 def _sanitize_reason(
@@ -274,10 +351,14 @@ def _sanitize_reason(
     bound: int = DENY_REASON_MAX_CHARS,
     fallback: str = "",
 ) -> str:
-    """Sanitize and head-bound model-visible reason text via G-63/G-66 decoder policy."""
+    """Redact credentials and head-bound model-visible reason text via G-63/G-66 policy."""
     if not isinstance(text, str) or not text:
         return fallback
-    cleaned = sanitize_directive_text(text, bound=bound)
+    pre_cleaned = sanitize_directive_text(text, bound=max(bound * 4, bound))
+    if not pre_cleaned:
+        return fallback
+    redacted = _redact_secrets(pre_cleaned)
+    cleaned = sanitize_directive_text(redacted, bound=bound)
     return cleaned if cleaned else fallback
 
 
@@ -285,9 +366,9 @@ def _redact_shadow_reason(text: str | None) -> str:
     """Redact common credential patterns and bound shadow-log reason text."""
     if not isinstance(text, str) or not text:
         return ""
-    cleaned = sanitize_directive_text(text, bound=MAX_SHADOW_REASON_CHARS * 4)
-    for pattern in _SECRET_REDACTION_PATTERNS:
-        cleaned = pattern.sub("[REDACTED]", cleaned)
+    cleaned = _redact_secrets(
+        sanitize_directive_text(text, bound=MAX_SHADOW_REASON_CHARS * 4)
+    )
     if len(cleaned) > MAX_SHADOW_REASON_CHARS:
         return cleaned[: MAX_SHADOW_REASON_CHARS - 3] + "..."
     return cleaned
@@ -346,10 +427,14 @@ class BridgeConfig:
             self, "plugin_root", _optional_path(self.plugin_root, "plugin_root")
         )
         object.__setattr__(
-            self, "state_root", _optional_path(self.state_root, "state_root")
+            self,
+            "state_root",
+            _optional_path(self.state_root, "state_root", reject_dot_segments=True),
         )
         object.__setattr__(
-            self, "warm_socket", _optional_path(self.warm_socket, "warm_socket")
+            self,
+            "warm_socket",
+            _optional_path(self.warm_socket, "warm_socket", reject_dot_segments=True),
         )
         if self.python is not None:
             if not isinstance(self.python, str):
@@ -362,17 +447,23 @@ class BridgeConfig:
             )
 
 
-def _open_read_regular_safe(path: Path, *, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
+def _open_read_regular_safe(
+    path: Path,
+    *,
+    max_bytes: int = MAX_CONFIG_BYTES,
+    dir_fd: int | None = None,
+) -> bytes:
     """Read a regular file without following symlinks, blocking on FIFOs, or leaking fds."""
-    if path.is_symlink():
+    if dir_fd is None and path.is_symlink():
         raise UnsafeStatePathError(f"refusing symlinked file: {path}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
+    open_target = path.name if dir_fd is not None else str(path)
     try:
-        fd = os.open(str(path), flags)
+        fd = os.open(open_target, flags, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise UnsafeStatePathError(f"refusing symlinked file: {path}") from exc
@@ -409,7 +500,7 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
     raw_text = raw_bytes.decode("utf-8")
     try:
         data = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid JSON in {config_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"config in {config_path} must be a JSON object")
@@ -544,6 +635,8 @@ def _dir_open_flags() -> int:
 
 
 def _path_is_lexically_under(path: Path, anchor: Path) -> tuple[bool, tuple[str, ...]]:
+    _assert_no_dot_segments(path, label="state directory")
+    _assert_no_dot_segments(anchor, label="state root")
     try:
         rel = path.relative_to(anchor)
         return True, rel.parts
@@ -551,101 +644,44 @@ def _path_is_lexically_under(path: Path, anchor: Path) -> tuple[bool, tuple[str,
         return False, ()
 
 
-def _verify_existing_safe_dir(directory: Path, *, anchor: Path | None = None) -> bool:
-    """Verify an existing state directory chain has no symlinks (without creating anything)."""
-    target = Path(directory)
-    if target.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked state directory: {target}")
-    dir_flags = _dir_open_flags()
-
-    if anchor is not None:
-        base = Path(anchor)
-        if base.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked state root: {base}")
-        is_under, rel_parts = _path_is_lexically_under(target, base)
-        if not is_under:
-            anchor = None
-        else:
-            try:
-                cur_fd = os.open(str(base), dir_flags)
-            except FileNotFoundError:
-                return False
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise UnsafeStatePathError(
-                        f"refusing unsafe state directory: {base}"
-                    ) from exc
-                raise
-            try:
-                if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                    raise UnsafeStatePathError(f"state path is not a directory: {base}")
-                for part in rel_parts:
-                    try:
-                        next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-                    except FileNotFoundError:
-                        return False
-                    except OSError as exc:
-                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                            raise UnsafeStatePathError(
-                                f"refusing unsafe state directory component {part!r} in {target}"
-                            ) from exc
-                        raise
-                    os.close(cur_fd)
-                    cur_fd = next_fd
-                    if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                        raise UnsafeStatePathError(f"state path is not a directory: {target}")
-                return True
-            finally:
-                try:
-                    os.close(cur_fd)
-                except OSError:
-                    pass
-
-    start = Path(target.anchor) if target.is_absolute() else Path(".")
-    parts = target.parts[1:] if target.is_absolute() else target.parts
-    try:
-        cur_fd = os.open(str(start), dir_flags)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise UnsafeStatePathError(f"refusing unsafe state directory: {target}") from exc
-        raise
-    try:
-        for part in parts:
-            try:
-                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-            except FileNotFoundError:
-                return False
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise UnsafeStatePathError(
-                        f"refusing unsafe state directory component {part!r} in {target}"
-                    ) from exc
-                raise
-            os.close(cur_fd)
-            cur_fd = next_fd
-            if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                raise UnsafeStatePathError(f"state path is not a directory: {target}")
-        return True
-    finally:
-        try:
-            os.close(cur_fd)
-        except OSError:
-            pass
+def _resolve_os_root_prefix(target: Path) -> tuple[Path, tuple[str, ...]]:
+    """Resolve OS-standard root symlinks (/var/run, macOS /tmp, /var, /etc) for unanchored paths."""
+    if not target.is_absolute():
+        return Path("."), target.parts
+    for os_link in _OS_ROOT_SYMLINKS:
+        if target == os_link or os_link in target.parents:
+            if os_link.is_symlink():
+                return os_link.resolve(), target.relative_to(os_link).parts
+    return Path(target.anchor), target.parts[1:]
 
 
-def _ensure_safe_dir(directory: Path, *, anchor: Path | None = None) -> Path:
-    """Create ``directory`` (0700) safely via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
+def _open_safe_dir_fd(
+    directory: Path,
+    *,
+    anchor: Path | None = None,
+    create: bool,
+) -> int | None:
+    """Open (and optionally create) ``directory`` via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
 
-    Refuses symlinks and non-directories at every intermediate component from
-    ``anchor`` (or filesystem root when ``anchor`` is omitted) down to the leaf
-    before any mkdir or chmod runs (F-26).
+    Returns an open directory file descriptor on success, or ``None`` when
+    ``create=False`` and the directory (or an ancestor) does not exist.
+    Rejects ``.``/``..`` segments, symlinks, and non-directories at every
+    component before any mkdir/chmod runs. In unanchored mode (``anchor=None``),
+    only newly created directories are ``fchmod(0o700)``'d so shared system
+    directories like ``/tmp`` are never modified.
     """
+    _assert_no_dot_segments(directory, label="state directory")
     target = Path(directory)
-    if target.is_symlink():
+    if anchor is not None:
+        _assert_no_dot_segments(anchor, label="state root")
+
+    if target.is_symlink() and not (anchor is None and target in _OS_ROOT_SYMLINKS):
         raise UnsafeStatePathError(f"refusing symlinked state directory: {target}")
+
     dir_flags = _dir_open_flags()
+    anchored = False
+    rel_parts: tuple[str, ...] = ()
+    start: Path
 
     if anchor is not None:
         base = Path(anchor)
@@ -653,77 +689,53 @@ def _ensure_safe_dir(directory: Path, *, anchor: Path | None = None) -> Path:
             raise UnsafeStatePathError(f"refusing symlinked state root: {base}")
         is_under, rel_parts = _path_is_lexically_under(target, base)
         if is_under:
-            if not base.exists():
-                base.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if base.is_symlink():
-                raise UnsafeStatePathError(f"refusing symlinked state root: {base}")
-            try:
-                cur_fd = os.open(str(base), dir_flags)
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise UnsafeStatePathError(
-                        f"refusing unsafe state root: {base}"
-                    ) from exc
-                raise
-            try:
-                if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                    raise UnsafeStatePathError(f"state path is not a directory: {base}")
-                if not rel_parts:
-                    os.fchmod(cur_fd, 0o700)
-                for part in rel_parts:
-                    try:
-                        os.mkdir(part, 0o700, dir_fd=cur_fd)
-                    except FileExistsError:
-                        pass
-                    except OSError as exc:
-                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                            raise UnsafeStatePathError(
-                                f"refusing unsafe state directory component {part!r} in {target}"
-                            ) from exc
-                        raise
-                    try:
-                        next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-                    except OSError as exc:
-                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                            raise UnsafeStatePathError(
-                                f"refusing unsafe state directory component {part!r} in {target}"
-                            ) from exc
-                        raise
-                    os.close(cur_fd)
-                    cur_fd = next_fd
-                    if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                        raise UnsafeStatePathError(f"state path is not a directory: {target}")
-                    os.fchmod(cur_fd, 0o700)
-                return target
-            finally:
-                try:
-                    os.close(cur_fd)
-                except OSError:
-                    pass
+            anchored = True
+            start = base
+        else:
+            start, rel_parts = _resolve_os_root_prefix(target)
+    else:
+        start, rel_parts = _resolve_os_root_prefix(target)
 
-    start = Path(target.anchor) if target.is_absolute() else Path(".")
-    parts = target.parts[1:] if target.is_absolute() else target.parts
+    if anchored and create:
+        if not start.exists():
+            start.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if start.is_symlink():
+            raise UnsafeStatePathError(f"refusing symlinked state root: {start}")
+
     try:
         cur_fd = os.open(str(start), dir_flags)
+    except FileNotFoundError:
+        if not create:
+            return None
+        raise
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise UnsafeStatePathError(f"refusing unsafe state directory: {target}") from exc
+            label = f"state root: {start}" if anchored else f"state directory: {target}"
+            raise UnsafeStatePathError(f"refusing unsafe {label}") from exc
         raise
+
     try:
-        if not parts:
-            if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
-                raise UnsafeStatePathError(f"state path is not a directory: {target}")
-            return target
-        for idx, part in enumerate(parts):
+        if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
+            raise UnsafeStatePathError(
+                f"state path is not a directory: {start if anchored else target}"
+            )
+        if anchored and create and not rel_parts:
+            os.fchmod(cur_fd, 0o700)
+
+        for part in rel_parts:
             created = False
-            try:
-                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-            except FileNotFoundError:
+            if create and anchored:
                 try:
                     os.mkdir(part, 0o700, dir_fd=cur_fd)
                     created = True
                 except FileExistsError:
                     pass
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise UnsafeStatePathError(
+                            f"refusing unsafe state directory component {part!r} in {target}"
+                        ) from exc
+                    raise
                 try:
                     next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
                 except OSError as exc:
@@ -732,30 +744,96 @@ def _ensure_safe_dir(directory: Path, *, anchor: Path | None = None) -> Path:
                             f"refusing unsafe state directory component {part!r} in {target}"
                         ) from exc
                     raise
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise UnsafeStatePathError(
-                        f"refusing unsafe state directory component {part!r} in {target}"
-                    ) from exc
-                raise
+            elif create:
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=cur_fd)
+                        created = True
+                    except FileExistsError:
+                        pass
+                    try:
+                        next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                            raise UnsafeStatePathError(
+                                f"refusing unsafe state directory component {part!r} in {target}"
+                            ) from exc
+                        raise
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise UnsafeStatePathError(
+                            f"refusing unsafe state directory component {part!r} in {target}"
+                        ) from exc
+                    raise
+            else:
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except FileNotFoundError:
+                    return None
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise UnsafeStatePathError(
+                            f"refusing unsafe state directory component {part!r} in {target}"
+                        ) from exc
+                    raise
+
             os.close(cur_fd)
             cur_fd = next_fd
             if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
                 raise UnsafeStatePathError(f"state path is not a directory: {target}")
-            if created or idx == len(parts) - 1:
+            if create and (anchored or created):
                 os.fchmod(cur_fd, 0o700)
-        return target
+
+        fd_to_return = cur_fd
+        cur_fd = -1
+        return fd_to_return
     finally:
-        try:
-            os.close(cur_fd)
-        except OSError:
-            pass
+        if cur_fd >= 0:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
 
 
 @contextlib.contextmanager
-def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
+def _safe_dir_fd(
+    directory: Path,
+    *,
+    anchor: Path | None = None,
+    create: bool,
+) -> Iterator[int | None]:
+    """Context manager yielding an open safe ``dir_fd`` (or ``None`` when absent and ``create=False``)."""
+    dir_fd = _open_safe_dir_fd(directory, anchor=anchor, create=create)
+    try:
+        yield dir_fd
+    finally:
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
+def _verify_existing_safe_dir(directory: Path, *, anchor: Path | None = None) -> bool:
+    """Verify an existing state directory chain has no symlinks (without creating anything)."""
+    with _safe_dir_fd(directory, anchor=anchor, create=False) as dir_fd:
+        return dir_fd is not None
+
+
+def _ensure_safe_dir(directory: Path, *, anchor: Path | None = None) -> Path:
+    """Create ``directory`` (0700) safely via component-by-component O_DIRECTORY|O_NOFOLLOW walk."""
+    with _safe_dir_fd(directory, anchor=anchor, create=True):
+        return Path(directory)
+
+
+@contextlib.contextmanager
+def _exclusive_file_lock(
+    lock_path: Path, *, dir_fd: int | None = None
+) -> Iterator[None]:
     """Hold an advisory exclusive lock on a symlink-checked 0600 regular file."""
-    if lock_path.is_symlink():
+    if dir_fd is None and lock_path.is_symlink():
         raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}")
     flags = (
         os.O_CREAT
@@ -763,8 +841,9 @@ def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
+    open_target = lock_path.name if dir_fd is not None else str(lock_path)
     try:
-        fd = os.open(str(lock_path), flags, 0o600)
+        fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}") from exc
@@ -793,9 +872,9 @@ def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
             pass
 
 
-def _open_append_safe(path: Path) -> int:
+def _open_append_safe(path: Path, *, dir_fd: int | None = None) -> int:
     """Open ``path`` for 0600 append without following symlinks or blocking on FIFOs."""
-    if path.is_symlink():
+    if dir_fd is None and path.is_symlink():
         raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
     flags = (
         os.O_WRONLY
@@ -804,8 +883,9 @@ def _open_append_safe(path: Path) -> int:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
+    open_target = path.name if dir_fd is not None else str(path)
     try:
-        fd = os.open(str(path), flags, 0o600)
+        fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise UnsafeStatePathError(f"refusing symlinked state file: {path}") from exc
@@ -826,9 +906,15 @@ def _open_append_safe(path: Path) -> int:
     return fd
 
 
-def _assert_target_regular_or_missing(target: Path) -> None:
+def _assert_target_regular_or_missing(
+    target: Path, *, dir_fd: int | None = None
+) -> None:
     try:
-        st = os.lstat(str(target))
+        st = (
+            os.stat(target.name, dir_fd=dir_fd, follow_symlinks=False)
+            if dir_fd is not None
+            else os.lstat(str(target))
+        )
     except FileNotFoundError:
         return
     if stat.S_ISLNK(st.st_mode):
@@ -837,15 +923,63 @@ def _assert_target_regular_or_missing(target: Path) -> None:
         raise UnsafeStatePathError(f"refusing non-regular state file: {target}")
 
 
-def _write_json_atomic_safe(target: Path, payload: Mapping[str, Any]) -> None:
-    """Atomically write a JSON object to ``target`` (mode 0600), refusing symlinks/non-regulars."""
-    _assert_target_regular_or_missing(target)
+def _write_json_atomic_safe(
+    target: Path,
+    payload: Mapping[str, Any],
+    *,
+    dir_fd: int | None = None,
+) -> None:
+    """Atomically write a JSON object to ``target`` (mode 0600), refusing symlinks/non-regulars.
+
+    When ``dir_fd`` is supplied, opens the temp file and executes ``os.replace``
+    strictly via ``dir_fd`` so ancestor-swap TOCTOU races cannot escape the
+    verified directory descriptor.
+    """
+    _assert_target_regular_or_missing(target, dir_fd=dir_fd)
     body = json.dumps(dict(payload), indent=2, sort_keys=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
+    if dir_fd is not None:
+        tmp_name = f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=dir_fd)
+        handle: TextIO | None = None
+        try:
+            os.fchmod(fd, 0o600)
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+        try:
+            with handle:
+                handle.write(body)
+                handle.flush()
+            _assert_target_regular_or_missing(target, dir_fd=dir_fd)
+            os.replace(tmp_name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+        return
+
+    fd, tmp_full = tempfile.mkstemp(
         dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp"
     )
-    tmp_path = Path(tmp_name)
-    handle: TextIO | None = None
+    tmp_path = Path(tmp_full)
+    handle = None
     try:
         os.fchmod(fd, 0o600)
         handle = os.fdopen(fd, "w", encoding="utf-8")
@@ -874,15 +1008,19 @@ def _write_json_atomic_safe(target: Path, payload: Mapping[str, Any]) -> None:
 
 
 def _read_json_safe(
-    path: Path, *, max_bytes: int = MAX_CONFIG_BYTES
+    path: Path,
+    *,
+    max_bytes: int = MAX_CONFIG_BYTES,
+    dir_fd: int | None = None,
 ) -> dict[str, Any] | None:
     """Read a regular bounded JSON object file without following symlinks, else None."""
-    if path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
-    if not path.exists():
-        return None
+    if dir_fd is None:
+        if path.is_symlink():
+            raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
+        if not path.exists():
+            return None
     try:
-        raw_bytes = _open_read_regular_safe(path, max_bytes=max_bytes)
+        raw_bytes = _open_read_regular_safe(path, max_bytes=max_bytes, dir_fd=dir_fd)
     except FileNotFoundError:
         return None
     except UnsafeStatePathError:
@@ -891,7 +1029,7 @@ def _read_json_safe(
         return None
     try:
         parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -973,26 +1111,28 @@ def enqueue_pending_steps(
     ]
     if not validated:
         return None
-    _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     path = pending_queue_path(state_root, session_id)
     lock_path = _pending_queue_lock_path(state_root)
     lines = "".join(
         json.dumps(step, ensure_ascii=False, separators=(",", ":")) + "\n"
         for step in validated
     )
-    with _exclusive_file_lock(lock_path):
-        fd = _open_append_safe(path)
-        try:
-            handle = os.fdopen(fd, "w", encoding="utf-8")
-        except BaseException:
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            fd = _open_append_safe(path, dir_fd=dir_fd)
             try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        with handle:
-            handle.write(lines)
-            handle.flush()
+                handle = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with handle:
+                handle.write(lines)
+                handle.flush()
     return path
 
 
@@ -1001,96 +1141,102 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
 
     Synchronized with ``enqueue_pending_steps`` via a single shared exclusive lock,
     short-circuits without creating any lock file when no queue exists, refuses
-    symlinks/directories/FIFOs before renaming, enforces a 256 KiB byte cap and
-    a 64-step count cap, and accepts only strict ``systemMessage`` entries.
+    symlinks/directories/FIFOs before renaming via open ``dir_fd``, enforces a
+    256 KiB byte cap and a 64-step count cap, and accepts only strict
+    ``systemMessage`` entries.
     """
     state_dir = harness_state_dir(state_root)
-    if not _verify_existing_safe_dir(state_dir, anchor=Path(state_root)):
-        return []
-
     path = pending_queue_path(state_root, session_id)
-    if path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
-    if not path.exists():
-        return []
-
     lock_path = _pending_queue_lock_path(state_root)
-    drain_path: Path | None = None
-    with _exclusive_file_lock(lock_path):
-        if path.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
-        try:
-            st = os.lstat(str(path))
-        except FileNotFoundError:
-            return []
-        if not stat.S_ISREG(st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
-        candidate = state_dir / f".{path.name}.drain.{os.getpid()}.{uuid.uuid4().hex}"
-        try:
-            os.replace(path, candidate)
-        except FileNotFoundError:
-            return []
-        drain_path = candidate
 
-    steps: list[dict[str, Any]] = []
-    try:
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-        )
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+        if dir_fd is None:
+            return []
         try:
-            fd = os.open(str(drain_path), flags)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise UnsafeStatePathError(
-                    f"refusing symlinked pending queue file: {path}"
-                ) from exc
-            if exc.errno in (errno.ENXIO, errno.EISDIR):
-                raise UnsafeStatePathError(
-                    f"refusing non-regular pending queue file: {path}"
-                ) from exc
-            raise
-        try:
-            st = os.fstat(fd)
+            pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return []
+        if stat.S_ISLNK(pre_st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
+        if not stat.S_ISREG(pre_st.st_mode):
+            raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
+
+        drain_name: str | None = None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            try:
+                st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return []
+            if stat.S_ISLNK(st.st_mode):
+                raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
             if not stat.S_ISREG(st.st_mode):
                 raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
-            handle = os.fdopen(fd, "rb")
-        except BaseException:
+            candidate_name = f".{path.name}.drain.{os.getpid()}.{uuid.uuid4().hex}"
             try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        with handle:
-            raw_bytes = handle.read(MAX_QUEUE_BYTES)
+                os.replace(path.name, candidate_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except FileNotFoundError:
+                return []
+            drain_name = candidate_name
 
-        text_body = raw_bytes.decode("utf-8", errors="replace")
-        for line in text_body.splitlines():
-            if len(steps) >= MAX_QUEUE_STEPS:
-                break
-            text = line.strip()
-            if not text:
-                continue
+        steps: list[dict[str, Any]] = []
+        try:
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
             try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            validated = _validate_and_sanitize_step(parsed)
-            if validated is not None:
-                steps.append(validated)
-    finally:
-        if drain_path is not None:
+                fd = os.open(drain_name, flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise UnsafeStatePathError(
+                        f"refusing symlinked pending queue file: {path}"
+                    ) from exc
+                if exc.errno in (errno.ENXIO, errno.EISDIR):
+                    raise UnsafeStatePathError(
+                        f"refusing non-regular pending queue file: {path}"
+                    ) from exc
+                raise
             try:
-                os.unlink(drain_path)
-            except OSError:
-                pass
-    return steps
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
+                handle = os.fdopen(fd, "rb")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with handle:
+                raw_bytes = handle.read(MAX_QUEUE_BYTES)
+
+            text_body = raw_bytes.decode("utf-8", errors="replace")
+            for line in text_body.splitlines():
+                if len(steps) >= MAX_QUEUE_STEPS:
+                    break
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    parsed = json.loads(text)
+                except (json.JSONDecodeError, RecursionError):
+                    continue
+                validated = _validate_and_sanitize_step(parsed)
+                if validated is not None:
+                    steps.append(validated)
+        finally:
+            if drain_name is not None:
+                try:
+                    os.unlink(drain_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+        return steps
 
 
 def write_activation_record(state_root: Path, config: BridgeConfig) -> Path:
     """Atomically write the Antigravity activation record (mode 0600)."""
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     target = state_dir / ACTIVATION_FILENAME
     record = {
         "schemaVersion": 1,
@@ -1101,7 +1247,9 @@ def write_activation_record(state_root: Path, config: BridgeConfig) -> Path:
         "defaultRole": config.default_role,
         "activatedAt": _utc_now_iso(),
     }
-    _write_json_atomic_safe(target, record)
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        _write_json_atomic_safe(target, record, dir_fd=dir_fd)
     return target
 
 
@@ -1110,7 +1258,7 @@ def append_shadow_log(state_root: Path, entry: Mapping[str, Any]) -> Path:
 
     Rotates to ``antigravity-shadow.jsonl.1`` once the active log reaches 2 MiB.
     """
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     path = state_dir / SHADOW_LOG_FILENAME
     rotated = state_dir / f"{SHADOW_LOG_FILENAME}.1"
     lock_path = state_dir / f".{SHADOW_LOG_FILENAME}.lock"
@@ -1122,33 +1270,39 @@ def append_shadow_log(state_root: Path, entry: Mapping[str, Any]) -> Path:
         )
     line = json.dumps(sanitized_entry, ensure_ascii=False, separators=(",", ":")) + "\n"
 
-    with _exclusive_file_lock(lock_path):
-        if path.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked shadow log: {path}")
-        if rotated.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked rotated shadow log: {rotated}")
-        try:
-            st = os.lstat(str(path))
-        except FileNotFoundError:
-            st = None
-        if st is not None:
-            if not stat.S_ISREG(st.st_mode):
-                raise UnsafeStatePathError(f"refusing non-regular shadow log: {path}")
-            if st.st_size >= MAX_SHADOW_LOG_BYTES:
-                os.replace(path, rotated)
-
-        fd = _open_append_safe(path)
-        try:
-            handle = os.fdopen(fd, "w", encoding="utf-8")
-        except BaseException:
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        with handle:
-            handle.write(line)
-            handle.flush()
+                rot_st = os.stat(rotated.name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                rot_st = None
+            if rot_st is not None and stat.S_ISLNK(rot_st.st_mode):
+                raise UnsafeStatePathError(f"refusing symlinked rotated shadow log: {rotated}")
+            try:
+                st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            if st is not None:
+                if stat.S_ISLNK(st.st_mode):
+                    raise UnsafeStatePathError(f"refusing symlinked shadow log: {path}")
+                if not stat.S_ISREG(st.st_mode):
+                    raise UnsafeStatePathError(f"refusing non-regular shadow log: {path}")
+                if st.st_size >= MAX_SHADOW_LOG_BYTES:
+                    os.replace(path.name, rotated.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+            fd = _open_append_safe(path, dir_fd=dir_fd)
+            try:
+                handle = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with handle:
+                handle.write(line)
+                handle.flush()
     return path
 
 
@@ -1187,8 +1341,10 @@ def _empty_roles_state() -> dict[str, Any]:
     return {"schemaVersion": 1, "sessions": {}, "spawnWindows": []}
 
 
-def _load_roles_state_locked(path: Path) -> dict[str, Any]:
-    data = _read_json_safe(path, max_bytes=MAX_CONFIG_BYTES)
+def _load_roles_state_locked(
+    path: Path, *, dir_fd: int | None = None
+) -> dict[str, Any]:
+    data = _read_json_safe(path, max_bytes=MAX_CONFIG_BYTES, dir_fd=dir_fd)
     if not isinstance(data, dict):
         return _empty_roles_state()
     sessions = data.get("sessions")
@@ -1350,61 +1506,78 @@ def record_spawned_children(
     if not child_ids:
         return []
 
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
 
-    with _exclusive_file_lock(lock_path):
-        state = _load_roles_state_locked(path)
-        sessions = state["sessions"]
-        for idx, child_id in enumerate(child_ids):
-            existing = sessions.get(child_id)
-            if isinstance(existing, dict) and existing.get("role") == "lead":
-                continue
-            spec = child_specs[idx] if idx < len(child_specs) else {}
-            spec_type, spec_name = (
-                _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
-            )
-            prev_type = (
-                _sanitize_teammate_agent_type(existing.get("agentType"))
-                if isinstance(existing, dict)
-                else None
-            )
-            if prev_type == TEAMMATE_FALLBACK_AGENT_TYPE:
-                prev_type = None
-            prev_name = (
-                _sanitize_teammate_agent_name(existing.get("agentName"))
-                if isinstance(existing, dict)
-                else None
-            )
-            effective_type = spec_type or prev_type or TEAMMATE_FALLBACK_AGENT_TYPE
-            effective_name = spec_name or prev_name
-            was_resolved = bool(isinstance(existing, dict) and existing.get("resolved", False))
-            resolved_now = bool(spec_type or spec_name) or was_resolved
-            pinned_at = (
-                float(existing["pinnedAt"])
-                if isinstance(existing, dict)
-                and isinstance(existing.get("pinnedAt"), (int, float))
-                else ts
-            )
-            sessions[child_id] = {
-                "role": "teammate",
-                "agentType": effective_type,
-                "agentName": effective_name,
-                "rootSessionId": clean_root,
-                "leadSessionId": clean_root,
-                "projectDir": proj_key
-                or (existing.get("projectDir") if isinstance(existing, dict) else None),
-                "pinnedAt": pinned_at,
-                "updatedAt": ts,
-                "resolved": resolved_now,
-                "bootstrappedSessionInit": False,
-            }
-        _prune_roles_state(state, ts)
-        _write_json_atomic_safe(path, state)
-    return child_ids
+    recorded_ids: list[str] = []
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            sessions = state["sessions"]
+            for idx, child_id in enumerate(child_ids):
+                existing = sessions.get(child_id)
+                if isinstance(existing, dict):
+                    if existing.get("role") == "lead":
+                        continue
+                    existing_root_raw = (
+                        existing.get("rootSessionId") or existing.get("leadSessionId")
+                    )
+                    if (
+                        existing.get("role") == "teammate"
+                        and isinstance(existing_root_raw, str)
+                        and existing_root_raw.strip()
+                        and sanitize_session_id(existing_root_raw) != clean_root
+                    ):
+                        # Refuse cross-root overwrite of another root session's teammate.
+                        continue
+                spec = child_specs[idx] if idx < len(child_specs) else {}
+                spec_type, spec_name = (
+                    _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
+                )
+                prev_type = (
+                    _sanitize_teammate_agent_type(existing.get("agentType"))
+                    if isinstance(existing, dict)
+                    else None
+                )
+                if prev_type == TEAMMATE_FALLBACK_AGENT_TYPE:
+                    prev_type = None
+                prev_name = (
+                    _sanitize_teammate_agent_name(existing.get("agentName"))
+                    if isinstance(existing, dict)
+                    else None
+                )
+                effective_type = spec_type or prev_type or TEAMMATE_FALLBACK_AGENT_TYPE
+                effective_name = spec_name or prev_name
+                was_resolved = bool(isinstance(existing, dict) and existing.get("resolved", False))
+                resolved_now = bool(spec_type or spec_name) or was_resolved
+                pinned_at = (
+                    float(existing["pinnedAt"])
+                    if isinstance(existing, dict)
+                    and isinstance(existing.get("pinnedAt"), (int, float))
+                    else ts
+                )
+                sessions[child_id] = {
+                    "role": "teammate",
+                    "agentType": effective_type,
+                    "agentName": effective_name,
+                    "rootSessionId": clean_root,
+                    "leadSessionId": clean_root,
+                    "projectDir": proj_key
+                    or (existing.get("projectDir") if isinstance(existing, dict) else None),
+                    "pinnedAt": pinned_at,
+                    "updatedAt": ts,
+                    "resolved": resolved_now,
+                    "bootstrappedSessionInit": False,
+                }
+                recorded_ids.append(child_id)
+            if recorded_ids:
+                _prune_roles_state(state, ts)
+                _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+    return recorded_ids
 
 
 def record_spawn_window(
@@ -1417,29 +1590,31 @@ def record_spawn_window(
     now: float | None = None,
 ) -> Path:
     """Record an active lead spawn window so newly starting subagents pin as teammates."""
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
     clean_sid = sanitize_session_id(lead_session_id)
 
-    with _exclusive_file_lock(lock_path):
-        state = _load_roles_state_locked(path)
-        lead_entry = state["sessions"].get(clean_sid)
-        if isinstance(lead_entry, dict):
-            lead_entry["updatedAt"] = ts
-        _prune_roles_state(state, ts)
-        state["spawnWindows"].append(
-            {
-                "leadSessionId": clean_sid,
-                "projectDir": proj_key,
-                "agentType": _sanitize_teammate_agent_type(agent_type),
-                "until": ts + max(float(window_seconds), 0.0),
-            }
-        )
-        _prune_roles_state(state, ts)
-        _write_json_atomic_safe(path, state)
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            lead_entry = state["sessions"].get(clean_sid)
+            if isinstance(lead_entry, dict):
+                lead_entry["updatedAt"] = ts
+            _prune_roles_state(state, ts)
+            state["spawnWindows"].append(
+                {
+                    "leadSessionId": clean_sid,
+                    "projectDir": proj_key,
+                    "agentType": _sanitize_teammate_agent_type(agent_type),
+                    "until": ts + max(float(window_seconds), 0.0),
+                }
+            )
+            _prune_roles_state(state, ts)
+            _write_json_atomic_safe(path, state, dir_fd=dir_fd)
     return path
 
 
@@ -1457,9 +1632,11 @@ def _resolve_conversation_identity(
     Precedence (F-08):
       1. Deterministic child check: when ``root_session_id`` is present and
          ``session_id != root_session_id``, role is deterministically ``teammate``,
-         re-reading ``antigravity-roles.json`` for any upgraded persona/name from
-         parent ``PostToolUse(invoke_subagent|swarm)`` and persisting a placeholder
-         entry if child hooks arrive during the ~23ms race window.
+         treating host-supplied ``root_session_id`` as authoritative over any
+         stale/foreign stored root, re-reading ``antigravity-roles.json`` for
+         upgraded persona/name from parent ``PostToolUse(invoke_subagent|swarm)``,
+         refreshing ``updatedAt`` on activity, and persisting a placeholder entry
+         if child hooks arrive during the ~23ms race window.
       2. Known root session (``root_session_id == session_id``): consults persisted
          role entry (never hijacked by another session's 5s spawn window), else
          falls back to ``default_role``.
@@ -1475,171 +1652,180 @@ def _resolve_conversation_identity(
 
     # 1. Deterministic subagent: conversationId != rootConversationId
     if clean_root is not None and clean_root != clean_sid:
-        _ensure_safe_dir(state_dir, anchor=Path(state_root))
         path = state_dir / ROLES_FILENAME
         lock_path = _roles_lock_path(state_root)
-        with _exclusive_file_lock(lock_path):
-            state = _load_roles_state_locked(path)
-            sessions = state["sessions"]
-            existing = sessions.get(clean_sid)
-            if isinstance(existing, dict) and existing.get("role") == "teammate":
-                stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
-                stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
-                stored_root = (
-                    sanitize_session_id(existing["rootSessionId"])
-                    if isinstance(existing.get("rootSessionId"), str)
-                    and existing["rootSessionId"].strip()
-                    else clean_root
-                )
-                is_resolved = bool(existing.get("resolved", False))
-                dirty = False
-                if existing.get("rootSessionId") != stored_root:
-                    existing["rootSessionId"] = stored_root
-                    existing["leadSessionId"] = stored_root
-                    dirty = True
-                if dirty:
-                    existing["updatedAt"] = ts
-                    _prune_roles_state(state, ts)
-                    _write_json_atomic_safe(path, state)
+        with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+            assert dir_fd is not None
+            with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+                state = _load_roles_state_locked(path, dir_fd=dir_fd)
+                sessions = state["sessions"]
+                existing = sessions.get(clean_sid)
+                if isinstance(existing, dict) and existing.get("role") == "teammate":
+                    existing_root_raw = (
+                        existing.get("rootSessionId") or existing.get("leadSessionId")
+                    )
+                    existing_root = (
+                        sanitize_session_id(existing_root_raw)
+                        if isinstance(existing_root_raw, str) and existing_root_raw.strip()
+                        else None
+                    )
+                    # Host-supplied clean_root is authoritative over stored rootSessionId.
+                    if existing_root is None or existing_root == clean_root:
+                        stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
+                        stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
+                        is_resolved = bool(existing.get("resolved", False))
+                        prev_updated = existing.get("updatedAt")
+                        dirty = False
+                        if existing.get("rootSessionId") != clean_root or existing.get("leadSessionId") != clean_root:
+                            existing["rootSessionId"] = clean_root
+                            existing["leadSessionId"] = clean_root
+                            dirty = True
+                        if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
+                            existing["updatedAt"] = ts
+                            dirty = True
+                        if dirty:
+                            _prune_roles_state(state, ts)
+                            _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+                        return _ResolvedIdentity(
+                            role="teammate",
+                            agent_type=stored_type or TEAMMATE_FALLBACK_AGENT_TYPE,
+                            agent_name=stored_name,
+                            root_session_id=clean_root,
+                            bootstrapped=False,
+                            resolved=is_resolved,
+                        )
+
+                sessions[clean_sid] = {
+                    "role": "teammate",
+                    "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
+                    "agentName": None,
+                    "rootSessionId": clean_root,
+                    "leadSessionId": clean_root,
+                    "projectDir": proj_key,
+                    "pinnedAt": ts,
+                    "updatedAt": ts,
+                    "resolved": False,
+                    "bootstrappedSessionInit": False,
+                }
+                _prune_roles_state(state, ts)
+                _write_json_atomic_safe(path, state, dir_fd=dir_fd)
                 return _ResolvedIdentity(
                     role="teammate",
-                    agent_type=stored_type or TEAMMATE_FALLBACK_AGENT_TYPE,
-                    agent_name=stored_name,
-                    root_session_id=stored_root,
+                    agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
+                    agent_name=None,
+                    root_session_id=clean_root,
                     bootstrapped=False,
-                    resolved=is_resolved,
+                    resolved=False,
                 )
-
-            sessions[clean_sid] = {
-                "role": "teammate",
-                "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
-                "agentName": None,
-                "rootSessionId": clean_root,
-                "leadSessionId": clean_root,
-                "projectDir": proj_key,
-                "pinnedAt": ts,
-                "updatedAt": ts,
-                "resolved": False,
-                "bootstrappedSessionInit": False,
-            }
-            _prune_roles_state(state, ts)
-            _write_json_atomic_safe(path, state)
-            return _ResolvedIdentity(
-                role="teammate",
-                agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
-                agent_name=None,
-                root_session_id=clean_root,
-                bootstrapped=False,
-                resolved=False,
-            )
-
-    if not _verify_existing_safe_dir(state_dir, anchor=Path(state_root)):
-        return _ResolvedIdentity(
-            role=default_role,
-            root_session_id=clean_root,
-        )
 
     path = state_dir / ROLES_FILENAME
-    if path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
-    if not path.exists():
-        return _ResolvedIdentity(
-            role=default_role,
-            root_session_id=clean_root,
-        )
-
     lock_path = _roles_lock_path(state_root)
-    with _exclusive_file_lock(lock_path):
-        state = _load_roles_state_locked(path)
-        sessions = state["sessions"]
-        existing = sessions.get(clean_sid)
-        if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
-            role = str(existing["role"])
-            stored_type = existing.get("agentType")
-            if role == "teammate":
-                agent_type = _sanitize_teammate_agent_type(stored_type)
-                agent_name = _sanitize_teammate_agent_name(existing.get("agentName"))
-            else:
-                agent_type = (
-                    stored_type.strip()
-                    if isinstance(stored_type, str) and stored_type.strip()
-                    else None
-                )
-                agent_name = None
-            stored_root_raw = existing.get("rootSessionId") or existing.get("leadSessionId")
-            stored_root = (
-                sanitize_session_id(stored_root_raw)
-                if isinstance(stored_root_raw, str) and stored_root_raw.strip()
-                else clean_root
-            )
-            bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
-            if role == "lead":
-                prev_updated = existing.get("updatedAt")
-                if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
-                    existing["updatedAt"] = ts
-                    _prune_roles_state(state, ts)
-                    _write_json_atomic_safe(path, state)
-            return _ResolvedIdentity(
-                role=role,
-                agent_type=agent_type,
-                agent_name=agent_name,
-                root_session_id=stored_root,
-                bootstrapped=bootstrapped,
-                resolved=bool(existing.get("resolved", True)),
-            )
-
-        # Known root session (conversationId == rootConversationId) is NEVER
-        # misclassified by another session's legacy 5s spawn window.
-        if clean_root is not None and clean_root == clean_sid:
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+        if dir_fd is None:
             return _ResolvedIdentity(
                 role=default_role,
                 root_session_id=clean_root,
             )
+        try:
+            pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return _ResolvedIdentity(
+                role=default_role,
+                root_session_id=clean_root,
+            )
+        if stat.S_ISLNK(pre_st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
 
-        # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
-        if existing is None:
-            matching_windows = [
-                win
-                for win in state["spawnWindows"]
-                if isinstance(win, dict)
-                and isinstance(win.get("until"), (int, float))
-                and float(win["until"]) >= ts
-                and isinstance(win.get("leadSessionId"), str)
-                and win["leadSessionId"] != clean_sid
-                and _projects_match(win.get("projectDir"), proj_key)
-            ]
-            if matching_windows:
-                window_types = [
-                    _sanitize_teammate_agent_type(win.get("agentType"))
-                    for win in matching_windows
-                ]
-                if all(t is not None for t in window_types) and len(set(window_types)) == 1:
-                    inferred_type = window_types[0]
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            sessions = state["sessions"]
+            existing = sessions.get(clean_sid)
+            if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
+                role = str(existing["role"])
+                stored_type = existing.get("agentType")
+                if role == "teammate":
+                    agent_type = _sanitize_teammate_agent_type(stored_type)
+                    agent_name = _sanitize_teammate_agent_name(existing.get("agentName"))
                 else:
-                    inferred_type = None
-                latest = matching_windows[-1]
-                sessions[clean_sid] = {
-                    "role": "teammate",
-                    "agentType": inferred_type,
-                    "agentName": None,
-                    "rootSessionId": latest["leadSessionId"],
-                    "leadSessionId": latest["leadSessionId"],
-                    "projectDir": proj_key,
-                    "pinnedAt": ts,
-                    "updatedAt": ts,
-                    "resolved": inferred_type is not None,
-                    "bootstrappedSessionInit": False,
-                }
-                _prune_roles_state(state, ts)
-                _write_json_atomic_safe(path, state)
-                return _ResolvedIdentity(
-                    role="teammate",
-                    agent_type=inferred_type,
-                    agent_name=None,
-                    root_session_id=latest["leadSessionId"],
-                    bootstrapped=False,
-                    resolved=inferred_type is not None,
+                    agent_type = (
+                        stored_type.strip()
+                        if isinstance(stored_type, str) and stored_type.strip()
+                        else None
+                    )
+                    agent_name = None
+                stored_root_raw = existing.get("rootSessionId") or existing.get("leadSessionId")
+                stored_root = (
+                    sanitize_session_id(stored_root_raw)
+                    if isinstance(stored_root_raw, str) and stored_root_raw.strip()
+                    else clean_root
                 )
+                bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
+                prev_updated = existing.get("updatedAt")
+                if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
+                    existing["updatedAt"] = ts
+                    _prune_roles_state(state, ts)
+                    _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+                return _ResolvedIdentity(
+                    role=role,
+                    agent_type=agent_type,
+                    agent_name=agent_name,
+                    root_session_id=stored_root,
+                    bootstrapped=bootstrapped,
+                    resolved=bool(existing.get("resolved", True)),
+                )
+
+            # Known root session (conversationId == rootConversationId) is NEVER
+            # misclassified by another session's legacy 5s spawn window.
+            if clean_root is not None and clean_root == clean_sid:
+                return _ResolvedIdentity(
+                    role=default_role,
+                    root_session_id=clean_root,
+                )
+
+            # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
+            if existing is None:
+                matching_windows = [
+                    win
+                    for win in state["spawnWindows"]
+                    if isinstance(win, dict)
+                    and isinstance(win.get("until"), (int, float))
+                    and float(win["until"]) >= ts
+                    and isinstance(win.get("leadSessionId"), str)
+                    and win["leadSessionId"] != clean_sid
+                    and _projects_match(win.get("projectDir"), proj_key)
+                ]
+                if matching_windows:
+                    window_types = [
+                        _sanitize_teammate_agent_type(win.get("agentType"))
+                        for win in matching_windows
+                    ]
+                    if all(t is not None for t in window_types) and len(set(window_types)) == 1:
+                        inferred_type = window_types[0]
+                    else:
+                        inferred_type = None
+                    latest = matching_windows[-1]
+                    sessions[clean_sid] = {
+                        "role": "teammate",
+                        "agentType": inferred_type,
+                        "agentName": None,
+                        "rootSessionId": latest["leadSessionId"],
+                        "leadSessionId": latest["leadSessionId"],
+                        "projectDir": proj_key,
+                        "pinnedAt": ts,
+                        "updatedAt": ts,
+                        "resolved": inferred_type is not None,
+                        "bootstrappedSessionInit": False,
+                    }
+                    _prune_roles_state(state, ts)
+                    _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+                    return _ResolvedIdentity(
+                        role="teammate",
+                        agent_type=inferred_type,
+                        agent_name=None,
+                        root_session_id=latest["leadSessionId"],
+                        bootstrapped=False,
+                        resolved=inferred_type is not None,
+                    )
 
     return _ResolvedIdentity(
         role=default_role,
@@ -1674,32 +1860,34 @@ def _lookup_pinned_role(
     """Read an already-persisted role without consulting or consuming spawn windows."""
     clean_sid = sanitize_session_id(session_id)
     state_dir = harness_state_dir(state_root)
-    if not _verify_existing_safe_dir(state_dir, anchor=Path(state_root)):
-        return None, None, False
-
     path = state_dir / ROLES_FILENAME
-    if path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
-    if not path.exists():
-        return None, None, False
-
     lock_path = _roles_lock_path(state_root)
-    with _exclusive_file_lock(lock_path):
-        state = _load_roles_state_locked(path)
-        existing = state["sessions"].get(clean_sid)
-        if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
-            role = str(existing["role"])
-            stored_type = existing.get("agentType")
-            if role == "teammate":
-                agent_type = _sanitize_teammate_agent_type(stored_type)
-            else:
-                agent_type = (
-                    stored_type.strip()
-                    if isinstance(stored_type, str) and stored_type.strip()
-                    else None
-                )
-            bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
-            return role, agent_type, bootstrapped
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+        if dir_fd is None:
+            return None, None, False
+        try:
+            pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None, None, False
+        if stat.S_ISLNK(pre_st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
+
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            existing = state["sessions"].get(clean_sid)
+            if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
+                role = str(existing["role"])
+                stored_type = existing.get("agentType")
+                if role == "teammate":
+                    agent_type = _sanitize_teammate_agent_type(stored_type)
+                else:
+                    agent_type = (
+                        stored_type.strip()
+                        if isinstance(stored_type, str) and stored_type.strip()
+                        else None
+                    )
+                bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
+                return role, agent_type, bootstrapped
     return None, None, False
 
 
@@ -1724,40 +1912,42 @@ def claim_lead_role(
     if clean_root is not None and clean_root != clean_sid:
         return "teammate", False
 
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
     proj_key = _normalize_project_key(project_dir)
     ts = time.time() if now is None else float(now)
 
-    with _exclusive_file_lock(lock_path):
-        state = _load_roles_state_locked(path)
-        sessions = state["sessions"]
-        existing = sessions.get(clean_sid)
-        if isinstance(existing, dict) and existing.get("role") == "teammate":
-            # Immutability invariant: a pinned teammate can NEVER become lead.
-            return "teammate", False
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
+        assert dir_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            sessions = state["sessions"]
+            existing = sessions.get(clean_sid)
+            if isinstance(existing, dict) and existing.get("role") == "teammate":
+                # Immutability invariant: a pinned teammate can NEVER become lead.
+                return "teammate", False
 
-        already_init = bool(
-            isinstance(existing, dict) and existing.get("bootstrappedSessionInit", False)
-        )
-        should_run = not already_init
-        sessions[clean_sid] = {
-            "role": "lead",
-            "agentType": LEAD_AGENT_TYPE,
-            "leadSessionId": None,
-            "rootSessionId": clean_sid,
-            "projectDir": proj_key,
-            "pinnedAt": float(existing["pinnedAt"])
-            if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
-            else ts,
-            "updatedAt": ts,
-            "resolved": True,
-            "bootstrappedSessionInit": already_init or mark_session_init,
-        }
-        _prune_roles_state(state, ts)
-        _write_json_atomic_safe(path, state)
-        return "lead", should_run
+            already_init = bool(
+                isinstance(existing, dict) and existing.get("bootstrappedSessionInit", False)
+            )
+            should_run = not already_init
+            sessions[clean_sid] = {
+                "role": "lead",
+                "agentType": LEAD_AGENT_TYPE,
+                "leadSessionId": None,
+                "rootSessionId": clean_sid,
+                "projectDir": proj_key,
+                "pinnedAt": float(existing["pinnedAt"])
+                if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
+                else ts,
+                "updatedAt": ts,
+                "resolved": True,
+                "bootstrappedSessionInit": already_init or mark_session_init,
+            }
+            _prune_roles_state(state, ts)
+            _write_json_atomic_safe(path, state, dir_fd=dir_fd)
+            return "lead", should_run
 
 
 def _frame_has_explicit_identity(payload: Mapping[str, Any]) -> bool:
@@ -1790,7 +1980,77 @@ def _is_bootstrap_prompt_trigger(payload: Mapping[str, Any]) -> bool:
     return bool(_BOOTSTRAP_PROMPT_RE.match(text.strip()))
 
 
-def _is_bootstrap_read_trigger(payload: Mapping[str, Any]) -> bool:
+def _normalize_compare_path(path: Path) -> str:
+    return os.path.normpath(str(path).replace("\\", "/")).replace("\\", "/")
+
+
+def _bootstrap_allowed_plugin_roots(
+    payload: Mapping[str, Any],
+    *,
+    plugin_root: Path | None = None,
+    project_dir: str | None = None,
+) -> list[Path]:
+    """Return the trusted PACT plugin roots eligible for Read-based bootstrap claim."""
+    roots: list[Path] = []
+
+    def _add(candidate: Path | str | None) -> None:
+        if candidate is None:
+            return
+        text = str(candidate).strip()
+        if not text:
+            return
+        try:
+            path = Path(text.replace("\\", "/")).expanduser()
+        except (OSError, ValueError):
+            return
+        if path not in roots:
+            roots.append(path)
+
+    if plugin_root is not None:
+        _add(plugin_root)
+    else:
+        try:
+            resolved = resolve_plugin_root()
+        except (OSError, ValueError, PactHarnessError):
+            resolved = None
+        _add(resolved)
+
+    _add(os.environ.get("PLUGIN_ROOT"))
+    _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
+    try:
+        _add(Path.home() / ".gemini" / "config" / "plugins" / "pact")
+    except (OSError, RuntimeError):
+        pass
+    ag_cfg_dir = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
+    if ag_cfg_dir:
+        _add(Path(ag_cfg_dir).expanduser() / "plugins" / "pact")
+
+    for base in (payload.get("cwd"), project_dir):
+        if isinstance(base, str) and base.strip():
+            _add(
+                Path(base.strip().replace("\\", "/")).expanduser()
+                / ".agents"
+                / "plugins"
+                / "pact"
+            )
+    return roots
+
+
+def _os_prefix_normalized(path: Path) -> str:
+    """Normalize a path while resolving only OS-standard root symlinks (/tmp, /var, /etc, /var/run)."""
+    norm = Path(_normalize_compare_path(path))
+    if not norm.is_absolute():
+        return _normalize_compare_path(norm)
+    start, rel = _resolve_os_root_prefix(norm)
+    return _normalize_compare_path(start.joinpath(*rel) if rel else start)
+
+
+def _is_bootstrap_read_trigger(
+    payload: Mapping[str, Any],
+    *,
+    plugin_root: Path | None = None,
+    project_dir: str | None = None,
+) -> bool:
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, Mapping):
         return False
@@ -1821,11 +2081,45 @@ def _is_bootstrap_read_trigger(payload: Mapping[str, Any]) -> bool:
     file_path = normalized_args.get("file_path")
     if not isinstance(file_path, str) or not file_path.strip():
         return False
-    normalized_path = os.path.normpath(file_path.strip().replace("\\", "/")).replace("\\", "/")
-    return (
-        normalized_path == "skills/pact-bootstrap/SKILL.md"
-        or normalized_path.endswith("/skills/pact-bootstrap/SKILL.md")
-    )
+    cleaned = file_path.strip().replace("\\", "/")
+    raw_path = Path(cleaned).expanduser()
+    if not raw_path.is_absolute():
+        base_dir = payload.get("cwd")
+        if not isinstance(base_dir, str) or not base_dir.strip():
+            base_dir = project_dir
+        if not isinstance(base_dir, str) or not base_dir.strip():
+            return False
+        raw_path = Path(base_dir.strip().replace("\\", "/")).expanduser() / raw_path
+
+    norm_path = Path(_normalize_compare_path(raw_path))
+    if len(norm_path.parts) < 4 or norm_path.parts[-3:] != (
+        "skills",
+        "pact-bootstrap",
+        "SKILL.md",
+    ):
+        return False
+
+    candidate_root = norm_path.parents[2]
+    # Refuse repository-local symlinks disguised as a plugin root.
+    if candidate_root.is_symlink():
+        return False
+    candidate_norm = _normalize_compare_path(candidate_root)
+    candidate_os_norm = _os_prefix_normalized(candidate_root)
+
+    for allowed_root in _bootstrap_allowed_plugin_roots(
+        payload, plugin_root=plugin_root, project_dir=project_dir
+    ):
+        if candidate_norm == _normalize_compare_path(allowed_root):
+            return True
+        if candidate_os_norm == _os_prefix_normalized(allowed_root):
+            return True
+        try:
+            allowed_resolved = _normalize_compare_path(allowed_root.resolve())
+        except (OSError, RuntimeError):
+            allowed_resolved = None
+        if allowed_resolved and candidate_os_norm == allowed_resolved:
+            return True
+    return False
 
 
 def _with_resolved_role(
@@ -1948,27 +2242,32 @@ def _strip_pact_namespace(value: str) -> str:
 
 
 def _is_board_legacy_owned(state_root: Path) -> bool:
-    """True when the Antigravity MCP board owns legacy PACT_HOME/teams & tasks (§4.6)."""
+    """True when an MCP board (Antigravity or Kimi Code) owns legacy PACT_HOME/teams & tasks (§4.6)."""
     root = Path(state_root)
     if root.is_symlink():
         return False
-    ag_dir = root / "antigravity"
-    if ag_dir.is_symlink():
-        return False
-    marker = ag_dir / "legacy-project.json"
-    if marker.is_symlink():
-        return False
-    return marker.exists()
+    for namespace in ("antigravity", "kimi-code"):
+        ns_dir = root / namespace
+        if ns_dir.is_symlink():
+            continue
+        marker = ns_dir / "legacy-project.json"
+        if marker.is_symlink():
+            continue
+        if marker.exists():
+            return True
+    return False
 
 
-def _ensure_team_dirs(state_root: Path, team_name: str) -> tuple[Path, Path]:
-    """Ensure ``<state_root>/teams/<team_name>/inboxes`` safely without symlinks."""
-    if not team_name or not _SAFE_PATH_COMPONENT_RE.fullmatch(team_name):
-        raise ValueError(f"unsafe team name: {team_name!r}")
+@contextlib.contextmanager
+def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
+    """Acquire ``<state_root>/pact-harness/.legacy-projection.lock`` shared with ``mcp/board_legacy.py``."""
     root = Path(state_root)
-    team_dir = root / "teams" / team_name
-    inboxes_dir = _ensure_safe_dir(team_dir / "inboxes", anchor=root)
-    return team_dir, inboxes_dir
+    state_dir = harness_state_dir(root)
+    lock_path = state_dir / LEGACY_PROJECTION_LOCK_FILENAME
+    with _safe_dir_fd(state_dir, anchor=root, create=True) as state_fd:
+        assert state_fd is not None
+        with _exclusive_file_lock(lock_path, dir_fd=state_fd):
+            yield
 
 
 def _ensure_team_locked(
@@ -1977,6 +2276,7 @@ def _ensure_team_locked(
     team_name: str,
     session_id: str,
     cwd: str,
+    dir_fd: int | None = None,
 ) -> dict[str, Any]:
     """Create or read ``config.json`` under an already-held team lock.
 
@@ -1985,20 +2285,23 @@ def _ensure_team_locked(
     Omits ephemeral hook ``leadProcess`` (F-20) and tags ``mirroredBy`` (§4.6).
     """
     config_path = team_dir / "config.json"
-    if config_path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked team config: {config_path}")
-
     existing_size: int | None = None
     try:
-        st = os.lstat(str(config_path))
+        st = (
+            os.stat(config_path.name, dir_fd=dir_fd, follow_symlinks=False)
+            if dir_fd is not None
+            else os.lstat(str(config_path))
+        )
     except FileNotFoundError:
         st = None
     if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked team config: {config_path}")
         if not stat.S_ISREG(st.st_mode):
             raise UnsafeStatePathError(f"refusing non-regular team config: {config_path}")
         existing_size = st.st_size
 
-    existing = _read_json_safe(config_path)
+    existing = _read_json_safe(config_path, dir_fd=dir_fd)
     if existing is not None and isinstance(existing.get("members"), list):
         return existing
     if existing_size is not None and existing_size > 0:
@@ -2027,7 +2330,7 @@ def _ensure_team_locked(
             }
         ],
     }
-    _write_json_atomic_safe(config_path, config)
+    _write_json_atomic_safe(config_path, config, dir_fd=dir_fd)
     return config
 
 
@@ -2040,20 +2343,34 @@ def ensure_team(
 ) -> dict[str, Any] | None:
     """Create the Claude-shaped session team mirror if absent (locked & idempotent).
 
-    Yields ownership without writing when ``<state_root>/antigravity/legacy-project.json``
-    exists (MCP board owns ``teams/`` and ``tasks/`` per §4.6).
+    Acquires ``<state_root>/pact-harness/.legacy-projection.lock`` (shared with
+    ``mcp/board_legacy.py``) and yields ownership without writing when either
+    ``<state_root>/antigravity/legacy-project.json`` or
+    ``<state_root>/kimi-code/legacy-project.json`` exists (§4.6).
     """
-    if not team_name or _is_board_legacy_owned(state_root):
+    if not team_name:
         return None
-    team_dir, _inboxes_dir = _ensure_team_dirs(state_root, team_name)
-    lock_path = team_dir / ".config.lock"
-    with _exclusive_file_lock(lock_path):
-        return _ensure_team_locked(
-            team_dir,
-            team_name=team_name,
-            session_id=session_id,
-            cwd=cwd,
-        )
+    if not _SAFE_PATH_COMPONENT_RE.fullmatch(team_name):
+        raise ValueError(f"unsafe team name: {team_name!r}")
+    root = Path(state_root)
+    with _acquire_legacy_projection_lock(root):
+        if _is_board_legacy_owned(root):
+            return None
+        team_dir = root / "teams" / team_name
+        inboxes_dir = team_dir / "inboxes"
+        with _safe_dir_fd(team_dir, anchor=root, create=True) as team_fd:
+            assert team_fd is not None
+            with _safe_dir_fd(inboxes_dir, anchor=root, create=True):
+                pass
+            lock_path = team_dir / ".config.lock"
+            with _exclusive_file_lock(lock_path, dir_fd=team_fd):
+                return _ensure_team_locked(
+                    team_dir,
+                    team_name=team_name,
+                    session_id=session_id,
+                    cwd=cwd,
+                    dir_fd=team_fd,
+                )
 
 
 def record_team_member(
@@ -2067,71 +2384,102 @@ def record_team_member(
 ) -> dict[str, Any] | None:
     """Mirror one spawned specialist into ``config.json`` and ``inboxes/<name>.json``.
 
-    Holds an exclusive file lock across read-modify-write so concurrent
-    ``PostToolUse`` subprocesses never drop sibling members from ``config.json``.
-    Yields ownership without writing when the MCP board owns ``teams/`` (§4.6).
+    Acquires ``<state_root>/pact-harness/.legacy-projection.lock`` (shared with
+    ``mcp/board_legacy.py``) and holds an exclusive team lock across
+    read-modify-write so concurrent ``PostToolUse`` subprocesses never drop
+    sibling members from ``config.json``. Yields ownership without writing when
+    the MCP board owns ``teams/`` (§4.6).
     """
     raw_name = str(name or "").strip()
-    if not team_name or not raw_name or _is_board_legacy_owned(state_root):
+    if not team_name or not raw_name:
         return None
+    if not _SAFE_PATH_COMPONENT_RE.fullmatch(team_name):
+        raise ValueError(f"unsafe team name: {team_name!r}")
     member_name = (
         raw_name
         if _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
         else sanitize_id(raw_name, fallback="agent")
     )
-    team_dir, inboxes_dir = _ensure_team_dirs(state_root, team_name)
-    config_path = team_dir / "config.json"
-    lock_path = team_dir / ".config.lock"
+    root = Path(state_root)
+    with _acquire_legacy_projection_lock(root):
+        if _is_board_legacy_owned(root):
+            return None
+        team_dir = root / "teams" / team_name
+        inboxes_dir = team_dir / "inboxes"
+        config_path = team_dir / "config.json"
+        lock_path = team_dir / ".config.lock"
 
-    with _exclusive_file_lock(lock_path):
-        config = _ensure_team_locked(
-            team_dir,
-            team_name=team_name,
-            session_id=session_id,
-            cwd=cwd,
-        )
-        members = config.get("members")
-        if not isinstance(members, list):
-            members = []
-            config["members"] = members
-        known = any(
-            isinstance(member, dict) and member.get("name") == member_name
-            for member in members
-        )
-        if not known:
-            members.append(
-                {
-                    "agentId": f"{member_name}@{team_name}",
-                    "name": member_name,
-                    "agentType": str(agent_type or member_name),
-                    "joinedAt": int(time.time() * 1000),
-                    "cwd": str(cwd or "."),
-                    "subscriptions": [],
-                    "backendType": "in-process",
-                }
-            )
-            stopped = config.get("stopped")
-            if isinstance(stopped, list):
-                remaining = [
-                    entry
-                    for entry in stopped
-                    if not (isinstance(entry, dict) and entry.get("name") == member_name)
-                ]
-                if remaining:
-                    config["stopped"] = remaining
-                else:
-                    config.pop("stopped", None)
-            _write_json_atomic_safe(config_path, config)
+        with _safe_dir_fd(team_dir, anchor=root, create=True) as team_fd:
+            assert team_fd is not None
+            with _safe_dir_fd(inboxes_dir, anchor=root, create=True) as inboxes_fd:
+                assert inboxes_fd is not None
+                with _exclusive_file_lock(lock_path, dir_fd=team_fd):
+                    config = _ensure_team_locked(
+                        team_dir,
+                        team_name=team_name,
+                        session_id=session_id,
+                        cwd=cwd,
+                        dir_fd=team_fd,
+                    )
+                    members = config.get("members")
+                    if not isinstance(members, list):
+                        members = []
+                        config["members"] = members
+                    known = any(
+                        isinstance(member, dict) and member.get("name") == member_name
+                        for member in members
+                    )
+                    if not known:
+                        members.append(
+                            {
+                                "agentId": f"{member_name}@{team_name}",
+                                "name": member_name,
+                                "agentType": str(agent_type or member_name),
+                                "joinedAt": int(time.time() * 1000),
+                                "cwd": str(cwd or "."),
+                                "subscriptions": [],
+                                "backendType": "in-process",
+                            }
+                        )
+                        stopped = config.get("stopped")
+                        if isinstance(stopped, list):
+                            remaining = [
+                                entry
+                                for entry in stopped
+                                if not (
+                                    isinstance(entry, dict)
+                                    and entry.get("name") == member_name
+                                )
+                            ]
+                            if remaining:
+                                config["stopped"] = remaining
+                            else:
+                                config.pop("stopped", None)
+                        _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
 
-        inbox_path = inboxes_dir / f"{member_name}.json"
-        if inbox_path.is_symlink():
-            raise UnsafeStatePathError(f"refusing symlinked inbox file: {inbox_path}")
-        if not inbox_path.exists():
-            _write_json_atomic_safe(
-                inbox_path,
-                {"name": member_name, "team": team_name, "messages": []},
-            )
-        return config
+                    inbox_path = inboxes_dir / f"{member_name}.json"
+                    try:
+                        inbox_st = os.stat(
+                            inbox_path.name, dir_fd=inboxes_fd, follow_symlinks=False
+                        )
+                    except FileNotFoundError:
+                        inbox_st = None
+                    if inbox_st is not None:
+                        if stat.S_ISLNK(inbox_st.st_mode):
+                            raise UnsafeStatePathError(
+                                f"refusing symlinked inbox file: {inbox_path}"
+                            )
+                        if not stat.S_ISREG(inbox_st.st_mode):
+                            raise UnsafeStatePathError(
+                                f"refusing non-regular inbox file: {inbox_path}"
+                            )
+                    else:
+                        _write_json_atomic_safe(
+                            inbox_path,
+                            {"name": member_name, "team": team_name, "messages": []},
+                            dir_fd=inboxes_fd,
+                        )
+                    return config
 
 
 def _team_name_for_event(state_root: Path, event: EventV1) -> str:
@@ -2165,8 +2513,7 @@ def _mirror_session_team(
             cwd=project_dir,
         )
     except (OSError, ValueError, PactHarnessError) as exc:
-        if stderr is not None:
-            print(f"pact-antigravity: team mirror skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: team mirror skipped: {exc}")
 
 
 def _mirror_spawned_member(
@@ -2214,8 +2561,7 @@ def _mirror_spawned_member(
             agent_type=subagent_type or member_name,
         )
     except (OSError, ValueError, PactHarnessError) as exc:
-        if stderr is not None:
-            print(f"pact-antigravity: specialist mirror skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: specialist mirror skipped: {exc}")
 
 
 def _enqueue_pending_safe(
@@ -2230,8 +2576,7 @@ def _enqueue_pending_safe(
     try:
         enqueue_pending_steps(state_root, session_id, steps)
     except Exception as exc:  # noqa: BLE001 -- advisory side effect must never break hook decisions
-        if stderr is not None:
-            print(f"pact-antigravity: pending queue skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: pending queue skipped: {exc}")
 
 
 # ─── Strict Antigravity protojson step/decision helpers ──────────────────────
@@ -2302,9 +2647,26 @@ def _build_invocation_response(
     return response
 
 
-def default_antigravity_socket_path(state_root: Path) -> Path:
-    """Default Antigravity warm worker Unix socket under ``<state_root>/pact-harness/``."""
+def default_antigravity_socket_path(
+    state_root: Path, plugin_root: Path | None = None
+) -> Path:
+    """Default Antigravity warm worker Unix socket under ``<state_root>/pact-harness/``.
+
+    When ``plugin_root`` is supplied, isolates the socket filename per resolved
+    plugin tree (``ag-<sha256[:12]>.sock``) so concurrent worktrees or plugin
+    checkouts never share a warm worker.
+    """
+    if plugin_root is not None:
+        tag = hashlib.sha256(
+            str(Path(plugin_root).resolve()).encode("utf-8")
+        ).hexdigest()[:12]
+        return harness_state_dir(state_root) / f"ag-{tag}.sock"
     return harness_state_dir(state_root) / WARM_SOCKET_FILENAME
+
+
+def _socket_path_too_long(socket_path: Path) -> bool:
+    """True when ``socket_path`` exceeds the portable AF_UNIX sun_path byte budget."""
+    return len(str(socket_path).encode("utf-8")) > _AF_UNIX_MAX_PATH_BYTES
 
 
 def _warm_env_override() -> bool | None:
@@ -2348,30 +2710,64 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
     return resolve_state_root(adapter="antigravity").path
 
 
-def _validate_warm_socket(socket_path: Path) -> bool:
-    """Verify a warm socket is a same-UID non-symlink socket.
+def _validate_warm_socket(
+    socket_path: Path, *, state_root: Path | None = None
+) -> bool:
+    """Verify a warm socket and its parent directory are safe, same-UID, and mode ``0600``-only.
 
     Returns ``True`` when the socket exists and is safe to connect, ``False``
-    when the socket path does not exist, and raises ``UnsafeStatePathError``
-    when the path is a symlink, non-socket, or owned by another user.
+    when the socket path or its parent directory does not exist, and raises
+    ``UnsafeStatePathError`` when any parent component or the socket is a
+    symlink, non-socket, owned by another user, or group/world accessible.
     """
-    if socket_path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked warm socket: {socket_path}")
-    try:
-        st = os.lstat(str(socket_path))
-    except FileNotFoundError:
+    _assert_no_dot_segments(socket_path, label="warm socket path")
+    anchor: Path | None = None
+    if state_root is not None:
+        is_under, _ = _path_is_lexically_under(socket_path.parent, Path(state_root))
+        if is_under:
+            anchor = Path(state_root)
+    with _safe_dir_fd(socket_path.parent, anchor=anchor, create=False) as parent_fd:
+        if parent_fd is None:
+            return False
+        try:
+            st = os.stat(socket_path.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked warm socket: {socket_path}")
+        if not stat.S_ISSOCK(st.st_mode):
+            raise UnsafeStatePathError(
+                f"refusing non-socket warm_socket path: {socket_path}"
+            )
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            raise UnsafeStatePathError(
+                f"refusing warm socket owned by uid {st.st_uid}: {socket_path}"
+            )
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o077 != 0:
+            raise UnsafeStatePathError(
+                f"refusing overly permissive warm socket mode {oct(mode)}: {socket_path}"
+            )
+        return True
+
+
+def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
+    if not isinstance(recorded, str) or not recorded.strip():
         return False
-    if not stat.S_ISSOCK(st.st_mode):
-        raise UnsafeStatePathError(f"refusing non-socket warm_socket path: {socket_path}")
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        raise UnsafeStatePathError(
-            f"refusing warm socket owned by uid {st.st_uid}: {socket_path}"
-        )
-    return True
+    expected = str(Path(expected_plugin_root).resolve())
+    cleaned = recorded.strip()
+    if cleaned == expected:
+        return True
+    try:
+        return str(Path(cleaned).resolve()) == expected
+    except (OSError, RuntimeError):
+        return False
 
 
-def _ping_warm_socket(socket_path: Path, *, timeout_s: float = 0.25) -> bool:
-    """Send a short JSONL ping to ``socket_path``; True iff worker replies status=='ok'."""
+def _ping_warm_socket_info(
+    socket_path: Path, *, timeout_s: float = 0.25
+) -> tuple[bool, dict[str, Any] | None]:
+    """Send a short JSONL ping to ``socket_path``; return ``(reachable, reply)``."""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(timeout_s)
@@ -2385,11 +2781,84 @@ def _ping_warm_socket(socket_path: Path, *, timeout_s: float = 0.25) -> bool:
                 chunks.append(chunk)
                 if b"\n" in chunk:
                     break
+    except OSError:
+        return False, None
+    try:
         raw = b"".join(chunks).split(b"\n", 1)[0]
         reply = json.loads(raw.decode("utf-8"))
-        return isinstance(reply, dict) and reply.get("status") == "ok"
-    except (OSError, ValueError):
+    except (ValueError, RecursionError):
+        return True, None
+    return True, reply if isinstance(reply, dict) else None
+
+
+def _ping_warm_socket(
+    socket_path: Path,
+    *,
+    timeout_s: float = 0.25,
+    expected_plugin_root: Path | None = None,
+) -> bool:
+    """Send a short JSONL ping to ``socket_path``; True iff worker replies ok (and matches plugin_root)."""
+    reachable, reply = _ping_warm_socket_info(socket_path, timeout_s=timeout_s)
+    if not reachable or not isinstance(reply, dict) or reply.get("status") != "ok":
         return False
+    if expected_plugin_root is not None:
+        return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
+    return True
+
+
+def _socket_matches_plugin_root(
+    socket_path: Path,
+    expected_plugin_root: Path | None,
+    *,
+    state_root: Path | None = None,
+) -> bool | None:
+    """Verify an existing warm socket serves ``expected_plugin_root``.
+
+    Reads ``identity_record_path(socket_path)`` safely (``O_NOFOLLOW | O_NONBLOCK``)
+    before connecting. If the identity record is absent, falls back to a ping
+    probe:
+      - ``True``: verified match
+      - ``False``: verified mismatch (do NOT execute hooks against this socket)
+      - ``None``: identity record absent and socket unreachable (stale/dead)
+    """
+    if expected_plugin_root is None:
+        return True
+    ident_path = identity_record_path(socket_path)
+    anchor: Path | None = None
+    if state_root is not None:
+        is_under, _ = _path_is_lexically_under(ident_path.parent, Path(state_root))
+        if is_under:
+            anchor = Path(state_root)
+    with _safe_dir_fd(ident_path.parent, anchor=anchor, create=False) as parent_fd:
+        if parent_fd is not None:
+            try:
+                st = os.stat(ident_path.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            if st is not None:
+                if stat.S_ISLNK(st.st_mode):
+                    raise UnsafeStatePathError(
+                        f"refusing symlinked warm worker identity: {ident_path}"
+                    )
+                if not stat.S_ISREG(st.st_mode):
+                    raise UnsafeStatePathError(
+                        f"refusing non-regular warm worker identity: {ident_path}"
+                    )
+                record = _read_json_safe(
+                    ident_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=parent_fd
+                )
+                if not isinstance(record, dict):
+                    return False
+                return _plugin_roots_match(
+                    record.get("plugin_root"), expected_plugin_root
+                )
+
+    reachable, reply = _ping_warm_socket_info(socket_path, timeout_s=0.2)
+    if not reachable:
+        return None
+    if not isinstance(reply, dict) or reply.get("status") != "ok":
+        return False
+    return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
 
 
 def _spawn_warm_worker_detached(
@@ -2398,11 +2867,13 @@ def _spawn_warm_worker_detached(
     plugin_root: Path,
     state_root: Path,
     socket_path: Path,
-) -> None:
-    """Spawn a detached ``pact serve`` worker with stdin/stdout/stderr on os.devnull.
+) -> subprocess.Popen[bytes]:
+    """Spawn a detached ``pact serve`` worker with stdio on DEVNULL and idle timeout.
 
-    Attaching FDs 0, 1, 2 to ``os.devnull`` and starting a new session guarantees
-    Antigravity's hook stdout pipe never hangs waiting for worker EOF (F-06).
+    Attaching stdin/stdout/stderr to ``subprocess.DEVNULL``, closing inherited
+    FDs, starting a new session, and stripping per-conversation env vars
+    guarantees Antigravity's hook stdout pipe never hangs waiting for worker
+    EOF (F-06) and per-session state never leaks into the shared worker.
     """
     cmd = [
         python_exe,
@@ -2414,8 +2885,12 @@ def _spawn_warm_worker_detached(
         str(socket_path),
         "--plugin-root",
         str(plugin_root),
+        "--idle-timeout",
+        str(WARM_IDLE_TIMEOUT_S),
     ]
     env = dict(os.environ)
+    for stripped_var in _WARM_STRIPPED_ENV_VARS:
+        env.pop(stripped_var, None)
     env["PYTHONUNBUFFERED"] = "1"
     env["PACT_HOME"] = str(state_root)
     package_src = str(Path(__file__).resolve().parents[2])
@@ -2424,47 +2899,24 @@ def _spawn_warm_worker_detached(
     if package_src not in parts:
         env["PYTHONPATH"] = os.pathsep.join([package_src, *parts])
 
-    devnull_fd = os.open(os.devnull, os.O_RDWR)
-    try:
-        if hasattr(os, "posix_spawnp"):
-            file_actions = [
-                (os.POSIX_SPAWN_DUP2, devnull_fd, 0),
-                (os.POSIX_SPAWN_DUP2, devnull_fd, 1),
-                (os.POSIX_SPAWN_DUP2, devnull_fd, 2),
-            ]
-            os.posix_spawnp(
-                python_exe,
-                cmd,
-                env,
-                file_actions=file_actions,
-                setsid=True,
-            )
-        else:
-            subprocess.Popen(
-                cmd,
-                env=env,
-                stdin=devnull_fd,
-                stdout=devnull_fd,
-                stderr=devnull_fd,
-                start_new_session=True,
-                close_fds=True,
-            )
-    finally:
-        try:
-            os.close(devnull_fd)
-        except OSError:
-            pass
+    return subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
 
 
 def _wait_for_socket_release(
     socket_path: Path, *, max_wait_s: float = WARM_STALE_WAIT_S
 ) -> None:
-    """Wait briefly for an exiting stale-tree worker to close/unlink its socket."""
+    """Wait briefly for an exiting stale-tree worker to unlink its socket."""
     deadline = time.monotonic() + max(max_wait_s, 0.0)
     while time.monotonic() < deadline:
-        if not socket_path.exists():
-            return
-        if not _ping_warm_socket(socket_path, timeout_s=0.05):
+        if not os.path.lexists(str(socket_path)):
             return
         time.sleep(0.025)
 
@@ -2478,40 +2930,76 @@ def _ensure_warm_worker(
     budget_s: float = WARM_SPAWN_TIMEOUT_S,
 ) -> bool:
     """Ensure a live warm worker is serving ``socket_path`` via locked detached spawn."""
-    state_dir = _ensure_safe_dir(harness_state_dir(state_root), anchor=Path(state_root))
+    if _socket_path_too_long(socket_path):
+        return False
+    _assert_no_dot_segments(socket_path, label="warm socket path")
+    state_dir = harness_state_dir(state_root)
     is_under_state, _ = _path_is_lexically_under(socket_path.parent, Path(state_root))
-    _ensure_safe_dir(
-        socket_path.parent,
-        anchor=Path(state_root) if is_under_state else None,
-    )
     lock_path = state_dir / WARM_START_LOCK_FILENAME
     python_exe = config.python or sys.executable
 
-    with _exclusive_file_lock(lock_path):
-        if _validate_warm_socket(socket_path):
-            if _ping_warm_socket(socket_path):
-                return True
+    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as state_fd:
+        assert state_fd is not None
+        with _safe_dir_fd(
+            socket_path.parent,
+            anchor=Path(state_root) if is_under_state else None,
+            create=True,
+        ):
+            pass
+
+        with _exclusive_file_lock(lock_path, dir_fd=state_fd):
+            if _validate_warm_socket(socket_path, state_root=state_root):
+                match = _socket_matches_plugin_root(
+                    socket_path, plugin_root, state_root=state_root
+                )
+                if match is False:
+                    return False
+                if match is True and _ping_warm_socket(
+                    socket_path, expected_plugin_root=plugin_root
+                ):
+                    return True
+                try:
+                    socket_path.unlink()
+                except FileNotFoundError:
+                    pass
+
             try:
-                socket_path.unlink()
-            except FileNotFoundError:
-                pass
+                proc = _spawn_warm_worker_detached(
+                    python_exe=python_exe,
+                    plugin_root=plugin_root,
+                    state_root=state_root,
+                    socket_path=socket_path,
+                )
+            except OSError:
+                return False
 
-        try:
-            _spawn_warm_worker_detached(
-                python_exe=python_exe,
-                plugin_root=plugin_root,
-                state_root=state_root,
-                socket_path=socket_path,
-            )
-        except OSError:
+            deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    return False
+                if socket_path.exists() and _ping_warm_socket(
+                    socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
+                ):
+                    return True
+                time.sleep(0.025)
+
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
             return False
-
-        deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
-        while time.monotonic() < deadline:
-            if socket_path.exists() and _ping_warm_socket(socket_path, timeout_s=0.2):
-                return True
-            time.sleep(0.025)
-        return False
 
 
 def _evaluate_event(
@@ -2531,7 +3019,7 @@ def _evaluate_event(
     if config.warm_socket is not None:
         socket_path = config.warm_socket
     elif auto_spawn:
-        socket_path = default_antigravity_socket_path(state_root)
+        socket_path = default_antigravity_socket_path(state_root, resolved_plugin)
     else:
         socket_path = None
 
@@ -2544,8 +3032,26 @@ def _evaluate_event(
         )
 
     if socket_path is not None:
-        sock_ready = _validate_warm_socket(socket_path)
-        if not sock_ready and auto_spawn and resolved_plugin is not None:
+        if _socket_path_too_long(socket_path):
+            _stderr_log(
+                stderr,
+                "pact-antigravity: warm socket path exceeds AF_UNIX limit; falling back to cold engine",
+            )
+            socket_path = None
+
+    if socket_path is not None:
+        sock_ready = _validate_warm_socket(socket_path, state_root=state_root)
+        if sock_ready:
+            match = _socket_matches_plugin_root(
+                socket_path, resolved_plugin, state_root=state_root
+            )
+            if match is False:
+                _stderr_log(
+                    stderr,
+                    "pact-antigravity: warm worker plugin_root mismatch; falling back to cold engine",
+                )
+                sock_ready = False
+        elif auto_spawn and resolved_plugin is not None:
             sock_ready = _ensure_warm_worker(
                 socket_path,
                 config=config,
@@ -2553,10 +3059,10 @@ def _evaluate_event(
                 state_root=state_root,
                 budget_s=min(WARM_SPAWN_TIMEOUT_S, timeout_s),
             )
-            if not sock_ready and stderr is not None:
-                print(
+            if not sock_ready:
+                _stderr_log(
+                    stderr,
                     "pact-antigravity: warm worker auto-spawn timed out; falling back to cold engine",
-                    file=stderr,
                 )
 
         if sock_ready:
@@ -2582,15 +3088,14 @@ def _evaluate_event(
                         ):
                             return EnvelopeV1.from_dict(retry["envelope"]).directives
                         retry_err = str(retry.get("error") or "warm worker retry failed")
-                        if not _is_socket_connect_failure(retry_err) and not _is_stale_tree_error(
+                        if not _is_socket_connect_failure(
                             retry_err
-                        ):
+                        ) and not _is_stale_tree_error(retry_err):
                             raise AntigravityBridgeError(retry_err)
-                    if stderr is not None:
-                        print(
-                            "pact-antigravity: warm worker unreachable; falling back to cold engine",
-                            file=stderr,
-                        )
+                    _stderr_log(
+                        stderr,
+                        "pact-antigravity: warm worker unreachable; falling back to cold engine",
+                    )
             elif response.get("status") == "stale-tree" or _is_stale_tree_error(error_msg):
                 _wait_for_socket_release(socket_path, max_wait_s=WARM_STALE_WAIT_S)
                 if auto_spawn and resolved_plugin is not None:
@@ -2606,11 +3111,19 @@ def _evaluate_event(
                             retry.get("envelope"), Mapping
                         ):
                             return EnvelopeV1.from_dict(retry["envelope"]).directives
-                if stderr is not None:
-                    print(
-                        "pact-antigravity: warm worker stale-tree respawn failed; falling back to cold engine",
-                        file=stderr,
-                    )
+                        retry_err = str(
+                            retry.get("error") or "warm worker stale-tree retry failed"
+                        )
+                        if (
+                            retry.get("status") != "stale-tree"
+                            and not _is_socket_connect_failure(retry_err)
+                            and not _is_stale_tree_error(retry_err)
+                        ):
+                            raise AntigravityBridgeError(retry_err)
+                _stderr_log(
+                    stderr,
+                    "pact-antigravity: warm worker stale-tree respawn failed; falling back to cold engine",
+                )
             else:
                 raise AntigravityBridgeError(error_msg)
 
@@ -2646,8 +3159,7 @@ def _log_shadow_safe(
     try:
         append_shadow_log(state_root, entry)
     except Exception as exc:  # noqa: BLE001 -- audit log side effect never breaks decisions
-        if stderr is not None:
-            print(f"pact-antigravity: shadow log skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: shadow log skipped: {exc}")
 
 
 def _unambiguous_spawn_agent_type(events: Sequence[EventV1]) -> str | None:
@@ -2684,8 +3196,7 @@ def _record_spawn_window_safe(
             agent_type=agent_type,
         )
     except Exception as exc:  # noqa: BLE001 -- role tracking failure must not break hook execution
-        if stderr is not None:
-            print(f"pact-antigravity: spawn window record skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: spawn window record skipped: {exc}")
 
 
 def _record_spawned_children_safe(
@@ -2706,8 +3217,7 @@ def _record_spawned_children_safe(
             project_dir=project_dir,
         )
     except Exception as exc:  # noqa: BLE001 -- child role mapping must not break hook execution
-        if stderr is not None:
-            print(f"pact-antigravity: child role mapping skipped: {exc}", file=stderr)
+        _stderr_log(stderr, f"pact-antigravity: child role mapping skipped: {exc}")
         return []
 
 
@@ -2753,16 +3263,25 @@ def _drain_board_messages(
     ):
         return [], None
 
-    actor_profile = (
-        LEAD_AGENT_TYPE
-        if role == "lead"
-        else (_sanitize_teammate_agent_type(agent_type) or TEAMMATE_FALLBACK_AGENT_TYPE)
-    )
-    member_name = (
-        "team-lead"
-        if role == "lead"
-        else _sanitize_teammate_agent_name(agent_name)
-    )
+    if role == "lead":
+        actor_profile = LEAD_AGENT_TYPE
+        member_name: str | None = "team-lead"
+    else:
+        raw_profile = _sanitize_teammate_agent_type(agent_type) or TEAMMATE_FALLBACK_AGENT_TYPE
+        stripped_profile = _strip_pact_namespace(raw_profile).strip().lower()
+        actor_profile = (
+            stripped_profile
+            if _BOARD_SLUG_RE.fullmatch(stripped_profile) and len(stripped_profile) <= 128
+            else TEAMMATE_FALLBACK_AGENT_TYPE
+        )
+        raw_member = _sanitize_teammate_agent_name(agent_name)
+        member_name = (
+            raw_member
+            if raw_member is not None
+            and len(raw_member) <= 64
+            and _BOARD_SLUG_RE.fullmatch(raw_member)
+            else None
+        )
 
     from ..mcp.board import BoardError, acknowledge_session, drain_session
 
@@ -2776,10 +3295,10 @@ def _drain_board_messages(
             namespace="antigravity",
         )
     except (BoardError, OSError, ValueError) as exc:
-        if stderr is not None and not (
+        if not (
             isinstance(exc, BoardError) and getattr(exc, "code", "") == "hook_binding_not_found"
         ):
-            print(f"pact-antigravity: board drain skipped: {exc}", file=stderr)
+            _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
         return [], None
 
     if isinstance(drained, Mapping):
@@ -2798,20 +3317,49 @@ def _drain_board_messages(
             continue
         msg_id = str(item.get("id") or "").strip()
         sender = str(item.get("from") or "unknown").strip() or "unknown"
+        task_id = str(item.get("task_id") or "").strip()
+        timestamp = str(item.get("timestamp") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+
         body_raw = item.get("message")
         if not isinstance(body_raw, str) or not body_raw.strip():
             body_raw = item.get("text")
         if not isinstance(body_raw, str) or not body_raw.strip():
             body_raw = item.get("body")
         body_text = str(body_raw or "").strip()
-        if not body_text:
+
+        payload_obj = item.get("payload")
+        payload_text = ""
+        if payload_obj is not None and payload_obj != {} and payload_obj != []:
+            try:
+                payload_text = json.dumps(
+                    payload_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+                )
+            except (TypeError, ValueError):
+                payload_text = str(payload_obj)
+
+        content_parts: list[str] = []
+        if summary and summary != body_text:
+            content_parts.append(f"summary={summary}")
+        if body_text:
+            content_parts.append(body_text)
+        if payload_text:
+            content_parts.append(f"payload={payload_text}")
+        if not content_parts:
             continue
-        header = (
-            f"[PACT Board Message from {sender} id={msg_id}]: "
-            if msg_id
-            else f"[PACT Board Message from {sender}]: "
+
+        meta_parts: list[str] = []
+        if msg_id:
+            meta_parts.append(f"id={msg_id}")
+        if task_id:
+            meta_parts.append(f"task_id={task_id}")
+        if timestamp:
+            meta_parts.append(f"at={timestamp}")
+        meta_suffix = (" " + " ".join(meta_parts)) if meta_parts else ""
+        header = f"[PACT Board Message from {sender}{meta_suffix}]: "
+        cleaned = sanitize_directive_text(
+            header + " | ".join(content_parts), bound=CONTEXT_MAX_CHARS
         )
-        cleaned = sanitize_directive_text(header + body_text, bound=CONTEXT_MAX_CHARS)
         if not cleaned:
             continue
         steps.append({"systemMessage": {"systemMessage": cleaned}})
@@ -2833,8 +3381,7 @@ def _drain_board_messages(
                 namespace="antigravity",
             )
         except (BoardError, OSError, ValueError) as exc:
-            if stderr is not None:
-                print(f"pact-antigravity: board ack skipped: {exc}", file=stderr)
+            _stderr_log(stderr, f"pact-antigravity: board ack skipped: {exc}")
 
     return steps, _ack_after_stdout
 
@@ -2850,14 +3397,14 @@ def _handle_hook_with_ack(
     err_stream = stderr if stderr is not None else sys.stderr
     raw_hook_event = payload.get("hookEventName")
     if not isinstance(raw_hook_event, str) or not raw_hook_event.strip():
-        print("pact-antigravity: missing hookEventName in stdin payload", file=err_stream)
+        _stderr_log(err_stream, "pact-antigravity: missing hookEventName in stdin payload")
         return {}, None
     hook_event = raw_hook_event.strip()
 
     adapter = AntigravityAdapter()
     session_id = sanitize_session_id(payload.get("conversationId"))
     root_id = root_conversation_id(payload)
-    is_deterministic_subagent = root_id is not None and root_id != session_id
+    is_deterministic_subagent = is_child_conversation(payload)
     project_dir = _project_dir_from_payload(payload)
 
     try:
@@ -2875,12 +3422,12 @@ def _handle_hook_with_ack(
                     },
                     None,
                 )
-            print(f"pact-antigravity: state root error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
             return {"decision": "allow"}, None
         if hook_event == "Stop":
-            print(f"pact-antigravity: state root error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
             return {"decision": "allow"}, None
-        print(f"pact-antigravity: state root error: {exc}", file=err_stream)
+        _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
         return {}, None
 
     warm_timeout = (
@@ -2911,7 +3458,7 @@ def _handle_hook_with_ack(
                     root_session_id=root_id,
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
-                print(f"pact-antigravity: role lookup skipped: {exc}", file=err_stream)
+                _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
                 ident = _ResolvedIdentity(
                     role="teammate",
                     agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
@@ -3016,7 +3563,7 @@ def _handle_hook_with_ack(
                 root_session_id=root_id,
             )
         except (OSError, ValueError, PactHarnessError) as exc:
-            print(f"pact-antigravity: role lookup skipped: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
             return (
                 dict(payload),
                 _ResolvedIdentity(role=config.default_role, root_session_id=root_id),
@@ -3049,7 +3596,7 @@ def _handle_hook_with_ack(
                 root_session_id=root_id,
             )
         except (OSError, ValueError, PactHarnessError) as exc:
-            print(f"pact-antigravity: role pin skipped: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: role pin skipped: {exc}")
 
     def run_late_session_start() -> tuple[list[dict[str, Any]], bool]:
         """Run late SessionStart once after Claim-on-Bootstrap promotes a conversation.
@@ -3064,9 +3611,9 @@ def _handle_hook_with_ack(
             for ss_event in ss_events:
                 ss_directives.extend(run_eval(ss_event, timeout_s=DEFAULT_WARM_TIMEOUT_S))
         except Exception as exc:  # noqa: BLE001 -- late SessionStart fails open
-            print(
+            _stderr_log(
+                err_stream,
                 f"pact-antigravity: late SessionStart evaluation error: {exc}",
-                file=err_stream,
             )
             return [], False
         for ss_event in ss_events:
@@ -3079,7 +3626,7 @@ def _handle_hook_with_ack(
         try:
             write_activation_record(state_root, config)
         except (OSError, PactHarnessError) as exc:
-            print(f"pact-antigravity: activation record error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: activation record error: {exc}")
 
         if not _any_gate_active(config):
             return {}, None
@@ -3108,7 +3655,7 @@ def _handle_hook_with_ack(
                     root_session_id=root_id,
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
-                print(f"pact-antigravity: role pin skipped: {exc}", file=err_stream)
+                _stderr_log(err_stream, f"pact-antigravity: role pin skipped: {exc}")
 
         try:
             events = adapter.normalize_events(
@@ -3118,7 +3665,7 @@ def _handle_hook_with_ack(
             for event in events:
                 directives.extend(run_eval(event))
         except Exception as exc:  # noqa: BLE001 -- SessionStart fails open
-            print(f"pact-antigravity: SessionStart evaluation error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: SessionStart evaluation error: {exc}")
             return {}, None
 
         if should_pin_lead_init:
@@ -3151,10 +3698,10 @@ def _handle_hook_with_ack(
         try:
             steps = drain_pending_steps(state_root, session_id)
         except UnsafeStatePathError as exc:
-            print(f"pact-antigravity: pending queue refused: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
         except OSError as exc:
-            print(f"pact-antigravity: pending queue error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: pending queue error: {exc}")
             steps = []
 
         # Claim-on-Bootstrap (prompt trigger): check /pact-bootstrap BEFORE
@@ -3175,7 +3722,7 @@ def _handle_hook_with_ack(
                     state_root, session_id
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
-                print(f"pact-antigravity: role lookup skipped: {exc}", file=err_stream)
+                _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
                 pinned_role = None
             if pinned_role != "teammate":
                 try:
@@ -3187,7 +3734,7 @@ def _handle_hook_with_ack(
                         root_session_id=root_id,
                     )
                 except (OSError, ValueError, PactHarnessError) as exc:
-                    print(f"pact-antigravity: bootstrap claim skipped: {exc}", file=err_stream)
+                    _stderr_log(err_stream, f"pact-antigravity: bootstrap claim skipped: {exc}")
                     promoted_role, should_run_init = "unknown", False
                 if promoted_role == "lead":
                     bootstrap_prompt_claimed = True
@@ -3215,30 +3762,31 @@ def _handle_hook_with_ack(
             agent_name=ident.agent_name,
             stderr=err_stream,
         )
-        steps.extend(board_steps)
+        non_board_steps = list(steps)
+        combined_steps = [*non_board_steps, *board_steps]
 
         try:
             events = adapter.normalize_events(
                 effective_payload, default_role=config.default_role
             )
         except Exception as exc:  # noqa: BLE001 -- PreInvocation fails open
-            print(f"pact-antigravity: PreInvocation normalize error: {exc}", file=err_stream)
-            return _build_invocation_response("PreInvocation", steps=steps), ack_cb
+            _stderr_log(err_stream, f"pact-antigravity: PreInvocation normalize error: {exc}")
+            return _build_invocation_response("PreInvocation", steps=combined_steps), ack_cb
 
         if not events:
             # invocationNum > 0: drained PostToolUse/PreToolUse + board steps only
-            return _build_invocation_response("PreInvocation", steps=steps), ack_cb
+            return _build_invocation_response("PreInvocation", steps=combined_steps), ack_cb
 
         try:
             directives = []
             for event in events:
                 directives.extend(run_eval(event))
         except Exception as exc:  # noqa: BLE001 -- PreInvocation fails open
-            print(f"pact-antigravity: PreInvocation evaluation error: {exc}", file=err_stream)
-            return _build_invocation_response("PreInvocation", steps=steps), ack_cb
+            _stderr_log(err_stream, f"pact-antigravity: PreInvocation evaluation error: {exc}")
+            return _build_invocation_response("PreInvocation", steps=combined_steps), ack_cb
 
         visible = visible_directives(directives, config)
-        steps.extend(directives_to_inject_steps(visible))
+        directive_steps = directives_to_inject_steps(visible)
 
         refusals = [d for d in visible if d.kind in ("deny", "block")]
         enforced = next(
@@ -3251,12 +3799,19 @@ def _handle_hook_with_ack(
                 bound=BLOCK_REASON_MAX_CHARS,
                 fallback="Blocked by PACT policy.",
             )
-            steps.append({"errorMessage": {"userMessage": reason}})
+            # When terminating the invocation, the model never executes this turn:
+            # omit board_steps and return ack_cb=None so unread board messages
+            # remain unacknowledged for the next active turn.
+            terminate_steps = [
+                *non_board_steps,
+                *directive_steps,
+                {"errorMessage": {"userMessage": reason}},
+            ]
             return (
                 _build_invocation_response(
-                    "PreInvocation", steps=steps, termination_behavior="terminate"
+                    "PreInvocation", steps=terminate_steps, termination_behavior="terminate"
                 ),
-                ack_cb,
+                None,
             )
 
         for shadowed in refusals:
@@ -3268,7 +3823,12 @@ def _handle_hook_with_ack(
                 stderr=err_stream,
             )
 
-        return _build_invocation_response("PreInvocation", steps=steps), ack_cb
+        return (
+            _build_invocation_response(
+                "PreInvocation", steps=[*combined_steps, *directive_steps]
+            ),
+            ack_cb,
+        )
 
     # ── PostInvocation (F-16) ────────────────────────────────────────────────
     if hook_event == "PostInvocation":
@@ -3279,10 +3839,10 @@ def _handle_hook_with_ack(
         try:
             steps = drain_pending_steps(state_root, session_id)
         except UnsafeStatePathError as exc:
-            print(f"pact-antigravity: pending queue refused: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
         except OSError as exc:
-            print(f"pact-antigravity: pending queue error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: pending queue error: {exc}")
             steps = []
 
         board_steps, ack_cb = _drain_board_messages(
@@ -3328,14 +3888,18 @@ def _handle_hook_with_ack(
         if (
             not is_deterministic_subagent
             and not _frame_has_explicit_identity(payload)
-            and _is_bootstrap_read_trigger(payload)
+            and _is_bootstrap_read_trigger(
+                payload,
+                plugin_root=config.plugin_root or resolve_plugin_root(),
+                project_dir=project_dir,
+            )
         ):
             try:
                 pinned_role, _pinned_type, _already_init = _lookup_pinned_role(
                     state_root, session_id
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
-                print(f"pact-antigravity: role lookup skipped: {exc}", file=err_stream)
+                _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
                 pinned_role = None
             if pinned_role != "teammate":
                 try:
@@ -3347,7 +3911,7 @@ def _handle_hook_with_ack(
                         root_session_id=root_id,
                     )
                 except (OSError, ValueError, PactHarnessError) as exc:
-                    print(f"pact-antigravity: bootstrap claim skipped: {exc}", file=err_stream)
+                    _stderr_log(err_stream, f"pact-antigravity: bootstrap claim skipped: {exc}")
                     promoted_role, should_run_init = "unknown", False
                 if promoted_role == "lead":
                     bootstrap_read_claimed = True
@@ -3380,7 +3944,7 @@ def _handle_hook_with_ack(
                     },
                     None,
                 )
-            print(f"pact-antigravity: PreToolUse evaluation error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: PreToolUse evaluation error: {exc}")
             if mode_of(HARNESS_FAILURE_RULE, config) == "shadow":
                 _log_shadow_safe(
                     state_root,
@@ -3425,16 +3989,9 @@ def _handle_hook_with_ack(
         # Render any visible Directive(kind="ask") directly without gating on
         # should_enforce (Directive.ask carries no gate/rule, and per DSH G-16 /
         # W-APR-2 an ask is never downgraded to allow when PACT is active).
+        # Do NOT open a spawn window on "ask": the user may reject the prompt.
         asks = [d for d in visible if d.kind == "ask"]
         if asks:
-            if is_lead_spawn:
-                _record_spawn_window_safe(
-                    state_root,
-                    lead_session_id=session_id,
-                    project_dir=project_dir,
-                    agent_type=_unambiguous_spawn_agent_type(events),
-                    stderr=err_stream,
-                )
             pending_steps = directives_to_inject_steps(visible)
             _enqueue_pending_safe(state_root, session_id, pending_steps, stderr=err_stream)
             for shadowed in denials:
@@ -3493,7 +4050,7 @@ def _handle_hook_with_ack(
                 effective_payload, default_role=config.default_role
             )
         except Exception as exc:  # noqa: BLE001 -- PostToolUse fails open
-            print(f"pact-antigravity: PostToolUse normalize error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: PostToolUse normalize error: {exc}")
             return {}, None
 
         # Extract child conversation UUIDs from parent PostToolUse(invoke_subagent|swarm(add))
@@ -3512,7 +4069,7 @@ def _handle_hook_with_ack(
         if (
             post_native in ("invoke_subagent", "swarm")
             and canonicalize_tool(post_native, post_raw_args) == "Agent"
-            and any(event.actor.role == "lead" for event in events)
+            and any(event.kind == "tool.post" and event.actor.role == "lead" for event in events)
         ):
             _record_spawned_children_safe(
                 state_root,
@@ -3536,7 +4093,7 @@ def _handle_hook_with_ack(
             for event in events:
                 directives.extend(run_eval(event))
         except Exception as exc:  # noqa: BLE001 -- PostToolUse fails open
-            print(f"pact-antigravity: PostToolUse evaluation error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: PostToolUse evaluation error: {exc}")
             return {}, None
 
         visible = visible_directives(directives, config)
@@ -3561,7 +4118,7 @@ def _handle_hook_with_ack(
             for event in events:
                 directives.extend(run_eval(event))
         except Exception as exc:  # noqa: BLE001 -- Stop fails open
-            print(f"pact-antigravity: Stop evaluation error: {exc}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: Stop evaluation error: {exc}")
             return {"decision": "allow"}, None
 
         visible = visible_directives(directives, config)
@@ -3603,7 +4160,9 @@ def _handle_hook_with_ack(
         return {"decision": "allow"}, None
 
     # Unknown / unsupported event -> safe empty protojson
-    print(f"pact-antigravity: ignoring unsupported hookEventName {hook_event!r}", file=err_stream)
+    _stderr_log(
+        err_stream, f"pact-antigravity: ignoring unsupported hookEventName {hook_event!r}"
+    )
     return {}, None
 
 
@@ -3659,10 +4218,32 @@ def _prefix_indicates_pretooluse(prefix: str) -> bool:
     return bool(_PRETOOLUSE_HINT_RE.search(prefix))
 
 
+def _prefix_indicates_stop(prefix: str) -> bool:
+    """Return True when the leading stdin prefix identifies a Stop frame."""
+    return bool(_STOP_HINT_RE.search(prefix))
+
+
+def _empty_response_for(event_name: str) -> dict[str, Any]:
+    """Return the safe empty protojson response for a non-PreToolUse hook event."""
+    if event_name == "Stop":
+        return {"decision": "allow"}
+    return {}
+
+
+def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
+    if token in option_map or token.startswith("--"):
+        return True
+    return any(token.startswith(flag + "=") for flag in option_map)
+
+
 def _extract_pre_parse_hints(
     raw_argv: Sequence[str], *, event_hint: str | None = None
 ) -> tuple[str, argparse.Namespace]:
-    """Scan ``raw_argv`` before argparse runs so SystemExit can still fail closed (F-25)."""
+    """Scan ``raw_argv`` before argparse runs so SystemExit can still fail closed (F-25).
+
+    Never consumes another option flag (e.g. ``--config --event PreToolUse``)
+    as the value of a preceding option.
+    """
     option_map = {
         "--config": "config",
         "--plugin-root": "plugin_root",
@@ -3677,16 +4258,19 @@ def _extract_pre_parse_hints(
     while idx < total:
         token = raw_argv[idx]
         if token in option_map:
-            if idx + 1 < total:
+            if idx + 1 < total and not _is_option_like_token(
+                raw_argv[idx + 1], option_map
+            ):
                 found[option_map[token]] = raw_argv[idx + 1]
                 idx += 2
                 continue
-        else:
-            for flag, dest in option_map.items():
-                prefix = flag + "="
-                if token.startswith(prefix):
-                    found[dest] = token[len(prefix) :]
-                    break
+            idx += 1
+            continue
+        for flag, dest in option_map.items():
+            prefix = flag + "="
+            if token.startswith(prefix):
+                found[dest] = token[len(prefix) :]
+                break
         idx += 1
 
     raw_hint = event_hint if event_hint is not None else found["event"]
@@ -3709,13 +4293,9 @@ def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
         plugin_root=Path(args.plugin_root).expanduser()
         if args.plugin_root
         else base.plugin_root,
-        state_root=Path(args.state_root).expanduser()
-        if args.state_root
-        else base.state_root,
+        state_root=args.state_root if args.state_root else base.state_root,
         python=args.python if args.python else base.python,
-        warm_socket=Path(args.warm_socket).expanduser()
-        if args.warm_socket
-        else base.warm_socket,
+        warm_socket=args.warm_socket if args.warm_socket else base.warm_socket,
         warm_worker=base.warm_worker,
     )
 
@@ -3730,8 +4310,8 @@ def _emit_pretooluse_stdin_failure(
     """Emit fail-closed deny on PreToolUse stdin failures whenever any gate is enforced."""
     try:
         config = _load_effective_config(args)
-    except (OSError, ValueError, PactHarnessError) as exc:
-        print(f"pact-antigravity: configuration error: {exc}", file=err_stream)
+    except Exception as exc:  # noqa: BLE001 -- fail closed on any config/recursion error
+        _stderr_log(err_stream, f"pact-antigravity: configuration error: {exc}")
         _write_json_line(
             out_stream,
             {
@@ -3799,10 +4379,7 @@ def run_cli_hook(
                 out_stream=out_stream,
                 err_stream=err_stream,
             )
-        if pre_event_hint == "Stop":
-            _write_json_line(out_stream, {"decision": "allow"})
-            return 0
-        _write_json_line(out_stream, {})
+        _write_json_line(out_stream, _empty_response_for(pre_event_hint))
         return 0
 
     raw_hint = event_hint if event_hint is not None else getattr(args, "event", None)
@@ -3810,18 +4387,25 @@ def run_cli_hook(
         raw_hint.strip() if isinstance(raw_hint, str) and raw_hint.strip() else ""
     )
 
+    def _effective_non_pretool_event(prefix: str) -> str:
+        if resolved_event_hint:
+            return resolved_event_hint
+        if _prefix_indicates_stop(prefix):
+            return "Stop"
+        return ""
+
     raw_buf = getattr(in_stream, "buffer", None)
     if raw_buf is not None and callable(getattr(raw_buf, "read", None)):
         try:
             raw_bytes = raw_buf.read(MAX_STDIN_BYTES + 1)
         except OSError as exc:
             detail = f"stdin read error: {exc}"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if resolved_event_hint == "PreToolUse":
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(out_stream, _empty_response_for(resolved_event_hint))
             return 0
         if not isinstance(raw_bytes, (bytes, bytearray)):
             raw_bytes = str(raw_bytes).encode("utf-8", errors="replace")
@@ -3834,35 +4418,39 @@ def run_cli_hook(
         )
         if len(raw_bytes) > MAX_STDIN_BYTES:
             detail = f"stdin payload exceeds {MAX_STDIN_BYTES} bytes"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(
+                out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+            )
             return 0
         try:
             raw_stdin = bytes(raw_bytes).decode("utf-8")
         except UnicodeError as exc:
             detail = f"invalid UTF-8 in stdin payload: {exc}"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(
+                out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+            )
             return 0
     else:
         try:
             raw_stdin = in_stream.read(MAX_STDIN_BYTES + 1)
         except (OSError, UnicodeError) as exc:
             detail = f"stdin read error: {exc}"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if resolved_event_hint == "PreToolUse":
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(out_stream, _empty_response_for(resolved_event_hint))
             return 0
 
         head_prefix = raw_stdin[:_STDIN_PREFIX_BYTES]
@@ -3875,53 +4463,64 @@ def run_cli_hook(
             encoded_len = len(raw_stdin.encode("utf-8"))
         except UnicodeError as exc:
             detail = f"invalid UTF-8 in stdin payload: {exc}"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(
+                out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+            )
             return 0
 
         if len(raw_stdin) > MAX_STDIN_BYTES or encoded_len > MAX_STDIN_BYTES:
             detail = f"stdin payload exceeds {MAX_STDIN_BYTES} bytes"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(
+                out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+            )
             return 0
 
     if not raw_stdin.strip():
         if resolved_event_hint == "PreToolUse":
             detail = "empty PreToolUse stdin payload"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             return _emit_pretooluse_stdin_failure(
                 args, detail, out_stream=out_stream, err_stream=err_stream
             )
+        if resolved_event_hint == "Stop":
+            _write_json_line(out_stream, _empty_response_for("Stop"))
+            return 0
         payload: Any = {}
     else:
         try:
             payload = json.loads(raw_stdin)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             detail = f"malformed stdin JSON: {exc}"
-            print(f"pact-antigravity: {detail}", file=err_stream)
+            _stderr_log(err_stream, f"pact-antigravity: {detail}")
             if is_pretooluse_hint:
                 return _emit_pretooluse_stdin_failure(
                     args, detail, out_stream=out_stream, err_stream=err_stream
                 )
-            _write_json_line(out_stream, {})
+            _write_json_line(
+                out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+            )
             return 0
 
     if not isinstance(payload, dict):
         detail = "stdin payload must be a JSON object"
-        print(f"pact-antigravity: {detail}", file=err_stream)
+        _stderr_log(err_stream, f"pact-antigravity: {detail}")
         if is_pretooluse_hint:
             return _emit_pretooluse_stdin_failure(
                 args, detail, out_stream=out_stream, err_stream=err_stream
             )
-        _write_json_line(out_stream, {})
+        _write_json_line(
+            out_stream, _empty_response_for(_effective_non_pretool_event(head_prefix))
+        )
         return 0
 
     payload_hook_event = _normalized_hook_event_name(payload)
@@ -3931,7 +4530,7 @@ def run_cli_hook(
             if not payload_hook_event
             else f"mismatched hookEventName {payload_hook_event!r} for PreToolUse hook"
         )
-        print(f"pact-antigravity: {detail}", file=err_stream)
+        _stderr_log(err_stream, f"pact-antigravity: {detail}")
         return _emit_pretooluse_stdin_failure(
             args, detail, out_stream=out_stream, err_stream=err_stream
         )
@@ -3939,8 +4538,8 @@ def run_cli_hook(
 
     try:
         config = _load_effective_config(args)
-    except (OSError, ValueError, PactHarnessError) as exc:
-        print(f"pact-antigravity: configuration error: {exc}", file=err_stream)
+    except Exception as exc:  # noqa: BLE001 -- fail closed on PreToolUse config/recursion error
+        _stderr_log(err_stream, f"pact-antigravity: configuration error: {exc}")
         if hook_event == "PreToolUse":
             _write_json_line(
                 out_stream,
@@ -3953,14 +4552,14 @@ def run_cli_hook(
                 },
             )
         else:
-            _write_json_line(out_stream, {})
+            _write_json_line(out_stream, _empty_response_for(hook_event))
         return 0
 
     ack_cb: Callable[[], None] | None = None
     try:
         result, ack_cb = _handle_hook_with_ack(payload, config, stderr=err_stream)
     except Exception as exc:  # noqa: BLE001 -- top-level fail-closed safety net
-        print(f"pact-antigravity: unexpected bridge error: {exc}", file=err_stream)
+        _stderr_log(err_stream, f"pact-antigravity: unexpected bridge error: {exc}")
         if hook_event == "PreToolUse":
             if should_enforce(HARNESS_FAILURE_RULE, config):
                 result = {
@@ -3972,10 +4571,8 @@ def run_cli_hook(
                 }
             else:
                 result = {"decision": "allow"}
-        elif hook_event == "Stop":
-            result = {"decision": "allow"}
         else:
-            result = {}
+            result = _empty_response_for(hook_event)
     _write_json_line(out_stream, result)
     if ack_cb is not None:
         ack_cb()
@@ -3993,6 +4590,7 @@ __all__ = [
     "GATE_MODES",
     "HARNESS_FAILURE_RULE",
     "INCOMPATIBLE_ENFORCE_GATES",
+    "LEGACY_PROJECTION_LOCK_FILENAME",
     "MATRIX_GATE_IDS",
     "MAX_CONFIG_BYTES",
     "MAX_QUEUE_BYTES",
@@ -4010,6 +4608,7 @@ __all__ = [
     "ROLES_FILENAME",
     "SHADOW_LOG_FILENAME",
     "WARM_ENV_VAR",
+    "WARM_IDLE_TIMEOUT_S",
     "WARM_SOCKET_FILENAME",
     "WARM_SPAWN_TIMEOUT_S",
     "WARM_STALE_WAIT_S",

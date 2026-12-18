@@ -456,7 +456,7 @@ def _dir_flags() -> int:
 
 
 def _file_flags(extra: int) -> int:
-    return extra | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    return extra | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _check_regular(fd: int, label: str) -> None:

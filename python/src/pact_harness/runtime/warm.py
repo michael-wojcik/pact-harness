@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import select
 import signal
@@ -405,10 +406,25 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def serve(socket_path: Path, plugin_root: Path) -> None:
-    """Run the warm worker until interrupted."""
+def serve(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    idle_timeout_s: float | None = None,
+) -> None:
+    """Run the warm worker until interrupted or idle for ``idle_timeout_s`` seconds."""
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
+    if idle_timeout_s is not None:
+        if (
+            isinstance(idle_timeout_s, bool)
+            or not isinstance(idle_timeout_s, (int, float))
+            or not math.isfinite(idle_timeout_s)
+            or idle_timeout_s <= 0
+        ):
+            raise ValueError(
+                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+            )
 
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
@@ -438,6 +454,8 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     server.bind(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)
+    if idle_timeout_s is not None:
+        server.settimeout(float(idle_timeout_s))
     # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
     # would leave the identity record (and the socket) behind, which the doctor
     # would then read as a live worker. Raising SystemExit unwinds the finally.
@@ -462,7 +480,10 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                 connection, _ = server.accept()
             except InterruptedError:
                 continue
+            except (TimeoutError, socket.timeout):
+                break
             with connection:
+                connection.settimeout(None)
                 try:
                     data = b""
                     while b"\n" not in data:
@@ -549,6 +570,7 @@ def _handle(
             "status": "ok",
             "digest": (started or {}).get("digest") or tree_digest(plugin_root),
             "pin": (started or {}).get("pin") or pin_identity(plugin_root),
+            "plugin_root": (started or {}).get("plugin_root") or str(plugin_root.resolve()),
         }
     if request.get("type") == "evaluate":
         return _evaluate(request, plugin_root)

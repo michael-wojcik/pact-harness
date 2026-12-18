@@ -26,8 +26,11 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-config"))
     for marker in (
         "PACT_TEST_MEMORY_DIR",
+        "PACT_PLUGIN_ROOT",
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_PLUGIN_ROOT",
+        "KIMI_CODE_HOME",
+        "KIMI_PLUGIN_ROOT",
         "PACT_ADAPTER",
         "DSH_SESSION_ID",
         "DSH_PROFILE",

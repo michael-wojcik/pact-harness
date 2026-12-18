@@ -24,12 +24,18 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .board import BoardError, _validate_namespace
+from .board_journal import VALID_NAMESPACES
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_LEGACY_BYTES = 32 * 1024 * 1024
 BINDING_VERSION = 1
 ANTIGRAVITY_BRIDGE_MARKER = "antigravity-bridge"
+SHARED_LOCK_DIR = "pact-harness"
+SHARED_LOCK_FILE = ".legacy-projection.lock"
+_BRIDGE_TEAM_ALLOWED_ENTRIES: frozenset[str] = frozenset(
+    {"config.json", ".config.lock", "inboxes"}
+)
 SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 CONFLICT_MESSAGE = (
     "this legacy root is bound to another canonical project; pass an empty absolute "
@@ -42,7 +48,7 @@ def _dir_flags() -> int:
 
 
 def _file_flags(extra: int) -> int:
-    return extra | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    return extra | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _safe_component(value: Any, label: str) -> str:
@@ -125,6 +131,8 @@ class LegacyTransaction:
         self.root_open_path: Path | None = None
         self.retained = False
         self.root_fd = -1
+        self.shared_control_fd = -1
+        self.shared_lock_fd = -1
         self.control_fd = -1
         self.lock_fd = -1
         self.marker: dict[str, Any] | None = None
@@ -137,6 +145,19 @@ class LegacyTransaction:
             self.root = self._select_root()
             try:
                 self.root_fd = os.open(str(self.root_open_path), _dir_flags())
+                # Acquire cross-adapter/bridge shared lock BEFORE namespace lock.
+                self.shared_control_fd = self._open_directory((SHARED_LOCK_DIR,), create=True)
+                self.shared_lock_fd = os.open(
+                    SHARED_LOCK_FILE,
+                    _file_flags(os.O_RDWR | os.O_CREAT),
+                    FILE_MODE,
+                    dir_fd=self.shared_control_fd,
+                )
+            except OSError as exc:
+                raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
+            self._check_regular(self.shared_lock_fd, SHARED_LOCK_FILE, strict_mode=True)
+            fcntl.flock(self.shared_lock_fd, fcntl.LOCK_EX)
+            try:
                 self.control_fd = self._open_directory((self.namespace,), create=True)
                 self.lock_fd = os.open(
                     "legacy.lock",
@@ -167,10 +188,18 @@ class LegacyTransaction:
         self.retained = True
 
     def _close(self) -> None:
-        for descriptor in (self.lock_fd, self.control_fd, self.root_fd):
+        for descriptor in (
+            self.lock_fd,
+            self.control_fd,
+            self.shared_lock_fd,
+            self.shared_control_fd,
+            self.root_fd,
+        ):
             if descriptor >= 0:
                 os.close(descriptor)
-        self.lock_fd = self.control_fd = self.root_fd = -1
+        self.lock_fd = self.control_fd = -1
+        self.shared_lock_fd = self.shared_control_fd = -1
+        self.root_fd = -1
 
     def _select_root(self) -> Path:
         stored = self.state["project"].get("legacy_root")
@@ -198,9 +227,14 @@ class LegacyTransaction:
         self.state["project"]["legacy_root"] = str(canonical)
         return canonical
 
-    def _check_regular(self, descriptor: int, label: str) -> None:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+    def _check_regular(
+        self, descriptor: int, label: str, *, strict_mode: bool = False
+    ) -> None:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
             raise BoardError("unsafe_state", f"{label} must be a regular non-symlink file")
+        if strict_mode and stat.S_IMODE(info.st_mode) & 0o077:
+            raise BoardError("unsafe_state", f"{label} permissions must be 0600")
 
     def _open_directory(self, parts: tuple[str, ...], *, create: bool) -> int:
         descriptor = os.dup(self.root_fd)
@@ -272,9 +306,39 @@ class LegacyTransaction:
             raise BoardError("malformed_state", "legacy project binding must be an object")
         return value
 
+    def _assert_no_peer_namespace_binding(self) -> None:
+        """Refuse binding if any peer namespace already owns this legacy_root."""
+        for peer_namespace in sorted(VALID_NAMESPACES):
+            if peer_namespace == self.namespace:
+                continue
+            try:
+                peer_fd = self._open_directory((peer_namespace,), create=False)
+            except FileNotFoundError:
+                continue
+            try:
+                raw = self._read_bytes(peer_fd, "legacy-project.json", missing_ok=True)
+            finally:
+                os.close(peer_fd)
+            if raw is None:
+                continue
+            try:
+                peer_marker = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy project binding is invalid JSON: {peer_namespace}/legacy-project.json",
+                ) from exc
+            if not isinstance(peer_marker, dict):
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy project binding must be an object: {peer_namespace}/legacy-project.json",
+                )
+            raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
+
     def _bind_marker(self) -> None:
         project = self.state["project"]
         assert self.root is not None
+        self._assert_no_peer_namespace_binding()
         expected = {
             "v": BINDING_VERSION,
             "project_id": project["id"],
@@ -288,8 +352,112 @@ class LegacyTransaction:
         if self.marker != expected:
             raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
+    def _is_valid_antigravity_bridge_config(self, value: Any, team_name: str) -> bool:
+        """Verify config.json is a same-project antigravity-bridge team mirror."""
+        if not isinstance(value, dict):
+            return False
+        if value.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
+            return False
+        if value.get("name") != team_name:
+            return False
+        members = value.get("members")
+        if not isinstance(members, list) or not members:
+            return False
+        canonical_project = self.state["project"]["canonical_path"]
+        for member in members:
+            if not isinstance(member, dict):
+                return False
+            cwd = member.get("cwd")
+            if not isinstance(cwd, str) or not cwd:
+                return False
+            cwd_path = Path(cwd)
+            if not cwd_path.is_absolute():
+                return False
+            try:
+                resolved_cwd = str(cwd_path.resolve(strict=True))
+            except OSError:
+                return False
+            if resolved_cwd != canonical_project:
+                return False
+        return True
+
+    def _assert_antigravity_bridge_inboxes(self, entry_fd: int, team_name: str) -> None:
+        """Verify inboxes/ is a 0700 dir containing only 0600 empty-message JSON witnesses."""
+        try:
+            inboxes_fd = os.open("inboxes", _dir_flags(), dir_fd=entry_fd)
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy bridge inboxes must be a real non-symlink directory: teams/{team_name}/inboxes",
+            ) from exc
+        try:
+            info = os.fstat(inboxes_fd)
+            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy bridge inboxes must be a real 0700 directory: teams/{team_name}/inboxes",
+                )
+            for inbox_name in os.listdir(inboxes_fd):
+                try:
+                    inbox_stat = os.stat(inbox_name, dir_fd=inboxes_fd, follow_symlinks=False)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge inbox cannot be inspected: teams/{team_name}/inboxes/{inbox_name}",
+                    ) from exc
+                if stat.S_ISLNK(inbox_stat.st_mode):
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge inbox must not be a symlink: teams/{team_name}/inboxes/{inbox_name}",
+                    )
+                if stat.S_ISDIR(inbox_stat.st_mode):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+                if not stat.S_ISREG(inbox_stat.st_mode):
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge inbox must be a regular file: teams/{team_name}/inboxes/{inbox_name}",
+                    )
+                if not inbox_name.endswith(".json"):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+                try:
+                    inbox_fd = os.open(inbox_name, _file_flags(os.O_RDONLY), dir_fd=inboxes_fd)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge inbox must be a regular non-symlink file: teams/{team_name}/inboxes/{inbox_name}",
+                    ) from exc
+                try:
+                    self._check_regular(
+                        inbox_fd,
+                        f"teams/{team_name}/inboxes/{inbox_name}",
+                        strict_mode=True,
+                    )
+                    stream = os.fdopen(inbox_fd, "rb")
+                except BaseException:
+                    os.close(inbox_fd)
+                    raise
+                with stream:
+                    raw = stream.read(MAX_LEGACY_BYTES + 1)
+                if len(raw) > MAX_LEGACY_BYTES:
+                    raise BoardError(
+                        "malformed_state",
+                        f"teams/{team_name}/inboxes/{inbox_name} exceeds the legacy size limit",
+                    )
+                try:
+                    inbox_doc = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
+                if (
+                    not isinstance(inbox_doc, dict)
+                    or not isinstance(inbox_doc.get("messages"), list)
+                    or len(inbox_doc["messages"]) != 0
+                ):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        finally:
+            os.close(inboxes_fd)
+
     def _assert_antigravity_bridge_team(self, teams_fd: int, entry: str) -> None:
-        """Verify that an existing teams/ entry is a real antigravity-bridge mirror."""
+        """Verify that an existing teams/ entry is a real same-project antigravity-bridge mirror."""
         try:
             link_info = os.stat(entry, dir_fd=teams_fd, follow_symlinks=False)
         except OSError as exc:
@@ -302,8 +470,14 @@ class LegacyTransaction:
                 "unsafe_state",
                 f"legacy directory must be a real non-symlink directory: teams/{entry}",
             )
-        if not stat.S_ISDIR(link_info.st_mode):
+        if stat.S_ISREG(link_info.st_mode):
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        if not stat.S_ISDIR(link_info.st_mode):
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: teams/{entry}",
+            )
+        _safe_component(entry, "legacy team")
         try:
             entry_fd = os.open(entry, _dir_flags(), dir_fd=teams_fd)
         except OSError as exc:
@@ -320,6 +494,40 @@ class LegacyTransaction:
                     "unsafe_state",
                     f"legacy directory must be a real 0700 directory: teams/{entry}",
                 )
+            for child in os.listdir(entry_fd):
+                try:
+                    child_info = os.stat(child, dir_fd=entry_fd, follow_symlinks=False)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge entry cannot be inspected: teams/{entry}/{child}",
+                    ) from exc
+                if stat.S_ISLNK(child_info.st_mode):
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy bridge team must not contain symlinks: teams/{entry}/{child}",
+                    )
+                if child not in _BRIDGE_TEAM_ALLOWED_ENTRIES:
+                    if not stat.S_ISREG(child_info.st_mode) and not stat.S_ISDIR(child_info.st_mode):
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy bridge team contains non-regular entry: teams/{entry}/{child}",
+                        )
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+                if child == ".config.lock":
+                    try:
+                        lock_fd = os.open(child, _file_flags(os.O_RDONLY), dir_fd=entry_fd)
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy bridge lock must be a regular non-symlink file: teams/{entry}/{child}",
+                        ) from exc
+                    try:
+                        self._check_regular(lock_fd, f"teams/{entry}/{child}", strict_mode=True)
+                    finally:
+                        os.close(lock_fd)
+                elif child == "inboxes":
+                    self._assert_antigravity_bridge_inboxes(entry_fd, entry)
             raw = self._read_bytes(entry_fd, "config.json", missing_ok=True)
         finally:
             os.close(entry_fd)
@@ -329,7 +537,7 @@ class LegacyTransaction:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
-        if not isinstance(value, dict) or value.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
+        if not self._is_valid_antigravity_bridge_config(value, entry):
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
 
     def _assert_unowned_root(self) -> None:
@@ -366,16 +574,15 @@ class LegacyTransaction:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
-        is_bridge_team_config = (
+        if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
+            raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
+        if (
             self.namespace == "antigravity"
             and len(parts) == 3
             and parts[0] == "teams"
             and parts[2] == "config.json"
-            and isinstance(value, dict)
             and value.get("mirroredBy") == ANTIGRAVITY_BRIDGE_MARKER
-        )
-        if not isinstance(value, dict) or (
-            value.get(identity[0]) != identity[1] and not is_bridge_team_config
+            and not self._is_valid_antigravity_bridge_config(value, parts[1])
         ):
             raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
 

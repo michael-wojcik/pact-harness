@@ -142,7 +142,9 @@ def _isolate_home_and_env(
     fake_home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(fake_home))
     for key in list(os.environ):
-        if key.startswith(("ANTIGRAVITY_", "DSH_", "CLAUDE_", "PACT_")):
+        if key != "PACT_GH" and key.startswith(
+            ("ANTIGRAVITY_", "AGY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")
+        ):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv(WARM_ENV_VAR, "0")
 
@@ -258,9 +260,11 @@ def test_antigravity_modules_import_no_other_concrete_adapter() -> None:
     forbidden = {
         "pact_harness.adapters.dsh",
         "pact_harness.adapters.claude_code",
+        "pact_harness.adapters.kimi_code",
         "pact_harness.adapters.portable",
         "dsh",
         "claude_code",
+        "kimi_code",
         "portable",
     }
     for rel in ("adapters/antigravity.py", "adapters/antigravity_bridge.py"):
@@ -274,7 +278,7 @@ def test_antigravity_modules_import_no_other_concrete_adapter() -> None:
                 mod = node.module or ""
                 assert mod not in forbidden, f"{rel} imports from {mod}"
                 for alias in node.names:
-                    assert alias.name not in {"dsh", "claude_code", "portable"}
+                    assert alias.name not in {"dsh", "claude_code", "kimi_code", "portable"}
 
 
 def test_registry_wiring_and_detection_precedence() -> None:
@@ -284,11 +288,17 @@ def test_registry_wiring_and_detection_precedence() -> None:
     assert isinstance(adapter, AntigravityAdapter)
     assert adapter.id == "antigravity"
 
+    # Explicit PACT_ADAPTER > DSH > KIMI_PLUGIN_ROOT > CLAUDE_PLUGIN_ROOT > ANTIGRAVITY_PLUGIN_ROOT > ambient Antigravity > mcp
     assert detect_adapter({"PACT_ADAPTER": "antigravity", "DSH_SESSION_ID": "x"}) == "antigravity"
     assert detect_adapter({"DSH_SESSION_ID": "x", "ANTIGRAVITY_SESSION_ID": "y"}) == "dsh"
     assert detect_adapter({"DSH_PROFILE": "pact", "ANTIGRAVITY_APP_DATA_DIR": "/a"}) == "dsh"
-    assert detect_adapter({"ANTIGRAVITY_APP_DATA_DIR": "/a", "CLAUDE_PLUGIN_ROOT": "/p"}) == "antigravity"
-    assert detect_adapter({"ANTIGRAVITY_SESSION_ID": "s", "CLAUDE_PLUGIN_ROOT": "/p"}) == "antigravity"
+    assert detect_adapter({"KIMI_PLUGIN_ROOT": "/k", "CLAUDE_PLUGIN_ROOT": "/c"}) == "kimi-code"
+    assert detect_adapter({"ANTIGRAVITY_APP_DATA_DIR": "/a", "CLAUDE_PLUGIN_ROOT": "/p"}) == "claude-code"
+    assert detect_adapter({"ANTIGRAVITY_SESSION_ID": "s", "CLAUDE_PLUGIN_ROOT": "/p"}) == "claude-code"
+    assert detect_adapter({"ANTIGRAVITY_PLUGIN_ROOT": "/ag"}) == "antigravity"
+    assert detect_adapter({"CLAUDE_PLUGIN_ROOT": "/p", "ANTIGRAVITY_PLUGIN_ROOT": "/ag"}) == "claude-code"
+    assert detect_adapter({"ANTIGRAVITY_APP_DATA_DIR": "/a"}) == "antigravity"
+    assert detect_adapter({"AGY_SESSION_ID": "s"}) == "antigravity"
     assert detect_adapter({"CLAUDE_PLUGIN_ROOT": "/p"}) == "claude-code"
     assert detect_adapter({}) == "mcp"
 
@@ -999,7 +1009,12 @@ def test_warm_worker_success_and_fail_closed_on_worker_error(tmp_path: Path) -> 
         def serve_once(sock_path: Path, response_obj: dict[str, Any]) -> threading.Thread:
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(str(sock_path))
+            os.chmod(sock_path, 0o600)
             srv.listen(1)
+            Path(str(sock_path) + ".identity.json").write_text(
+                json.dumps({"plugin_root": str(plugin_root().resolve())}),
+                encoding="utf-8",
+            )
 
             def run() -> None:
                 try:
@@ -1992,6 +2007,7 @@ def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validat
         stale_sock = sock_dir / "stale.sock"
         dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         dead.bind(str(stale_sock))
+        os.chmod(stale_sock, 0o600)
         dead.close()
         assert stale_sock.exists()
         stale_cfg = BridgeConfig(
@@ -2034,6 +2050,7 @@ def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validat
         rogue_contacted = threading.Event()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(rogue_sock))
+        os.chmod(rogue_sock, 0o600)
         srv.listen(1)
         srv.settimeout(0.2)
         stop_flag = threading.Event()
@@ -2353,7 +2370,7 @@ def test_blk12_quiet_non_pact_claim_on_bootstrap_and_immutable_spawn_window_pinn
             toolCall={
                 "id": "t_boot_read",
                 "name": "read_file",
-                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+                "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")},
             },
         ),
         pact_cfg,
@@ -2458,7 +2475,7 @@ def test_blk12_quiet_non_pact_claim_on_bootstrap_and_immutable_spawn_window_pinn
             toolCall={
                 "id": "t_child_boot",
                 "name": "read_file",
-                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+                "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")},
             },
         ),
         pact_cfg,
@@ -3221,16 +3238,16 @@ def test_r02_blk03_pretooluse_oversized_malformed_empty_stdin_fail_closed(
         assert run_cli_hook(argv, stdin=io.StringIO(bad_input), stdout=out_sh, stderr=io.StringIO()) == 0
         assert json.loads(out_sh.getvalue()) == {"decision": "allow"}
 
-    # 5. Non-PreToolUse oversized/malformed/empty stdin returns {} at exit 0
-    for bad_input, argv in [
-        ("x" * 700, ["--config", str(enforced_cfg), "--event", "SessionStart"]),
-        ('{"hookEventName": "SessionStart", "pad": "' + ("a" * 700), ["--config", str(enforced_cfg)]),
-        ("{broken", ["--config", str(enforced_cfg), "--event", "PreInvocation"]),
-        ("", ["--config", str(enforced_cfg), "--event", "Stop"]),
+    # 5. Non-PreToolUse oversized/malformed/empty stdin returns {} (or {"decision": "allow"} for Stop) at exit 0
+    for bad_input, argv, expected_out in [
+        ("x" * 700, ["--config", str(enforced_cfg), "--event", "SessionStart"], {}),
+        ('{"hookEventName": "SessionStart", "pad": "' + ("a" * 700), ["--config", str(enforced_cfg)], {}),
+        ("{broken", ["--config", str(enforced_cfg), "--event", "PreInvocation"], {}),
+        ("", ["--config", str(enforced_cfg), "--event", "Stop"], {"decision": "allow"}),
     ]:
         out_non = io.StringIO()
         assert run_cli_hook(argv, stdin=io.StringIO(bad_input), stdout=out_non, stderr=io.StringIO()) == 0
-        assert json.loads(out_non.getvalue()) == {}
+        assert json.loads(out_non.getvalue()) == expected_out
 
 
 def test_r02_blk04_spawn_window_5s_no_posttooluse_refresh_and_bootstrap_prompt_precedence(
@@ -3504,23 +3521,22 @@ def test_cold_r02_s1_cumulative_multi_hunk_pin_caps_gate_count_size_and_fallback
     )
     assert deny_size_mr["decision"] == "deny"
 
-    # (c) Symlinked and missing CLAUDE.md fall back cleanly to per-hunk expansion (2 events)
+    # (c) Symlinked CLAUDE.md fails closed (ValueError); missing CLAUDE.md falls back cleanly to per-hunk expansion (2 events)
     sym_dir = tmp_path / "sym-claude-dir"
     sym_dir.mkdir()
     sym_target = sym_dir / "CLAUDE.md"
     sym_target.symlink_to(claude_md)
-    missing_claude = tmp_path / "missing-claude-dir" / "CLAUDE.md"
-    for fallback_path in (str(sym_target), str(missing_claude)):
-        ev_list = normalize_events(
+    with pytest.raises(ValueError, match="symlinked CLAUDE.md"):
+        normalize_events(
             _base_frame(
                 "PreToolUse",
                 cwd=str(repo),
                 workspacePaths=[str(repo)],
                 toolCall={
-                    "id": "t_fb",
+                    "id": "t_fb_sym",
                     "name": "edit_file",
                     "args": {
-                        "Path": fallback_path,
+                        "Path": str(sym_target),
                         "Edits": [
                             {"Target": "PART_ONE", "Replacement": "one"},
                             {"Target": "PART_TWO", "Replacement": "two"},
@@ -3530,9 +3546,30 @@ def test_cold_r02_s1_cumulative_multi_hunk_pin_caps_gate_count_size_and_fallback
             ),
             default_role="lead",
         )
-        assert len(ev_list) == 2
-        assert ev_list[0].tool is not None and ev_list[0].tool.input["old_string"] == "PART_ONE"
-        assert ev_list[1].tool is not None and ev_list[1].tool.input["old_string"] == "PART_TWO"
+
+    missing_claude = tmp_path / "missing-claude-dir" / "CLAUDE.md"
+    ev_list = normalize_events(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_fb",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(missing_claude),
+                    "Edits": [
+                        {"Target": "PART_ONE", "Replacement": "one"},
+                        {"Target": "PART_TWO", "Replacement": "two"},
+                    ],
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert len(ev_list) == 2
+    assert ev_list[0].tool is not None and ev_list[0].tool.input["old_string"] == "PART_ONE"
+    assert ev_list[1].tool is not None and ev_list[1].tool.input["old_string"] == "PART_TWO"
 
 
 def test_cold_r02_s3_pretooluse_ask_logs_sibling_shadowed_denies(tmp_path: Path) -> None:
@@ -4731,7 +4768,7 @@ def test_r05_blk01_inject_uses_context_max_chars_8000_and_real_session_init_untr
             toolCall={
                 "id": "t_boot_r05",
                 "name": "read_file",
-                "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+                "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")},
             },
         ),
         cfg_boot,
@@ -5449,7 +5486,7 @@ def test_r06_s3_s4_n1_n2_fut03_bridge_and_adapter_hardening(tmp_path: Path) -> N
             conversationId=lead2,
             cwd=str(repo),
             workspacePaths=[str(repo)],
-            toolCall={"id": "t_n2_boot", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+            toolCall={"id": "t_n2_boot", "name": "read_file", "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")}},
         ),
         cfg_n2,
     )
@@ -5475,7 +5512,7 @@ def test_r06_s3_s4_n1_n2_fut03_bridge_and_adapter_hardening(tmp_path: Path) -> N
             conversationId=mate1,
             cwd=str(repo),
             workspacePaths=[str(repo)],
-            toolCall={"id": "t_n2_mate_try", "name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}},
+            toolCall={"id": "t_n2_mate_try", "name": "read_file", "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")}},
         ),
         cfg_n2,
     )
@@ -5531,16 +5568,21 @@ def test_ws1_conformance_attrs_gates_and_detect_adapter() -> None:
         "merge_guard_pre",
     )
 
-    # F-10: detect_adapter env triggers and DSH -> Antigravity -> Kimi -> Claude -> mcp precedence
+    # F-10 / REM-11: explicit plugin roots beat ambient Antigravity vars:
+    # PACT_ADAPTER -> DSH -> KIMI_PLUGIN_ROOT -> CLAUDE_PLUGIN_ROOT -> ANTIGRAVITY_PLUGIN_ROOT -> ambient Antigravity -> mcp
+    assert detect_adapter({"ANTIGRAVITY_PLUGIN_ROOT": "/ag"}) == "antigravity"
+    assert detect_adapter({"ANTIGRAVITY_PLUGIN_ROOT": "/ag", "KIMI_PLUGIN_ROOT": "/k"}) == "kimi-code"
+    assert detect_adapter({"ANTIGRAVITY_PLUGIN_ROOT": "/ag", "CLAUDE_PLUGIN_ROOT": "/c"}) == "claude-code"
     for var in (
         "ANTIGRAVITY_APP_DATA_DIR",
         "ANTIGRAVITY_SESSION_ID",
         "ANTIGRAVITY_CONVERSATION_ID",
+        "AGY_SESSION_ID",
         "ANTIGRAVITY_AGENT",
     ):
         assert detect_adapter({var: "active"}) == "antigravity", var
-        assert detect_adapter({var: "active", "KIMI_PLUGIN_ROOT": "/k"}) == "antigravity", var
-        assert detect_adapter({var: "active", "CLAUDE_PLUGIN_ROOT": "/c"}) == "antigravity", var
+        assert detect_adapter({var: "active", "KIMI_PLUGIN_ROOT": "/k"}) == "kimi-code", var
+        assert detect_adapter({var: "active", "CLAUDE_PLUGIN_ROOT": "/c"}) == "claude-code", var
         assert detect_adapter({var: "active", "DSH_SESSION_ID": "d1"}) == "dsh", var
         assert detect_adapter({var: "active", "DSH_PROFILE": "pact"}) == "dsh", var
         assert detect_adapter({var: "active", "PACT_ADAPTER": "kimi-code"}) == "kimi-code", var
@@ -6276,23 +6318,14 @@ def test_ws1_board_drain_and_post_stdout_flush_ack(
     assert len(ack_calls) == 1 and ack_calls[0]["namespace"] == "antigravity"
 
 
-def _stop_worker_from_identity(socket_path: Path) -> None:
-    """Terminate and reap a warm worker recorded beside ``socket_path`` if alive."""
-    ident_path = Path(str(socket_path) + ".identity.json")
-    pid: int | None = None
-    try:
-        data = json.loads(ident_path.read_text(encoding="utf-8"))
-        raw_pid = data.get("pid")
-        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool):
-            pid = raw_pid
-    except (OSError, ValueError):
-        pid = None
-    if pid is None:
+def _reap_pid(pid: int | None) -> None:
+    """Terminate and cleanly reap a spawned worker PID without leaving zombies."""
+    if not isinstance(pid, int) or isinstance(pid, bool):
         return
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError:
-        return
+        pass
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         try:
@@ -6314,6 +6347,20 @@ def _stop_worker_from_identity(socket_path: Path) -> None:
         os.waitpid(pid, 0)
     except ChildProcessError:
         pass
+
+
+def _stop_worker_from_identity(socket_path: Path) -> None:
+    """Terminate and reap a warm worker recorded beside ``socket_path`` if alive."""
+    ident_path = Path(str(socket_path) + ".identity.json")
+    pid: int | None = None
+    try:
+        data = json.loads(ident_path.read_text(encoding="utf-8"))
+        raw_pid = data.get("pid")
+        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool):
+            pid = raw_pid
+    except (OSError, ValueError):
+        pid = None
+    _reap_pid(pid)
 
 
 def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
@@ -6344,12 +6391,14 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
         },
     )
 
-    # Use short /tmp path so AF_UNIX sun_path stays well under 104 bytes
-    with tempfile.TemporaryDirectory(prefix="pact-agw-") as short_dir:
+    # Use short /tmp path so AF_UNIX sun_path stays well under 100 bytes
+    with tempfile.TemporaryDirectory(prefix="pact-agw-", dir="/tmp") as short_dir:
         short_root = Path(short_dir)
         state_root = short_root / "st"
-        default_sock = default_antigravity_socket_path(state_root)
-        assert default_sock.name == WARM_SOCKET_FILENAME == "antigravity.sock"
+        legacy_default_sock = default_antigravity_socket_path(state_root)
+        assert legacy_default_sock.name == WARM_SOCKET_FILENAME == "antigravity.sock"
+        default_sock = default_antigravity_socket_path(state_root, plugin_root())
+        assert default_sock.name.startswith("ag-") and default_sock.name.endswith(".sock")
 
         # 2. Lazy detached auto-spawn via child CLI subprocess: verifies devnull FDs
         #    so subprocess.run(..., capture_output=True) returns immediately (zero pipe hang!).
@@ -6440,17 +6489,14 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
             assert new_pid != old_pid
         finally:
             _stop_worker_from_identity(stale_sock)
-            for pid in (old_pid, new_pid):
-                if isinstance(pid, int):
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except OSError:
-                        pass
+            _reap_pid(old_pid)
+            _reap_pid(new_pid)
 
         # 4. Cold fallback when stale-tree respawn fails (never deadlocks fail-closed!)
         fallback_sock = short_root / "fallback.sock"
         dummy = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         dummy.bind(str(fallback_sock))
+        os.chmod(fallback_sock, 0o600)
         dummy.close()
         monkeypatch.setattr(
             WarmTransport,
@@ -6476,3 +6522,1121 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
         fb_res = handle_hook_payload(commit_frame, fb_cfg, stderr=err_buf)
         assert fb_res["decision"] == "deny"
         assert "falling back to cold engine" in err_buf.getvalue()
+
+
+# ─── Track B Round r01 Remediation Regressions (REM-07..REM-13) ──────────────
+
+
+def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-07: per-plugin socket hash, identity mismatch fallback, mode/parent checks, >100B fast cold fallback, idle timeout, stripped env, retries."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    from pact_harness.runtime.warm import serve as warm_serve
+
+    # 1. Cross-plugin_root isolation in default_antigravity_socket_path
+    plugin_a = tmp_path / "plugin-a"
+    plugin_b = tmp_path / "plugin-b"
+    shutil.copytree(plugin_root() / "hooks", plugin_a / "hooks")
+    shutil.copytree(plugin_root() / "hooks", plugin_b / "hooks")
+
+    st = tmp_path / "st"
+    sock_legacy = default_antigravity_socket_path(st)
+    sock_a = default_antigravity_socket_path(st, plugin_a)
+    sock_b = default_antigravity_socket_path(st, plugin_b)
+    assert sock_legacy.name == "antigravity.sock"
+    assert sock_a != sock_b
+    assert sock_a.name.startswith("ag-") and sock_a.name.endswith(".sock")
+    assert sock_b.name.startswith("ag-") and sock_b.name.endswith(".sock")
+
+    # 2. >100B sun_path -> immediate fast cold fallback (<0.5s, zero 2.5s stall!)
+    long_dir = tmp_path / ("a" * 60) / ("b" * 60)
+    long_sock = long_dir / "too-long.sock"
+    assert len(str(long_sock).encode("utf-8")) > 100
+    ensure_called = False
+
+    def fail_if_spawned(*args: Any, **kwargs: Any) -> bool:
+        nonlocal ensure_called
+        ensure_called = True
+        return False
+
+    monkeypatch.setenv(WARM_ENV_VAR, "1")
+    with monkeypatch.context() as mp:
+        mp.setattr(bridge_mod, "_ensure_warm_worker", fail_if_spawned)
+        err_long = io.StringIO()
+        long_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_a,
+            state_root=tmp_path / "st-long",
+            warm_socket=long_sock,
+            warm_worker=True,
+            python=sys.executable,
+        )
+        t0 = time.monotonic()
+        res_long = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(tmp_path),
+                workspacePaths=[str(tmp_path)],
+                toolCall={"id": "t_long", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+            ),
+            long_cfg,
+            stderr=err_long,
+        )
+        elapsed_long = time.monotonic() - t0
+        assert res_long == {"decision": "allow"}
+        assert not ensure_called
+        assert "AF_UNIX" in err_long.getvalue()
+        assert elapsed_long < 2.0
+
+    t_ens0 = time.monotonic()
+    assert (
+        bridge_mod._ensure_warm_worker(
+            long_sock,
+            config=BridgeConfig(warm_worker=True, python=sys.executable),
+            plugin_root=plugin_a,
+            state_root=tmp_path / "st-long",
+            budget_s=2.5,
+        )
+        is False
+    )
+    assert time.monotonic() - t_ens0 < 0.5
+
+    # 3. _spawn_warm_worker_detached strips session/worktree env vars & passes --idle-timeout 600
+    captured_popen: dict[str, Any] = {}
+
+    class DummyPopen:
+        def poll(self) -> int | None:
+            return None
+
+    def spy_popen(cmd: list[str], **kwargs: Any) -> DummyPopen:
+        captured_popen["cmd"] = cmd
+        captured_popen["kwargs"] = kwargs
+        return DummyPopen()
+
+    with monkeypatch.context() as mp:
+        for var in (
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+            "ANTIGRAVITY_TRAJECTORY_ID",
+            "ANTIGRAVITY_SESSION_ID",
+            "AGY_SESSION_ID",
+            "PLUGIN_ROOT",
+            "PLUGIN_DATA",
+            "PACT_WORKTREE_PATH",
+        ):
+            mp.setenv(var, f"leak-{var}")
+        mp.setattr(bridge_mod.subprocess, "Popen", spy_popen)
+        bridge_mod._spawn_warm_worker_detached(
+            python_exe=sys.executable,
+            plugin_root=plugin_a,
+            state_root=st,
+            socket_path=Path("/tmp/test-spy.sock"),
+        )
+    assert "--idle-timeout" in captured_popen["cmd"]
+    idx = captured_popen["cmd"].index("--idle-timeout")
+    assert captured_popen["cmd"][idx + 1] == str(bridge_mod.WARM_IDLE_TIMEOUT_S)
+    assert captured_popen["kwargs"]["stdin"] is subprocess.DEVNULL
+    assert captured_popen["kwargs"]["stdout"] is subprocess.DEVNULL
+    assert captured_popen["kwargs"]["stderr"] is subprocess.DEVNULL
+    assert captured_popen["kwargs"]["start_new_session"] is True
+    assert captured_popen["kwargs"]["close_fds"] is True
+    spawned_env = captured_popen["kwargs"]["env"]
+    for var in (
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ANTIGRAVITY_SESSION_ID",
+        "AGY_SESSION_ID",
+        "PLUGIN_ROOT",
+        "PLUGIN_DATA",
+        "PACT_WORKTREE_PATH",
+    ):
+        assert var not in spawned_env, f"{var} leaked into spawned worker env"
+
+    # 4. serve(..., idle_timeout_s=...) rejects invalid values and exits cleanly on timeout
+    for bad_timeout in (0, -1.0, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            warm_serve(Path("/tmp/never-bound.sock"), plugin_a, idle_timeout_s=bad_timeout)
+
+    with tempfile.TemporaryDirectory(prefix="pact-rem07-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+
+        # 4a. Live idle_timeout_s exits cleanly and unlinks socket + identity file
+        idle_sock = short_root / "idle.sock"
+        idle_thread = threading.Thread(
+            target=warm_serve,
+            args=(idle_sock, plugin_a),
+            kwargs={"idle_timeout_s": 0.2},
+            daemon=True,
+        )
+        idle_thread.start()
+        deadline = time.monotonic() + 5.0
+        while not idle_sock.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert idle_sock.exists()
+        # Verify ping includes plugin_root before idle timeout fires
+        reachable, ping_reply = bridge_mod._ping_warm_socket_info(idle_sock, timeout_s=0.5)
+        assert reachable is True
+        assert isinstance(ping_reply, dict) and ping_reply.get("status") == "ok"
+        assert ping_reply.get("plugin_root") == str(plugin_a.resolve())
+        idle_thread.join(timeout=5.0)
+        assert not idle_thread.is_alive(), "warm serve did not exit on idle_timeout_s"
+        assert not idle_sock.exists()
+        assert not Path(str(idle_sock) + ".identity.json").exists()
+
+        # 5. _validate_warm_socket refuses overly permissive mode (0o644) and symlinked parent dir
+        bad_mode_sock = short_root / "world.sock"
+        s_bad = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_bad.bind(str(bad_mode_sock))
+        os.chmod(bad_mode_sock, 0o644)
+        s_bad.close()
+        with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+            _validate_warm_socket(bad_mode_sock)
+
+        real_parent = short_root / "real-p"
+        real_parent.mkdir()
+        good_in_real = real_parent / "ok.sock"
+        s_ok = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_ok.bind(str(good_in_real))
+        os.chmod(good_in_real, 0o600)
+        s_ok.close()
+        sym_parent = short_root / "sym-p"
+        sym_parent.symlink_to(real_parent)
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(sym_parent / "ok.sock")
+
+        # 6. Custom-socket cross-plugin_root identity mismatch -> cold fallback without calling worker!
+        worker_a = spawn_worker(
+            python=sys.executable,
+            plugin_root=plugin_a,
+            socket_path=short_root / "shared.sock",
+        )
+        try:
+            eval_called_on_wrong_worker = False
+            orig_eval = WarmTransport.evaluate
+
+            def spy_eval(self: WarmTransport, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                nonlocal eval_called_on_wrong_worker
+                eval_called_on_wrong_worker = True
+                return orig_eval(self, *args, **kwargs)
+
+            monkeypatch.setattr(WarmTransport, "evaluate", spy_eval)
+            err_mm = io.StringIO()
+            cfg_b = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_b,
+                state_root=short_root / "st-b",
+                warm_socket=worker_a.socket_path,
+                warm_worker=True,
+                python=sys.executable,
+            )
+            benign = _base_frame(
+                "PreToolUse",
+                cwd=str(short_root),
+                workspacePaths=[str(short_root)],
+                toolCall={"id": "t_mm", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            )
+            assert handle_hook_payload(benign, cfg_b, stderr=err_mm) == {"decision": "allow"}
+            assert not eval_called_on_wrong_worker, "must NOT execute hooks on mismatched plugin_root worker"
+            assert "plugin_root mismatch" in err_mm.getvalue()
+
+            # Even if .identity.json is unlinked, live ping plugin_root mismatch still refuses!
+            ident_a = Path(str(worker_a.socket_path) + ".identity.json")
+            ident_a.unlink()
+            err_mm2 = io.StringIO()
+            assert handle_hook_payload(benign, cfg_b, stderr=err_mm2) == {"decision": "allow"}
+            assert not eval_called_on_wrong_worker
+            assert "plugin_root mismatch" in err_mm2.getvalue()
+            monkeypatch.setattr(WarmTransport, "evaluate", orig_eval)
+        finally:
+            worker_a.stop()
+
+        # 7. Unmocked failed-spawn cold fallback (missing binary & crashing interpreter fail fast!)
+        fail_sock = short_root / "fail-spawn.sock"
+        err_fail = io.StringIO()
+        t_fail0 = time.monotonic()
+        res_fail = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(short_root),
+                workspacePaths=[str(short_root)],
+                toolCall={"id": "t_fs", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            ),
+            BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_a,
+                state_root=short_root / "st-fail",
+                warm_socket=fail_sock,
+                warm_worker=True,
+                python="/nonexistent/python-binary-for-rem07",
+            ),
+            stderr=err_fail,
+        )
+        # Missing python also fails cold engine -> enforced PreToolUse denies cleanly & quickly
+        assert res_fail["decision"] == "deny"
+        assert time.monotonic() - t_fail0 < 2.0
+
+        # Crashing spawn executable exits immediately -> proc.poll() fail-fast (<0.5s)!
+        crash_py = short_root / "crash_py.sh"
+        crash_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(crash_py, 0o700)
+        t_c0 = time.monotonic()
+        assert (
+            bridge_mod._ensure_warm_worker(
+                short_root / "crash.sock",
+                config=BridgeConfig(python=str(crash_py), warm_worker=True),
+                plugin_root=plugin_a,
+                state_root=short_root / "st-crash",
+                budget_s=2.5,
+            )
+            is False
+        )
+        assert time.monotonic() - t_c0 < 1.0
+
+        # 8. Connect-failure retry succeeds on second attempt; stale-tree retry non-connect error raises AntigravityBridgeError
+        retry_sock = short_root / "retry.sock"
+        s_r = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_r.bind(str(retry_sock))
+        os.chmod(retry_sock, 0o600)
+        s_r.close()
+        Path(str(retry_sock) + ".identity.json").write_text(
+            json.dumps({"plugin_root": str(plugin_a.resolve())}), encoding="utf-8"
+        )
+        env_allow = EnvelopeV1(
+            meta=EnvelopeMeta(hook="test", event="tool.pre", adapter="antigravity", tier=Tier.T2),
+            directives=(Directive.allow(),),
+        )
+        attempts = {"n": 0}
+
+        def connect_then_ok(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                return {"type": "evaluate", "status": "error", "error": "warm worker unreachable: [Errno 111] Connection refused"}
+            return {"type": "evaluate", "status": "ok", "envelope": env_allow.to_dict()}
+
+        monkeypatch.setattr(WarmTransport, "evaluate", connect_then_ok)
+        monkeypatch.setattr(bridge_mod, "_ensure_warm_worker", lambda *a, **kw: True)
+        retry_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_a,
+            state_root=short_root / "st-retry",
+            warm_socket=retry_sock,
+            warm_worker=True,
+        )
+        assert (
+            handle_hook_payload(
+                _base_frame(
+                    "PreToolUse",
+                    toolCall={"id": "t_r1", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+                ),
+                retry_cfg,
+            )
+            == {"decision": "allow"}
+        )
+        assert attempts["n"] == 2
+
+        # Stale-tree retry returning a non-connect/non-stale error raises AntigravityBridgeError -> enforced deny
+        stale_attempts = {"n": 0}
+
+        def stale_then_boom(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+            stale_attempts["n"] += 1
+            if stale_attempts["n"] == 1:
+                return {"type": "evaluate", "status": "stale-tree", "error": "warm worker outlived its plugin tree"}
+            return {"type": "evaluate", "status": "error", "error": "RuntimeError: hook crashed on retry"}
+
+        monkeypatch.setattr(WarmTransport, "evaluate", stale_then_boom)
+        monkeypatch.setattr(bridge_mod, "_wait_for_socket_release", lambda *a, **kw: None)
+        res_boom = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                toolCall={"id": "t_r2", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            ),
+            retry_cfg,
+        )
+        assert stale_attempts["n"] == 2
+        assert res_boom["decision"] == "deny"
+        assert "hook crashed on retry" in res_boom["reason"]
+
+
+def test_rem08_safe_dir_walk_traversal_enotdir_and_tmp_non_fchmod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-08: positive _ensure_safe_dir, '..'/'.' traversal refusal, ENOTDIR, and never fchmod pre-existing /tmp."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    anchor = tmp_path / "safe-root"
+    created = _ensure_safe_dir(anchor / "nested" / "leaf", anchor=anchor)
+    assert created.is_dir()
+    assert stat.S_IMODE(os.lstat(str(created)).st_mode) == 0o700
+    assert bridge_mod._verify_existing_safe_dir(created, anchor=anchor) is True
+    assert bridge_mod._verify_existing_safe_dir(anchor / "does-not-exist", anchor=anchor) is False
+
+    # '..' and '.' segment refusal in safe-dir helpers, BridgeConfig, and load_bridge_config
+    for bad_path in (anchor / "a" / ".." / "b", Path("a/../b"), Path(".")):
+        with pytest.raises(UnsafeStatePathError):
+            _ensure_safe_dir(bad_path, anchor=anchor)
+        with pytest.raises(UnsafeStatePathError):
+            bridge_mod._verify_existing_safe_dir(bad_path, anchor=anchor)
+        with pytest.raises(UnsafeStatePathError):
+            bridge_mod._path_is_lexically_under(bad_path, anchor)
+
+    for bad_raw in (Path("/tmp/a/../b"), "/tmp/./foo", "."):
+        with pytest.raises(ValueError, match="dot segment"):
+            BridgeConfig(state_root=bad_raw)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="dot segment"):
+            BridgeConfig(warm_socket=bad_raw)  # type: ignore[arg-type]
+
+    dot_cfg = tmp_path / "dot-cfg.json"
+    dot_cfg.write_text(json.dumps({"mode": "shadow", "stateRoot": "/tmp/./dot"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="dot segment"):
+        load_bridge_config(dot_cfg)
+
+    # ENOTDIR: regular file in intermediate component raises UnsafeStatePathError
+    blocker = anchor / "not-a-dir"
+    blocker.write_text("file", encoding="utf-8")
+    with pytest.raises(UnsafeStatePathError):
+        _ensure_safe_dir(blocker / "child", anchor=anchor)
+    with pytest.raises(UnsafeStatePathError):
+        bridge_mod._verify_existing_safe_dir(blocker / "child", anchor=anchor)
+
+    # Unanchored mode (anchor=None): NEVER fchmod pre-existing /tmp or parent dirs!
+    fchmod_inodes: list[tuple[int, int]] = []
+    real_fchmod = os.fchmod
+    tmp_stat = os.stat("/tmp")
+
+    def spy_fchmod(fd: int, mode: int) -> None:
+        st_fd = os.fstat(fd)
+        fchmod_inodes.append((st_fd.st_dev, st_fd.st_ino))
+        real_fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", spy_fchmod)
+    with tempfile.TemporaryDirectory(prefix="pact-rem08-", dir="/tmp") as existing_parent:
+        parent_st = os.stat(existing_parent)
+        new_leaf = Path(existing_parent) / "brand-new-leaf"
+        _ensure_safe_dir(new_leaf, anchor=None)
+        leaf_st = os.stat(new_leaf)
+        assert (tmp_stat.st_dev, tmp_stat.st_ino) not in fchmod_inodes
+        assert (parent_st.st_dev, parent_st.st_ino) not in fchmod_inodes
+        assert (leaf_st.st_dev, leaf_st.st_ino) in fchmod_inodes
+
+
+def test_rem09_secret_redaction_on_enforced_deny_reasons_and_stderr(tmp_path: Path) -> None:
+    """REM-09: enforced PreToolUse deny reasons and stderr diagnostics redact AWS/OpenAI/Stripe/Google/JWT/key-value secrets."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    secrets = [
+        "AKIAIOSFODNN7EXAMPLE",
+        "ASIA1234567890ABCDEF",
+        "sk-1234567890abcdef1234567890abcdef",
+        "sk_live_abcdefghijklmnop1234",
+        "AIzaSyD-1234567890abcdefGHIJKL_mnop",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "superSecretPass99!",
+        "myTopSecretVal42",
+        "apiKeyVal987654",
+        "tokVal123456",
+    ]
+    raw_reason = (
+        f"Blocked secret leak: aws={secrets[0]} sts={secrets[1]} openai={secrets[2]} "
+        f"stripe={secrets[3]} google={secrets[4]} jwt={secrets[5]} "
+        f"password={secrets[6]} secret={secrets[7]} api_key={secrets[8]} access_token={secrets[9]}"
+    )
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        state_root=tmp_path / "state",
+    )
+    res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_sec", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        ),
+        cfg,
+        evaluator=lambda _ev: [Directive.deny(raw_reason, rule="git_commit_check")],
+    )
+    assert res["decision"] == "deny"
+    for leaked in secrets:
+        assert leaked not in res["reason"], f"secret leaked in deny reason: {leaked}"
+    assert "[REDACTED]" in res["reason"]
+
+    # Stderr diagnostics also redact secrets via _stderr_log
+    err_buf = io.StringIO()
+    bridge_mod._stderr_log(err_buf, f"pact-antigravity: error with {raw_reason}")
+    err_text = err_buf.getvalue()
+    for leaked in secrets:
+        assert leaked not in err_text, f"secret leaked in stderr: {leaked}"
+    assert "[REDACTED]" in err_text
+
+
+def test_rem10_and_rem12_board_drain_payload_slug_terminate_unacked_and_shared_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-10 & REM-12: structured payload/task_id/summary/timestamp, human Role + PACT: strip, PreInvocation terminate unacked, shared legacy lock + dual namespace yield."""
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.adapters.antigravity_bridge import LEGACY_PROJECTION_LOCK_FILENAME
+
+    # 1. Real Board end-to-end: PACT:pact-backend-coder + human Role="Backend Coder" drains structured message!
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    state_root = tmp_path / "state"
+    root_sid = "aa100001-1111-4111-8111-000000000001"
+    child_sid = "bb100002-2222-4222-8222-000000000002"
+
+    board = board_mod.Board(state_root, namespace="antigravity")
+    team = board.create_team(
+        project_dir=str(repo),
+        session_id=root_sid,
+        team="session-aa100001",
+    )
+    lead_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+    }
+    member = board.add_member(
+        lead_ctx,
+        name="coder-ws1",
+        agent_type="pact-backend-coder",
+    )
+    assert member["actor"]["name"] == "coder-ws1"
+
+    task = board.create_task(lead_ctx, subject="Build API", description="Implement endpoint")
+    task_id = task["task"]["id"]
+    board.send_message(
+        lead_ctx,
+        to="coder-ws1",
+        message="Proceed with schema",
+        task_id=task_id,
+        summary="Schema approved",
+        payload={"endpoint": "/v1/items", "version": 2},
+    )
+
+    # Record child with PACT:-prefixed TypeName and human display title Role="Backend Coder"
+    record_spawned_children(
+        state_root,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "PACT:pact-backend-coder", "Role": "Backend Coder"}],
+        result_text=f'{{"conversationId": "{child_sid}"}}',
+        project_dir=str(repo),
+    )
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"pin_staleness_gate": "enforce"},
+        default_role="lead",
+        state_root=state_root,
+        warm_worker=False,
+    )
+
+    # 2. PreInvocation returning terminationBehavior="terminate" MUST omit board_steps AND leave message UNACKED!
+    terminated = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=0,
+            lastUserInput="run work",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+        evaluator=lambda _ev: [Directive.block("blocked before model runs", gate="pin_staleness_gate")],
+    )
+    assert terminated.get("terminationBehavior") == "terminate"
+    term_texts = [
+        s.get("systemMessage", {}).get("systemMessage", "")
+        for s in terminated.get("injectSteps", [])
+    ]
+    assert not any("PACT Board Message" in t for t in term_texts)
+    assert any(
+        s.get("errorMessage", {}).get("userMessage") == "blocked before model runs"
+        for s in terminated.get("injectSteps", [])
+    )
+
+    # Next non-terminated PreInvocation STILL receives the unacked board message with payload/task_id/summary/timestamp!
+    delivered = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    steps = delivered.get("injectSteps", [])
+    assert len(steps) == 1
+    msg_text = steps[0]["systemMessage"]["systemMessage"]
+    assert "PACT Board Message from team-lead" in msg_text
+    assert f"task_id={task_id}" in msg_text
+    assert "at=" in msg_text
+    assert "summary=Schema approved" in msg_text
+    assert "Proceed with schema" in msg_text
+    assert 'payload={"endpoint":"/v1/items","version":2}' in msg_text
+
+    # Third PreInvocation sees empty inbox (now properly acknowledged!)
+    after_ack = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=2,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert after_ack == {}
+
+    # 3. Payload-only board message (empty message body) is still delivered and not dropped
+    def fake_payload_only_drain(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {
+            "messages": [
+                {
+                    "id": "msg_po",
+                    "from": "team-lead",
+                    "message": "",
+                    "summary": "",
+                    "payload": {"action": "resume", "step": 3},
+                }
+            ]
+        }
+
+    monkeypatch.setattr(board_mod, "drain_session", fake_payload_only_drain)
+    monkeypatch.setattr(board_mod, "acknowledge_session", lambda *a, **kw: {"count": 1})
+    po_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=3,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+    )
+    assert 'payload={"action":"resume","step":3}' in po_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+    # 4. Shared .legacy-projection.lock & dual namespace ownership yield (antigravity AND kimi-code)
+    st_clean = tmp_path / "st-shared-lock"
+    assert ensure_team(st_clean, team_name="session-11112222", session_id="11112222", cwd=str(repo)) is not None
+    assert (st_clean / "pact-harness" / LEGACY_PROJECTION_LOCK_FILENAME).is_file()
+
+    st_kimi = tmp_path / "st-kimi-owned"
+    (st_kimi / "kimi-code").mkdir(parents=True)
+    (st_kimi / "kimi-code" / "legacy-project.json").write_text('{"projectId": "k1"}\n', encoding="utf-8")
+    assert ensure_team(st_kimi, team_name="session-33334444", session_id="33334444", cwd=str(repo)) is None
+    assert (
+        record_team_member(
+            st_kimi,
+            team_name="session-33334444",
+            session_id="33334444",
+            cwd=str(repo),
+            name="coder",
+            agent_type="pact-backend-coder",
+        )
+        is None
+    )
+    assert not (st_kimi / "teams").exists()
+
+
+def test_rem12_adapter_and_bridge_edge_case_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-12 & REM-13: run_command truncation/negative-exit/whitespace, Name>Role, CLAUDE.md fail-closed, bootstrap path scoping, cross-root guard, missing convId, batch/swarm/kill, Probe C seam, CLI hints/RecursionError/Stop, event_id."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    from pact_harness.adapters.antigravity import is_child_conversation
+
+    # 1. Truncated run_command output (single-line and multi-line agy 1.6.0 banner), negative signal exit codes, whitespace-only body
+    truncated_res = normalize_events(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t_rc1", "name": "run_command", "args": {"CommandLine": "pytest"}},
+            result="The tool's output was truncated to 16000 bytes.\nCommand exited with code 2.\nFAILED test_a.py",
+        ),
+        default_role="lead",
+    )
+    assert len(truncated_res) == 1
+    assert truncated_res[0].kind == "tool.fail"
+    assert truncated_res[0].tool is not None and truncated_res[0].tool.error is not None
+    assert truncated_res[0].tool.error["exit_code"] == 2
+    assert "FAILED test_a.py" in truncated_res[0].tool.error["message"]
+
+    multiline_trunc = normalize_events(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t_rc1b", "name": "run_command", "args": {"CommandLine": "pytest"}},
+            result=(
+                "The tool's output was truncated due to being too long.\n\n"
+                "Here is a preview with the middle of the output truncated:\n"
+                "Duration: 12s\n"
+                "Command exited with code 1.\n\n"
+                "Command output:\n"
+                "FAILED test_b.py"
+            ),
+        ),
+        default_role="lead",
+    )
+    assert multiline_trunc[0].kind == "tool.fail"
+    assert multiline_trunc[0].tool is not None and multiline_trunc[0].tool.error is not None
+    assert multiline_trunc[0].tool.error["exit_code"] == 1
+    assert "FAILED test_b.py" in multiline_trunc[0].tool.error["message"]
+
+    neg_signal = normalize_events(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t_rc2", "name": "run_command", "args": {"CommandLine": "sleep 99"}},
+            result="Command exited with code -15.\nTerminated",
+        ),
+        default_role="lead",
+    )
+    assert neg_signal[0].kind == "tool.fail"
+    assert neg_signal[0].tool is not None and neg_signal[0].tool.error is not None
+    assert neg_signal[0].tool.error["exit_code"] == -15
+
+    ws_body = normalize_events(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t_rc3", "name": "run_command", "args": {"CommandLine": "false"}},
+            result="Command exited with code 1.\n   \n\t",
+        ),
+        default_role="lead",
+    )
+    assert ws_body[0].kind == "tool.fail"
+    assert ws_body[0].tool is not None and ws_body[0].tool.error is not None
+    assert ws_body[0].tool.error["exit_code"] == 1
+    assert ws_body[0].tool.error["message"].strip() == "Command exited with code 1."
+
+    # 2. Unified Name > Role precedence in BOTH antigravity.py and antigravity_bridge.py
+    both_spec = {"TypeName": "pact-backend-coder", "Name": "coder-ws1", "Role": "Backend Coder", "Prompt": "go"}
+    ev_both = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_nr", "name": "invoke_subagent", "args": both_spec}),
+        default_role="lead",
+    )
+    assert ev_both[0].payload["name"] == "coder-ws1"
+
+    st_nr = tmp_path / "st-nr"
+    cid_nr = "cc120001-1111-4111-8111-000000000001"
+    record_spawned_children(
+        st_nr,
+        root_session_id="aa120001-1111-4111-8111-000000000001",
+        child_specs=[both_spec],
+        result_text=f'{{"conversationId": "{cid_nr}"}}',
+        project_dir="/repo",
+    )
+    roles_nr = json.loads(roles_state_path(st_nr).read_text(encoding="utf-8"))
+    assert roles_nr["sessions"][cid_nr]["agentName"] == "coder-ws1"
+
+    # 3. Batch PreToolUse/PostToolUse invoke_subagent, manage_task(kill), swarm(add|kill)
+    batch_args = {
+        "Subagents": [
+            {"TypeName": "pact-backend-coder", "Name": "coder-1", "Prompt": "task 1"},
+            {"TypeName": "pact-test-engineer", "Name": "tester-1", "Prompt": "task 2"},
+        ]
+    }
+    batch_pre = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_bp", "name": "invoke_subagent", "args": batch_args}),
+        default_role="lead",
+    )
+    assert len(batch_pre) == 2
+    assert [e.kind for e in batch_pre] == ["agent.spawn.pre", "agent.spawn.pre"]
+    assert [e.payload["name"] for e in batch_pre] == ["coder-1", "tester-1"]
+    assert batch_pre[0].id != batch_pre[1].id
+
+    batch_post = normalize_events(
+        _base_frame("PostToolUse", toolCall={"id": "t_bp", "name": "invoke_subagent", "args": batch_args}, result="ok"),
+        default_role="lead",
+    )
+    assert len(batch_post) == 2
+    assert [e.kind for e in batch_post] == ["tool.post", "tool.post"]
+    assert batch_post[0].id != batch_post[1].id
+
+    kill_mt = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_mk", "name": "manage_task", "args": {"Action": "kill", "TaskId": "t1"}}),
+        default_role="lead",
+    )
+    assert kill_mt[0].tool is not None and kill_mt[0].tool.canonical == "TaskStop"
+
+    swarm_kill = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_sk", "name": "swarm", "args": {"action": "kill", "id": "w1"}}),
+        default_role="lead",
+    )
+    assert swarm_kill[0].tool is not None and swarm_kill[0].tool.canonical == "TaskStop"
+
+    swarm_add = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_sa", "name": "swarm", "args": {"action": "add", "TypeName": "pact-backend-coder", "Name": "w2", "Prompt": "p"}}),
+        default_role="lead",
+    )
+    assert swarm_add[0].kind == "agent.spawn.pre"
+    assert swarm_add[0].payload["subagent_type"] == "pact-backend-coder"
+    assert swarm_add[0].payload["name"] == "w2"
+    swarm_add_post = normalize_events(
+        _base_frame("PostToolUse", toolCall={"id": "t_sa", "name": "swarm", "args": {"action": "add", "TypeName": "pact-backend-coder", "Name": "w2", "Prompt": "p"}}, result="ok"),
+        default_role="lead",
+    )
+    assert swarm_add_post[0].kind == "tool.post"
+    assert swarm_add_post[0].tool is not None and swarm_add_post[0].tool.canonical == "Agent"
+
+    # 4. CLAUDE.md Append=True fail-closed: outside-workspace ancestor symlink, >256KiB, invalid UTF-8, FIFO
+    repo_sim = tmp_path / "repo-sim"
+    repo_sim.mkdir()
+    outside_real = tmp_path / "outside-real"
+    outside_real.mkdir()
+    (outside_real / "CLAUDE.md").write_text("# Real\n", encoding="utf-8")
+    outside_sym = tmp_path / "outside-sym"
+    outside_sym.symlink_to(outside_real)
+    with pytest.raises(ValueError, match="symlinked CLAUDE.md"):
+        normalize_events(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo_sim),
+                workspacePaths=[str(repo_sim)],
+                toolCall={
+                    "id": "t_sym_out",
+                    "name": "write_file",
+                    "args": {"Path": str(outside_sym / "CLAUDE.md"), "Content": "pin", "Append": True},
+                },
+            ),
+            default_role="lead",
+        )
+
+    big_dir = tmp_path / "big-claude"
+    big_dir.mkdir()
+    (big_dir / "CLAUDE.md").write_text("x" * (256 * 1024 + 10), encoding="utf-8")
+    with pytest.raises(ValueError, match="exceeding"):
+        normalize_events(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo_sim),
+                toolCall={
+                    "id": "t_big",
+                    "name": "write_file",
+                    "args": {"Path": str(big_dir / "CLAUDE.md"), "Content": "more", "Append": True},
+                },
+            ),
+            default_role="lead",
+        )
+
+    bad_utf8_dir = tmp_path / "bad-utf8"
+    bad_utf8_dir.mkdir()
+    (bad_utf8_dir / "CLAUDE.md").write_bytes(b"\xff\xfe\xfd")
+    with pytest.raises(ValueError, match="invalid UTF-8"):
+        normalize_events(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo_sim),
+                toolCall={
+                    "id": "t_utf8",
+                    "name": "write_file",
+                    "args": {"Path": str(bad_utf8_dir / "CLAUDE.md"), "Content": "more", "Append": True},
+                },
+            ),
+            default_role="lead",
+        )
+
+    fifo_dir = tmp_path / "fifo-claude"
+    fifo_dir.mkdir()
+    fifo_claude = fifo_dir / "CLAUDE.md"
+    os.mkfifo(fifo_claude)
+    with pytest.raises(ValueError, match="non-regular|unreadable"):
+        normalize_events(
+            _base_frame(
+                "PreToolUse",
+                cwd=str(repo_sim),
+                toolCall={
+                    "id": "t_fifo",
+                    "name": "write_file",
+                    "args": {"Path": str(fifo_claude), "Content": "more", "Append": True},
+                },
+            ),
+            default_role="lead",
+        )
+
+    # 5. _is_bootstrap_read_trigger rejects arbitrary repo docs & symlinks, accepts trusted plugin roots
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": str(repo_sim / "docs" / "skills" / "pact-bootstrap" / "SKILL.md")}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is False
+    )
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": "/plugins/pact/skills/pact-bootstrap/SKILL.md"}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is False
+    )
+    repo_sym_root = repo_sim / "fake-plug"
+    repo_sym_root.symlink_to(plugin_root())
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": str(repo_sym_root / "skills" / "pact-bootstrap" / "SKILL.md")}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is False
+    )
+    # Trusted roots accepted: active plugin_root, ~/.gemini/config/plugins/pact, <cwd>/.agents/plugins/pact, $PLUGIN_ROOT
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md")}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is True
+    )
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": str(Path.home() / ".gemini" / "config" / "plugins" / "pact" / "skills" / "pact-bootstrap" / "SKILL.md")}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is True
+    )
+    assert (
+        _is_bootstrap_read_trigger(
+            {"cwd": str(repo_sim), "toolCall": {"name": "read_file", "args": {"Path": ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md"}}},
+            plugin_root=plugin_root(),
+            project_dir=str(repo_sim),
+        )
+        is True
+    )
+
+    # 6. Cross-root teammate overwrite refusal + authoritative clean_root + updatedAt refresh
+    st_cr = tmp_path / "st-cross-root"
+    root_a = "aaaa0001-1111-4111-8111-000000000001"
+    root_b = "bbbb0002-2222-4222-8222-000000000002"
+    shared_child = "cccc0003-3333-4333-8333-000000000003"
+    record_spawned_children(
+        st_cr,
+        root_session_id=root_a,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-a"}],
+        result_text=f'{{"conversationId": "{shared_child}"}}',
+        project_dir="/repo",
+        now=1000.0,
+    )
+    # Different root_b MUST NOT overwrite root_a's teammate entry!
+    recorded_b = record_spawned_children(
+        st_cr,
+        root_session_id=root_b,
+        child_specs=[{"TypeName": "pact-test-engineer", "Name": "hijack-b"}],
+        result_text=f'{{"conversationId": "{shared_child}"}}',
+        project_dir="/repo",
+        now=1005.0,
+    )
+    assert recorded_b == []
+    roles_cr = json.loads(roles_state_path(st_cr).read_text(encoding="utf-8"))
+    assert roles_cr["sessions"][shared_child]["rootSessionId"] == root_a
+    assert roles_cr["sessions"][shared_child]["agentName"] == "coder-a"
+    # Authoritative host clean_root overrides stored rootSessionId in returned identity & refreshes updatedAt (>60s)
+    ident_fresh = bridge_mod._resolve_conversation_identity(
+        st_cr,
+        session_id=shared_child,
+        project_dir="/repo",
+        root_session_id=root_b,
+        now=1200.0,
+    )
+    assert ident_fresh.role == "teammate"
+    assert ident_fresh.root_session_id == root_b
+    roles_cr2 = json.loads(roles_state_path(st_cr).read_text(encoding="utf-8"))
+    assert roles_cr2["sessions"][shared_child]["updatedAt"] == 1200.0
+
+    # 7. Missing conversationId + present rootConversationId is NOT classified as child
+    missing_conv_frame = {
+        "hookEventName": "PreToolUse",
+        "rootConversationId": root_a,
+        "cwd": "/repo",
+        "toolCall": {"id": "t_mc", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+    }
+    assert is_child_conversation(missing_conv_frame) is False
+    ev_mc = normalize_events(missing_conv_frame, default_role="unknown")
+    assert ev_mc[0].actor.role == "unknown"
+
+    # 8. PostToolUse tool.fail on invoke_subagent does NOT record child UUIDs
+    st_fail_spawn = tmp_path / "st-fail-spawn"
+    cfg_fs = BridgeConfig(
+        mode="shadow",
+        default_role="lead",
+        state_root=st_fail_spawn,
+        plugin_root=plugin_root(),
+    )
+    failed_cid = "dddd0004-4444-4444-8444-000000000004"
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=root_a,
+            rootConversationId=root_a,
+            toolCall={"id": "t_fs_sub", "name": "invoke_subagent", "args": {"TypeName": "pact-backend-coder", "Name": "c1", "Prompt": "p"}},
+            result=f'Error: subagent failed (conversationId: "{failed_cid}")',
+            error="spawn failed",
+        ),
+        cfg_fs,
+        evaluator=lambda _ev: [],
+    )
+    if roles_state_path(st_fail_spawn).exists():
+        assert failed_cid not in json.loads(roles_state_path(st_fail_spawn).read_text(encoding="utf-8")).get("sessions", {})
+
+    # 9. PreToolUse returning ask on invoke_subagent does NOT open a spawn window
+    st_ask_win = tmp_path / "st-ask-win"
+    cfg_ask = BridgeConfig(
+        mode="shadow",
+        default_role="lead",
+        state_root=st_ask_win,
+        plugin_root=plugin_root(),
+    )
+    ask_res = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=root_a,
+            rootConversationId=root_a,
+            toolCall={"id": "t_ask_sub", "name": "invoke_subagent", "args": {"TypeName": "pact-backend-coder", "Name": "c1", "Prompt": "p"}},
+        ),
+        cfg_ask,
+        evaluator=lambda _ev: [Directive.ask("confirm spawn?")],
+    )
+    assert ask_res["decision"] == "ask"
+    if roles_state_path(st_ask_win).exists():
+        assert json.loads(roles_state_path(st_ask_win).read_text(encoding="utf-8")).get("spawnWindows", []) == []
+
+    # 10. Probe C real vendored track_files & merge_guard_post seam
+    repo_c = tmp_path / "repo-probe-c"
+    _init_git_repo(repo_c)
+    st_c = tmp_path / "st-probe-c"
+    cfg_c = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_c,
+        python=sys.executable,
+    )
+    (repo_c / "app.py").write_text("x = 1\n", encoding="utf-8")
+    assert (
+        handle_hook_payload(
+            _base_frame(
+                "PostToolUse",
+                conversationId=root_a,
+                cwd=str(repo_c),
+                workspacePaths=[str(repo_c)],
+                toolCall={"id": "t_tf", "name": "edit_file", "args": {"Path": str(repo_c / "app.py"), "Target": "x = 1", "Replacement": "x = 2"}},
+                result="edited",
+            ),
+            cfg_c,
+        )
+        == {}
+    )
+    assert (
+        handle_hook_payload(
+            _base_frame(
+                "PostToolUse",
+                conversationId=root_a,
+                cwd=str(repo_c),
+                workspacePaths=[str(repo_c)],
+                toolCall={"id": "t_aq", "name": "ask_question", "args": {"question": "Merge PR?"}},
+                result="",
+            ),
+            cfg_c,
+        )
+        == {}
+    )
+
+    # 11. CLI flag-eating fix (--config --event PreToolUse), event_hint + --config=<off>, RecursionError, Stop error paths
+    off_cfg = tmp_path / "off-cli.json"
+    off_cfg.write_text(json.dumps({"mode": "off", "enforceGates": []}), encoding="utf-8")
+    enf_cfg = tmp_path / "enf-cli.json"
+    enf_cfg.write_text(json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}), encoding="utf-8")
+
+    out_fe = io.StringIO()
+    assert run_cli_hook(["--config", "--event", "PreToolUse"], stdout=out_fe, stderr=io.StringIO()) == 0
+    assert json.loads(out_fe.getvalue())["decision"] == "deny"
+
+    out_hint_off = io.StringIO()
+    assert (
+        run_cli_hook(
+            [f"--config={off_cfg}", "--bogus"],
+            stdout=out_hint_off,
+            stderr=io.StringIO(),
+            event_hint="PreToolUse",
+        )
+        == 0
+    )
+    assert json.loads(out_hint_off.getvalue()) == {"decision": "allow"}
+
+    # RecursionError on deeply nested JSON stdin -> clean exit 0 (deny for PreToolUse, allow for Stop)
+    deep_json = '{"hookEventName":"PreToolUse","a":' + ("[" * 2500) + ("]" * 2500) + "}"
+    out_rec = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(enf_cfg), "--event", "PreToolUse"],
+            stdin=io.StringIO(deep_json),
+            stdout=out_rec,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_rec.getvalue())["decision"] == "deny"
+
+    # Stop error paths ALL emit {"decision": "allow"} at exit 0
+    for stop_stdin, stop_argv in [
+        ("{broken", ["--config", str(enf_cfg), "--event", "Stop"]),
+        ('{"hookEventName": "Stop", broken', ["--config", str(enf_cfg)]),
+        ("[]", ["--config", str(enf_cfg), "--event", "Stop"]),
+        ("", ["--config", str(enf_cfg), "--event", "Stop"]),
+        ('{"hookEventName":"Stop"}', ["--config", str(tmp_path / "missing-cfg.json"), "--event", "Stop"]),
+    ]:
+        out_stop_err = io.StringIO()
+        assert (
+            run_cli_hook(
+                stop_argv,
+                stdin=io.StringIO(stop_stdin),
+                stdout=out_stop_err,
+                stderr=io.StringIO(),
+            )
+            == 0
+        )
+        assert json.loads(out_stop_err.getvalue()) == {"decision": "allow"}, (stop_stdin, stop_argv)
+
+    # 12. _event_id: same-second timestamp tool calls without toolCall.id remain collision-free
+    no_id_frame = _base_frame(
+        "PreToolUse",
+        timestamp="2026-12-18T10:00:00Z",
+        toolCall={"name": "run_command", "args": {"CommandLine": "echo hi"}},
+    )
+    ev1 = normalize_events(no_id_frame, default_role="lead")[0]
+    ev2 = normalize_events(no_id_frame, default_role="lead")[0]
+    assert ev1.id != ev2.id
+
+    # Same-second timestamp with different args also produces distinct deterministic IDs when toolCall.id is present
+    f_args1 = _base_frame(
+        "PreToolUse",
+        timestamp="2026-12-18T10:00:00Z",
+        toolCall={"id": "same_id", "name": "run_command", "args": {"CommandLine": "echo 1"}},
+    )
+    f_args2 = _base_frame(
+        "PreToolUse",
+        timestamp="2026-12-18T10:00:00Z",
+        toolCall={"id": "same_id", "name": "run_command", "args": {"CommandLine": "echo 2"}},
+    )
+    assert normalize_events(f_args1, default_role="lead")[0].id != normalize_events(f_args2, default_role="lead")[0].id
+
+    # 13. Isolation fixture clears KIMI_* and AGY_* while preserving PACT_GH
+    assert "KIMI_PLUGIN_ROOT" not in os.environ
+    assert "AGY_SESSION_ID" not in os.environ
+

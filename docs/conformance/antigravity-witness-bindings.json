@@ -113,7 +113,7 @@
       "status": "claimed",
       "witnesses": [
         "python/tests/test_antigravity_adapter.py (PreInvocation invocationNum==0 prompt.submit normalization, /pact:pact-bootstrap claim, and /pact:pact-pin-memory rewrite)",
-        "python/tests/test_antigravity_board.py (PreInvocation live queue and MCP board message drain)"
+        "python/tests/test_antigravity_board.py (PreInvocation live MCP board message drain)"
       ]
     },
     "event.session.end": {
@@ -199,7 +199,8 @@
       "evidenceClass": "A",
       "status": "claimed",
       "witnesses": [
-        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage and granted to all personas)"
+        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage)",
+        "python/tests/test_install_antigravity.py (send_message granted to orchestrator, specialists, and read-only reviewers in compiled agents/*.md)"
       ]
     },
     "native.skills": {

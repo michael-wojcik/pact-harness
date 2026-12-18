@@ -23,12 +23,21 @@ FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 VALID_NAMESPACES: frozenset[str] = frozenset({"kimi-code", "antigravity"})
+PROJECT_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _validate_namespace(namespace: str) -> str:
     if not isinstance(namespace, str) or namespace not in VALID_NAMESPACES:
         raise ValueError(f"unsupported board namespace: {namespace!r}")
     return namespace
+
+
+def _validate_project_id(project_id: str) -> str:
+    if not isinstance(project_id, str) or PROJECT_ID_PATTERN.fullmatch(project_id) is None:
+        from .board import BoardError
+
+        raise BoardError("invalid_project", f"invalid board project_id: {project_id!r}")
+    return project_id
 
 
 def session_component(session_id: str) -> str:
@@ -44,13 +53,14 @@ def session_directory(
     *,
     namespace: str = "kimi-code",
 ) -> Path:
-    validated = _validate_namespace(namespace)
+    validated_namespace = _validate_namespace(namespace)
+    validated_project_id = _validate_project_id(project_id)
     return (
         Path(root)
-        / validated
+        / validated_namespace
         / "board"
         / "projects"
-        / project_id
+        / validated_project_id
         / "sessions"
         / session_component(session_id)
     )
@@ -94,7 +104,7 @@ def _dir_flags() -> int:
 
 
 def _file_flags(extra: int) -> int:
-    return extra | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    return extra | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _open_session_directory(project_fd: int, session_id: str) -> int:

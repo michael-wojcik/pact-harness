@@ -244,9 +244,17 @@ ANTIGRAVITY_TOOLS: dict[str, str] = {
 #: Every canonical PACT tool name this adapter maps onto (strictly within CANONICAL_TOOLS).
 CANONICAL_TOOL_NAMES: frozenset[str] = frozenset(ANTIGRAVITY_TOOLS.values()) | {"TaskStop"}
 
-#: Verified agy 1.6.0 PostToolUse result format for run_command (Probe C).
+#: Verified agy 1.6.0 PostToolUse result format for run_command (Probe C),
+#: tolerating truncation banners and negative signal exit codes (e.g. -1).
 _RUN_COMMAND_RESULT_RE = re.compile(
-    r"^Command exited with code (\d+)\.(?:\r?\n\r?\nCommand output:\r?\n([\s\S]*))?$"
+    r"^(?:The tool's output was truncated[\s\S]{0,600}?\n)?(?:Duration:[^\n]*\n)?"
+    r"Command exited with code (-?\d+)\.(?:\n(?:\n?Command output:\n)?([\s\S]*))?$"
+)
+
+#: OS-level root symlinks (macOS /tmp, /var, /etc; Linux /var/run) skipped when
+#: checking user ancestor symlinks outside the active workspace.
+_OS_ROOT_SYMLINKS: frozenset[Path] = frozenset(
+    {Path("/tmp"), Path("/var"), Path("/etc"), Path("/var/run")}
 )
 
 
@@ -284,6 +292,18 @@ def root_conversation_id(frame: Mapping[str, Any]) -> str | None:
     if raw is None:
         return None
     return sanitize_session_id(raw)
+
+
+def is_child_conversation(frame: Mapping[str, Any]) -> bool:
+    """True only when both ``conversationId`` and ``rootConversationId`` are non-empty and differ."""
+    raw_conv = _string(frame.get("conversationId"))
+    raw_root = _string(frame.get("rootConversationId"))
+    if raw_conv is None or raw_root is None:
+        return False
+    return (
+        raw_conv.strip() != raw_root.strip()
+        or sanitize_session_id(raw_conv) != sanitize_session_id(raw_root)
+    )
 
 
 def _now() -> str:
@@ -421,7 +441,7 @@ def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     )
     subagent_type = raw_subagent_type.strip() if raw_subagent_type is not None else None
     role = _string(spec.get("Role")) or _string(spec.get("role"))
-    name = role or _string(spec.get("Name")) or _string(spec.get("name"))
+    name = _string(spec.get("Name")) or _string(spec.get("name")) or role
     description = (
         _string(spec.get("Description"))
         or _string(spec.get("description"))
@@ -505,16 +525,26 @@ def _read_regular_file_for_simulation(
     *,
     base_dir: str | None = None,
     raise_on_symlink: bool = False,
+    strict: bool = False,
 ) -> str | None:
-    """Safely read a regular non-symlink file (<= 256 KiB) for multi-hunk simulation."""
+    """Safely read a regular non-symlink file (<= 256 KiB) for CLAUDE.md simulation.
+
+    When ``strict=True`` (used by ``write_file(Append=True)``), returns ``None``
+    ONLY when the target file does not exist (``ENOENT``), raising ``ValueError``
+    on symlinks (leaf or ancestor), non-regular files (FIFOs/dirs), files
+    exceeding ``_MAX_SIMULATION_FILE_BYTES``, unreadable files, or invalid UTF-8
+    so enforced PreToolUse fails closed without a ``Path.exists()`` TOCTOU race.
+    Non-``OSError`` ``BaseException``s (e.g. ``KeyboardInterrupt``) always close
+    the descriptor and re-raise.
+    """
     if not file_path or not file_path.strip():
         return None
     target = Path(file_path)
     if not target.is_absolute() and base_dir:
         target = Path(base_dir) / target
-    if target.is_symlink():
-        if raise_on_symlink:
-            raise ValueError(f"refusing Append simulation on symlinked CLAUDE.md: {target}")
+    if target.is_symlink() or _has_symlink_ancestor(target, base_dir):
+        if raise_on_symlink or strict:
+            raise ValueError(f"refusing simulation on symlinked CLAUDE.md: {target}")
         return None
     flags = (
         os.O_RDONLY
@@ -524,36 +554,68 @@ def _read_regular_file_for_simulation(
     try:
         fd = os.open(str(target), flags)
     except OSError as exc:
-        if raise_on_symlink and exc.errno == errno.ELOOP:
+        if exc.errno == errno.ELOOP:
+            if raise_on_symlink or strict:
+                raise ValueError(
+                    f"refusing simulation on symlinked CLAUDE.md: {target}"
+                ) from exc
+            return None
+        if exc.errno == errno.ENOENT:
+            return None
+        if strict:
             raise ValueError(
-                f"refusing Append simulation on symlinked CLAUDE.md: {target}"
+                f"refusing Append simulation on unreadable/non-regular CLAUDE.md: {target}: {exc}"
             ) from exc
         return None
+
+    fd_owned = True
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_SIMULATION_FILE_BYTES:
+        if not stat.S_ISREG(st.st_mode):
+            if strict:
+                raise ValueError(
+                    f"refusing Append simulation on non-regular CLAUDE.md: {target}"
+                )
+            return None
+        if st.st_size > _MAX_SIMULATION_FILE_BYTES:
+            if strict:
+                raise ValueError(
+                    f"refusing Append simulation on CLAUDE.md exceeding "
+                    f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
+                )
+            return None
+        fd_owned = False
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(_MAX_SIMULATION_FILE_BYTES + 1)
+    except ValueError:
+        raise
+    except OSError as exc:
+        if strict:
+            raise ValueError(
+                f"refusing Append simulation on unreadable CLAUDE.md: {target}: {exc}"
+            ) from exc
+        return None
+    finally:
+        if fd_owned:
             try:
                 os.close(fd)
             except OSError:
                 pass
-            return None
-        handle = os.fdopen(fd, "rb")
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        return None
-    try:
-        with handle:
-            raw = handle.read(_MAX_SIMULATION_FILE_BYTES + 1)
-    except OSError:
-        return None
+
     if len(raw) > _MAX_SIMULATION_FILE_BYTES:
+        if strict:
+            raise ValueError(
+                f"refusing Append simulation on CLAUDE.md exceeding "
+                f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
+            )
         return None
     try:
         text = raw.decode("utf-8")
-    except UnicodeDecodeError:
+    except UnicodeDecodeError as exc:
+        if strict:
+            raise ValueError(
+                f"refusing Append simulation on invalid UTF-8 CLAUDE.md: {target}"
+            ) from exc
         return None
     # Match Path.read_text()'s universal newline normalization used by vendored
     # pin_caps_gate.py / pin_staleness_gate.py so CRLF CLAUDE.md files match.
@@ -633,7 +695,9 @@ def _simulate_cumulative_edit(
     """
     if not _is_claude_md_target(file_path):
         return None
-    before = _read_regular_file_for_simulation(str(file_path), base_dir=base_dir)
+    before = _read_regular_file_for_simulation(
+        str(file_path), base_dir=base_dir, raise_on_symlink=True
+    )
     if before is None:
         return None
 
@@ -715,24 +779,36 @@ def _simulate_cumulative_edit(
     return before, current
 
 
-def _has_symlink_ancestor_within_workspace(
-    target: Path, base_dir: str | None
-) -> bool:
-    """True when any path component between workspace ``base_dir`` and ``target`` is a symlink."""
-    if not base_dir:
-        return False
-    workspace = Path(base_dir)
-    for anchor in (workspace, workspace.resolve()):
-        try:
-            rel = target.relative_to(anchor)
-        except ValueError:
+def _has_symlink_ancestor(target: Path, base_dir: str | None) -> bool:
+    """True when any path component leading to ``target`` is a symlink (inside or outside workspace)."""
+    if base_dir:
+        workspace = Path(base_dir)
+        for anchor in (workspace, workspace.resolve()):
+            try:
+                rel = target.relative_to(anchor)
+            except ValueError:
+                continue
+            current = anchor
+            for part in rel.parts:
+                current = current / part
+                if current.is_symlink():
+                    return True
+            return False
+
+    # Target lies outside workspace (or base_dir is unset): walk from root/cwd,
+    # skipping OS-standard root symlinks (/tmp, /var, /etc, /var/run).
+    if target.is_absolute():
+        current = Path(target.anchor)
+        parts = target.parts[1:]
+    else:
+        current = Path(".")
+        parts = target.parts
+    for part in parts:
+        current = current / part
+        if current in _OS_ROOT_SYMLINKS:
             continue
-        current = anchor
-        for part in rel.parts:
-            current = current / part
-            if current.is_symlink():
-                return True
-        return False
+        if current.is_symlink():
+            return True
     return False
 
 
@@ -744,9 +820,12 @@ def _apply_claude_md_append_simulation(
 ) -> None:
     """For PreToolUse write_file(..., Append=True) on CLAUDE.md, synthesize post-append content.
 
-    Raises ``ValueError`` if the target CLAUDE.md (or an ancestor inside the
-    workspace) is a symlink so enforced PreToolUse fails closed instead of
-    passing an unsimulated tail chunk past ``pin_caps_gate`` / ``pin_staleness_gate``.
+    Opens the target directly via ``O_NOFOLLOW | O_NONBLOCK`` (no ``exists()``
+    TOCTOU) and raises ``ValueError`` if ``CLAUDE.md`` (or any ancestor, inside
+    or outside workspace) is a symlink, non-regular file (FIFO/dir), exceeds
+    256 KiB, is unreadable, or contains invalid UTF-8 so enforced PreToolUse
+    fails closed instead of passing an unsimulated tail chunk past
+    ``pin_caps_gate`` / ``pin_staleness_gate``.
     """
     if raw_args.get("Append") is not True:
         return
@@ -758,22 +837,15 @@ def _apply_claude_md_append_simulation(
         return
 
     appended = _normalize_newlines(raw_content)
-    target = Path(file_path)
-    if not target.is_absolute() and base_dir:
-        target = Path(base_dir) / target
-    if target.is_symlink() or _has_symlink_ancestor_within_workspace(target, base_dir):
-        raise ValueError(f"refusing Append simulation on symlinked CLAUDE.md: {target}")
-    try:
-        exists = target.exists()
-    except OSError:
-        return
-    if not exists:
-        normalized_args["content"] = appended
-        return
     before = _read_regular_file_for_simulation(
-        file_path, base_dir=base_dir, raise_on_symlink=True
+        file_path,
+        base_dir=base_dir,
+        raise_on_symlink=True,
+        strict=True,
     )
     if before is None:
+        # Target CLAUDE.md does not exist yet (ENOENT).
+        normalized_args["content"] = appended
         return
     normalized_args["content"] = before + appended
 
@@ -803,7 +875,8 @@ def _post_tool_outcome(
             exit_code = int(match.group(1))
             body = match.group(2) if match.group(2) is not None else ""
             if exit_code != 0:
-                return "tool.fail", None, {"message": body or norm_raw, "exit_code": exit_code}
+                message = body if body.strip() else norm_raw
+                return "tool.fail", None, {"message": message, "exit_code": exit_code}
             return "tool.post", {"stdout": body, "interrupted": False}, None
         return "tool.post", {"stdout": norm_raw, "interrupted": False}, None
 
@@ -1004,9 +1077,7 @@ def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRe
 
     parent_conv_raw = _string(frame.get("parentConversationId"))
     parent_conv = parent_conv_raw.strip() if parent_conv_raw is not None else None
-    root_conv = root_conversation_id(frame)
-    conv_id = sanitize_session_id(frame.get("conversationId"))
-    is_child_by_root = root_conv is not None and conv_id != root_conv
+    is_child_by_root = is_child_conversation(frame)
     agent_type_raw = _string(frame.get("agentType"))
     agent_type = agent_type_raw.strip() if agent_type_raw is not None else None
     explicit_role_raw = _string(frame.get("role"))
@@ -1082,11 +1153,18 @@ def _event_id(
     spec: Mapping[str, Any] | None = None,
 ) -> str:
     tool_call = _object(frame.get("toolCall")) or {}
-    has_deterministic_id = (
-        _string(tool_call.get("id")) is not None
-        or _string(frame.get("event_id")) is not None
-        or _string(frame.get("timestamp")) is not None
-    )
+    is_tool_event = kind in ("tool.pre", "tool.post", "tool.fail", "agent.spawn.pre")
+    if is_tool_event:
+        has_deterministic_id = (
+            _string(tool_call.get("id")) is not None
+            or _string(frame.get("event_id")) is not None
+        )
+    else:
+        has_deterministic_id = (
+            _string(tool_call.get("id")) is not None
+            or _string(frame.get("event_id")) is not None
+            or _string(frame.get("timestamp")) is not None
+        )
     seed: list[Any] = [
         session_id,
         kind,
@@ -1103,6 +1181,7 @@ def _event_id(
         frame.get("timestamp"),
         tool_call.get("id"),
         tool_call.get("name"),
+        tool_call.get("args"),
         spec_index,
         spec,
     ]
@@ -1658,6 +1737,7 @@ __all__ = [
     "UNSUPPORTED_TOOLS",
     "AntigravityAdapter",
     "canonicalize_tool",
+    "is_child_conversation",
     "normalize_events",
     "normalize_tool_arguments",
     "root_conversation_id",

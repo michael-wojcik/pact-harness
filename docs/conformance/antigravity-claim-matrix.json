@@ -10,7 +10,7 @@
   },
   "capabilities": {
     "event.session.start": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1132",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1211",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -32,18 +32,18 @@
       "status": "declared-unsupported"
     },
     "event.prompt.submit": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1133",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1212",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
         "python/tests/test_antigravity_adapter.py (PreInvocation invocationNum==0 prompt.submit normalization, /pact:pact-bootstrap claim, and /pact:pact-pin-memory rewrite)",
-        "python/tests/test_antigravity_board.py (PreInvocation live queue and MCP board message drain)"
+        "python/tests/test_antigravity_board.py (PreInvocation live MCP board message drain)"
       ],
       "honestLimit": "Only PreInvocation with invocationNum==0 (or omitted) emits prompt.submit; follow-up model calls (invocationNum > 0) drain queued and board injectSteps without re-running prompt hooks.",
       "status": "claimed"
     },
     "event.tool.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1134",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1213",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -54,7 +54,7 @@
       "status": "claimed"
     },
     "event.tool.post": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1135",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1214",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -64,7 +64,7 @@
       "status": "claimed"
     },
     "event.tool.fail": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1136",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1215",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -74,7 +74,7 @@
       "status": "claimed"
     },
     "event.agent.spawn.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1137",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1216",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -150,7 +150,7 @@
       "status": "declared-unsupported"
     },
     "event.turn.stop": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1138",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1217",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -160,7 +160,7 @@
       "status": "claimed"
     },
     "control.tool.veto": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1140",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1219",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -172,7 +172,7 @@
       "status": "claimed"
     },
     "control.tool.ask": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1141",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1220",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -193,7 +193,7 @@
       "status": "declared-unsupported"
     },
     "control.turn.block": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1142",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1221",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -225,7 +225,7 @@
       "status": "declared-unsupported"
     },
     "ui.context.inject": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1144",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1223",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -236,7 +236,7 @@
       "status": "claimed"
     },
     "ui.notify": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1145",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1224",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -269,17 +269,18 @@
       "status": "declared-unsupported"
     },
     "native.messaging": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1150",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1229",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
-        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage and granted to all personas)"
+        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage)",
+        "python/tests/test_install_antigravity.py (send_message granted to orchestrator, specialists, and read-only reviewers in compiled agents/*.md)"
       ],
       "honestLimit": "Native send_message delivers directly at turn start without populating PACT_HOME/teams/<team>/inboxes/*.json (which remain static empty existence witnesses); durable board messages use MCP pact_message_* with hook drain/ack.",
       "status": "claimed"
     },
     "native.skills": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1151",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1230",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -289,7 +290,7 @@
       "status": "claimed"
     },
     "native.commands": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1152",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1231",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -300,7 +301,7 @@
       "status": "claimed"
     },
     "native.subagents.named": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1153",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1232",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [

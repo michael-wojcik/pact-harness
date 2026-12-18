@@ -100,6 +100,8 @@ def _write_bridge_team(
     *,
     session_id: str = "bridge-session",
     mirrored_by: str | None = "antigravity-bridge",
+    cwd: str | Path | None = None,
+    config_name: str | None = None,
     extra_entries: bool = True,
 ) -> Path:
     teams_dir = state_root / "teams"
@@ -107,20 +109,21 @@ def _write_bridge_team(
     team_dir.mkdir(parents=True, exist_ok=True)
     teams_dir.chmod(0o700)
     team_dir.chmod(0o700)
+    lead_member: dict[str, Any] = {
+        "agentId": f"team-lead@{team_name}",
+        "name": "team-lead",
+        "agentType": "team-lead",
+        "joinedAt": 1734500000000,
+        "backendType": "in-process",
+    }
+    if cwd is not None:
+        lead_member["cwd"] = str(cwd)
     payload: dict[str, Any] = {
-        "name": team_name,
+        "name": team_name if config_name is None else config_name,
         "createdAt": 1734500000000,
         "leadAgentId": f"team-lead@{team_name}",
         "leadSessionId": session_id,
-        "members": [
-            {
-                "agentId": f"team-lead@{team_name}",
-                "name": "team-lead",
-                "agentType": "team-lead",
-                "joinedAt": 1734500000000,
-                "backendType": "in-process",
-            }
-        ],
+        "members": [lead_member],
     }
     if mirrored_by is not None:
         payload["mirroredBy"] = mirrored_by
@@ -149,6 +152,7 @@ def hermetic_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for var in (
         "ANTIGRAVITY_APP_DATA_DIR",
         "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
         "ANTIGRAVITY_AGENT",
         "ANTIGRAVITY_PLUGIN_ROOT",
         "ANTIGRAVITY_SESSION_ID",
@@ -161,6 +165,9 @@ def hermetic_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_PLUGIN_ROOT",
         "PACT_ADAPTER",
+        "PACT_ANTIGRAVITY_WARM",
+        "PACT_PLUGIN_ROOT",
+        "PACT_TEST_MEMORY_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
@@ -589,7 +596,7 @@ def test_invalid_namespace_rejected_across_all_entrypoints(
     assert legacy_exc.value.code == "invalid_namespace"
 
     with pytest.raises(ValueError, match="unsupported board namespace"):
-        board_journal.session_directory(state_root, "proj", "s1", namespace=bad_namespace)
+        board_journal.session_directory(state_root, "a" * 64, "s1", namespace=bad_namespace)
 
     assert list(state_root.iterdir()) == []
 
@@ -602,18 +609,20 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
     state_root = tmp_path / "pact-home"
     options = ToolOptions(adapter_id="antigravity", state_root=state_root)
 
-    # Pre-seed two bridge-mirrored teams with leadSessionId differing from MCP session_id.
+    # Pre-seed two same-project bridge-mirrored teams with matching leadSessionId and cwd.
     first_config = _write_bridge_team(
         state_root,
         "session-abcd1234",
-        session_id="sanitized-abcd1234",
+        session_id="full-uuid-abcd1234",
         mirrored_by="antigravity-bridge",
+        cwd=project,
     )
     second_config = _write_bridge_team(
         state_root,
         "session-efgh5678",
-        session_id="sanitized-efgh5678",
+        session_id="full-uuid-efgh5678",
         mirrored_by="antigravity-bridge",
+        cwd=project,
     )
 
     created = _ok(
@@ -630,6 +639,10 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
     assert created["team"]["name"] == "session-abcd1234"
     marker = json.loads((state_root / "antigravity" / "legacy-project.json").read_text(encoding="utf-8"))
     assert marker["project_id"] == created["project_id"]
+    shared_lock = state_root / "pact-harness" / ".legacy-projection.lock"
+    assert shared_lock.is_file()
+    assert stat.S_IMODE(shared_lock.stat().st_mode) == 0o600
+    assert stat.S_IMODE(shared_lock.parent.stat().st_mode) == 0o700
 
     adopted_first = json.loads(first_config.read_text(encoding="utf-8"))
     assert adopted_first["leadSessionId"] == "full-uuid-abcd1234"
@@ -659,8 +672,9 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
     rb_config = _write_bridge_team(
         rb_state,
         "session-rollback",
-        session_id="pre-adoption-sid",
+        session_id="rollback-sid",
         mirrored_by="antigravity-bridge",
+        cwd=project,
     )
     before_bytes = rb_config.read_bytes()
 
@@ -673,7 +687,7 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
             "pact_team_create",
             {
                 "project_dir": str(project),
-                "session_id": "post-adoption-sid",
+                "session_id": "rollback-sid",
                 "team": "session-rollback",
             },
             ToolOptions(adapter_id="antigravity", state_root=rb_state),
@@ -751,7 +765,7 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
 
     # (E) Valid bridge mirror in teams/ PLUS any file in tasks/ -> legacy_root_unowned.
     state_tasks = tmp_path / "state-tasks"
-    _write_bridge_team(state_tasks, "session-valid")
+    _write_bridge_team(state_tasks, "session-valid", session_id="s1", cwd=project)
     task_dir = state_tasks / "tasks" / "session-valid"
     task_dir.mkdir(parents=True)
     (state_tasks / "tasks").chmod(0o700)
@@ -806,7 +820,7 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
 
     # (G) namespace="kimi-code" MUST still refuse an antigravity-bridge mirrored team!
     state_kimi_refuse = tmp_path / "state-kimi-refuse"
-    bridge_cfg = _write_bridge_team(state_kimi_refuse, "session-bridge-only")
+    bridge_cfg = _write_bridge_team(state_kimi_refuse, "session-bridge-only", session_id="s1", cwd=project)
     bridge_before = bridge_cfg.read_bytes()
     _error(
         call_board_tool(
@@ -818,6 +832,285 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     )
     assert bridge_cfg.read_bytes() == bridge_before
     assert not (state_kimi_refuse / "kimi-code" / "legacy-project.json").exists()
+
+
+def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project-owned"
+    other_project = tmp_path / "project-other"
+    project.mkdir()
+    other_project.mkdir()
+
+    # Cross-project cwd in bridge mirror -> legacy_root_unowned.
+    state_cross = tmp_path / "state-cross-project"
+    cross_cfg = _write_bridge_team(
+        state_cross, "session-cross", session_id="s1", cwd=other_project
+    )
+    cross_before = cross_cfg.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-cross"},
+            ToolOptions(adapter_id="antigravity", state_root=state_cross),
+        ),
+        "legacy_root_unowned",
+    )
+    assert cross_cfg.read_bytes() == cross_before
+
+    # Missing cwd / relative cwd / mismatched config name -> legacy_root_unowned.
+    for label, kwargs in (
+        ("missing-cwd", {"cwd": None}),
+        ("relative-cwd", {"cwd": "."}),
+        ("name-mismatch", {"cwd": project, "config_name": "other-name"}),
+    ):
+        state_case = tmp_path / f"state-{label}"
+        _write_bridge_team(state_case, "session-case", session_id="s1", **kwargs)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {"project_dir": str(project), "session_id": "s1", "team": "session-case"},
+                ToolOptions(adapter_id="antigravity", state_root=state_case),
+            ),
+            "legacy_root_unowned",
+        )
+
+    # Foreign regular file inside teams/<entry>/ -> legacy_root_unowned.
+    state_foreign_child = tmp_path / "state-foreign-child"
+    cfg_fc = _write_bridge_team(state_foreign_child, "session-fc", session_id="s1", cwd=project)
+    (cfg_fc.parent / "rogue.json").write_text('{"foreign":true}\n', encoding="utf-8")
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-fc"},
+            ToolOptions(adapter_id="antigravity", state_root=state_foreign_child),
+        ),
+        "legacy_root_unowned",
+    )
+
+    # Non-empty inbox witness inside teams/<entry>/inboxes/ -> legacy_root_unowned.
+    state_nonempty_inbox = tmp_path / "state-nonempty-inbox"
+    cfg_ni = _write_bridge_team(state_nonempty_inbox, "session-ni", session_id="s1", cwd=project)
+    inbox_path = cfg_ni.parent / "inboxes" / "team-lead.json"
+    inbox_path.write_text('{"name":"team-lead","messages":[{"text":"real"}]}\n', encoding="utf-8")
+    inbox_path.chmod(0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-ni"},
+            ToolOptions(adapter_id="antigravity", state_root=state_nonempty_inbox),
+        ),
+        "legacy_root_unowned",
+    )
+
+    # Symlink planted inside teams/<entry>/ and teams/<entry>/inboxes/ -> unsafe_state.
+    outside_target = tmp_path / "outside-target.json"
+    outside_target.write_text('{"messages":[]}\n', encoding="utf-8")
+
+    state_link_lock = tmp_path / "state-link-lock"
+    cfg_ll = _write_bridge_team(state_link_lock, "session-ll", session_id="s1", cwd=project)
+    (cfg_ll.parent / ".config.lock").unlink()
+    (cfg_ll.parent / ".config.lock").symlink_to(outside_target)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-ll"},
+            ToolOptions(adapter_id="antigravity", state_root=state_link_lock),
+        ),
+        "unsafe_state",
+    )
+
+    state_link_inbox = tmp_path / "state-link-inbox"
+    cfg_li = _write_bridge_team(state_link_inbox, "session-li", session_id="s1", cwd=project)
+    (cfg_li.parent / "inboxes" / "escape.json").symlink_to(outside_target)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-li"},
+            ToolOptions(adapter_id="antigravity", state_root=state_link_inbox),
+        ),
+        "unsafe_state",
+    )
+
+
+def test_bridge_config_overwrite_refuses_cross_session_lead_session_id_mismatch(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project-mismatch-sid"
+    project.mkdir()
+    state_root = tmp_path / "state-mismatch-sid"
+    bridge_cfg = _write_bridge_team(
+        state_root,
+        "session-same-team",
+        session_id="session-alpha",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    before_bytes = bridge_cfg.read_bytes()
+
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "session-beta",
+                "team": "session-same-team",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=state_root),
+        ),
+        "malformed_state",
+    )
+    assert bridge_cfg.read_bytes() == before_bytes
+    assert not (state_root / "antigravity" / "legacy-project.json").exists()
+
+
+def test_cross_namespace_legacy_root_binding_refuses_with_legacy_project_conflict(
+    tmp_path: Path,
+) -> None:
+    project_a = tmp_path / "project-a"
+    project_b = tmp_path / "project-b"
+    project_a.mkdir()
+    project_b.mkdir()
+
+    # Kimi binds state_root first -> Antigravity refused on both different and same project.
+    kimi_first = tmp_path / "state-kimi-first"
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project_a), "session_id": "s1", "team": "pact-kimi"},
+            ToolOptions(adapter_id="kimi-code", state_root=kimi_first),
+        )
+    )
+    kimi_marker_before = (kimi_first / "kimi-code" / "legacy-project.json").read_bytes()
+    for candidate_project in (project_b, project_a):
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {"project_dir": str(candidate_project), "session_id": "s2", "team": "pact-ag"},
+                ToolOptions(adapter_id="antigravity", state_root=kimi_first),
+            ),
+            "legacy_project_conflict",
+        )
+    assert (kimi_first / "kimi-code" / "legacy-project.json").read_bytes() == kimi_marker_before
+    assert not (kimi_first / "antigravity" / "legacy-project.json").exists()
+
+    # Antigravity binds state_root first -> Kimi refused with legacy_project_conflict.
+    ag_first = tmp_path / "state-ag-first"
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project_a), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=ag_first),
+        )
+    )
+    ag_marker_before = (ag_first / "antigravity" / "legacy-project.json").read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project_b), "session_id": "s2", "team": "pact-kimi"},
+            ToolOptions(adapter_id="kimi-code", state_root=ag_first),
+        ),
+        "legacy_project_conflict",
+    )
+    assert (ag_first / "antigravity" / "legacy-project.json").read_bytes() == ag_marker_before
+    assert not (ag_first / "kimi-code" / "legacy-project.json").exists()
+
+
+def test_fifo_at_bridge_config_or_board_state_fails_immediately_with_unsafe_state(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project-fifo"
+    project.mkdir()
+
+    # Planted FIFO at teams/<entry>/config.json must fail non-blocking via O_NONBLOCK.
+    state_fifo_cfg = tmp_path / "state-fifo-cfg"
+    team_dir = state_fifo_cfg / "teams" / "session-fifo"
+    team_dir.mkdir(parents=True)
+    (state_fifo_cfg / "teams").chmod(0o700)
+    team_dir.chmod(0o700)
+    os.mkfifo(team_dir / "config.json", 0o600)
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "session-fifo"},
+            ToolOptions(adapter_id="antigravity", state_root=state_fifo_cfg),
+        ),
+        "unsafe_state",
+    )
+
+    # Planted FIFO at board state.json must also fail immediately with unsafe_state.
+    state_fifo_board = tmp_path / "state-fifo-board"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_fifo_board)
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            options,
+        )
+    )
+    state_file = (
+        state_fifo_board
+        / "antigravity"
+        / "board"
+        / "projects"
+        / created["project_id"]
+        / "state.json"
+    )
+    state_file.unlink()
+    os.mkfifo(state_file, 0o600)
+    lead = {
+        "project_dir": str(project),
+        "session_id": "s1",
+        "team": "pact-ag",
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    _error(call_board_tool("pact_team_get", lead, options), "unsafe_state")
+
+
+@pytest.mark.parametrize(
+    "bad_project_id",
+    [
+        "../escape",
+        "short",
+        "A" * 64,
+        "g" * 64,
+        "0" * 63,
+        "0" * 65,
+        "",
+        None,
+    ],
+)
+def test_board_journal_session_directory_rejects_malformed_project_id(
+    tmp_path: Path, bad_project_id: Any
+) -> None:
+    with pytest.raises(BoardError) as exc:
+        board_journal.session_directory(
+            tmp_path, bad_project_id, "session-1", namespace="antigravity"
+        )
+    assert exc.value.code == "invalid_project"
+
+    valid_id = "0123456789abcdef" * 4
+    resolved = board_journal.session_directory(
+        tmp_path, valid_id, "session-1", namespace="antigravity"
+    )
+    assert resolved.parent.parent.name == valid_id
+
+
+def test_call_board_tool_rejects_unknown_adapter_namespace(tmp_path: Path) -> None:
+    project = tmp_path / "project-unknown-adapter"
+    project.mkdir()
+    state_root = tmp_path / "state-unknown-adapter"
+    state_root.mkdir()
+    for bad_adapter in ("dsh", "unknown-host"):
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {"project_dir": str(project), "session_id": "s1", "team": "pact-test"},
+                ToolOptions(adapter_id=bad_adapter, state_root=state_root),
+            ),
+            "invalid_namespace",
+        )
+    assert list(state_root.iterdir()) == []
 
 
 def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespace(
@@ -1103,6 +1396,22 @@ def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flu
         "cwd": str(project),
         "workspacePaths": [str(project)],
     }
+
+    # (4a) Simulated PostInvocation stdout flush() failure MUST leave message unacked!
+    class _BrokenFlushStdout(io.StringIO):
+        def flush(self) -> None:
+            raise BrokenPipeError("simulated PostInvocation stdout flush failure")
+
+    with pytest.raises(BrokenPipeError):
+        run_cli_hook(
+            ["--config", str(cfg_path), "--event", "PostInvocation"],
+            stdin=io.StringIO(json.dumps(post_frame)),
+            stdout=_BrokenFlushStdout(),
+            stderr=io.StringIO(),
+        )
+    still_unread_post = _ok(call_board_tool("pact_message_list", coder, options))["messages"]
+    assert [m["id"] for m in still_unread_post] == [msg_post["id"]]
+
     out_post = io.StringIO()
     assert (
         run_cli_hook(

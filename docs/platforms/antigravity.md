@@ -101,20 +101,25 @@ pact doctor --adapter antigravity
 - `agy plugin validate --strict` exits `0` with **0 errors and 0 warnings**.
 - `agy plugin list` surfaces **`34 skills`**, **`13 agents`** (1 orchestrator +
   12 specialists), and **0 external symlinks** under `skills/`.
-- `pact doctor --adapter antigravity` checks:
+- `pact doctor --adapter antigravity` inspects the **global** plugin install
+  (`~/.gemini/config/plugins/pact`, or `$ANTIGRAVITY_CONFIG_DIR/plugins/pact`;
+  verify workspace installs with `agy plugin validate --strict .agents/plugins/pact`)
+  and checks:
   - derived Tier T2, vendored registry counts, applicability, and event coverage;
   - all 4 conformance matrices (`antigravity-gate-matrix.json`,
     `antigravity-tool-catalog.json`, `antigravity-claim-matrix.json`,
     `antigravity-witness-bindings.json`) plus `antigravity-parity-matrix.json`;
-  - installed plugin health (`plugin.json`, 6-event `hooks.json`,
-    `pact-config.json` vs activation drift, `mcp_config.json` live 19-tool MCP
-    catalog parity, and zero symlinks under `skills/`);
+  - installed global plugin health (`plugin.json`, 6-event `hooks.json`,
+    `pact-config.json` vs activation drift, honoring `pact-config.json`
+    `stateRoot` unless `--state-root` is passed, `mcp_config.json` live bounded
+    subprocess `initialize` + `tools/list` 19-tool MCP probe, and zero symlinks
+    under `skills/`);
   - warm worker tree-identity staleness (`worker_identity`);
   - `antigravity-activation.json` opened via `O_DIRECTORY | O_NOFOLLOW` and
     `O_NOFOLLOW | O_NONBLOCK` (`S_ISREG`, 64 KiB cap, allowlisted field
-    projection), reporting oversized, corrupt UTF-8/JSON, and non-object
-    activation files as doctor **errors** (exit `1`, `F-11`) while treating an
-    absent file cleanly.
+    projection), reporting oversized, unreadable (`EACCES`/`ENXIO`), corrupt
+    UTF-8/JSON, and non-object activation files as doctor **errors** (exit `1`,
+    `F-11`) while treating an absent file cleanly.
 
 ## Uninstall
 
@@ -265,7 +270,7 @@ covering 10/10 `MUTATING_TOOLS` with 0 `DECLARED_UPSTREAM_ONLY` collisions).
 | `grep_search` | `Grep` | `Query` → `pattern`, `SearchPath` → `path` |
 | `google_search` | `WebSearch` | `queries` → space-joined `query` |
 | `read_url_content` | `WebFetch` | `Url` → `url` |
-| `lookup_skill` / `lookup_skills` | `Skill` | `skill_name` / first `skill_names` entry → `skill` |
+| `lookup_skill` / `lookup_skills` | `Skill` | `skill_name` / first `skill_names` entry → `skill` (note: live `agy 1.6.0` sessions trigger `pin_marker_writer` via `PreInvocation` slash-command rewrite on `/pact-pin-memory`, `/pact:pact-pin-memory`, `/pact-prune-memory`, and `/pact:pact-prune-memory`; `PostToolUse:Skill` fires only via these legacy IDE aliases) |
 
 ## Generalized MCP PACT Board & CLI state root
 
@@ -303,18 +308,24 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
 
 ## Enforcement mode, warm worker, and fail-closed `PreToolUse`
 
-A fresh install writes `pact-config.json` with:
+A fresh global install writes `pact-config.json` with:
 
 ```json
 {
-  "schemaVersion": 1,
-  "mode": "shadow",
+  "defaultRole": "unknown",
   "enforceGates": ["git_commit_check"],
   "gates": {},
-  "defaultRole": "unknown",
+  "mode": "shadow",
+  "pluginRoot": "/path/to/pact-harness/vendor/pact-plugin/pact-plugin",
+  "python": "/path/to/python3.12",
+  "schemaVersion": 1,
   "warmWorker": true
 }
 ```
+
+Portable workspace installs omit `pluginRoot` and default `"python"` to
+`"python3"` (unless `--python` is passed); optional `"stateRoot"` and
+`"warmSocket"` keys are emitted when configured.
 
 Mode resolution matches DSH and `conformance/gates.py`:
 
@@ -336,18 +347,27 @@ Mode resolution matches DSH and `conformance/gates.py`:
 Because `agy 1.6.0` plugin `sidecars` are not launched in `--no-server` mode
 (`Probe E1/E2`), the bridge uses a lazy detached warm worker by default
 (`warmWorker: true`, opt-out via `"warmWorker": false` or
-`PACT_ANTIGRAVITY_WARM=0`) bound to `<state_root>/pact-harness/antigravity.sock`
-(mode `0600`, inside a `0700` dir checked component-by-component with
+`PACT_ANTIGRAVITY_WARM=0`) bound to a per-plugin Unix socket
+`<state_root>/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock`
+(or legacy `<state_root>/pact-harness/antigravity.sock` when no `pluginRoot`
+is scoped; mode `0600`, inside a `0700` dir checked component-by-component with
 `O_DIRECTORY | O_NOFOLLOW`, `F-26`, and UID ownership verified):
 
 - On first call when no worker is listening, the bridge acquires
   `.antigravity-worker.start.lock`, spawns detached `pact serve` with
-  `stdin/stdout/stderr = os.devnull` and `setsid=True` (never holding
-  Antigravity's stdout pipe open), and polls `ping`.
+  `--idle-timeout 600` (so idle workers exit cleanly after 10 minutes instead
+  of lingering indefinitely), `stdin/stdout/stderr = os.devnull`, and
+  `setsid=True` (never holding Antigravity's stdout pipe open), and polls
+  `ping`.
+- If the resolved Unix socket path exceeds the portable `AF_UNIX` `sun_path`
+  budget (`> 100` UTF-8 bytes), the bridge skips warm-worker spawn immediately
+  and falls back cleanly to cold `engine.evaluate()` without stalling on
+  `bind()` errors.
 - On `stale-tree` error from `worker_identity`, the bridge respawns the worker
   **once** against the current `pluginRoot`, falling back cleanly to cold
   `engine.evaluate()` if respawn fails.
 - `pact doctor --adapter antigravity` runs `worker_identity.stale_worker_findings()`
+  across both `ag-<hash12>.sock` and legacy `antigravity.sock` identity records
   and warns if a live Antigravity worker outlived its `hooks/**` tree.
 
 ### Fail-closed `PreToolUse` (`F-02`, `F-25`, `F-27`)
