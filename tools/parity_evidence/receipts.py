@@ -1491,7 +1491,67 @@ _RUNNER_REPORTING_STAGING = False
 _RUNNER_ORDINARY_COMMIT = False
 _RUNNER_REPORTING_TEXT = None
 _RUNNER_REPORTING_ERROR = None
+_RUNNER_DELIVERY_UNRECOVERABLE = False
 _RUNNER_FAILSAFE_CLEANUP_JSON = '{"ownedGroupVerified": false, "processCleanupFailed": true, "runnerError": "runner reporting failed; cleanup failure could not be serialized"}\n'
+
+class _RunnerDeliveryObserver:
+    """Account for bytes handed to the active text stdout during one emission.
+
+    This wraps only Python-level stdout writes at the embedded reporting seam.
+    A zero-length write leaves the stream untouched and may be retried.  Any
+    positive/short/None/malformed count, or a write/flush exception raised by
+    the underlying stream, is ambiguous or irreversible: no retry or cleanup
+    document may be appended after it.  Direct fd/other-stream writes are not
+    observable here and are handled conservatively by the result checks.
+    """
+    def __init__(self, stream, expected_length):
+        self._stream = stream
+        self._expected_length = expected_length
+        self.forwarded = 0
+        self.write_calls = 0
+        self.flush_calls = 0
+        self.ambiguous = False
+        self.full_flushed = False
+
+    def write(self, text):
+        self.write_calls += 1
+        try:
+            written = self._stream.write(text)
+        except BaseException:
+            self.ambiguous = True
+            raise
+        if type(written) is not int or written < 0 or written > len(text):
+            self.ambiguous = True
+            return written
+        self.forwarded += written
+        if 0 < written < len(text):
+            self.ambiguous = True
+        return written
+
+    def flush(self):
+        self.flush_calls += 1
+        try:
+            result = self._stream.flush()
+        except BaseException:
+            self.ambiguous = True
+            raise
+        # Text stream flush conventionally returns None.  Any non-None
+        # return is treated as an unconfirmed flush, never as success.
+        if result is not None:
+            self.ambiguous = True
+        if not self.ambiguous and self.forwarded == self._expected_length:
+            self.full_flushed = True
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def confirmed(self):
+        return (not self.ambiguous and self.write_calls > 0
+                and self.forwarded == self._expected_length and self.full_flushed)
+
+    def touched(self):
+        return self.forwarded > 0 or self.ambiguous
 
 def _serialize_runner_payload(payload, *, attempts):
     """Serialize to text only; no bytes are committed to stdout here.
@@ -1522,7 +1582,8 @@ def _write_runner_text(text):
         return False
     written = sys.stdout.write(text)
     sys.stdout.flush()
-    return written is None or written == len(text)
+    # None/boolean/short/overlong counts do not confirm a complete write.
+    return type(written) is int and written == len(text)
 
 def _emit_runner_payload(payload):
     """Serialize/write behind one function; authority mode stages in memory."""
@@ -1569,8 +1630,19 @@ def _runner_stage_payload(payload):
         _RUNNER_REPORTING_STAGING = False
 
 def _emit_cleanup_runner_payload(payload):
-    """Commit exactly one cleanup-failure document; never an ordinary result."""
+    """Commit at most one cleanup-failure document; never append after bytes.
+
+    Returns True only after a successfully flushed complete forward.  Rejected
+    or raised attempts with zero observed bytes may retry up to the finite
+    bound.  Partial/short/None/ambiguous deliveries and false-success results
+    return explicit False without a second write; the authority maps that to
+    reserved exit 86.  The checked direct failsafe is used only while stdout
+    is still known untouched after exhausting the bounded writer seam.
+    """
     global _RUNNER_REPORTING_STAGING, _RUNNER_REPORTING_TEXT, _RUNNER_REPORTING_ERROR
+    global _RUNNER_DELIVERY_UNRECOVERABLE
+    if _RUNNER_DELIVERY_UNRECOVERABLE:
+        return False
     _RUNNER_REPORTING_TEXT = None
     _RUNNER_REPORTING_ERROR = None
     _RUNNER_REPORTING_STAGING = True
@@ -1588,20 +1660,54 @@ def _emit_cleanup_runner_payload(payload):
         # cleanup failure into silence or into ordinary output.  This literal
         # is valid one-line JSON and conservatively reports unproven ownership.
         text = _RUNNER_FAILSAFE_CLEANUP_JSON
-    for _attempt in range(8):
-        try:
-            _write_runner_text(text)
-            return True
-        except BaseException:
-            continue
-    # Last-resort structured cleanup document if the writer seam itself is
-    # faulted; conservative unproven ownership, never silence or ordinary data.
+    previous_stdout = sys.stdout
+    observer = _RunnerDeliveryObserver(previous_stdout, len(text))
+    sys.stdout = observer
     try:
-        sys.stdout.write(_RUNNER_FAILSAFE_CLEANUP_JSON)
-        sys.stdout.flush()
-        return True
-    except BaseException:
-        return False
+        for _attempt in range(8):
+            try:
+                delivered = _write_runner_text(text)
+            except BaseException as exc:
+                delivered = False
+                _RUNNER_REPORTING_ERROR = exc
+            if delivered is True and observer.confirmed():
+                return True
+            if observer.touched():
+                _RUNNER_DELIVERY_UNRECOVERABLE = True
+                if _RUNNER_REPORTING_ERROR is None:
+                    _RUNNER_REPORTING_ERROR = RuntimeError("cleanup document delivery was partial or ambiguous; no further output may be appended")
+                return False
+            if delivered is True:
+                # A successful seam result with no forwarded bytes is not a
+                # confirmed delivery and is never retried as if rejected.
+                # stdout is nevertheless known untouched, so leave the seam
+                # and let the checked direct failsafe below decide delivery.
+                _RUNNER_REPORTING_ERROR = RuntimeError("runner writer seam reported success without forwarding the complete staged cleanup document")
+                break
+        # All bounded attempts were rejected/raised (or falsely claimed
+        # success) while stdout remained known untouched.
+    finally:
+        sys.stdout = previous_stdout
+    parent_observer = previous_stdout
+    fallback_text = _RUNNER_FAILSAFE_CLEANUP_JSON
+    fallback_observer = _RunnerDeliveryObserver(parent_observer, len(fallback_text))
+    sys.stdout = fallback_observer
+    try:
+        try:
+            written = sys.stdout.write(fallback_text)
+            sys.stdout.flush()
+            if type(written) is int and written == len(fallback_text) and fallback_observer.confirmed():
+                return True
+            if fallback_observer.touched():
+                _RUNNER_DELIVERY_UNRECOVERABLE = True
+            return False
+        except BaseException as exc:
+            _RUNNER_REPORTING_ERROR = exc
+            if fallback_observer.touched():
+                _RUNNER_DELIVERY_UNRECOVERABLE = True
+            return False
+    finally:
+        sys.stdout = parent_observer
 
 def _block_runner_sigterm():
     # Critical reporting/classification guard: keep SIGTERM kernel-pending so
@@ -1645,6 +1751,8 @@ def _main_exit_code():
 # classifies before committing either ordinary success or ordinary error;
 # pending/deferred handled termination or lost ownership proof discards the
 # ordinary candidate and emits exactly one cleanup-failure document (exit 86).
+    global _RUNNER_ORDINARY_COMMIT, _RUNNER_DELIVERY_UNRECOVERABLE
+    _RUNNER_DELIVERY_UNRECOVERABLE = False
     import contextlib
     import io
     import traceback
@@ -1701,24 +1809,62 @@ def _main_exit_code():
             err.owned_group_verified = proof_available
             return _report_cleanup_failure(err, ordinary_tb)
         classification_stage = "committing ordinary output"
-        global _RUNNER_ORDINARY_COMMIT
         _RUNNER_ORDINARY_COMMIT = True
+        previous_stdout = sys.stdout
+        delivery_observer = _RunnerDeliveryObserver(previous_stdout, len(candidate_text))
+        sys.stdout = delivery_observer
+        delivery_error = None
+        confirmed_delivery = False
+        last_write_error = None
         try:
-            committed = _write_runner_text(candidate_text)
-        except BaseException as exc:
-            err = ProcessCleanupError("runner reporting failed while committing ordinary output (%s: %s); cleanup failure is reported" % (type(exc).__name__, exc))
-            err.owned_group_verified = _runner_safe_reporting_proof()
-            err.__cause__ = exc
-            return _report_cleanup_failure(err, ordinary_tb)
+            try:
+                for _attempt in range(8):
+                    try:
+                        committed = _write_runner_text(candidate_text)
+                        attempt_error = None
+                    except BaseException as exc:
+                        committed = None
+                        attempt_error = exc
+                        last_write_error = exc
+                    if committed is True and delivery_observer.confirmed():
+                        confirmed_delivery = True
+                        break
+                    if delivery_observer.touched():
+                        _RUNNER_DELIVERY_UNRECOVERABLE = True
+                        if attempt_error is not None:
+                            delivery_error = ProcessCleanupError(
+                                "runner reporting failed while committing ordinary output (%s: %s); output bytes were already forwarded or delivery became ambiguous, the ordinary result is rejected, and no cleanup document may be appended: cleanup failure is reported"
+                                % (type(attempt_error).__name__, attempt_error))
+                            delivery_error.__cause__ = attempt_error
+                        else:
+                            delivery_error = ProcessCleanupError(
+                                "runner reporting failed while committing ordinary output: only %d of %d characters were observed as forwarded and delivery was not confirmed; the ordinary result is rejected and no cleanup document may be appended: cleanup failure is reported"
+                                % (delivery_observer.forwarded, len(candidate_text)))
+                        break
+                    # Observed zero forwarded bytes, no ambiguity: stdout is
+                    # still untouched at this seam, so bounded retry is safe.
+                    if _runner_termination_observed() is True:
+                        delivery_error = ProcessCleanupError("runner handled SIGTERM was observed during the ordinary output commit seam; ordinary output was withheld and cleanup failure is reported")
+                        break
+                    if committed is True:
+                        delivery_error = ProcessCleanupError("runner reporting failed while committing ordinary output: the writer seam reported success without a confirmed complete forwarded and flushed staged document; cleanup failure is reported")
+                        break
+                if not confirmed_delivery and delivery_error is None:
+                    if last_write_error is not None:
+                        delivery_error = ProcessCleanupError("runner reporting failed while committing ordinary output (%s: %s); cleanup failure is reported" % (type(last_write_error).__name__, last_write_error))
+                        delivery_error.__cause__ = last_write_error
+                    else:
+                        delivery_error = ProcessCleanupError("runner reporting failed while committing ordinary output: the staged write did not complete; cleanup failure is reported")
+            except BaseException as exc:
+                delivery_error = ProcessCleanupError("runner reporting failed while committing ordinary output (unexpected %s: %s); cleanup failure is reported" % (type(exc).__name__, exc))
+                delivery_error.__cause__ = exc
+            if delivery_error is not None:
+                delivery_error.owned_group_verified = _runner_safe_reporting_proof()
         finally:
+            sys.stdout = previous_stdout
             _RUNNER_ORDINARY_COMMIT = False
-        if committed is not True:
-            if _runner_termination_observed() is True:
-                err = ProcessCleanupError("runner handled SIGTERM was observed during the ordinary output commit seam; ordinary output was withheld and cleanup failure is reported")
-            else:
-                err = ProcessCleanupError("runner reporting failed while committing ordinary output: the staged write did not complete; cleanup failure is reported")
-            err.owned_group_verified = _runner_safe_reporting_proof()
-            return _report_cleanup_failure(err, ordinary_tb)
+        if delivery_error is not None:
+            return _report_cleanup_failure(delivery_error, ordinary_tb)
         return 0
     except ProcessCleanupError as exc:
         return _report_cleanup_failure(exc, traceback.format_exc())

@@ -2699,19 +2699,26 @@ export function wire(ctx, settings, deps) {
     const envelope = await ask(deps, settings, event);
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const block = decisions.blockOf(directives);
+    // F-R17-SEC-01: a diagnostic-only shadow block must not hide a later
+    // enforced block. Enforce the first enforced block in emitted order; only
+    // when none is enforced does the first visible shadow block diagnose.
+    const enforcedBlock = directives.find(
+      (directive) => directive?.kind === 'block'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
     const messages = decisions
       .injectionsOf(directives)
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
+    if (enforcedBlock) {
+      return {
+        kind: 'block',
+        feedback: [{ type: 'text', text: enforcedBlock.reason }],
+        additionalContexts: messages,
+      };
+    }
     if (block) {
       const gate = decisions.directiveGate(block);
-      if (decisions.shouldEnforce(gate, settings)) {
-        return {
-          kind: 'block',
-          feedback: [{ type: 'text', text: block.reason }],
-          additionalContexts: messages,
-        };
-      }
       deps.logger?.warn?.(
         `pact-dsh: PACT would have blocked the tool result (${gate ?? 'unknown gate'}): ${block.reason}`,
       );
@@ -2733,7 +2740,14 @@ export function wire(ctx, settings, deps) {
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const refusal = decisions.refusalOf(directives);
     const refusalGate = decisions.directiveGate(refusal);
-    if (refusal && decisions.shouldEnforce(refusalGate, settings)) {
+    // Every enforced deny is authoritative, regardless of an earlier shadowed
+    // deny (the same rule decidePre applies). The first shadow refusal is only
+    // the diagnostic when no enforced refusal exists.
+    const enforcedRefusal = directives.find(
+      (directive) => directive?.kind === 'deny'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
+    if (enforcedRefusal) {
       return { kind: 'reject' };
     }
     if (refusal) {
@@ -3088,9 +3102,14 @@ export function wire(ctx, settings, deps) {
         }));
       }
     }
-    const block = decisions.blockOf(decisions.visibleDirectives(envelope.directives ?? [], settings));
-    if (block && decisions.shouldEnforce(decisions.directiveGate(block), settings)) {
-      const gate = decisions.directiveGate(block);
+    const visible = decisions.visibleDirectives(envelope.directives ?? [], settings);
+    const enforcedBlock = visible.find(
+      (directive) => directive?.kind === 'block'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
+    const block = decisions.blockOf(visible);
+    if (enforcedBlock) {
+      const gate = decisions.directiveGate(enforcedBlock);
       if (stopHookActive) {
         deps.logger?.warn?.('pact-dsh: turn-end steer suppressed: adapter already continued this turn ' + JSON.stringify({
           code: 'TURN_STEER_LOOP_GUARD', gate: gate ?? null,
@@ -3104,7 +3123,7 @@ export function wire(ctx, settings, deps) {
         }));
         return;
       }
-      const boundedReason = decisions.boundAdvisoryText(block.reason, decisions.ADVISORY_TEXT_MAX_CHARS);
+      const boundedReason = decisions.boundAdvisoryText(enforcedBlock.reason, decisions.ADVISORY_TEXT_MAX_CHARS);
       try {
         await steer.call(agent, deps.makeMessage(boundedReason));
         if (sessionId && turnKey) turnSteerState.set(sessionId, { turnKey, steered: true });

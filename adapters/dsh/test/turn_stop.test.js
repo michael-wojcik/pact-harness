@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -743,4 +744,376 @@ test('preexecute_turn_stop_honors_only_an_enforced_origin_without_stealing_unrel
   assert.equal(noDeny.injected.length, 1);
   assert.deepEqual(noDeny.warnings, []);
   assert.equal(JSON.stringify(noDeny.injected).includes('PACT_TURN_STOP_GUIDANCE'), false);
+});
+
+test('r17c_turn_stop_gate_blank_set_is_explicit_shared_and_preserves_raw_nonblank', async (t) => {
+  const expected = [
+    0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
+    0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
+    0x0085, 0x00A0, 0x1680,
+    0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+    0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+    0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+  ];
+  assert.equal(expected.length, 30);
+  assert.equal(Object.isFrozen(decisions.TURN_STOP_GATE_WHITESPACE_CODE_POINTS), true);
+  assert.deepEqual([...decisions.TURN_STOP_GATE_WHITESPACE_CODE_POINTS], expected);
+  assert.equal(decisions.isBlankTurnStopGate(''), true);
+  for (const point of expected) {
+    const gate = String.fromCodePoint(point);
+    assert.equal(decisions.isBlankTurnStopGate(gate), true, 'blank U+' + point.toString(16).padStart(4, '0'));
+    const checked = decisions.validateEnvelope(v2([turnStop('x', { gate })]));
+    assert.equal(checked.ok, false, 'blank gate must reject U+' + point.toString(16).padStart(4, '0'));
+    assert.match(checked.reason, /gate must not be blank/);
+    assert.equal(decisions.turnStopOf(v2([turnStop('x', { gate })])), null);
+  }
+  const allBlank = expected.map((point) => String.fromCodePoint(point)).join('');
+  assert.equal(decisions.isBlankTurnStopGate(allBlank), true);
+  assert.equal(decisions.validateEnvelope(v2([turnStop('x', { gate: allBlank + '\n\t' })])).ok, false);
+  assert.equal(decisions.isBlankTurnStopGate('\u200B'), false, 'zero-width space is not whitespace in the shared set');
+  assert.equal(decisions.isBlankTurnStopGate(' \u200B '), false);
+  assert.equal(decisions.isBlankTurnStopGate('\u0001'), false, 'non-whitespace controls are nonblank');
+
+  const mixed = ' \uFEFFacceptance_stall_launcher\u200B😀\u001C ';
+  const sanitized = ' \uFEFFacceptance_stall_launcher\u200B😀 ';
+  for (const raw of ['\u200B', '\u0001', mixed, ' g'.repeat(100), '😀'.repeat(200)]) {
+    const env = v2([turnStop('nonblank', { gate: raw })]);
+    const checked = decisions.validateEnvelope(env);
+    assert.equal(checked.ok, true, JSON.stringify(raw));
+    assert.equal(decisions.turnStopOf(env).gate, raw, 'validated attribution is preserved byte-for-byte');
+    assert.equal(decisions.boundAdvisoryText(mixed, decisions.TURN_STOP_GATE_MAX_CHARS), sanitized);
+  }
+  const mixedEnv = v2([turnStop('mixed stop', { gate: mixed })]);
+  assert.deepEqual(decisions.turnStopAttribution(mixedEnv), { hook: hookMeta.hook, gate: sanitized });
+  assert.ok(decisions.turnStopGuidance(mixed, decisions.turnStopAttribution(mixedEnv)).includes('(gate: ' + sanitized + ')'));
+  // Admission is whitespace-only, while bounded advisory rendering keeps the
+  // existing control-character sanitizer. A gate made only of non-whitespace
+  // controls is policy-addressable by its raw value but sanitizes to empty.
+  const controlEnv = v2([turnStop('control stop', { gate: '\u0001' })]);
+  assert.deepEqual(decisions.turnStopOf(controlEnv), { continue: false, stopReason: 'control stop', gate: '\u0001' });
+  assert.deepEqual(decisions.turnStopAttribution(controlEnv), { hook: hookMeta.hook, gate: '' });
+  assert.equal(decisions.turnStopGuidance('control', decisions.turnStopAttribution(controlEnv)).includes('(gate:'), false);
+
+  // Policy indexes the raw validated attribution, not a trimmed/sanitized gate.
+  const hook = 'merge_guard_pre,acceptance_stall_launcher';
+  const meta = { hook, event: 'tool.pre', adapter: 'dsh' };
+  const rawEnv = v2([deny('merge denied'), turnStop('MIXED STOP', { gate: mixed })], meta);
+  const adapter = makeWire(t, {
+    mode: 'enforce',
+    gates: { [mixed]: 'enforce', [sanitized]: 'shadow', acceptance_stall_launcher: 'shadow' },
+    envelope: rawEnv,
+  });
+  assert.equal(decisions.modeOf(mixed, adapter.settings), 'enforce');
+  assert.equal(decisions.modeOf(sanitized, adapter.settings), 'shadow');
+  assert.equal(decisions.modeOf('acceptance_stall_launcher', adapter.settings), 'shadow');
+  const result = (await adapter.pre()).result;
+  assert.equal(result.kind, 'deny');
+  assert.ok(result.reason.endsWith(decisions.withTurnStopGuidance('merge denied', 'MIXED STOP', { hook, gate: sanitized }).slice('merge denied'.length)));
+  assert.ok(result.reason.includes('(gate: ' + sanitized + ')'));
+  assert.equal(result.reason.includes(mixed), false, 'rendering uses the existing bounded sanitizer');
+  assert.deepEqual(stopLogs(adapter.warnings), [{
+    code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook,
+    gate: sanitized, reason: 'MIXED STOP', shadowed: false,
+  }]);
+});
+
+test('r17c_turn_stop_gate_blank_vectors_match_python_contract', () => {
+  const expected = [...decisions.TURN_STOP_GATE_WHITESPACE_CODE_POINTS];
+  const allBlank = expected.map((point) => String.fromCodePoint(point)).join('');
+  const mixed = ' \uFEFFacceptance_stall_launcher\u200B😀\u001C ';
+  const gates = [
+    ...expected.map((point) => String.fromCodePoint(point)),
+    allBlank, '', ' \t\n', '\u200B', '\u0001', 'acceptance_stall_launcher', mixed,
+    'g'.repeat(200), '😀'.repeat(200), 'g'.repeat(201), '😀'.repeat(201),
+  ];
+  const script = [
+    'import json, sys',
+    'from pact_harness.contract.directives import TURN_STOP_GATE_MAX_CHARS, TURN_STOP_GATE_WHITESPACE_CODE_POINTS, Directive, isBlankTurnStopGate',
+    'from pact_harness.errors import ContractError',
+    'gates = json.load(sys.stdin)',
+    'out = {"points": sorted(TURN_STOP_GATE_WHITESPACE_CODE_POINTS), "max": TURN_STOP_GATE_MAX_CHARS, "vectors": []}',
+    'for gate in gates:',
+    '    valid = True',
+    '    raw = None',
+    '    try:',
+    '        d = Directive.turn_stop("x", gate=gate)',
+    '        raw = d.to_dict().get("gate")',
+    '    except ContractError:',
+    '        valid = False',
+    '    out["vectors"].append({"blank": isBlankTurnStopGate(gate), "valid": valid, "raw": raw})',
+    'print(json.dumps(out, ensure_ascii=False))',
+  ].join('\n');
+  const pySrc = path.join(path.resolve(import.meta.dirname, '..', '..', '..'), 'python', 'src');
+  const probe = spawnSync(process.env.PACT_TEST_PYTHON ?? 'python3', ['-c', script], {
+    input: JSON.stringify(gates), encoding: 'utf8', env: { ...process.env, PYTHONPATH: pySrc },
+  });
+  assert.equal(probe.status, 0, probe.stderr || probe.stdout);
+  const python = JSON.parse(probe.stdout);
+  assert.deepEqual(python.points, expected);
+  assert.equal(python.max, decisions.TURN_STOP_GATE_MAX_CHARS);
+  gates.forEach((gate, index) => {
+    const env = v2([turnStop('x', { gate })]);
+    const checked = decisions.validateEnvelope(env);
+    const stop = decisions.turnStopOf(env);
+    assert.equal(python.vectors[index].blank, decisions.isBlankTurnStopGate(gate), JSON.stringify(gate));
+    assert.equal(python.vectors[index].valid, checked.ok, JSON.stringify(gate));
+    assert.equal(python.vectors[index].raw, stop ? stop.gate : null, JSON.stringify(gate));
+  });
+});
+
+test('r17c_turn_stopping_enforces_first_enforced_block_after_shadow_or_off', async (t) => {
+  const meta = { hook: 'stop_background_gate,acceptance_stall_launcher', event: 'turn.stop', adapter: 'dsh' };
+  const blockOf = (reason, gate) => ({ kind: 'block', reason, gate });
+  const stopOf = (gate = 'stop_background_gate') => turnStop('shadow-origin stop', { gate });
+  async function turnEnd(h) {
+    const listener = h.listeners.get('agent/turn-stopping')?.[0];
+    assert.equal(typeof listener, 'function');
+    await listener({ agent: h.agent, turn: 'r17c-turn' });
+  }
+
+  // Cold F-R17-SEC-01: a shadow block first must not hide a later enforced
+  // block. The shadow-origin stop is diagnostic-only and suppresses nothing.
+  const shadowFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', acceptance_stall_launcher: 'enforce' },
+    envelope: v2([
+      blockOf('SHADOW FIRST', 'stop_background_gate'),
+      stopOf(),
+      blockOf('ENFORCED LATER', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  await turnEnd(shadowFirst);
+  assert.equal(shadowFirst.steered.length, 1);
+  assert.deepEqual(shadowFirst.steered[0].content, [{ type: 'text', text: 'ENFORCED LATER' }]);
+  assert.deepEqual(stopLogs(shadowFirst.warnings), [{
+    code: 'turn_stop_requested', boundary: 'agent/turn-stopping', hook: meta.hook,
+    gate: 'stop_background_gate', reason: 'shadow-origin stop', shadowed: true, hostAlreadyStopping: true,
+  }]);
+  assert.equal(shadowFirst.warnings.some((line) => line.includes('would have refused the turn end')), false);
+
+  // Enforced-first stays unchanged.
+  const enforcedFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { merge_guard_pre: 'enforce', stop_background_gate: 'shadow', acceptance_stall_launcher: 'enforce' },
+    envelope: v2([
+      blockOf('ENFORCED FIRST', 'merge_guard_pre'),
+      blockOf('SHADOW AFTER', 'stop_background_gate'),
+      stopOf(),
+      blockOf('ENFORCED SECOND', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  await turnEnd(enforcedFirst);
+  assert.equal(enforcedFirst.steered.length, 1);
+  assert.deepEqual(enforcedFirst.steered[0].content, [{ type: 'text', text: 'ENFORCED FIRST' }]);
+  assert.equal(enforcedFirst.warnings.some((line) => line.includes('would have refused the turn end')), false);
+
+  // All-shadow blocks: no steer, one diagnostic for the first visible block.
+  const allShadow = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', handoff_ordering_gate: 'shadow' },
+    envelope: v1([
+      blockOf('SHADOW FIRST', 'stop_background_gate'),
+      blockOf('SHADOW SECOND', 'handoff_ordering_gate'),
+    ], meta),
+  });
+  await turnEnd(allShadow);
+  assert.equal(allShadow.steered.length, 0);
+  assert.deepEqual(
+    allShadow.warnings.filter((line) => line.includes('would have refused the turn end')),
+    ['pact-dsh: PACT would have refused the turn end: SHADOW FIRST'],
+  );
+
+  // An off block is filtered before selection; a later enforced block steers.
+  const offFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'off', acceptance_stall_launcher: 'enforce' },
+    envelope: v1([
+      blockOf('OFF FIRST', 'stop_background_gate'),
+      blockOf('ENFORCED LATER', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  await turnEnd(offFirst);
+  assert.equal(offFirst.steered.length, 1);
+  assert.deepEqual(offFirst.steered[0].content, [{ type: 'text', text: 'ENFORCED LATER' }]);
+  assert.equal(offFirst.warnings.some((line) => line.includes('would have refused the turn end')), false);
+  assert.equal(offFirst.warnings.some((line) => line.includes('OFF FIRST')), false);
+});
+
+test('r17c_post_execute_enforces_first_enforced_block_after_shadow_or_off', async (t) => {
+  const meta = { hook: 'stop_background_gate,acceptance_stall_launcher', event: 'tool.post', adapter: 'dsh' };
+  const blockOf = (reason, gate) => ({ kind: 'block', reason, gate });
+  const POST_NEXT = { kind: 'post-next' };
+  const value = (h) => ({
+    kind: 'foreground', cwd: h.stateRoot, exitCode: 0, signal: null, timedOut: false, aborted: false,
+    timeoutMs: 1, stdout: { text: 'ok', truncated: false }, stderr: { text: '', truncated: false },
+  });
+  async function post(h) {
+    const listener = h.listeners.get('tools/post-execute')?.[0];
+    assert.equal(typeof listener, 'function');
+    let nextCalls = 0;
+    const result = await listener({
+      callId: 'r17c-post-1', name: 'bash', arguments: { command: 'true' }, agent: h.agent,
+    }, { isError: false, value: value(h) }, async () => { nextCalls += 1; return POST_NEXT; });
+    return { result, nextCalls };
+  }
+
+  // Shadow block first, then an enforced block: return the enforced block's
+  // exact feedback while preserving additive contexts. No shadow diagnostic.
+  const shadowFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', acceptance_stall_launcher: 'enforce' },
+    envelope: v1([
+      blockOf('SHADOW FIRST', 'stop_background_gate'),
+      inject('keep visible context'),
+      blockOf('ENFORCED LATER', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  const enforcedResult = await post(shadowFirst);
+  assert.deepEqual(enforcedResult.result, {
+    kind: 'block',
+    feedback: [{ type: 'text', text: 'ENFORCED LATER' }],
+    additionalContexts: [{
+      role: 'user', content: [{ type: 'text', text: 'keep visible context' }], source: { kind: 'pact-dsh' },
+    }],
+  });
+  assert.equal(enforcedResult.nextCalls, 0);
+  assert.equal(shadowFirst.warnings.some((line) => line.includes('would have blocked the tool result')), false);
+  assert.equal(shadowFirst.warnings.some((line) => line.includes('SHADOW FIRST') || line.includes('ENFORCED LATER')), false);
+
+  // Enforced-first stays unchanged.
+  const enforcedFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { merge_guard_pre: 'enforce', acceptance_stall_launcher: 'enforce' },
+    envelope: v1([
+      blockOf('ENFORCED FIRST', 'merge_guard_pre'),
+      blockOf('ENFORCED SECOND', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  const firstResult = await post(enforcedFirst);
+  assert.deepEqual(firstResult.result, {
+    kind: 'block', feedback: [{ type: 'text', text: 'ENFORCED FIRST' }], additionalContexts: [],
+  });
+  assert.equal(firstResult.nextCalls, 0);
+  assert.equal(enforcedFirst.warnings.some((line) => line.includes('would have blocked the tool result')), false);
+
+  // All-shadow blocks: pass through and diagnose only the first visible block.
+  const allShadow = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', handoff_ordering_gate: 'shadow' },
+    envelope: v1([
+      blockOf('SHADOW FIRST', 'stop_background_gate'),
+      blockOf('SHADOW SECOND', 'handoff_ordering_gate'),
+    ], meta),
+  });
+  const shadowResult = await post(allShadow);
+  assert.deepEqual(shadowResult.result, POST_NEXT);
+  assert.equal(shadowResult.nextCalls, 1);
+  assert.deepEqual(
+    allShadow.warnings.filter((line) => line.includes('would have blocked the tool result')),
+    ['pact-dsh: PACT would have blocked the tool result (stop_background_gate): SHADOW FIRST'],
+  );
+
+  // An off block is filtered before selection; a later enforced block wins.
+  const offFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'off', acceptance_stall_launcher: 'enforce' },
+    envelope: v1([
+      blockOf('OFF FIRST', 'stop_background_gate'),
+      blockOf('ENFORCED LATER', 'acceptance_stall_launcher'),
+    ], meta),
+  });
+  const offResult = await post(offFirst);
+  assert.deepEqual(offResult.result, {
+    kind: 'block', feedback: [{ type: 'text', text: 'ENFORCED LATER' }], additionalContexts: [],
+  });
+  assert.equal(offResult.nextCalls, 0);
+  assert.equal(offFirst.warnings.some((line) => line.includes('would have blocked the tool result')), false);
+  assert.equal(offFirst.warnings.some((line) => line.includes('OFF FIRST')), false);
+});
+
+test('r17c_pre_step_rejects_for_any_enforced_deny_after_an_earlier_shadow_or_off_deny', async (t) => {
+  const meta = { hook: 'stop_background_gate,handoff_ordering_gate', event: 'prompt.submit', adapter: 'dsh' };
+  const denyOf = (reason, rule) => ({ kind: 'deny', reason, rule });
+  const STEP_NEXT = { kind: 'step-next' };
+  async function step(h) {
+    const listener = h.listeners.get('agent/pre-step')?.[0];
+    assert.equal(typeof listener, 'function');
+    let nextCalls = 0;
+    const result = await listener(
+      { agent: h.agent, turn: 'r17c-step', step: 1, messages: [] },
+      async () => { nextCalls += 1; return STEP_NEXT; },
+    );
+    return { result, nextCalls };
+  }
+  const rejectWarnings = (h) => h.warnings.filter((line) => line.includes('would have rejected the step'));
+
+  // Cold shadow-deny-first: every enforced deny is authoritative, matching
+  // decisions.decidePre (G-47). A shadow diagnostic must not become the verdict.
+  const shadowFirstEnv = v1([
+    denyOf('SHADOW DENY FIRST', 'stop_background_gate'),
+    denyOf('ENFORCED DENY LATER', 'handoff_ordering_gate'),
+  ], meta);
+  const shadowFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', handoff_ordering_gate: 'enforce' },
+    envelope: shadowFirstEnv,
+  });
+  const shadowResult = await step(shadowFirst);
+  assert.deepEqual(shadowResult.result, { kind: 'reject' });
+  assert.equal(shadowResult.nextCalls, 0);
+  assert.deepEqual(rejectWarnings(shadowFirst), []);
+  assert.deepEqual(
+    decisions.decidePre(decisions.visibleDirectives(shadowFirstEnv.directives, shadowFirst.settings), shadowFirst.settings),
+    { decision: { kind: 'deny', reason: 'ENFORCED DENY LATER' }, shadowed: null },
+  );
+
+  // All-shadow refusals remain diagnostic-only; next() runs, first is warned.
+  const allShadowEnv = v1([
+    denyOf('SHADOW DENY FIRST', 'stop_background_gate'),
+    denyOf('SHADOW DENY SECOND', 'handoff_ordering_gate'),
+  ], meta);
+  const allShadow = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'shadow', handoff_ordering_gate: 'shadow' },
+    envelope: allShadowEnv,
+  });
+  const allShadowResult = await step(allShadow);
+  assert.deepEqual(allShadowResult.result, STEP_NEXT);
+  assert.equal(allShadowResult.nextCalls, 1);
+  assert.deepEqual(rejectWarnings(allShadow), [
+    'pact-dsh: PACT would have rejected the step (stop_background_gate): SHADOW DENY FIRST',
+  ]);
+  const allShadowPreview = decisions.decidePre(decisions.visibleDirectives(allShadowEnv.directives, allShadow.settings), allShadow.settings);
+  assert.equal(allShadowPreview.decision, null);
+  assert.equal(allShadowPreview.shadowed, 'PACT would have denied (stop_background_gate): SHADOW DENY FIRST');
+  assert.equal(rejectWarnings(allShadow)[0].includes(allShadowPreview.shadowed.split('denied ')[1]), true);
+
+  // Enforced-first stays unchanged.
+  const enforcedFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { handoff_ordering_gate: 'enforce', stop_background_gate: 'shadow' },
+    envelope: v1([
+      denyOf('ENFORCED DENY FIRST', 'handoff_ordering_gate'),
+      denyOf('SHADOW DENY AFTER', 'stop_background_gate'),
+    ], meta),
+  });
+  const firstResult = await step(enforcedFirst);
+  assert.deepEqual(firstResult.result, { kind: 'reject' });
+  assert.equal(firstResult.nextCalls, 0);
+  assert.deepEqual(rejectWarnings(enforcedFirst), []);
+
+  // Off deny is filtered before selection; a later enforced deny still rejects.
+  const offFirst = makeWire(t, {
+    mode: 'enforce',
+    gates: { stop_background_gate: 'off', handoff_ordering_gate: 'enforce' },
+    envelope: v1([
+      denyOf('OFF DENY FIRST', 'stop_background_gate'),
+      denyOf('ENFORCED DENY LATER', 'handoff_ordering_gate'),
+    ], meta),
+  });
+  const offResult = await step(offFirst);
+  assert.deepEqual(offResult.result, { kind: 'reject' });
+  assert.equal(offResult.nextCalls, 0);
+  assert.deepEqual(rejectWarnings(offFirst), []);
+  assert.equal(offFirst.warnings.some((line) => line.includes('OFF DENY FIRST')), false);
 });

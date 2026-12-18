@@ -230,6 +230,29 @@ export const TURN_STOP_REASON_MAX_CHARS = 2000;
 /** Policy bound for the optional origin gate named by turn_stop (R17b B-1). */
 export const TURN_STOP_GATE_MAX_CHARS = 200;
 
+/**
+ * The explicit, cross-language blank-gate set (R17c F-R17-SEC-02).
+ *
+ * This is the measured union of ECMAScript trim whitespace and Python
+ * str.isspace/strip code points. It is deliberately literal and numeric so
+ * neither runtime's host whitespace table can drift this wire contract.
+ * U+200B is not a member; U+FEFF and the Python-only C0/NEL separators are.
+ */
+export const TURN_STOP_GATE_WHITESPACE_CODE_POINTS = Object.freeze([
+  0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
+  0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
+  0x0085, 0x00A0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+  0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+  0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+]);
+const TURN_STOP_GATE_WHITESPACE = new Set(TURN_STOP_GATE_WHITESPACE_CODE_POINTS);
+
+/** True iff every Unicode code point of a gate is in the shared blank set. */
+export function isBlankTurnStopGate(gate) {
+  return Array.from(gate).every((character) => TURN_STOP_GATE_WHITESPACE.has(character.codePointAt(0)));
+}
+
 /** Policy bound for one additive advisory rendering. */
 export const ADVISORY_TEXT_MAX_CHARS = 4000;
 
@@ -416,7 +439,7 @@ function validateDirective(directive, label) {
     // for legacy wire compatibility, but when present it is strict and
     // bounded; runtime policy never infers it from another directive.
     if (directive.gate !== undefined && directive.gate !== null) {
-      if (directive.gate.trim().length === 0) {
+      if (isBlankTurnStopGate(directive.gate)) {
         return `${label}.gate must not be blank`;
       }
       if (codePointLength(directive.gate) > TURN_STOP_GATE_MAX_CHARS) {

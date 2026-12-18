@@ -95,6 +95,25 @@ TURN_STOP_REASON_MAX_CHARS: int = 2000
 #: Policy bound for a turn-stop gate attribution, mirrored by the JS bridge.
 TURN_STOP_GATE_MAX_CHARS: int = 200
 
+#: Explicit cross-language blank-gate set (R17c F-R17-SEC-02): the measured
+#: union of ECMAScript trim whitespace and Python str.isspace/strip code points.
+#: Literal and numeric so host whitespace tables cannot drift this wire contract.
+#: U+200B is not a member; U+FEFF and the Python-only C0/NEL separators are.
+TURN_STOP_GATE_WHITESPACE_CODE_POINTS: frozenset[int] = frozenset({
+    0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
+    0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
+    0x0085, 0x00A0, 0x1680,
+    0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+    0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+    0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+})
+
+
+def isBlankTurnStopGate(gate: str) -> bool:
+    """Return True iff every Unicode code point of a gate is in the shared blank set."""
+    return all(ord(character) in TURN_STOP_GATE_WHITESPACE_CODE_POINTS for character in gate)
+
+
 #: Capabilities a directive kind requires of its envelope version.
 _KIND_CAPABILITIES: dict[str, frozenset[str]] = {
     "turn_stop": frozenset({TURN_STOP_CAPABILITY}),
@@ -193,7 +212,7 @@ class Directive:
                 )
             if self.gate is not None:
                 require_str(self.gate, "directive.gate")
-                if not self.gate.strip():
+                if isBlankTurnStopGate(self.gate):
                     raise fail("directive.gate", "turn_stop gate must not be blank")
                 if len(self.gate) > TURN_STOP_GATE_MAX_CHARS:
                     raise fail(

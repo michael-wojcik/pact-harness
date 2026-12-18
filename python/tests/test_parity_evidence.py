@@ -4180,3 +4180,474 @@ def test_cleanup_failure_writer_seam_exhaustion_still_emits_structured_failsafe_
         assert namespace["_OWNED_CHILDREN_ACTIVE"] == 0
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+class _ScriptedRunnerStdout:
+    """Underlying text stream whose write return can violate the TextIO contract."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.write_calls = 0
+        self.flush_calls = 0
+        self.forwarded = []
+
+    def write(self, text):
+        self.write_calls += 1
+        if self.mode == "zero":
+            return 0
+        if self.mode == "short":
+            chunk = text[:13]
+            self.forwarded.append(chunk)
+            return len(chunk)
+        if self.mode == "none":
+            self.forwarded.append(text)
+            return None
+        if self.mode == "overlong":
+            self.forwarded.append(text)
+            return len(text) + 1
+        if self.mode == "boolean":
+            chunk = text[:17]
+            self.forwarded.append(chunk)
+            return True
+        raise AssertionError("unknown scripted stdout mode: " + self.mode)
+
+    def flush(self):
+        self.flush_calls += 1
+
+
+@pytest.mark.parametrize("main_kind", ["success", "ordinary-error"])
+def test_ordinary_partial_writer_result_is_explicit_rc86_and_never_appends_cleanup(capsys, main_kind):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-ordinary-partial-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        if main_kind == "success":
+            def main():
+                print(json.dumps({"passed": True, "wouldLeak": "ordinary-partial-must-not-pass"}))
+        else:
+            def main():
+                raise ValueError("ordinary staged failure before partial delivery")
+        namespace["main"] = main
+        calls = []
+
+        def partial_false(text):
+            calls.append(text)
+            written = namespace["sys"].stdout.write(text[:37])
+            assert written == 37
+            return False
+
+        namespace["_write_runner_text"] = partial_false
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        captured = capsys.readouterr()
+        assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+        assert len(calls) == 1
+        assert len(captured.out) == 37
+        assert captured.out == calls[0][:37]
+        assert len(captured.out) < len(calls[0])
+        assert "processCleanupFailed" not in captured.out
+        candidate = json.loads(calls[0])
+        if main_kind == "success":
+            assert candidate["passed"] is True
+        else:
+            assert "ordinary staged failure before partial delivery" in candidate["runnerError"]
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+        assert not isinstance(namespace["sys"].stdout, namespace["_RunnerDeliveryObserver"])
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_ordinary_partial_then_exception_is_explicit_rc86_without_cleanup_append(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-ordinary-partial-raise-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "partial-then-raise"}))
+        calls = []
+
+        def partial_then_raise(text):
+            calls.append(text)
+            chunk = text[:29]
+            assert namespace["sys"].stdout.write(chunk) == len(chunk)
+            raise RuntimeError("raw writer failure after forwarding ordinary prefix")
+
+        namespace["_write_runner_text"] = partial_then_raise
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        captured = capsys.readouterr()
+        assert rc == 86
+        assert len(calls) == 1
+        assert captured.out == calls[0][:29]
+        assert "processCleanupFailed" not in captured.out
+        assert json.loads(calls[0])["passed"] is True
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("mode", ["short", "none", "overlong", "boolean", "zero"])
+def test_ordinary_unconfirmed_stream_counts_fail_closed_without_appending_cleanup(monkeypatch, mode):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-ordinary-stream-counts-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "unconfirmed-stream-result"}))
+        fake = _ScriptedRunnerStdout(mode)
+        monkeypatch.setattr(sys, "stdout", fake)
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        out = "".join(fake.forwarded)
+        assert rc == 86
+        assert "processCleanupFailed" not in out
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+        if mode == "zero":
+            assert out == ""
+            assert fake.write_calls == 17
+            assert fake.flush_calls == 17
+            assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is False
+        else:
+            assert fake.write_calls == 1
+            assert fake.flush_calls == 1
+            assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+            if mode == "short":
+                assert len(out) == 13
+            elif mode == "boolean":
+                assert len(out) == 17
+            else:
+                assert json.loads(out)["passed"] is True
+                assert "wouldLeak" in out
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("fault", ["false", "raise"])
+def test_cleanup_writer_transient_pretouch_faults_are_bounded_then_healthy_emit_succeeds(capsys, fault):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-cleanup-transient-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        real_write = namespace["_write_runner_text"]
+        payload = {"processCleanupFailed": True, "ownedGroupVerified": True, "runnerError": "transient pre-touch faults cleared"}
+        attempts = []
+
+        def transient(text):
+            attempts.append(text)
+            if len(attempts) <= 2:
+                if fault == "false":
+                    return False
+                raise RuntimeError("pre-touch transient writer failure")
+            return real_write(text)
+
+        namespace["_write_runner_text"] = transient
+        with _record_only_embedded_sigterm(namespace):
+            result = namespace["_emit_cleanup_runner_payload"](payload)
+        captured = capsys.readouterr()
+        assert result is True
+        assert len(attempts) == 3
+        assert all(text == attempts[0] for text in attempts)
+        assert captured.out == attempts[-1]
+        assert json.loads(captured.out) == payload
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("fault", ["false", "raise"])
+def test_ordinary_writer_transient_pretouch_faults_are_bounded_then_healthy_commit_succeeds(capsys, fault):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-ordinary-transient-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "sentinel": "ordinary-retry-success"}))
+        real_write = namespace["_write_runner_text"]
+        attempts = []
+
+        def transient(text):
+            attempts.append(text)
+            if len(attempts) <= 2:
+                if fault == "false":
+                    return False
+                raise RuntimeError("pre-touch ordinary writer transient failure")
+            return real_write(text)
+
+        namespace["_write_runner_text"] = transient
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        captured = capsys.readouterr()
+        assert rc == 0
+        assert len(attempts) == 3
+        assert captured.out == attempts[-1]
+        payload = json.loads(captured.out)
+        assert payload["passed"] is True and payload["sentinel"] == "ordinary-retry-success"
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is False
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_cleanup_exhausted_pretouch_false_results_use_checked_direct_failsafe(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-cleanup-false-fallback-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        payload = {"processCleanupFailed": True, "ownedGroupVerified": False, "runnerError": "direct failsafe after false-returning seam"}
+        attempts = []
+
+        def always_false(text):
+            attempts.append(text)
+            return False
+
+        namespace["_write_runner_text"] = always_false
+        with _record_only_embedded_sigterm(namespace):
+            result = namespace["_emit_cleanup_runner_payload"](payload)
+        out = capsys.readouterr().out
+        assert result is True
+        assert len(attempts) == 8
+        assert json.loads(out) == json.loads(namespace["_RUNNER_FAILSAFE_CLEANUP_JSON"])
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_cleanup_false_success_without_forwarding_uses_checked_direct_failsafe(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-cleanup-false-success-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        payload = {"processCleanupFailed": True, "ownedGroupVerified": True, "runnerError": "false success must not justify blind retry"}
+        calls = []
+
+        def false_success(text):
+            calls.append(text)
+            return True
+
+        namespace["_write_runner_text"] = false_success
+        with _record_only_embedded_sigterm(namespace):
+            result = namespace["_emit_cleanup_runner_payload"](payload)
+        out = capsys.readouterr().out
+        assert result is True
+        assert len(calls) == 1
+        assert json.loads(out) == json.loads(namespace["_RUNNER_FAILSAFE_CLEANUP_JSON"])
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_ordinary_false_success_with_zero_bytes_is_rc86_with_only_structured_cleanup(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-ordinary-false-success-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "false-success-must-not-pass"}))
+        calls = []
+
+        def false_success(text):
+            calls.append(text)
+            return True
+
+        namespace["_write_runner_text"] = false_success
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        out = capsys.readouterr().out
+        assert rc == 86
+        assert len(calls) == 2
+        assert json.loads(calls[0])["passed"] is True
+        assert json.loads(out) == json.loads(namespace["_RUNNER_FAILSAFE_CLEANUP_JSON"])
+        assert "wouldLeak" not in out
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_cleanup_partial_then_raw_exception_is_rc86_prefix_only_without_fallback(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-cleanup-partial-raise-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+
+        def raw_main_failure():
+            raise RuntimeError("raw failure enters cleanup reporting")
+
+        namespace["main"] = raw_main_failure
+        calls = []
+
+        def partial_then_raise(text):
+            calls.append(text)
+            chunk = text[:43]
+            assert namespace["sys"].stdout.write(chunk) == len(chunk)
+            raise RuntimeError("raw failure after forwarding cleanup prefix")
+
+        namespace["_write_runner_text"] = partial_then_raise
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        captured = capsys.readouterr()
+        assert rc == 86
+        assert len(calls) == 1
+        assert captured.out == calls[0][:43]
+        assert len(captured.out) == 43 < len(calls[0])
+        assert "could not be serialized" not in captured.out
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_authority_full_forward_with_false_writer_result_reports_rc86_once_without_append(capsys):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-cleanup-full-then-false-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+
+        def raw_main_failure():
+            raise RuntimeError("raw failure with full forwarded cleanup but false writer result")
+
+        namespace["main"] = raw_main_failure
+        real_write = namespace["_write_runner_text"]
+        calls = []
+
+        def full_then_false(text):
+            calls.append(text)
+            assert real_write(text) is True
+            return False
+
+        namespace["_write_runner_text"] = full_then_false
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        captured = capsys.readouterr()
+        assert rc == 86
+        assert len(calls) == 1
+        assert captured.out == calls[0]
+        payload = json.loads(captured.out)
+        assert payload["processCleanupFailed"] is True
+        assert payload["runnerError"]
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("mode", ["short", "none", "boolean", "overlong"])
+def test_direct_failsafe_checks_return_count_and_flush_and_never_appends_cleanup(monkeypatch, mode):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-direct-failsafe-count-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+
+        def raw_main_failure():
+            raise RuntimeError("raw main failure requires cleanup via failsafe")
+
+        namespace["main"] = raw_main_failure
+        seam_calls = []
+
+        def prewrite_fail(text):
+            seam_calls.append(text)
+            raise RuntimeError("writer seam refuses before touching stdout")
+
+        namespace["_write_runner_text"] = prewrite_fail
+        fake = _ScriptedRunnerStdout(mode)
+        monkeypatch.setattr(sys, "stdout", fake)
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        fallback = namespace["_RUNNER_FAILSAFE_CLEANUP_JSON"]
+        out = "".join(fake.forwarded)
+        assert rc == 86
+        assert len(seam_calls) == 8
+        assert fake.write_calls == 1 and fake.flush_calls == 1
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        if mode == "short":
+            assert out == fallback[:13]
+        elif mode == "boolean":
+            assert out == fallback[:17]
+        else:
+            assert out == fallback
+        assert out.count(fallback[:13]) == 1
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+class _FaultingRunnerStdout:
+    """Underlying stream that accepts bytes but then reports an ambiguous result."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.data = ""
+        self.write_calls = 0
+        self.flush_calls = 0
+
+    def write(self, text):
+        self.write_calls += 1
+        if self.mode == "write_full_then_raise":
+            self.data += text
+            raise RuntimeError("underlying stream raised after accepting full text")
+        if self.mode == "write_short_then_raise":
+            chunk = text[:11]
+            self.data += chunk
+            raise RuntimeError("underlying stream raised after accepting a partial prefix")
+        if self.mode == "partial_return_false":
+            chunk = text[:11]
+            self.data += chunk
+            return len(chunk)
+        self.data += text
+        return len(text)
+
+    def flush(self):
+        self.flush_calls += 1
+        if self.mode == "flush_false":
+            return False
+        if self.mode == "flush_raises":
+            raise RuntimeError("underlying stream flush failed after accepting full text")
+        return None
+
+
+@pytest.mark.parametrize("mode", ["flush_false", "flush_raises", "write_full_then_raise", "write_short_then_raise", "partial_return_false"])
+def test_underlying_cleanup_stream_ambiguity_never_retries_or_appends(monkeypatch, mode):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-underlying-cleanup-ambiguous-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        payload = {"processCleanupFailed": True, "ownedGroupVerified": True, "runnerError": "underlying stream ambiguity must not be retried"}
+        fake = _FaultingRunnerStdout(mode)
+        monkeypatch.setattr(sys, "stdout", fake)
+        with _record_only_embedded_sigterm(namespace):
+            result = namespace["_emit_cleanup_runner_payload"](payload)
+        assert result is False
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert fake.write_calls == 1
+        if mode in ("write_short_then_raise", "partial_return_false"):
+            assert len(fake.data) == 11
+            assert fake.flush_calls == (1 if mode == "partial_return_false" else 0)
+            assert "underlying stream" not in fake.data
+        else:
+            parsed = json.loads(fake.data)
+            assert parsed == payload
+            assert fake.data.count(payload["runnerError"]) == 1
+            assert fake.flush_calls == (0 if mode == "write_full_then_raise" else 1)
+        assert not isinstance(namespace["sys"].stdout, namespace["_RunnerDeliveryObserver"])
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+@pytest.mark.parametrize("mode", ["flush_false", "flush_raises", "write_full_then_raise", "write_short_then_raise", "partial_return_false"])
+def test_ordinary_underlying_stream_ambiguity_is_explicit_rc86_without_cleanup_append(monkeypatch, mode):
+    scratch = Path(tempfile.mkdtemp(prefix="r17d-underlying-ordinary-ambiguous-"))
+    try:
+        namespace = _archived_runner_ownership_namespace(scratch)
+        namespace["main"] = lambda: print(json.dumps({"passed": True, "wouldLeak": "ordinary-underlying-ambiguity"}))
+        fake = _FaultingRunnerStdout(mode)
+        monkeypatch.setattr(sys, "stdout", fake)
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+        assert rc == 86
+        assert namespace["_RUNNER_DELIVERY_UNRECOVERABLE"] is True
+        assert namespace["_RUNNER_ORDINARY_COMMIT"] is False
+        assert namespace["_OWNED_TERMINATION_PENDING"] == 0
+        assert fake.write_calls == 1
+        assert "processCleanupFailed" not in fake.data
+        if mode in ("write_short_then_raise", "partial_return_false"):
+            assert len(fake.data) == 11
+            assert fake.flush_calls == (1 if mode == "partial_return_false" else 0)
+        else:
+            candidate = json.loads(fake.data)
+            assert candidate["passed"] is True
+            assert candidate["wouldLeak"] == "ordinary-underlying-ambiguity"
+            assert fake.flush_calls == (0 if mode == "write_full_then_raise" else 1)
+        assert not isinstance(namespace["sys"].stdout, namespace["_RunnerDeliveryObserver"])
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

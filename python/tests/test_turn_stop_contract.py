@@ -23,6 +23,10 @@ from pact_harness.contract import (
     envelope_to_dict,
     loads_envelope,
 )
+from pact_harness.contract.directives import (
+    TURN_STOP_GATE_WHITESPACE_CODE_POINTS,
+    isBlankTurnStopGate,
+)
 from pact_harness.errors import ContractError
 
 
@@ -313,3 +317,56 @@ def test_turn_stop_reason_bound_counts_unicode_code_points() -> None:
         envelope_from_dict(bad_wire)
     with pytest.raises(ContractError, match="exceeds 2000 characters"):
         loads_envelope(json.dumps(bad_wire, ensure_ascii=False))
+
+
+def test_turn_stop_gate_blank_set_is_explicit_shared_and_preserves_raw_nonblank() -> None:
+    """R17c F-R17-SEC-02: the shared 30-code-point set, not host strip rules."""
+    expected = [
+        0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
+        0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
+        0x0085, 0x00A0, 0x1680,
+        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+        0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+        0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+    ]
+    assert len(expected) == 30
+    assert isinstance(TURN_STOP_GATE_WHITESPACE_CODE_POINTS, frozenset)
+    assert sorted(TURN_STOP_GATE_WHITESPACE_CODE_POINTS) == expected
+    assert isBlankTurnStopGate("") is True
+    for point in expected:
+        gate = chr(point)
+        assert isBlankTurnStopGate(gate) is True, f"blank U+{point:04X}"
+        with pytest.raises(ContractError, match="must not be blank"):
+            Directive.turn_stop("x", gate=gate)
+        wire = {
+            "kind": "turn_stop", "continue": False, "stop_reason": "x", "gate": gate,
+        }
+        with pytest.raises(ContractError, match="must not be blank"):
+            Directive.from_dict(wire)
+        with pytest.raises(ContractError, match="must not be blank"):
+            envelope_from_dict({
+                "v": 2, "meta": LEGACY_WIRE["meta"], "directives": [wire],
+            })
+    all_blank = "".join(chr(point) for point in expected)
+    assert isBlankTurnStopGate(all_blank) is True
+    with pytest.raises(ContractError, match="must not be blank"):
+        Directive.turn_stop("x", gate=all_blank + "\n\t")
+    assert isBlankTurnStopGate("\u200b") is False  # zero-width space is not blank
+    assert isBlankTurnStopGate(" \u200b ") is False
+    assert isBlankTurnStopGate("\x01") is False  # non-whitespace controls are nonblank
+
+    mixed = " \ufeffacceptance_stall_launcher\u200b\U0001f600\x1c "
+    for raw in ("\u200b", "\x01", mixed, " g" * 100, "\U0001f600" * 200):
+        directive = Directive.turn_stop("nonblank", gate=raw)
+        assert directive.gate == raw, "validated attribution is preserved exactly"
+        assert directive.to_dict()["gate"] == raw
+        wire = {
+            "v": 2,
+            "meta": LEGACY_WIRE["meta"],
+            "directives": [{"kind": "turn_stop", "continue": False, "stop_reason": "nonblank", "gate": raw}],
+        }
+        decoded = envelope_from_dict(wire)
+        assert decoded.directives[0].gate == raw
+        assert decoded.to_dict() == wire
+        assert loads_envelope(dumps_envelope(decoded)) == decoded
+        assert json.loads(dumps_envelope(decoded))["directives"][0]["gate"] == raw
