@@ -13,11 +13,23 @@ is ``baselinePath`` returned as the canonical absolute target
 ``request.stateRoot`` is a symlink alias. The request echoes the raw stateRoot,
 and ``sessionDir`` stays exactly as the pinned resolver produced it; neither
 is rewritten by baseline canonicalization.
+
+Real symlink cycles in the baseline or state-root operand are refused with a
+stable typed ``resolver_mismatch`` on every supported Python version. An
+explicit strict stdlib realpath probe rejects ELOOP before our lenient
+``Path.resolve(strict=False)`` because newer interpreters stopped raising on
+loops. Python 3.12's pinned session-path builder can instead raise RuntimeError
+on a cyclic parent before returning; the adapter maps that loop failure to the
+same mismatch without modifying the pinned plugin.
+All inspection is point-in-time metadata reading: it does not pin directory
+handles across checks (no ``openat2``-style race exclusion) and never mutates
+project or state files.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import sys
 import threading
@@ -35,6 +47,10 @@ ERROR_INVALID_REQUEST = "invalid_resolver_request"
 
 PATH_INPUTS = ("cwd", "projectDir", "stateRoot")
 REQUIRED_INPUTS = ("cwd", "projectDir", "sessionId", "stateRoot")
+_BASELINE_LOOP_MESSAGE = (
+    "cannot canonicalise pinned baseline path: symlink loop detected while resolving baseline or its parent components"
+)
+_STATE_ROOT_LOOP_MESSAGE = "cannot canonicalise state root: symlink loop detected while resolving state root"
 
 
 class ResolverError(PactHarnessError):
@@ -235,6 +251,28 @@ def _source_identity(manager, drift, resolve_managed_document) -> dict[str, Any]
     }
 
 
+def _reject_symlink_loop(path: Path, subject: str) -> None:
+    """Fail closed when a real symlink loop is reachable from ``path``.
+
+    ``os.path.realpath(strict=True)`` raises ``OSError`` with ``errno.ELOOP``
+    for a cycle on every supported Python version, including interpreters where
+    the later lenient ``Path.resolve(strict=False)`` silently returns an
+    unresolved path. Only the loop failure is promoted here; absent suffixes
+    (ENOENT/ENOTDIR), dangling links, and other path errors remain governed by
+    the existing resolve and containment logic. This is metadata inspection
+    only: it writes nothing and does not pin handles against concurrent change.
+    """
+    try:
+        os.path.realpath(path, strict=True)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            message = _STATE_ROOT_LOOP_MESSAGE if subject == "state root" else _BASELINE_LOOP_MESSAGE
+            raise ResolverError(
+                ERROR_MISMATCH,
+                message,
+            ) from exc
+
+
 def _confined_baseline_path(baseline_path: Path, state_root: str | Path) -> Path:
     """Return the canonical baseline target only after both containment checks.
 
@@ -246,8 +284,14 @@ def _confined_baseline_path(baseline_path: Path, state_root: str | Path) -> Path
     state root is supported because its canonical baseline lands under the
     canonical root; a symlinked parent or baseline that leads outside is
     refused. The returned path is always ``baseline_path.resolve(strict=False)``.
-    Lexical escape, resolved escape, and canonicalization failure are typed
-    ERROR_MISMATCH. Only reads path metadata; never creates or modifies files.
+    Before resolving, an explicit strict realpath probe rejects any real symlink
+    loop in either operand as typed ERROR_MISMATCH, including leaf self-cycles,
+    multi-step leaf cycles, and cyclic parent components where newer Python
+    lenient ``resolve(strict=False)`` would otherwise return an unresolved path.
+    Lexical escape, resolved escape, and canonicalization failure are also typed
+    ERROR_MISMATCH. Only reads path metadata without following cycles or writing
+    files; the check is point-in-time and does not pin handles against a
+    concurrent filesystem change between inspection steps.
     """
     lexical_root = Path(os.path.normpath(str(state_root)))
     lexical_baseline = Path(os.path.normpath(str(baseline_path)))
@@ -263,6 +307,8 @@ def _confined_baseline_path(baseline_path: Path, state_root: str | Path) -> Path
             ERROR_MISMATCH,
             f"pinned baseline path {baseline_path} is not contained below adapter stateRoot {state_root}",
         )
+    _reject_symlink_loop(Path(state_root), "state root")
+    _reject_symlink_loop(baseline_path, "pinned baseline path")
     try:
         canonical_root = Path(state_root).resolve(strict=False)
         canonical_baseline = baseline_path.resolve(strict=False)
@@ -298,6 +344,7 @@ def _resolve_with_pinned(plugin_root: Path, inputs: dict[str, str], manager: Any
         raise ResolverError(ERROR_UNAVAILABLE, f"cwd is not an accessible directory: {cwd}")
     if not os.path.isdir(project_dir):
         raise ResolverError(ERROR_UNAVAILABLE, f"projectDir is not an accessible directory: {project_dir}")
+    _reject_symlink_loop(Path(state_root), "state root")
     if not os.path.isdir(state_root):
         raise ResolverError(ERROR_UNAVAILABLE, f"stateRoot is not an accessible directory: {state_root}")
 
@@ -346,6 +393,17 @@ def _resolve_with_pinned(plugin_root: Path, inputs: dict[str, str], manager: Any
 
         try:
             session_dir_text = context.reconstruct_session_dir(project_dir, session_id)
+        except RuntimeError as exc:
+            # Python 3.12's pinned path derivation still raises RuntimeError for
+            # a cyclic parent under the state root; newer interpreters return a
+            # lenient path that _confined_baseline_path rejects. Normalize both
+            # routes to the same truthful typed mismatch.
+            if "symlink loop" in str(exc).lower():
+                raise ResolverError(ERROR_MISMATCH, _BASELINE_LOOP_MESSAGE) from exc
+            raise ResolverError(
+                ERROR_MISMATCH,
+                f"pinned session directory derivation failed: {type(exc).__name__}: {exc}",
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             raise ResolverError(
                 ERROR_MISMATCH,
@@ -399,6 +457,11 @@ def resolve_project_memory(plugin_root: str | Path, request: Mapping[str, Any]) 
     only after both lexical and resolved containment checks pass (including
     when ``request.stateRoot`` is a symlink alias). The echoed request keeps
     the raw stateRoot and ``sessionDir`` keeps the pinned resolver's own path.
+    A real symlink cycle in the baseline or in ``request.stateRoot`` itself is
+    refused as typed ``resolver_mismatch`` rather than accepted as unresolved
+    text. The resolver reads metadata without writing or creating any file; its
+    checks are point-in-time and do not claim atomic exclusion of concurrent
+    filesystem replacement.
     """
     try:
         inputs = _validated_inputs(request)

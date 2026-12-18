@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  MIRROR_SYMLINKED_COMPONENT, STATE_PATH_UNSAFE, isStatePathRefusal,
+  MIRROR_SYMLINKED_COMPONENT, STATE_PATH_UNSAFE, StatePathError, isStatePathRefusal,
   readStateDirectory, readStateFile, readStateText, removeStateFile, stateEntryExists, writeStateFileAtomic,
 } from '../lib/state_paths.js';
 import { readTaskFile, writeTaskFile, removeTaskFile, tasksDirectory } from '../lib/tasks.js';
@@ -211,27 +212,92 @@ test('R17: compact temp fallback publishes and replaces a legal 255-byte leaf', 
   assert.deepEqual(fs.readdirSync(directory), [leaf], 'no compact temp remains after replacement');
 });
 
-test('R17: a directory at the maximum-length leaf survives failed publication without temp leakage', (t) => {
+test('R20b: a directory at the maximum-length leaf is refused at preflight as typed STATE_PATH_UNSAFE without temp creation', (t) => {
   const root = scratch(t);
   const state = path.join(root, 'state');
   const directory = path.join(state, 'confined');
   const leaf = 'z'.repeat(250) + '.json';
   const target = path.join(directory, leaf);
   fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  fs.chmodSync(target, 0o700);
+  const canonicalTarget = path.join(fs.realpathSync(directory), leaf);
+  const beforeDirectory = fs.lstatSync(target);
   let refusal;
   assert.throws(
     () => writeStateFileAtomic(state, ['confined', leaf], 'must not replace a directory'),
     (error) => {
       refusal = error;
-      return error instanceof Error;
+      return error instanceof StatePathError;
     },
   );
-  assert.equal(refusal.code, 'EISDIR');
+  assert.equal(refusal.code, STATE_PATH_UNSAFE);
+  assert.equal(refusal.path, canonicalTarget, 'refusal names the canonical target leaf');
+  assert.match(refusal.message, /state leaf is not a regular file/);
+  assert.equal(refusal.cause, undefined, 'preflight refusal creates no temp and surfaces no native rename failure');
+  const afterDirectory = fs.lstatSync(target);
+  assert.equal(afterDirectory.isDirectory(), true);
+  assert.equal(afterDirectory.ino, beforeDirectory.ino);
+  assert.equal(afterDirectory.mtimeMs, beforeDirectory.mtimeMs, 'directory metadata is untouched');
+  assert.equal(afterDirectory.mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(target), [], 'the existing directory stays empty and is not a publication container');
+  assert.deepEqual(fs.readdirSync(directory), [leaf], 'refusal happens before any compact temp is created');
+  for (const [operation, read] of [
+    ['read', () => readStateFile(state, ['confined', leaf])],
+    ['existence', () => stateEntryExists(state, ['confined', leaf])],
+    ['remove', () => removeStateFile(state, ['confined', leaf])],
+  ]) {
+    assert.throws(read, (error) => {
+      assert.ok(error instanceof StatePathError, operation + ' uses typed refusal');
+      assert.equal(error.code, STATE_PATH_UNSAFE, operation + ' uses STATE_PATH_UNSAFE');
+      assert.equal(error.path, canonicalTarget, operation + ' names canonical leaf');
+      return true;
+    }, operation + ' refuses the same directory leaf');
+  }
+  assert.deepEqual(fs.readdirSync(target), [], 'reads and a refused remove leave the directory empty and intact');
+  assert.equal(fs.lstatSync(target).ino, beforeDirectory.ino);
+  assert.equal(fs.lstatSync(target).mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(directory), [leaf]);
+});
+
+test('R20b: a normal-length existing directory leaf is refused typed at preflight and never chmodded or replaced', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const segments = ['teams', 't1', 'config.json'];
+  const target = path.join(state, 'teams', 't1', 'config.json');
+  const sentinelName = 'existing-entry.txt';
+  const sentinel = path.join(target, sentinelName);
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  fs.chmodSync(target, 0o750);
+  fs.writeFileSync(sentinel, 'ORIGINAL DIRECTORY CONTENT');
+  fs.chmodSync(sentinel, 0o640);
+  const canonicalTarget = path.join(fs.realpathSync(path.dirname(target)), 'config.json');
+  const beforeDirectory = fs.lstatSync(target);
+  let refusal;
+  assert.throws(
+    () => writeStateFileAtomic(state, segments, 'must not replace a normal-length directory'),
+    (error) => {
+      refusal = error;
+      return error instanceof StatePathError;
+    },
+  );
+  assert.equal(refusal.code, STATE_PATH_UNSAFE);
+  assert.equal(refusal.path, canonicalTarget);
+  assert.match(refusal.message, /state leaf is not a regular file/);
+  assert.equal(refusal.cause, undefined);
+  const afterDirectory = fs.lstatSync(target);
+  assert.equal(afterDirectory.isDirectory(), true);
+  assert.equal(afterDirectory.ino, beforeDirectory.ino);
+  assert.equal(afterDirectory.mtimeMs, beforeDirectory.mtimeMs);
+  assert.equal(afterDirectory.mode & 0o777, 0o750, 'the existing directory mode is not tightened or otherwise chmodded');
+  assert.deepEqual(fs.readdirSync(target), [sentinelName]);
+  assert.equal(fs.readFileSync(sentinel, 'utf8'), 'ORIGINAL DIRECTORY CONTENT');
+  assert.equal(fs.statSync(sentinel).mode & 0o777, 0o640);
+  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['config.json'], 'no normal temp was created or left behind');
+  assert.equal(fs.readFileSync(path.join(state, 'teams', 't1', 'config.json', sentinelName), 'utf8'), 'ORIGINAL DIRECTORY CONTENT');
+  assert.throws(() => readStateText(state, segments), (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE);
+  assert.throws(() => removeStateFile(state, segments), (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE);
   assert.equal(fs.lstatSync(target).isDirectory(), true);
-  assert.equal(fs.statSync(target).mode & 0o777, 0o700);
-  assert.deepEqual(fs.readdirSync(target), [], 'the target directory is not a publication container');
-  assert.deepEqual(fs.readdirSync(directory), [leaf], 'the owned compact temp was unlinked after rename failed');
-  assert.throws(() => readStateFile(state, ['confined', leaf]), (error) => error.code === STATE_PATH_UNSAFE, 'reads still refuse the directory leaf');
+  assert.equal(fs.readFileSync(sentinel, 'utf8'), 'ORIGINAL DIRECTORY CONTENT');
 });
 
 test('R17: compact temp collisions refuse deterministically and never touch planted entries', (t) => {
@@ -300,4 +366,188 @@ test('R17: compact temp collisions refuse deterministically and never touch plan
     encoding: 'utf8',
     env: { ...process.env, PACT_STATE_PATHS_URL: moduleUrl, PACT_R17_COLLISION_ROOT: root },
   });
+});
+
+test('R20b: directory substituted after fsync is refused by the second leaf check with owned compact-temp cleanup', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const parent = path.join(state, 'confined');
+  const leaf = 'c'.repeat(250) + '.json';
+  const segments = ['confined', leaf];
+  const target = path.join(parent, leaf);
+  const sentinelName = 'keep.txt';
+  let refusal;
+  let fsyncCalls = 0;
+  let renameCalls = 0;
+  const realFsyncSync = fs.fsyncSync;
+  const realRenameSync = fs.renameSync;
+  try {
+    fs.renameSync = (...args) => {
+      renameCalls += 1;
+      return realRenameSync(...args);
+    };
+    fs.fsyncSync = (fd) => {
+      const result = realFsyncSync(fd);
+      fsyncCalls += 1;
+      if (fsyncCalls === 1) {
+        // Simulate another same-uid actor creating the leaf directory after
+        // the writer's first check and while its compact temp is being synced.
+        fs.mkdirSync(target, { mode: 0o700 });
+        fs.chmodSync(target, 0o700);
+        fs.writeFileSync(path.join(target, sentinelName), 'DIRECTORY APPEARED AFTER FSYNC');
+        fs.chmodSync(path.join(target, sentinelName), 0o640);
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+    assert.throws(
+      () => writeStateFileAtomic(state, segments, 'must not publish over a directory'),
+      (error) => {
+        refusal = error;
+        return error instanceof StatePathError;
+      },
+    );
+  } finally {
+    fs.fsyncSync = realFsyncSync;
+    fs.renameSync = realRenameSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(fsyncCalls, 1, 'the compact temporary was written and fsync\'d before the target became a directory');
+  assert.equal(renameCalls, 0, 'the second existing-leaf check refused before rename was attempted');
+  const canonicalParent = fs.realpathSync(parent);
+  const canonicalTarget = path.join(canonicalParent, leaf);
+  assert.ok(refusal instanceof StatePathError);
+  assert.equal(refusal.code, STATE_PATH_UNSAFE);
+  assert.equal(refusal.path, canonicalTarget);
+  assert.match(refusal.message, /state leaf is not a regular file/);
+  assert.equal(refusal.cause, undefined, 'typed second-check refusal is not native rename normalization');
+  const targetStat = fs.lstatSync(target);
+  assert.equal(targetStat.isDirectory(), true);
+  assert.equal(targetStat.mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(target), [sentinelName]);
+  assert.equal(fs.readFileSync(path.join(target, sentinelName), 'utf8'), 'DIRECTORY APPEARED AFTER FSYNC');
+  assert.equal(fs.statSync(path.join(target, sentinelName)).mode & 0o777, 0o640);
+  assert.deepEqual(fs.readdirSync(parent), [leaf], 'the owned compact temp was unlinked and the directory remains');
+  assert.throws(
+    () => readStateFile(state, segments),
+    (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE && error.path === canonicalTarget,
+  );
+  assert.equal(fs.lstatSync(target).isDirectory(), true);
+});
+
+test('R20b: directory substituted after the final check makes native rename EISDIR, normalized to typed refusal and cleaned', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const parent = path.join(state, 'confined');
+  const leaf = 'race-leaf.json';
+  const segments = ['confined', leaf];
+  const target = path.join(parent, leaf);
+  const sentinelName = 'racing-sentinel.txt';
+  let refusal;
+  let nativeError;
+  let observedDestination;
+  let renameCalls = 0;
+  const realRenameSync = fs.renameSync;
+  try {
+    fs.renameSync = (source, destination) => {
+      renameCalls += 1;
+      observedDestination = destination;
+      if (renameCalls === 1) {
+        // Both point-in-time checks already approved the absent target. Make a
+        // directory appear immediately before invoking the real native rename.
+        fs.mkdirSync(destination, { mode: 0o700 });
+        fs.chmodSync(destination, 0o700);
+        fs.writeFileSync(path.join(destination, sentinelName), 'RACING DIRECTORY CONTENT');
+        fs.chmodSync(path.join(destination, sentinelName), 0o640);
+      }
+      try {
+        return realRenameSync(source, destination);
+      } catch (error) {
+        nativeError = error;
+        throw error;
+      }
+    };
+    syncBuiltinESMExports();
+    assert.throws(
+      () => writeStateFileAtomic(state, segments, 'must not publish over a racing directory'),
+      (error) => {
+        refusal = error;
+        return error instanceof StatePathError;
+      },
+    );
+  } finally {
+    fs.renameSync = realRenameSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(renameCalls, 1, 'publication reached real rename only after crossing both existing-leaf checks');
+  const canonicalParent = fs.realpathSync(parent);
+  const canonicalTarget = path.join(canonicalParent, leaf);
+  assert.equal(observedDestination, canonicalTarget);
+  assert.ok(nativeError instanceof Error);
+  assert.equal(nativeError instanceof StatePathError, false, 'the underlying rename failed with a native error');
+  assert.equal(nativeError.code, 'EISDIR');
+  assert.equal(nativeError.syscall, 'rename');
+  assert.ok(refusal instanceof StatePathError);
+  assert.equal(refusal.code, STATE_PATH_UNSAFE);
+  assert.equal(refusal.path, canonicalTarget);
+  assert.equal(refusal.message, 'pact-dsh: state leaf is not a regular file: ' + canonicalTarget);
+  assert.equal(refusal.cause, nativeError, 'the original native EISDIR failure is preserved as cause');
+  const targetStat = fs.lstatSync(target);
+  assert.equal(targetStat.isDirectory(), true);
+  assert.equal(targetStat.mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(target), [sentinelName]);
+  assert.equal(fs.readFileSync(path.join(target, sentinelName), 'utf8'), 'RACING DIRECTORY CONTENT');
+  assert.equal(fs.statSync(path.join(target, sentinelName)).mode & 0o777, 0o640);
+  assert.deepEqual(fs.readdirSync(parent), [leaf], 'the owned temporary was unlinked after native rename failed');
+  for (const operation of [
+    () => readStateFile(state, segments),
+    () => removeStateFile(state, segments),
+  ]) {
+    assert.throws(
+      operation,
+      (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE && error.path === canonicalTarget,
+    );
+  }
+  assert.equal(fs.readFileSync(path.join(target, sentinelName), 'utf8'), 'RACING DIRECTORY CONTENT');
+  assert.deepEqual(fs.readdirSync(parent), [leaf]);
+});
+
+test('R20b: unrelated rename failures propagate unchanged and only this call\'s temp is cleaned', (t) => {
+  const root = scratch(t);
+  const realRenameSync = fs.renameSync;
+  for (const code of ['ENOSPC', 'EACCES', 'EPERM', 'EXDEV', 'EBUSY', 'ENOTDIR', 'ENOTEMPTY']) {
+    const state = path.join(root, 'state-' + code);
+    const leaf = 'unrelated.json';
+    const segments = ['confined', leaf];
+    let injected;
+    let caught;
+    let renameCalls = 0;
+    try {
+      fs.renameSync = () => {
+        renameCalls += 1;
+        injected = new Error('injected ' + code + ' during rename');
+        injected.code = code;
+        injected.syscall = 'rename';
+        throw injected;
+      };
+      syncBuiltinESMExports();
+      assert.throws(
+        () => writeStateFileAtomic(state, segments, 'must not publish on unrelated rename failure'),
+        (error) => {
+          caught = error;
+          return true;
+        },
+      );
+    } finally {
+      fs.renameSync = realRenameSync;
+      syncBuiltinESMExports();
+    }
+    assert.equal(renameCalls, 1);
+    assert.equal(caught, injected, code + ' is rethrown as the original error object');
+    assert.equal(caught instanceof StatePathError, false, code + ' is not promoted to a typed path refusal');
+    assert.equal(caught.code, code);
+    assert.equal(caught.syscall, 'rename');
+    assert.equal(fs.existsSync(path.join(state, 'confined', leaf)), false, 'no target was published');
+    assert.deepEqual(fs.readdirSync(path.join(state, 'confined')), [], 'the temp created by this call was unlinked');
+  }
 });

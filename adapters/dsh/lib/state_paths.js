@@ -540,10 +540,18 @@ const COMPACT_TEMP_SUFFIX = '.tmp';
 
 /**
  * Atomically publish one file inside the confined state tree: parent chain is
- * validated/created (0700), the leaf may not be a symlink, and payload goes to
- * a unique same-directory temp opened O_CREAT|O_EXCL|O_NOFOLLOW mode 0600,
+ * validated/created (0700), the leaf may not be a symlink and any existing
+ * leaf must be a regular file owned by this uid, and payload goes to a unique
+ * same-directory temp opened O_CREAT|O_EXCL|O_NOFOLLOW mode 0600,
  * fstat/fchmod/fsync'd, then renamed over the leaf. The temp is cleaned up only
  * when this call created it; a planted existing temp is never touched.
+ *
+ * Both existing-leaf checks are point-in-time, path-based guards (there is no
+ * directory handle pin preventing a same-uid directory substitution). An
+ * existing directory is refused as STATE_PATH_UNSAFE before a temp is created.
+ * If a directory is substituted between the final check and rename, the
+ * kernel's EISDIR failure is normalized to the same typed refusal with the
+ * original error preserved as cause; other rename errors propagate unchanged.
  */
 export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MODE, temporarySuffix } = {}) {
   if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new TypeError('pact-dsh: invalid file mode');
@@ -553,7 +561,7 @@ export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MO
   const existing = lstatOrNull(target);
   if (existing !== null) {
     if (existing.isSymbolicLink()) throw symlinkRefusal(target, 'file');
-    if (!existing.isDirectory() && !existing.isFile()) throw unsafePath(target, 'state leaf is not a regular file');
+    if (!existing.isFile()) throw unsafePath(target, 'state leaf is not a regular file');
     if (!sameUid(existing)) throw unsafePath(target, 'state leaf is not owned by this user');
   }
   temporaryCounter += 1;
@@ -614,10 +622,25 @@ export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MO
     const leafCheck = lstatOrNull(target);
     if (leafCheck !== null) {
       if (leafCheck.isSymbolicLink()) throw symlinkRefusal(target, 'file');
-      if (!leafCheck.isDirectory() && !leafCheck.isFile()) throw unsafePath(target, 'state leaf is not a regular file');
+      if (!leafCheck.isFile()) throw unsafePath(target, 'state leaf is not a regular file');
       if (!sameUid(leafCheck)) throw unsafePath(target, 'state leaf is not owned by this user');
     }
-    renameSync(temporary, target);
+    try {
+      renameSync(temporary, target);
+    } catch (error) {
+      if (error && error.code === 'EISDIR') {
+        // Both live checks above reject a directory. EISDIR from renaming our
+        // regular temp therefore identifies a directory substituted at the
+        // target after the final check. Preserve the native failure as cause;
+        // unrelated rename failures are never promoted to a path refusal.
+        throw new StatePathError(
+          STATE_PATH_UNSAFE,
+          'pact-dsh: state leaf is not a regular file: ' + target,
+          { path: target, cause: error },
+        );
+      }
+      throw error;
+    }
     created = false;
     return target;
   } finally {

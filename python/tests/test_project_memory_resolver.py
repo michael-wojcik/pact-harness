@@ -49,14 +49,24 @@ def state_root(tmp_path: Path) -> Path:
 
 
 def tree(root: Path) -> list[tuple[str, str]]:
-    out = []
-    for entry in sorted(root.rglob("*")):
-        rel = str(entry.relative_to(root))
-        if entry.is_dir():
-            out.append(("d", rel))
-        else:
-            out.append(("f", rel + ":" + entry.read_bytes().hex()))
-    return out
+    """Snapshot fixture metadata without following symlinks or reading targets."""
+    out: list[tuple[str, str]] = []
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as iterator:
+            names = sorted(entry.name for entry in iterator)
+        for name in names:
+            entry = directory / name
+            rel = str(entry.relative_to(root))
+            if entry.is_symlink():
+                out.append(("l", rel + "->" + os.readlink(entry)))
+            elif entry.is_dir():
+                out.append(("d", rel))
+                pending.append(entry)
+            else:
+                out.append(("f", rel + ":" + entry.read_bytes().hex()))
+    return sorted(out)
 
 
 def git(root: Path, *args: str) -> None:
@@ -271,6 +281,115 @@ def test_symlink_escaped_baseline_is_refused_with_typed_mismatch(
         assert (outside / "escaped-baseline.json").read_text(encoding="utf-8") == "outside baseline untouched\n"
 
 
+def test_contained_baseline_symlink_to_existing_target_remains_valid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "contained-baseline-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_dir = state / "pact-sessions" / project.name
+    session_dir.mkdir(parents=True)
+    physical_target = session_dir / "physical-baseline.json"
+    physical_target.write_text("{\"phase\": \"ready\"}\n", encoding="utf-8")
+    baseline_link = session_dir / "claude-md-baseline.json"
+    os.symlink(physical_target.name, baseline_link)
+    request = request_for(project, project, state)
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request)
+    assert result["status"] == "ok", result
+    assert result["baselinePath"] == str(physical_target.resolve(strict=False))
+    assert result["baselinePath"] != str(baseline_link)
+    assert result["request"]["stateRoot"] == request["stateRoot"]
+    assert result["sessionDir"] == str(session_dir / "sess-resolver")
+    assert physical_target.read_text(encoding="utf-8") == "{\"phase\": \"ready\"}\n"
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "loop_kind",
+    ["baseline_self_loop", "baseline_multistep_cycle", "cyclic_parent_in_state_root"],
+)
+def test_real_symlink_loops_fail_closed_as_typed_mismatch_without_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / f"{loop_kind}-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_dir = state / "pact-sessions" / project.name
+    baseline_path = session_dir / "claude-md-baseline.json"
+    if loop_kind == "baseline_self_loop":
+        session_dir.mkdir(parents=True)
+        os.symlink(baseline_path.name, baseline_path)
+    elif loop_kind == "baseline_multistep_cycle":
+        session_dir.mkdir(parents=True)
+        os.symlink("loop-b", baseline_path)
+        os.symlink("loop-c", session_dir / "loop-b")
+        os.symlink(baseline_path.name, session_dir / "loop-c")
+    else:
+        # A cyclic symlink parent below the real state root; the raw lexical
+        # baseline remains under that root and the loop lies on its traversal.
+        os.symlink("cycle-a", state / "pact-sessions")
+        os.symlink("cycle-b", state / "cycle-a")
+        os.symlink("cycle-a", state / "cycle-b")
+    # The adapter returns one stable pathless diagnosis on every interpreter:
+    # 3.12's pinned path builder raises RuntimeError earlier, while newer
+    # interpreters return the unresolved path to the explicit loop guard.
+    expected = (
+        "cannot canonicalise pinned baseline path: symlink loop detected while resolving "
+        "baseline or its parent components"
+    )
+    before = tree(tmp_path)
+    assert any(kind == "l" for kind, _ in before), before
+    with pytest.raises(project_memory.ResolverError) as raised:
+        project_memory._confined_baseline_path(baseline_path, state)
+    assert raised.value.code == project_memory.ERROR_MISMATCH
+    assert raised.value.message == expected
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, state))
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == "resolver_mismatch"
+    assert result["error"] == expected
+    assert result["message"] == expected
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+
+
+def test_cyclic_state_root_is_rejected_before_public_availability_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "cyclic-root-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    cyclic_root = tmp_path / "cyclic-state-root"
+    os.symlink("cyclic-state-root-b", cyclic_root)
+    os.symlink("cyclic-state-root", tmp_path / "cyclic-state-root-b")
+    baseline_path = cyclic_root / "pact-sessions" / project.name / "claude-md-baseline.json"
+    expected = "cannot canonicalise state root: symlink loop detected while resolving state root"
+    before = tree(tmp_path)
+    assert any(kind == "l" for kind, _ in before), before
+    with pytest.raises(project_memory.ResolverError) as raised:
+        project_memory._confined_baseline_path(baseline_path, cyclic_root)
+    assert raised.value.code == project_memory.ERROR_MISMATCH
+    assert raised.value.message == expected
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, cyclic_root))
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == "resolver_mismatch"
+    assert result["error"] == expected
+    assert result["message"] == expected
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+    assert state.is_dir()
+
+
 def test_lexical_dotdot_baseline_escape_is_refused_before_canonicalization(tmp_path: Path) -> None:
     state = tmp_path / "state"
     state.mkdir()
@@ -301,7 +420,14 @@ def test_lexical_dotdot_baseline_escape_is_refused_before_canonicalization(tmp_p
     assert "not contained below canonical adapter stateRoot" in equal_resolved.value.message
 
 
-@pytest.mark.parametrize("failure", [OSError("unreadable path"), RuntimeError("symlink loop"), ValueError("bad path")])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("injected baseline read failure"),
+        RuntimeError("injected baseline canonicalization failure"),
+        ValueError("injected invalid baseline path"),
+    ],
+)
 def test_baseline_canonicalization_failure_is_typed_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
@@ -323,12 +449,21 @@ def test_baseline_canonicalization_failure_is_typed_mismatch(
     assert result["status"] == "error" and result["ok"] is False
     assert result["code"] == project_memory.ERROR_MISMATCH
     assert "cannot canonicalise pinned baseline path" in result["error"]
+    assert str(failure) in result["error"]
     assert result["message"] == result["error"]
     assert tree(tmp_path) == before
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("injected state-root read failure"),
+        RuntimeError("injected state-root canonicalization failure"),
+        ValueError("injected invalid state-root path"),
+    ],
+)
 def test_state_root_canonicalization_failure_is_typed_mismatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     state = state_root(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -338,7 +473,7 @@ def test_state_root_canonicalization_failure_is_typed_mismatch(
 
     def failing_resolve(self: Path, *args, **kwargs):
         if str(self) == str(state):
-            raise RuntimeError("symlink loop at state root")
+            raise failure
         return original_resolve(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", failing_resolve)
@@ -347,6 +482,7 @@ def test_state_root_canonicalization_failure_is_typed_mismatch(
     assert result["status"] == "error" and result["ok"] is False
     assert result["code"] == project_memory.ERROR_MISMATCH
     assert "cannot canonicalise state root" in result["error"]
+    assert str(failure) in result["error"]
     assert result["message"] == result["error"]
     assert tree(tmp_path) == before
 
