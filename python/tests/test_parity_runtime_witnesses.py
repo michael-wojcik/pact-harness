@@ -644,6 +644,10 @@ def test_supervisor_inactivity_resets_on_real_forward_progress():
     assert outcome["termination"]["termSent"] is False
     assert outcome["termination"]["killSent"] is False
     assert outcome["termination"]["groupGone"] is True
+    assert outcome["termination"]["rootIdentityVerified"] is True
+    assert outcome["termination"]["rootAnchorCaptured"] is True
+    assert outcome["termination"]["rootAnchorState"] == "verified_empty"
+    assert "rootUnverifiedReason" not in outcome["termination"]
     assert outcome["termination"]["residualGroupFound"] is False
     assert outcome["termination"]["reaped"] is True
     watched = outcome["termination"]["descendantObservation"]
@@ -678,6 +682,8 @@ def test_supervisor_inactivity_wedge_kills_tree_and_preserves_diagnostic(tmp_pat
         term = outcome["termination"]
         assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
         assert term["groupGone"] is True and term["reaped"] is True and term["readersJoined"] is True
+        assert term["rootIdentityVerified"] is True and term["rootAnchorCaptured"] is True
+        assert term["rootAnchorState"] == "verified_empty"
         assert term["residualGroupFound"] is False
         # Root and detached session grandchild both ignored SIGTERM; neither
         # survives the bounded escalation or lingers as an orphan.
@@ -730,6 +736,9 @@ def test_supervisor_fixed_hard_ceiling_bounds_talkative_wedge():
         assert outcome["durationMs"] >= 600 and outcome["durationMs"] < 5000, outcome["durationMs"]
         assert outcome["stdout"].startswith(b"talk-0")
         assert outcome["termination"]["termSent"] is True and outcome["termination"]["groupGone"] is True
+        assert outcome["termination"]["rootIdentityVerified"] is True
+        assert outcome["termination"]["rootAnchorCaptured"] is True
+        assert outcome["termination"]["rootAnchorState"] == "verified_empty"
         assert outcome["termination"]["readersJoined"] is True
         assert not _pid_alive(outcome["rootPid"])
     finally:
@@ -757,6 +766,9 @@ def test_supervisor_reports_and_cleans_residual_children_after_leader_exit():
         assert outcome["termination"]["residualGroupFound"] is True
         assert outcome["termination"]["killSent"] is True
         assert outcome["termination"]["residualGroupCleaned"] is True
+        assert outcome["termination"]["rootIdentityVerified"] is True
+        assert outcome["termination"]["rootAnchorCaptured"] is True
+        assert outcome["termination"]["rootAnchorState"] == "verified_empty"
         assert _wait_pid_gone(child_pid)
     finally:
         _kill_owned_pid_if_alive(outcome["rootPid"])
@@ -791,6 +803,8 @@ def test_supervisor_cleans_observed_detached_grandchild_after_parent_normal_exit
         assert term["residualGroupFound"] is True
         assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
         assert term["groupGone"] is True and term["residualGroupCleaned"] is True and term["reaped"] is True
+        assert term["rootIdentityVerified"] is True and term["rootAnchorCaptured"] is True
+        assert term["rootAnchorState"] == "verified_empty"
         assert watched["intervalMs"] == 20 and watched["errors"] == 0 and watched["probeErrors"] == 0
         assert grandchild_pid in watched["observedDescendantPids"]
         assert grandchild_pid in watched["observedDescendantGroups"]
@@ -833,6 +847,9 @@ def test_supervisor_unobserved_between_sample_detached_orphan_is_explicit_limit(
         assert watched["intervalMs"] == 5000 and watched["attempts"] >= 1
         assert watched["observedDescendantPids"] == []
         assert outcome["termination"]["residualGroupFound"] is False
+        assert outcome["termination"]["rootIdentityVerified"] is True
+        assert outcome["termination"]["rootAnchorCaptured"] is True
+        assert outcome["termination"]["rootAnchorState"] == "verified_empty"
         assert _wait_pid_gone(outcome["rootPid"])
         # Deliberately demonstrate the residual external boundary truthfully.
         assert _pid_alive(orphan_pid), "boundary fixture must leave its unobserved orphan alive for this assertion"
@@ -886,6 +903,9 @@ def test_supervisor_process_snapshot_failure_is_not_reported_as_clean(monkeypatc
     term = outcome["termination"]
     assert term["groupGone"] is False and term["reaped"] is True
     assert term["observationError"] == "synthetic ps failure"
+    assert term["rootIdentityVerified"] is False and term["rootAnchorCaptured"] is False
+    assert term["rootAnchorState"] == "never_verified"
+    assert term["rootUnverifiedReason"] == "transientSnapshotOrFastExit"
     watched = term["descendantObservation"]
     assert watched["errors"] >= 1 and watched["probeErrors"] >= 1
     assert watched["lastError"] == "synthetic ps failure"
@@ -1057,8 +1077,14 @@ def test_round11_live_owned_root_direct_pid_fallback_and_reused_root_zero_signal
     snapshots["rows"] = [{"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "S", "start": "reused-root-start"}]
     tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
     tracker.root_start = "captured-original-start"
+    tracker.root_anchor_captured = True
+    tracker.root_anchor_state = "anchored"
     assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is False
     assert tracker.root_revoked is True and calls == []
+    assert tracker.root_anchor_state == "revoked"
+    revoked_diag = {}
+    assert rw._record_root_verification(revoked_diag, tracker) is False
+    assert revoked_diag == {"rootIdentityVerified": False, "rootAnchorCaptured": True, "rootAnchorState": "revoked", "rootUnverifiedReason": "rootIdentityMismatchRevoked"}
 
     # Once exited/reaped (poll returns a status), even a zombie row carrying
     # the old start token is not live and cannot authorize numeric signalling.
@@ -1066,9 +1092,15 @@ def test_round11_live_owned_root_direct_pid_fallback_and_reused_root_zero_signal
     proc.returncode = 0
     tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
     tracker.root_start = "captured-original-start"
+    tracker.root_anchor_captured = True
+    tracker.root_anchor_state = "anchored"
     snapshots["rows"] = [{"pid": root_pid, "ppid": 1, "pgid": root_pid, "state": "Z", "start": "captured-original-start"}]
     assert rw._signal_owned_targets(proc, root_pid, tracker, signal.SIGTERM, fallback_root=True) is False
     assert tracker.root_start is None and calls == []
+    assert tracker.root_anchor_state == "verified_empty"
+    cleared_diag = {}
+    assert rw._record_root_verification(cleared_diag, tracker) is True
+    assert cleared_diag == {"rootIdentityVerified": True, "rootAnchorCaptured": True, "rootAnchorState": "verified_empty"}
 
     # A raising poll() also blocks the fallback; it never forces a numeric
     # signal or leaks the poll exception through timeout cleanup.
@@ -1110,6 +1142,10 @@ def test_round11_timeout_wedge_with_snapshot_failure_kills_and_reaps_live_owned_
         assert term["termSent"] is True, "direct-PID SIGTERM must be sent to the live unreaped root"
         assert term["killSent"] is True and term["forcedKill"] is True, "SIGTERM-ignoring root must receive direct-PID SIGKILL"
         assert term["groupGone"] is False and term["reaped"] is True
+        assert term["rootIdentityVerified"] is False and term["rootAnchorCaptured"] is False
+        assert term["rootAnchorState"] == "never_verified"
+        assert term["rootUnverifiedReason"] == "transientSnapshotOrFastExit"
+        assert term["observationError"] == "synthetic ps unavailable during live wedge"
         assert term["treeSnapshot"] == {"groups": [root_pid], "pids": [root_pid]}
         watched = term["descendantObservation"]
         assert watched["errors"] >= 1 and watched["probeErrors"] >= 1
@@ -1244,6 +1280,8 @@ def test_round11_root_anchor_has_same_unsampled_recycle_bound_and_clears_when_ve
     proc = type("Proc", (), {"poll": lambda self: 0})()
     anchored = rw._ObservedDescendantTracker(root_pid, proc=proc)
     anchored.root_start = "original-root-start"
+    anchored.root_anchor_captured = True
+    anchored.root_anchor_state = "anchored"
     snapshots = {"rows": [{"pid": unrelated, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unrelated-member-start"}]}
     monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (snapshots["rows"], None))
 
@@ -1262,6 +1300,10 @@ def test_round11_root_anchor_has_same_unsampled_recycle_bound_and_clears_when_ve
     targets, error = rw._live_owned_targets(proc, root_pid, anchored)
     assert error is None and targets == {"groups": set(), "pids": set()}
     assert anchored.root_start is None
+    assert anchored.root_anchor_state == "verified_empty"
+    cleared_root = {}
+    assert rw._record_root_verification(cleared_root, anchored) is True
+    assert cleared_root == {"rootIdentityVerified": True, "rootAnchorCaptured": True, "rootAnchorState": "verified_empty"}
     snapshots["rows"] = [{"pid": unrelated, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unrelated-member-start"}]
     assert rw._live_owned_targets(proc, root_pid, anchored) == ({"groups": set(), "pids": set()}, None)
 
@@ -1339,6 +1381,8 @@ def test_round11_real_anchor_cleans_unsampled_same_group_survivor_after_normal_e
         assert term["residualGroupFound"] is True and term["residualGroupCleaned"] is True
         assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
         assert term["groupGone"] is True and term["reaped"] is True and term["readersJoined"] is True
+        assert term["rootIdentityVerified"] is True and term["rootAnchorCaptured"] is True
+        assert term["rootAnchorState"] == "verified_empty"
         assert term["residualObservedTargets"] == {"groups": [leader_pid], "pids": [member_pid]}, term
         assert _wait_pid_gone(leader_pid) and _wait_pid_gone(member_pid)
     finally:
@@ -1349,3 +1393,272 @@ def test_round11_real_anchor_cleans_unsampled_same_group_survivor_after_normal_e
             _kill_owned_pid_if_alive(outcome["rootPid"])
         if e_pid_path.exists():
             _wait_pid_gone(int(e_pid_path.read_text()))
+
+def test_round12_never_anchored_root_is_deterministically_distinct_and_cleared_anchor_stays_ok(monkeypatch):
+    root_pid, survivor, other_root = 975000, 975001, 976000
+
+    class StatusProc:
+        def __init__(self):
+            self.status = None
+
+        def poll(self):
+            return self.status
+
+    proc = StatusProc()
+    controlled = "controlled transient first-sample ps snapshot failure"
+    snapshots = {"error": controlled, "rows": None}
+    def snapshot():
+        if snapshots["error"]:
+            return None, snapshots["error"]
+        return snapshots["rows"], None
+    monkeypatch.setattr(rw, "_read_process_snapshot", snapshot)
+
+    # Root was live at the first poll, but the transient probe failure meant
+    # its pid+ps-start identity was never captured. The root then exited
+    # before a later snapshot; surviving same-PGID membership alone is only a
+    # numeric claim and must never be treated as owned.
+    tracker = rw._ObservedDescendantTracker(root_pid, proc=proc)
+    assert tracker.observe() is None
+    assert tracker.root_start is None and tracker.root_anchor_captured is False
+    assert tracker.root_anchor_state == "never_verified"
+    assert tracker.attempts == 1 and tracker.successes == 0 and tracker.errors == 1
+    assert tracker.last_error == controlled
+    proc.status = 0
+    snapshots["error"] = None
+    snapshots["rows"] = [{"pid": survivor, "ppid": 1, "pgid": root_pid, "state": "S", "start": "unsampled-or-unrelated-survivor-start"}]
+    assert tracker.observe() == snapshots["rows"]
+    assert tracker.root_start is None and tracker.root_anchor_captured is False
+    assert tracker.identities == {} and tracker.group_anchors == {}
+    targets, error = rw._live_owned_targets(proc, root_pid, tracker)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    never_diag = {}
+    assert rw._record_root_verification(never_diag, tracker) is False
+    assert never_diag == {
+        "rootIdentityVerified": False,
+        "rootAnchorCaptured": False,
+        "rootAnchorState": "never_verified",
+        "rootUnverifiedReason": "transientSnapshotOrFastExit",
+        "observationError": controlled,
+    }
+
+    # In contrast, a root anchor positively captured while live and then
+    # verified empty is a clean ok outcome, even if an older transient probe
+    # error remains recorded by the tracker.
+    cleared = rw._ObservedDescendantTracker(other_root)
+    cleared.root_start = "captured-while-live"
+    cleared.root_anchor_captured = True
+    cleared.root_anchor_state = "anchored"
+    cleared.last_error = "older transient probe error"
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: ([], None))
+    targets, error = rw._live_owned_targets(proc, other_root, cleared)
+    assert error is None and targets == {"groups": set(), "pids": set()}
+    assert cleared.root_start is None and cleared.root_anchor_state == "verified_empty"
+    verified_diag = {}
+    assert rw._record_root_verification(verified_diag, cleared) is True
+    assert verified_diag == {
+        "rootIdentityVerified": True,
+        "rootAnchorCaptured": True,
+        "rootAnchorState": "verified_empty",
+    }
+
+
+def test_round12_real_controlled_transient_first_sample_failure_fast_exit_is_root_group_unverified(tmp_path, monkeypatch):
+    sync = tmp_path / "rt12-fast-exit"
+    sync.mkdir()
+    inject, survivor_pid_path = sync / "inject-first-sample-failure", sync / "survivor.pid"
+    controlled = "controlled transient first-sample ps snapshot failure (injected fixture)"
+    survivor_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    root_code = "\n".join([
+        "import os, subprocess, sys, time",
+        "from pathlib import Path",
+        "sync = Path(sys.argv[1])",
+        "deadline = time.monotonic() + 8",
+        "while not (sync / 'inject-first-sample-failure').exists():",
+        "    if time.monotonic() > deadline: os._exit(7)",
+        "    time.sleep(0.005)",
+        "e = subprocess.Popen([sys.executable, '-c', " + repr(survivor_code) + "], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+        "(sync / 'survivor.pid').write_text(str(e.pid))",
+        "os._exit(0)",
+    ])
+    original_snapshot = rw._read_process_snapshot
+    calls = {"count": 0}
+    def controlled_first_snapshot():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            inject.write_text("first-sample-probe-failure")
+            deadline = time.monotonic() + 5
+            while not survivor_pid_path.exists():
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.005)
+            # Let the root finish its immediate normal exit. The next scheduled
+            # observation is descendant_poll_s later, and poll() ends the loop.
+            time.sleep(0.08)
+            return None, controlled
+        return original_snapshot()
+    monkeypatch.setattr(rw, "_read_process_snapshot", controlled_first_snapshot)
+    outcome = None
+    survivor_pid = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-c", root_code, str(sync)], cwd=str(WT), env=None,
+            inactivity_s=5.0, hard_ceiling_s=10.0, grace_s=0.2, kill_reap_s=1.0,
+            residual_wait_s=0.1, descendant_poll_s=1.0, relay_stderr=False,
+        )
+        survivor_pid = int(survivor_pid_path.read_text())
+        term = outcome["termination"]
+        assert calls["count"] >= 2 and survivor_pid != outcome["rootPid"]
+        assert outcome["returncode"] == 0 and outcome["status"] == "root_group_unverified", term
+        assert outcome["timedOut"] is False and outcome["timeoutReason"] is None
+        assert term["rootIdentityVerified"] is False and term["rootAnchorCaptured"] is False
+        assert term["rootAnchorState"] == "never_verified"
+        assert term["rootUnverifiedReason"] == "transientSnapshotOrFastExit"
+        assert term["observationError"] == controlled
+        assert term["termSent"] is False and term["killSent"] is False and term["forcedKill"] is False
+        assert term["residualGroupFound"] is False and term["groupGone"] is False
+        assert term["reaped"] is True and term["readersJoined"] is True
+        watched = term["descendantObservation"]
+        assert watched["errors"] >= 1 and watched["lastError"] == controlled
+        assert "verifiedResidualTargetsGone" not in term
+        # No normal-exit signal/fallback was sent: this fixture deliberately
+        # shows the proper-owner under-clean residual truthfully, then cleans it.
+        assert _pid_alive(survivor_pid), "controlled unanchored fast-exit survivor should still be alive before test cleanup"
+        assert outcome["durationMs"] < 5000
+    finally:
+        if survivor_pid is None and survivor_pid_path.exists():
+            try:
+                survivor_pid = int(survivor_pid_path.read_text())
+            except ValueError:
+                survivor_pid = None
+        if survivor_pid:
+            _kill_owned_pid_if_alive(survivor_pid)
+            _wait_pid_gone(survivor_pid)
+        if outcome is not None:
+            _kill_owned_pid_if_alive(outcome["rootPid"])
+
+
+def test_round12_real_output_limit_snapshot_unavailable_direct_pid_fallback_reaps_root(monkeypatch):
+    controlled = "controlled synthetic ps unavailable during output_limit fixture"
+    monkeypatch.setattr(rw, "_read_process_snapshot", lambda: (None, controlled))
+    group_signals = []
+    def forbidden_group_signal(pgid, sig):
+        group_signals.append((pgid, sig))
+        raise AssertionError("output_limit live-root fallback must never signal a numeric PGID")
+    monkeypatch.setattr(rw.os, "killpg", forbidden_group_signal)
+    root_code = "\n".join([
+        "import signal, sys, time",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        "sys.stdout.write('OUTPUT_LIMIT_MARKER:' + 'x' * 8192)",
+        "sys.stdout.flush()",
+        "time.sleep(30)",
+    ])
+    outcome = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-u", "-c", root_code], cwd=str(WT), env=None,
+            inactivity_s=5.0, hard_ceiling_s=10.0, grace_s=0.25, kill_reap_s=0.5,
+            residual_wait_s=0.05, descendant_poll_s=0.03, relay_stderr=False, max_capture_bytes=128,
+        )
+        root_pid = outcome["rootPid"]
+        term = outcome["termination"]
+        assert outcome["timeoutReason"] == "output_limit" and outcome["timedOut"] is False
+        assert outcome["status"] == "termination_failed", term
+        assert outcome["returncode"] == -signal.SIGKILL
+        assert outcome["stdoutTruncated"] is True and outcome["stdout"].startswith(b"OUTPUT_LIMIT_MARKER:")
+        assert group_signals == [], "only the individually owned live root PID may be signalled"
+        assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
+        assert term["reaped"] is True and term["groupGone"] is False
+        assert term["rootIdentityVerified"] is False and term["rootAnchorCaptured"] is False
+        assert term["rootAnchorState"] == "never_verified"
+        assert term["rootUnverifiedReason"] == "transientSnapshotOrFastExit"
+        assert term["observationError"] == controlled
+        watched = term["descendantObservation"]
+        assert watched["errors"] >= 1 and watched["probeErrors"] >= 1 and watched["lastError"] == controlled
+        assert outcome["durationMs"] < 5000
+        assert _wait_pid_gone(root_pid), "direct-PID SIGKILL fallback must reap our own live root"
+    finally:
+        if outcome is not None:
+            _kill_owned_pid_if_alive(outcome["rootPid"])
+            _wait_pid_gone(outcome["rootPid"])
+
+
+def test_round12_anchored_root_normal_exit_cleans_unobserved_same_group_survivor_truthfully(tmp_path, monkeypatch):
+    sync = tmp_path / "rt12-root-group"
+    sync.mkdir()
+    release, ready = sync / "release", sync / "child.ready"
+    root_pid_path, survivor_pid_path = sync / "root.pid", sync / "survivor.pid"
+    child_code = "\n".join([
+        "import signal, sys, time",
+        "from pathlib import Path",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        "Path(sys.argv[1]).write_text('ready')",
+        "time.sleep(30)",
+    ])
+    root_code = "\n".join([
+        "import os, subprocess, sys, time",
+        "from pathlib import Path",
+        "sync = Path(sys.argv[1])",
+        "(sync / 'root.pid').write_text(str(os.getpid()))",
+        "deadline = time.monotonic() + 10",
+        "while not (sync / 'release').exists():",
+        "    if time.monotonic() > deadline: os._exit(7)",
+        "    time.sleep(0.005)",
+        "e = subprocess.Popen([sys.executable, '-c', " + repr(child_code) + ", str(sync / 'child.ready')], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+        "deadline = time.monotonic() + 10",
+        "while not (sync / 'child.ready').exists():",
+        "    if time.monotonic() > deadline: os._exit(8)",
+        "    time.sleep(0.005)",
+        "(sync / 'survivor.pid').write_text(str(e.pid))",
+        "os._exit(0)",
+    ])
+    original_observe = rw._ObservedDescendantTracker.observe
+    handshake = {"released": False, "attempts": 0, "root_start": None}
+    def observing(self):
+        rows = original_observe(self)
+        handshake["attempts"] += 1
+        if self.root_start and not handshake["released"]:
+            handshake["root_start"] = self.root_start
+            release.write_text("go")
+            handshake["released"] = True
+        return rows
+    monkeypatch.setattr(rw._ObservedDescendantTracker, "observe", observing)
+    outcome = None
+    survivor_pid = None
+    try:
+        outcome = rw.supervise_process(
+            [sys.executable, "-c", root_code, str(sync)], cwd=str(WT), env=None,
+            inactivity_s=8.0, hard_ceiling_s=15.0, grace_s=0.25, kill_reap_s=2.0,
+            residual_wait_s=0.1, descendant_poll_s=5.0, relay_stderr=False,
+        )
+        survivor_pid = int(survivor_pid_path.read_text())
+        term = outcome["termination"]
+        watched = term["descendantObservation"]
+        assert handshake["released"] is True and handshake["root_start"]
+        assert survivor_pid != outcome["rootPid"]
+        assert outcome["returncode"] == 0 and outcome["status"] == "residual_children", term
+        assert watched["attempts"] == 1 and watched["successes"] == 1
+        assert watched["observedDescendantPids"] == [] and watched["errors"] == 0 and watched["probeErrors"] == 0
+        assert term["rootIdentityVerified"] is True and term["rootAnchorCaptured"] is True
+        assert term["rootAnchorState"] == "verified_empty" and "rootUnverifiedReason" not in term
+        assert term["residualGroupFound"] is True and term["residualGroupCleaned"] is True
+        assert term["termSent"] is True and term["killSent"] is True and term["forcedKill"] is True
+        assert term["groupGone"] is True and term["reaped"] is True and term["readersJoined"] is True
+        assert term["residualObservedTargets"]["groups"] == [outcome["rootPid"]]
+        assert _wait_pid_gone(survivor_pid) and _wait_pid_gone(outcome["rootPid"])
+    finally:
+        if survivor_pid is None and survivor_pid_path.exists():
+            try:
+                survivor_pid = int(survivor_pid_path.read_text())
+            except ValueError:
+                survivor_pid = None
+        if survivor_pid:
+            _kill_owned_pid_if_alive(survivor_pid)
+            _wait_pid_gone(survivor_pid)
+        if outcome is not None:
+            _kill_owned_pid_if_alive(outcome["rootPid"])
+            _wait_pid_gone(outcome["rootPid"])
+        elif root_pid_path.exists():
+            try:
+                _kill_owned_pid_if_alive(int(root_pid_path.read_text()))
+            except ValueError:
+                pass

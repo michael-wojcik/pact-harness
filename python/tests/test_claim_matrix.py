@@ -988,12 +988,12 @@ def _assert_receipt_bound(receipt: dict, payload: dict, current: dict, expected_
 
 
 def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> None:
-    """The excluded sidecar is either the final Round-11 snapshot bound to live source or an explicitly superseded earlier snapshot.
+    """The excluded sidecar is either the final Round-12 snapshot bound to live source or an explicitly superseded earlier snapshot.
 
     The recognition is narrow: historical metadata is never treated as current
-    eligibility proof, and the actual official Round-11 artifacts on disk are
+    eligibility proof, and the actual official Round-12 artifacts on disk are
     independently bound dynamically to the live canonical fingerprint. Before
-    the official Round-11 emission/rebind, a pinned earlier snapshot must fail
+    the official Round-12 emission/rebind, a pinned earlier snapshot must fail
     the strict validator against the changed tree. The strict runtime/code
     binding validator is never weakened; no mutable hash, HEAD or future
     fingerprint literal is hardcoded.
@@ -1004,7 +1004,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 13)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 14)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1043,24 +1043,24 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     actual_f01_sha = hashlib.sha256(actual_f01_raw).hexdigest()
     runtime_receipt = json.loads(actual_f01_raw)
     if final_bound:
-        # Final post-emission rebind: Revision 13, Round-11 audit run, actual
+        # Final post-emission rebind: Revision 14, Round-12 audit run, actual
         # receipts and final audit metadata all bind to the exact live source.
         assert binding["receiptSha256"] == actual_f01_sha
-        assert payload["plan"] == {"path": "docs/plans/dsh-behavioral-parity-remediation.md", "revision": 13}
+        assert payload["plan"] == {"path": "docs/plans/dsh-behavioral-parity-remediation.md", "revision": 14}
         assert binding["verifiedAgainstCurrentFingerprint"] is True
-        assert final_audit_run == f"final-round11-{current['sha256'][:8]}"
+        assert final_audit_run == f"final-round12-{current['sha256'][:8]}"
         live_payload = payload
         assert live_payload["codeBinding"]["sourceTreeSha256"] == current["sha256"]
         assert live_payload["codeBinding"]["fileCount"] == current["fileCount"]
         _assert_receipt_bound(runtime_receipt, live_payload, current, "EV-RUNTIME-F01-ARMS")
     else:
-        # Before official Round-11 emission and rebind, only an honestly
+        # Before official Round-12 emission and rebind, only an honestly
         # pinned superseded snapshot may exist. It can lag even the actual
         # official receipt on disk (for example Round-9 sidecar beside official
         # Round-10 evidence). Its metadata is never treated as current proof,
         # and the actual on-disk official receipt must independently be
         # well-formed and fail binding to the live working tree.
-        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345)}.get(payload["plan"]["revision"])
+        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345)}.get(payload["plan"]["revision"])
         assert historical_round is not None and payload["plan"]["path"] == "docs/plans/dsh-behavioral-parity-remediation.md"
         round_name, expected_files = historical_round
         assert final_audit_run == f"final-{round_name}-{binding['sourceTreeSha256'][:8]}"

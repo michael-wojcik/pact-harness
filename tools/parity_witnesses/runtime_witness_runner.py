@@ -958,6 +958,14 @@ class _ObservedDescendantTracker:
     same-PGID members are indistinguishable from our surviving members. This
     unsampled empty-then-recycled window cannot be closed here and is reported
     as an explicit limit rather than claiming universal containment.
+
+    Root-group identity is tracked separately from the transient root_start
+    value. Only a snapshot taken while proc.poll() returns None and showing
+    pid==pgid==root_pid with a ps-start may transition root_anchor_state from
+    never_verified to anchored. A later leader mismatch transitions it to
+    revoked; only a successful snapshot after exit with no live root-group
+    members transitions it to verified_empty. Never-verified and revoked roots
+    are not clean evidence and must not be reported as ok/groupGone:true.
     """
 
     def __init__(self, root_pid, proc=None):
@@ -965,6 +973,11 @@ class _ObservedDescendantTracker:
         self.proc = proc
         self.root_start = None
         self.root_revoked = False
+        # Historical/terminal root-group verification state. root_start is
+        # cleared after verified-empty, so it alone cannot distinguish that
+        # truthful ok case from a root identity that was never captured.
+        self.root_anchor_captured = False
+        self.root_anchor_state = "never_verified"
         self.identities = {}
         self.attempts = 0
         self.successes = 0
@@ -1009,6 +1022,8 @@ class _ObservedDescendantTracker:
             for row in rows:
                 if row["pid"] == self.root_pid and row["pgid"] == self.root_pid and row["start"]:
                     self.root_start = row["start"]
+                    self.root_anchor_captured = True
+                    self.root_anchor_state = "anchored"
                     break
         own_group = os.getpgrp()
         own_pid = os.getpid()
@@ -1094,6 +1109,7 @@ def _live_owned_targets(proc, root_pid, tracker):
         reused_root_pid = any(row["pid"] == root_pid and row["start"] != root_anchor for row in rows)
         if reused_root_pid:
             tracker.root_revoked = True
+            tracker.root_anchor_state = "revoked"
         else:
             leader_row = live_by_pid.get(root_pid)
             members = live_by_pgid.get(root_pid, [])
@@ -1108,6 +1124,7 @@ def _live_owned_targets(proc, root_pid, tracker):
                 # group empty: release the numeric PGID so later recycle is
                 # not owned.
                 tracker.root_start = None
+                tracker.root_anchor_state = "verified_empty"
     # Exact pid+start identities may always be signalled individually. A
     # verified live leader identity also establishes/refreshes a group anchor;
     # a non-leader member does NOT confer ownership of its numeric PGID.
@@ -1145,19 +1162,44 @@ def _live_owned_targets(proc, root_pid, tracker):
     return {"groups": groups, "pids": pids}, None
 
 
-def _signal_owned_targets(proc, root_pid, tracker, sig, fallback_root=False):
-    """Signal verified owned targets, with a timeout-only live-root liveness fallback.
+def _record_root_verification(termination, tracker):
+    """Record structured root-group verification diagnostics and return truth.
 
-    fallback_root is passed only by the timeout wedge termination path. If
+    rootIdentityVerified is true only when a live positive snapshot captured
+    the root pid+ps-start as its group leader and that anchor was not revoked.
+    It remains true after a verified-empty clear. rootAnchorCaptured records
+    whether the root anchor was ever captured, so a revoked anchor distinguishes
+    itself from the never-verified case. Both are false for never_verified.
+    When unverified, a stable reason and any residual observation error are
+    preserved for the watchdog/receipt rather than claiming a clean group exit.
+    """
+    captured = bool(tracker.root_anchor_captured)
+    verified = bool(captured and not tracker.root_revoked)
+    termination["rootIdentityVerified"] = verified
+    termination["rootAnchorCaptured"] = captured
+    termination["rootAnchorState"] = tracker.root_anchor_state
+    if not verified:
+        termination["rootUnverifiedReason"] = "transientSnapshotOrFastExit" if not captured else "rootIdentityMismatchRevoked"
+        if tracker.last_error and not termination.get("observationError"):
+            termination["observationError"] = tracker.last_error
+    return verified
+
+
+def _signal_owned_targets(proc, root_pid, tracker, sig, fallback_root=False):
+    """Signal verified owned targets, with a forced-termination live-root fallback.
+
+    fallback_root is passed only by the forced-termination path for all three
+    reasons: inactivity, hard_ceiling, and output_limit overflow. When
     proc.poll() is still None at that point, root_pid is this supervisor's
-    own unreaped live Popen child, so its PID cannot have been reused. On a
-    timeout, directly signal that root individually even when snapshot
-    failure/unavailable anchors leave no verified target sets; a verified
-    target set that omits the still-live root is likewise reinforced with the
-    direct PID signal. This fallback never signals a numeric PGID, is skipped
-    if the root anchor was visibly mismatched/revoked, and is never used
-    after root exit/reap (poll returns a status or raises) or on normal-exit
-    residual cleanup (fallback_root remains false there).
+    own unreaped live Popen child, so its PID cannot have been reused. During
+    forced termination, directly signal that root individually even when
+    snapshot failure/unavailable anchors leave no verified target sets; a
+    verified target set that omits the still-live root is likewise reinforced
+    with the direct PID signal. This fallback never signals a numeric PGID, is
+    skipped if the root anchor was visibly mismatched/revoked or if
+    root_pid<=1/our own pid, and is never used after root exit/reap (poll
+    returns a status or raises) or on normal-exit residual cleanup
+    (fallback_root remains false there).
     """
     targets, _ = _live_owned_targets(proc, root_pid, tracker)
     if targets is None:
@@ -1231,18 +1273,29 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
     its leader's exit while same-group members remain and is revoked on a
     leader identity mismatch or cleared when verified empty. A wedge gets
     SIGTERM to verified targets, bounded grace, then SIGKILL and a bounded
-    reap. On timeout only, if probes/anchors are unavailable while
-    proc.poll() is still None, the supervisor directly signals its own
-    unreaped live root PID individually (never a numeric PGID); after root
-    exit/reap there is no such fallback. A normally exiting leader that leaves verified group members or
-    observed detached descendants is reported/cleaned (never silently ok).
+    reap. Forced termination for inactivity, hard_ceiling, or output_limit
+    applies the live-root liveness fallback: while proc.poll() is still None,
+    the supervisor directly signals its own unreaped live root PID individually
+    (never a numeric PGID), even if probes/anchors are unavailable or omit it.
+    After root exit/reap there is no such fallback, and normal-exit cleanup
+    never uses it. A normal exit with a root anchor positively captured while
+    live and then verified empty is ok. A root identity that was never captured
+    (transient snapshot failure/early exit) or was revoked is reported non-ok
+    as root_group_unverified (or observation_failed if the final probe fails)
+    with groupGone:false and structured diagnostics; it does not claim cleanup.
+    A normally exiting leader that leaves verified group members or observed
+    detached descendants is reported/cleaned (never silently ok).
     Explicit limits: a process that detaches and is orphaned entirely between
     samples may escape observation; and if a verified group becomes empty,
     its numeric PGID is recycled to an unrelated group whose new visible
     leader also exits entirely between snapshots, the unrelated surviving
-    members cannot be distinguished from ours with portable ps/killpg. This
-    is not a claim of universal child-process containment or absolute PGID
-    reuse immunity."""
+    members cannot be distinguished from ours with portable ps/killpg. An
+    early exit or transient first-sample failure before root identity capture
+    may leave a quiet same-root-group survivor unreported as a target; the run
+    is then explicitly non-ok root_group_unverified, not proof of cleanup.
+    Portable ps lstart is a textual one-second-granularity identity marker,
+    not a pidfd/cgroup kernel handle. This is not a claim of universal
+    child-process containment or absolute PGID reuse immunity."""
     if descendant_poll_s <= 0:
         raise ValueError("descendant_poll_s must be positive")
     observation_interval = float(descendant_poll_s)
@@ -1367,8 +1420,16 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
             gone = _wait_until_gone(proc, root_pid, tracker, kill_reap_s)
         termination["groupGone"] = gone
         termination["reaped"] = proc.poll() is not None
+        root_verified = _record_root_verification(termination, tracker)
+        if not gone and tracker.last_error and not termination.get("observationError"):
+            termination["observationError"] = tracker.last_error
         if not gone or not termination["reaped"]:
             status = "termination_failed"
+        elif not root_verified:
+            # The root was killed/reaped, but a never-anchored root cannot
+            # establish that its original group is gone. Do not claim cleanup.
+            termination["groupGone"] = False
+            status = "root_group_unverified"
         elif reason == "output_limit":
             status = "output_limit"
         else:
@@ -1380,6 +1441,7 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
         if targets is None:
             termination["groupGone"] = False
             termination["observationError"] = probe_error
+            _record_root_verification(termination, tracker)
             status = "observation_failed"
         elif targets["groups"] or targets["pids"]:
             termination["residualObservedTargets"] = {"groups": sorted(targets["groups"]), "pids": sorted(targets["pids"])}
@@ -1392,13 +1454,31 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
                     termination["killSent"] = _signal_owned_targets(proc, root_pid, tracker, signal.SIGKILL)
                     termination["forcedKill"] = termination["killSent"]
                     gone = _wait_until_gone(proc, root_pid, tracker, kill_reap_s)
-                termination["groupGone"] = gone
                 termination["residualGroupCleaned"] = gone
-                status = "residual_children" if gone else "termination_failed"
-            else:
+            termination["reaped"] = proc.poll() is not None
+            root_verified = _record_root_verification(termination, tracker)
+            if not gone and tracker.last_error and not termination.get("observationError"):
+                termination["observationError"] = tracker.last_error
+            if not gone:
+                termination["groupGone"] = False
+                status = "termination_failed"
+            elif root_verified:
                 termination["groupGone"] = True
+                status = "residual_children" if termination["residualGroupFound"] else "ok"
+            else:
+                # Targets may have disappeared, but without a positively
+                # anchored root this is not verified cleanup of our root group.
+                termination["groupGone"] = False
+                if termination.get("residualGroupCleaned"):
+                    termination["verifiedResidualTargetsGone"] = True
+                    termination["residualGroupCleaned"] = False
+                status = "root_group_unverified"
         else:
-            termination["groupGone"] = True
+            termination["reaped"] = proc.poll() is not None
+            root_verified = _record_root_verification(termination, tracker)
+            termination["groupGone"] = bool(root_verified)
+            if not root_verified:
+                status = "root_group_unverified"
         termination["reaped"] = proc.poll() is not None
 
     termination["descendantObservation"] = tracker.summary(observation_interval)
@@ -1435,7 +1515,7 @@ def supervise_process(argv, cwd, env=None, *, inactivity_s=DEFAULT_INACTIVITY_TI
 
 
 def watchdog_diagnostic(outcome, mode):
-    """JSON-serializable, hashable-on-disk diagnostic for a timed-out/leaky run."""
+    """JSON-serializable diagnostic for a forced-termination, unverified, or leaky run."""
     return {
         "schemaVersion": 1, "event": "runtime-witness-watchdog", "mode": mode,
         "status": outcome["status"], "timeoutReason": outcome["timeoutReason"], "timedOut": outcome["timedOut"],
@@ -1698,8 +1778,11 @@ def main(argv=None) -> int:
             # Recompute (never trust) the containment claim from the actual
             # canonical scratch path before any receipt is built.
             validate_scratch_containment(state_diff)
-            limitations.append("Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup; Round-11 identity-anchored PGID reuse hardening): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; raw stderr retains it and stdout remains one JSON trace. Node runs in its own session; inactivity resets only on observed child output and a fixed hard ceiling applies. The process table is sampled continuously. The root pid+ps-start is recorded only while the original Popen process is positively live (poll() returns None); if poll() returns an exit status or raises, new descendant/root/anchor discovery is skipped for that sample while earlier verified identities/anchors are retained. Each observed detached group leader (pid==pgid) anchors its PGID to that leader's ps-start. A surviving same-group member is cleaned after the leader exits even if that member was never sampled, because the kernel reserves the PGID while members live. A differing leader start revokes an anchor, a successful snapshot with no live member clears it, and numeric membership or an unverified numeric PGID is never signalled. During timeout cleanup only, when proc.poll() is still None, the root is this supervisor's own unreaped live child whose PID cannot have been reused; it is directly signalled as an individual PID when verified targets are unavailable (and to reinforce a verified target set that omits the live root). No numeric PGID fallback is used, and there is no fallback after root exit/reap or on normal-exit residual cleanup; absent identity evidence or snapshot failure cannot authorize numeric group signals, though timeout termination may report attempt/termination_failed when probes still cannot verify groups. Explicit limits: a descendant that detaches and is orphaned entirely between samples may survive with an ok status; and if a verified group becomes completely empty, its numeric PGID is recycled to an unrelated group whose new visible leader also exits entirely between snapshots, the unrelated surviving same-PGID members are indistinguishable from ours with portable ps/killpg and this residual cannot be closed here. Accordingly this is not universal containment or absolute PGID-reuse immunity. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
-            inputs["runtimeWatchdogPolicy"] = {"inactivityTimeoutMs": run["watchdog"]["inactivityTimeoutMs"], "hardCeilingMs": run["watchdog"]["hardCeilingMs"], "descendantObservationIntervalMs": run["watchdog"]["termination"]["descendantObservation"]["intervalMs"], "activityReset": "observed stdout/stderr bytes (including structured progress)", "residualNormalExit": "continuously observed pid+ps-start identities; root/descendant discovery requires poll()==None (root positively live) for that sample; root and observed detached group leaders are identity-anchored while live/verified; revoke on leader identity mismatch, clear when verified empty, fail closed on snapshot/absence with no live-root PID fallback on normal exit; clean verified residual targets; unsampled between-sample orphans and empty-then-recycled PGID whose new leader also exits between snapshots are explicit external limits", "timeoutLiveRootFallback": "timeout paths only: when proc.poll() is None the unreaped root is our own live child, so signal its individual PID directly if verified targets are unavailable or omit it; never add root_pid to groups or signal its numeric PGID; skip if root anchor was visibly mismatched/revoked, proc.poll() returns a status/raises, or normal-exit residual cleanup"}
+            limitations.append("Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup; Round-11 identity-anchored PGID reuse hardening; Round-12 root-verification truthfulness): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; raw stderr retains it and stdout remains one JSON trace. Node runs in its own session; inactivity resets only on observed child output and a fixed hard ceiling applies. The process table is sampled continuously. Root identity is recorded only from a successful snapshot while the original Popen process is positively live (proc.poll() returns None), with a live pid==pgid==root_pid leader and its ps-start. If poll() returns an exit status or raises, new root/descendant/anchor discovery is skipped for that sample while earlier verified identities/anchors are retained. Structured diagnostics distinguish rootAnchorState never_verified (rootAnchorCaptured:false; rootIdentityVerified:false), anchored/verified_empty (captured, not revoked, rootIdentityVerified:true, including a clean verified-empty normal exit), and revoked (captured but leader identity mismatch; rootIdentityVerified:false). Each observed detached group leader (pid==pgid) anchors its PGID to that leader's ps-start; a differing leader start revokes the anchor, a successful snapshot with no live member clears it, and numeric membership or an unverified numeric PGID is never signalled. A normal exit that never established a live root anchor, or whose root anchor was revoked, is non-ok root_group_unverified with groupGone:false even when observed residual targets disappear; a final probe failure is observation_failed. Such a normal exit has no PID fallback and sends no numeric PGID signal; a quiet same-root-group survivor can remain after an early exit or transient first-sample failure, so this non-ok status is fail-closed reporting, not proof of cleanup. During forced termination for inactivity, hard_ceiling, or output_limit only, while proc.poll() is still None the root is this supervisor's own unreaped live child whose PID cannot have been reused: its individual PID is directly signalled when verified targets are unavailable or omit it. That forced live-root fallback never signals a numeric PGID, is skipped if the root anchor was visibly mismatched/revoked, poll returns a status or raises, root_pid<=1 or equals our own pid, and is never used on normal-exit residual cleanup. A forced run whose probes never verify a root group remains non-ok and reports groupGone:false (termination_failed when probes cannot confirm reaping/group disappearance), even if the direct-PID fallback killed/reaped our own root. Explicit limits: a descendant that detaches and is orphaned entirely between samples may survive an otherwise anchored ok status; an early exit or transient first-sample probe failure can leave a quiet same-root-group survivor unreported and is then reported non-ok root_group_unverified, not proof of containment; if a verified group becomes completely empty, its numeric PGID is recycled to an unrelated group whose new visible leader also exits entirely between snapshots, unrelated surviving same-PGID members are indistinguishable with portable ps/killpg; and portable ps lstart is a textual one-second-granularity marker, not a pidfd/cgroup kernel identity handle. Accordingly this is not universal containment or absolute PID/PGID-reuse immunity. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit.")
+            inputs["runtimeWatchdogPolicy"] = json.loads(r'''{"activityReset":"observed stdout/stderr bytes (including structured progress)","rootVerification":"root pid+ps-start captured only from a successful snapshot while proc.poll()==None (positively live root) and the live root row has pid==pgid==root_pid; rootAnchorCaptured records ever captured; rootAnchorState is never_verified, anchored, verified_empty (captured/cleared; ok), or revoked. rootIdentityVerified is true only when captured and not revoked; never_verified and revoked are non-ok root_group_unverified with groupGone:false on normal exit; final snapshot failure observation_failed. A normal never-anchored/revoked exit uses no live-root fallback signals.","residualNormalExit":"continuously observed pid+ps-start identities; root/descendant discovery requires poll()==None for that sample; root and observed detached group leaders are identity-anchored while live/verified; revoke on leader identity mismatch, clear when verified empty; never-verified/revoked normal exit is root_group_unverified groupGone:false, not proof of cleanup; clean verified residual targets; unsampled between-sample orphans and verified-empty then recycled PGID whose new leader also exits between snapshots are explicit portable-ps/killpg external limits; ps lstart is textual one-second granularity, not pidfd/cgroup","forcedTerminationLiveRootFallback":"forced reasons inactivity, hard_ceiling, and output_limit only: when proc.poll() is None the unreaped root is our own live child whose PID cannot be reused; signal its individual PID directly if verified targets are unavailable or omit it; never add root_pid to groups or signal its numeric PGID; skip if root anchor was visibly mismatched/revoked, proc.poll() returns a status/raises, root_pid is unsafe or equals our pid; never used on normal-exit residual cleanup; never-anchored forced runs stay non-ok with groupGone:false even when own root is killed/reaped","rootUnverifiedStatus":"root_group_unverified (non-ok; groupGone:false; rootIdentityVerified:false; rootAnchorCaptured:false for never_verified or true for revoked); forced runs with unverified live root and unavailable probes may report termination_failed/groupGone:false","rootIdentityMarker":"portable ps lstart textual one-second-granularity marker; not a pidfd/cgroup kernel ownership handle","explicitResidualLimits":["descendant detaching/orphaned entirely between samples may survive anchored ok status","early exit or transient first-sample failure before root capture may leave quiet same-root-group survivor; reported non-ok root_group_unverified not containment proof","verified-empty numeric PGID recycled to unrelated group whose new visible leader also exits entirely between snapshots is indistinguishable"]}''')
+            inputs["runtimeWatchdogPolicy"]["inactivityTimeoutMs"] = run["watchdog"]["inactivityTimeoutMs"]
+            inputs["runtimeWatchdogPolicy"]["hardCeilingMs"] = run["watchdog"]["hardCeilingMs"]
+            inputs["runtimeWatchdogPolicy"]["descendantObservationIntervalMs"] = run["watchdog"]["termination"]["descendantObservation"]["intervalMs"]
             fails = [k for k, v in preds.items() if not v]
             all_ok = bool(preds) and not fails
             rid = f01_id if mode == "f01" else d7_id
