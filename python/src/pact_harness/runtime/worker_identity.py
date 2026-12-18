@@ -545,18 +545,23 @@ def stale_findings_for_socket(
 ) -> list[str]:
     """Report a stale live worker for one explicit socket path (e.g. custom ``warmSocket``).
 
-    Skips sockets inside ``<state_root>/<WORKER_DIR>`` when ``state_root`` is
-    supplied (already covered by :func:`stale_worker_findings`). Enforces the
-    exact same bounded symlink-safe file read, ``MAX_PID`` guard, and PID-reuse
-    command-line ownership check as :func:`stale_worker_findings`.
+    Skips ``*.sock`` sockets inside ``<state_root>/<WORKER_DIR>`` when
+    ``state_root`` is supplied (already covered by :func:`stale_worker_findings`),
+    while still inspecting non-``.sock`` custom sockets under that directory
+    (R17-N1). Enforces the exact same bounded symlink-safe file read,
+    ``MAX_PID`` guard, and PID-reuse command-line ownership check as
+    :func:`stale_worker_findings`.
     """
+    rec_path = identity_record_path(socket_path)
     if state_root is not None:
         try:
-            if socket_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve():
+            if (
+                rec_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve()
+                and rec_path.name.endswith(".sock.identity.json")
+            ):
                 return []
         except OSError:
             pass
-    rec_path = identity_record_path(socket_path)
     try:
         opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)
     except (RecordReadError, OSError):

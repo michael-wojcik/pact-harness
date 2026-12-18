@@ -36,7 +36,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .. import __version__
 from ..adapters.antigravity_bridge import (
@@ -2164,6 +2164,218 @@ def _remove_owned_copied_tree(
     return False
 
 
+_MD_LINK_RE = re.compile(r"(!?\[[^\]\n]*\]\()([^)\s]+)((?:\s+\"[^\"\n]*\")?\))")
+_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+_WRAPPED_CMD_LINK_RE = re.compile(r"^\.\./\.\./commands/([A-Za-z0-9_-]+)\.md$")
+
+
+def _inline_code_ranges(line: str) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` spans for CommonMark inline backtick code spans."""
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    length = len(line)
+    while pos < length:
+        if line[pos] != "`":
+            pos += 1
+            continue
+        run_end = pos
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        tick_len = run_end - pos
+        delim = "`" * tick_len
+        close = line.find(delim, run_end)
+        while close != -1:
+            after = close + tick_len
+            before_ok = close == run_end or line[close - 1] != "`"
+            after_ok = after == length or line[after] != "`"
+            if before_ok and after_ok:
+                break
+            close = line.find(delim, after)
+        if close == -1:
+            pos = run_end
+            continue
+        span_end = close + tick_len
+        ranges.append((pos, span_end))
+        pos = span_end
+    return ranges
+
+
+def _rewrite_markdown_links(text: str, transform: Callable[[str], str]) -> str:
+    """Rewrite relative Markdown link targets outside fenced code blocks and inline code.
+
+    External URLs, fragment-only anchors, absolute paths, and template/env-var
+    references (``${...}``, ``{...}``) are untouched. ``#anchor`` fragments are
+    preserved verbatim while ``transform`` operates on the path component only.
+    """
+    out: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        if not in_fence:
+            open_match = _FENCE_OPEN_RE.match(line)
+            if open_match:
+                in_fence = True
+                fence_char = open_match.group(1)[0]
+                fence_len = len(open_match.group(1))
+                out.append(line)
+                continue
+            if "](" not in line:
+                out.append(line)
+                continue
+            code_ranges = _inline_code_ranges(line)
+
+            def _replace_match(
+                match: re.Match[str],
+                *,
+                _ranges: list[tuple[int, int]] = code_ranges,
+            ) -> str:
+                target_start = match.start(2)
+                for c_start, c_end in _ranges:
+                    if c_start <= target_start < c_end:
+                        return match.group(0)
+                prefix, raw_target, suffix = (
+                    match.group(1),
+                    match.group(2),
+                    match.group(3),
+                )
+                if raw_target.startswith(
+                    ("http://", "https://", "mailto:", "file://", "data:", "#", "/", "${", "{")
+                ):
+                    return match.group(0)
+                if "#" in raw_target:
+                    path_part, fragment = raw_target.split("#", 1)
+                    fragment_suffix = f"#{fragment}"
+                else:
+                    path_part = raw_target
+                    fragment_suffix = ""
+                if not path_part:
+                    return match.group(0)
+                new_path = transform(path_part)
+                if new_path == path_part:
+                    return match.group(0)
+                return f"{prefix}{new_path}{fragment_suffix}{suffix}"
+
+            out.append(_MD_LINK_RE.sub(_replace_match, line))
+        else:
+            out.append(line)
+            stripped = line.lstrip(" ")
+            if (
+                len(line) - len(stripped) <= 3
+                and stripped.startswith(fence_char * fence_len)
+                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+            ):
+                in_fence = False
+    return "".join(out)
+
+
+def _shift_wrapped_skill_links(
+    text: str,
+    *,
+    command_stem_map: Mapping[str, str] | None = None,
+) -> str:
+    """Shift relative Markdown links in a wrapped vendored ``SKILL.md`` moved into ``references/full.md``.
+
+    Because ``references/full.md`` sits one directory deeper than ``SKILL.md``,
+    relative links into ``references/<file>`` become sibling ``<file>`` links,
+    links to ``../../commands/<stem>.md`` map to ``../../<cmd_name>/SKILL.md``
+    when the command is installed, and all other relative targets shift up one
+    directory level (``../``).
+    """
+    cmd_map = command_stem_map or {}
+
+    def _transform(path_part: str) -> str:
+        clean = path_part[2:] if path_part.startswith("./") else path_part
+        cmd_match = _WRAPPED_CMD_LINK_RE.match(clean)
+        if cmd_match:
+            mapped = cmd_map.get(cmd_match.group(1).lower())
+            if mapped:
+                return f"../../{mapped}/SKILL.md"
+        if clean.startswith("references/"):
+            return clean[len("references/") :]
+        return f"../{clean}"
+
+    return _rewrite_markdown_links(text, _transform)
+
+
+def _rewrite_command_sibling_links(
+    text: str,
+    *,
+    command_stem_map: Mapping[str, str],
+    parent_prefix: str,
+) -> str:
+    """Rewrite bare sibling ``<command>.md`` links in compiled command skills to file-relative ``SKILL.md`` paths."""
+    if not command_stem_map:
+        return text
+
+    def _transform(path_part: str) -> str:
+        clean = path_part[2:] if path_part.startswith("./") else path_part
+        if "/" in clean or not clean.endswith(".md"):
+            return path_part
+        mapped = command_stem_map.get(clean[:-3].lower())
+        if mapped:
+            return f"{parent_prefix}{mapped}/SKILL.md"
+        return path_part
+
+    return _rewrite_markdown_links(text, _transform)
+
+
+def _rewrite_bundled_doc_links(
+    root_dir: Path,
+    written_files: Sequence[str],
+    *,
+    resolved_plugin_root: Path,
+    portable_workspace: bool,
+    include_skills: bool,
+    command_stem_map: Mapping[str, str],
+) -> None:
+    """Rewrite ``../commands/`` (and under ``--no-skills``, ``../skills/``) links in bundled ``protocols/`` and ``reference/``."""
+    root_str = str(resolved_plugin_root).rstrip("/")
+    for rel in written_files:
+        if not rel.endswith(".md"):
+            continue
+        file_path = root_dir / rel
+        if file_path.is_symlink() or not file_path.is_file():
+            continue
+        try:
+            original = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        depth = 1 + rel.count("/")
+        parent_prefix = "../" * depth
+        commands_prefix = f"{parent_prefix}commands/"
+        skills_prefix = f"{parent_prefix}skills/"
+
+        def _transform(
+            path_part: str,
+            *,
+            _parent: str = parent_prefix,
+            _cmds: str = commands_prefix,
+            _skills: str = skills_prefix,
+        ) -> str:
+            if path_part.startswith(_cmds) and path_part.endswith(".md"):
+                stem = path_part[len(_cmds) : -3]
+                if "/" not in stem:
+                    if include_skills:
+                        mapped = command_stem_map.get(stem.lower())
+                        if mapped:
+                            return f"{_parent}skills/{mapped}/SKILL.md"
+                    else:
+                        if portable_workspace:
+                            return f"${{PACT_PLUGIN_ROOT}}/commands/{stem}.md"
+                        return f"{root_str}/commands/{stem}.md"
+            if not include_skills and path_part.startswith(_skills):
+                rest = path_part[len(_skills) :]
+                if portable_workspace:
+                    return f"${{PACT_PLUGIN_ROOT}}/skills/{rest}"
+                return f"{root_str}/skills/{rest}"
+            return path_part
+
+        rewritten = _rewrite_markdown_links(original, _transform)
+        if rewritten != original:
+            _write_text_nofollow(file_path, rewritten, mode=0o644)
+
+
 def _relativize_plugin_refs(
     body: str,
     resolved_plugin_root: Path,
@@ -2530,6 +2742,7 @@ def _install_wrapped_vendored_skill(
     body: str,
     previous_source_roots: Sequence[Path],
     previous_tracked_files: Sequence[str] = (),
+    command_stem_map: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
 
@@ -2598,7 +2811,14 @@ def _install_wrapped_vendored_skill(
         source_skill_md,
         allow_verified_symlink=False,
     )
-    _write_bytes_nofollow(full_dest, full_bytes, mode=0o644)
+    try:
+        shifted_full = _shift_wrapped_skill_links(
+            full_bytes.decode("utf-8"),
+            command_stem_map=command_stem_map,
+        )
+        _write_text_nofollow(full_dest, shifted_full, mode=0o644)
+    except UnicodeDecodeError:
+        _write_bytes_nofollow(full_dest, full_bytes, mode=0o644)
     written_files.append(f"references/{full_ref_name}")
 
     # Prune stale owned legacy symlinks and stale previously tracked files.
@@ -3036,7 +3256,10 @@ def install_antigravity(
                 for gate in effective_enforce_gates
                 if effective_gates.get(gate) not in ("shadow", "off")
             )
-            demoted_from_enforce = True
+            if prior_mode == "shadow" and any(
+                gate not in INCOMPATIBLE_ENFORCE_GATES for gate in pruned_shadow_or_off
+            ):
+                demoted_from_enforce = True
             notes.append(
                 "shadow mode removed shadowed/disabled gate(s) from enforceGates: "
                 f"{', '.join(pruned_shadow_or_off)}"
@@ -3095,6 +3318,7 @@ def install_antigravity(
                 )
             should_restore_defaults = (
                 prior_mode == "off"
+                or (prior_mode == "enforce" and not effective_enforce_gates)
                 or (bool(removed_incompatible) and not effective_enforce_gates)
             )
             if should_restore_defaults and not demoted_from_enforce:
@@ -3189,6 +3413,11 @@ def install_antigravity(
 
     source_vendored_skills = vendored_skills(resolved_plugin_root) if include_skills else []
     coverage_counts = _compute_coverage_counts(resolved_plugin_root)
+    command_stem_map: dict[str, str] = {}
+    for cmd in playbook.commands:
+        safe_cmd_name = _validate_safe_entry_name(cmd.name, "command skill")
+        command_stem_map[Path(cmd.source).stem.lower()] = safe_cmd_name
+        command_stem_map[safe_cmd_name.lower()] = safe_cmd_name
 
     # Pre-flight symlink and type-collision audit on every installer-owned file
     # and subdirectory before writing a single byte so a planted symlink or
@@ -3407,6 +3636,7 @@ def install_antigravity(
             mcp_config_path = None
 
         # 6) Bundled protocols/ and reference/ (real files, zero symlinks, F-07)
+        portable_ws = scope == "workspace"
         bundled_protocols: list[str] = []
         if source_protocols_dir.is_dir():
             bundled_protocols = _copy_skill_tree(
@@ -3414,6 +3644,14 @@ def install_antigravity(
                 protocols_dir,
                 containment_root=resolved_plugin_root,
                 previous_source_roots=previous_source_roots,
+            )
+            _rewrite_bundled_doc_links(
+                protocols_dir,
+                bundled_protocols,
+                resolved_plugin_root=resolved_plugin_root,
+                portable_workspace=portable_ws,
+                include_skills=include_skills,
+                command_stem_map=command_stem_map,
             )
             if previous_bundled_protocols:
                 _prune_stale_tracked_files(
@@ -3435,6 +3673,14 @@ def install_antigravity(
                 containment_root=resolved_plugin_root,
                 previous_source_roots=previous_source_roots,
             )
+            _rewrite_bundled_doc_links(
+                reference_dir,
+                bundled_references,
+                resolved_plugin_root=resolved_plugin_root,
+                portable_workspace=portable_ws,
+                include_skills=include_skills,
+                command_stem_map=command_stem_map,
+            )
             if previous_bundled_references:
                 _prune_stale_tracked_files(
                     reference_dir, previous_bundled_references, bundled_references
@@ -3450,7 +3696,6 @@ def install_antigravity(
         # 7) agents/<persona.name>.md (+ prune stale owned agents on upgrade)
         _ensure_real_dir(agents_dir)
         generated_agents: list[str] = []
-        portable_ws = scope == "workspace"
         for persona in playbook.personas:
             agent_name = _validate_safe_entry_name(persona.name, "agent")
             agent_path = agents_dir / f"{agent_name}.md"
@@ -3560,6 +3805,7 @@ def install_antigravity(
                         body=body,
                         previous_source_roots=previous_source_roots,
                         previous_tracked_files=prev_files,
+                        command_stem_map=command_stem_map,
                     )
                     copied_vendored.append(skill_name)
                     wrapped_vendored_skills.append(skill_name)
@@ -3617,16 +3863,22 @@ def install_antigravity(
                         )
                     continue
                 _ensure_real_dir(cmd_dir)
+                raw_relativized_body = _relativize_plugin_refs(
+                    command.body,
+                    resolved_plugin_root,
+                    portable_workspace=portable_ws,
+                    installed_plugin_dir=destination,
+                )
+                skill_depth_body = _rewrite_command_sibling_links(
+                    raw_relativized_body,
+                    command_stem_map=command_stem_map,
+                    parent_prefix="../",
+                )
                 relativized_cmd = Command(
                     name=command.name,
                     description=command.description,
                     argument_hint=command.argument_hint,
-                    body=_relativize_plugin_refs(
-                        command.body,
-                        resolved_plugin_root,
-                        portable_workspace=portable_ws,
-                        installed_plugin_dir=destination,
-                    ),
+                    body=skill_depth_body,
                     source=command.source,
                 )
                 rendered_skill_md, full_ref_body = _render_command_skill_md(relativized_cmd)
@@ -3634,9 +3886,16 @@ def install_antigravity(
                     refs_dir = cmd_dir / "references"
                     _ensure_real_dir(refs_dir)
                     full_ref_path = refs_dir / "full.md"
-                    _write_text_nofollow(full_ref_path, full_ref_body)
+                    full_ref_disk_body = _rewrite_command_sibling_links(
+                        raw_relativized_body.lstrip("\n"),
+                        command_stem_map=command_stem_map,
+                        parent_prefix="../../",
+                    )
+                    if full_ref_disk_body and not full_ref_disk_body.endswith("\n"):
+                        full_ref_disk_body += "\n"
+                    _write_text_nofollow(full_ref_path, full_ref_disk_body)
                     needs_plugin_root_note = (
-                        portable_ws and "${PACT_PLUGIN_ROOT}" in full_ref_body
+                        portable_ws and "${PACT_PLUGIN_ROOT}" in full_ref_disk_body
                     )
                     wrapper_md = _render_wrapped_skill_md(
                         name=cmd_name,

@@ -761,3 +761,61 @@ def test_stale_findings_for_socket_guards_overflow_pid_reuse_and_detects_live_ow
     finally:
         proc.kill()
         proc.wait(timeout=10)
+
+
+def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_dedupes_sock(
+    tmp_path: Path,
+) -> None:
+    """R17-N1: non-.sock warmSocket under <state_root>/pact-harness is inspected while .sock is deduplicated."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    worker_dir = state / worker_identity.WORKER_DIR
+    worker_dir.mkdir(parents=True)
+
+    non_sock = worker_dir / "ag-warm"
+    dot_sock = worker_dir / "ag-abc.sock"
+    non_sock_rec = worker_identity.identity_record_path(non_sock)
+    dot_sock_rec = worker_identity.identity_record_path(dot_sock)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(non_sock), str(dot_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for sock_path, rec_path in ((non_sock, non_sock_rec), (dot_sock, dot_sock_rec)):
+            rec_path.write_text(
+                json.dumps(
+                    {
+                        "pid": proc.pid,
+                        "socket": str(sock_path),
+                        "digest": "0" * 64,
+                        "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                        "plugin_root": str(root),
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        # worker_records / stale_worker_findings scans ONLY *.sock.identity.json (sees ag-abc.sock, not ag-warm).
+        dir_findings = worker_identity.stale_worker_findings(state, root)
+        assert len(dir_findings) == 1
+        assert str(dot_sock) in dir_findings[0]
+        assert str(non_sock) not in dir_findings[0]
+
+        # stale_findings_for_socket detects non-.sock ag-warm under pact-harness/...
+        custom_findings = worker_identity.stale_findings_for_socket(
+            non_sock, root, state_root=state
+        )
+        assert len(custom_findings) == 1
+        assert custom_findings[0].startswith(f"stale_worker: pid {proc.pid} ({non_sock}):")
+
+        # ...while still deduplicating *.sock under pact-harness/ so ag-abc.sock is never emitted twice.
+        assert worker_identity.stale_findings_for_socket(dot_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)

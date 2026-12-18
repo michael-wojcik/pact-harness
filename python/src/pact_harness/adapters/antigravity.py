@@ -531,6 +531,7 @@ def _read_regular_file_for_simulation(
     file_path: str,
     *,
     base_dir: str | None = None,
+    extra_base_dirs: Sequence[str | None] = (),
     raise_on_symlink: bool = False,
     strict: bool = False,
 ) -> str | None:
@@ -546,10 +547,8 @@ def _read_regular_file_for_simulation(
     """
     if not file_path or not file_path.strip():
         return None
-    target = Path(file_path)
-    if not target.is_absolute() and base_dir:
-        target = Path(base_dir) / target
-    if target.is_symlink() or _has_symlink_ancestor(target, base_dir):
+    target = _resolve_simulation_target(file_path, base_dir)
+    if target.is_symlink() or _has_symlink_ancestor(target, base_dir, extra_base_dirs=extra_base_dirs):
         if raise_on_symlink or strict:
             raise ValueError(f"refusing simulation on symlinked CLAUDE.md: {target}")
         return None
@@ -661,6 +660,7 @@ def _simulate_cumulative_edit(
     hunks: Sequence[Mapping[str, Any]],
     *,
     base_dir: str | None = None,
+    extra_base_dirs: Sequence[str | None] = (),
 ) -> tuple[str, str] | None:
     """Apply multi-hunk or ranged edits in memory on CLAUDE.md targets.
 
@@ -687,7 +687,7 @@ def _simulate_cumulative_edit(
     if not _is_claude_md_target(file_path):
         return None
     before = _read_regular_file_for_simulation(
-        str(file_path), base_dir=base_dir, raise_on_symlink=True
+        str(file_path), base_dir=base_dir, extra_base_dirs=extra_base_dirs, raise_on_symlink=True
     )
     if before is None:
         return None
@@ -779,37 +779,35 @@ def _simulate_cumulative_edit(
     return before, current
 
 
-def _has_symlink_ancestor(target: Path, base_dir: str | None) -> bool:
-    """True when any path component leading to ``target`` is a symlink (inside or outside workspace)."""
-    if base_dir:
-        workspace = Path(base_dir)
-        for anchor in (workspace, workspace.resolve()):
-            try:
-                rel = target.relative_to(anchor)
-            except ValueError:
-                continue
-            current = anchor
-            for part in rel.parts:
-                current = current / part
-                if current.is_symlink():
-                    return True
-            return False
+def _has_symlink_ancestor(
+    target: Path,
+    base_dir: str | None,
+    *,
+    extra_base_dirs: Sequence[str | None] = (),
+) -> bool:
+    """True when any path component leading to ``target`` is a symlink.
 
-    # Target lies outside workspace (or base_dir is unset): walk from root/cwd,
-    # skipping OS-standard root symlinks (/tmp, /var, /etc, /var/run).
-    if target.is_absolute():
-        current = Path(target.anchor)
-        parts = target.parts[1:]
-    else:
-        current = Path(".")
-        parts = target.parts
-    for part in parts:
-        current = current / part
-        if current in _OS_ROOT_SYMLINKS:
-            continue
-        if current.is_symlink():
-            return True
-    return False
+    Allows mount-level symlinks at/above trusted roots (``base_dir``,
+    ``extra_base_dirs``, or ``$HOME`` strictly for ``~/.claude/...``) matched
+    top-down on canonical prefix with zero ``..`` segments; checks strictly below.
+    """
+    if ".." not in target.parts and target.is_absolute():
+        ws_roots = _canonical_trusted_roots((base_dir, *extra_base_dirs))
+        home_root = _canonical_home_root()
+        for anc in reversed(target.parents):
+            if anc == Path(anc.anchor):
+                continue
+            try:
+                anc_resolved = anc.resolve()
+            except (OSError, RuntimeError):
+                return True
+            if anc_resolved in ws_roots:
+                return _any_symlink_below(anc, target)
+            if home_root is not None and anc_resolved == home_root:
+                rel = target.relative_to(anc)
+                if len(rel.parts) >= 2 and rel.parts[0] == ".claude":
+                    return _any_symlink_below(anc, target)
+    return _walk_strict_from_root(target)
 
 
 def _apply_claude_md_append_simulation(
@@ -817,6 +815,7 @@ def _apply_claude_md_append_simulation(
     normalized_args: dict[str, Any],
     *,
     base_dir: str | None = None,
+    extra_base_dirs: Sequence[str | None] = (),
 ) -> None:
     """For PreToolUse write_file(..., Append=True) on CLAUDE.md, synthesize post-append content.
 
@@ -840,6 +839,7 @@ def _apply_claude_md_append_simulation(
     before = _read_regular_file_for_simulation(
         file_path,
         base_dir=base_dir,
+        extra_base_dirs=extra_base_dirs,
         raise_on_symlink=True,
         strict=True,
     )
@@ -1330,7 +1330,10 @@ class AntigravityAdapter:
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
             if canonical == "Write":
                 _apply_claude_md_append_simulation(
-                    raw_args, normalized_args, base_dir=session.cwd
+                    raw_args,
+                    normalized_args,
+                    base_dir=session.cwd,
+                    extra_base_dirs=(session.project_dir,),
                 )
             return EventV1(
                 id=_event_id(session.id, "tool.pre", frame),
@@ -1523,6 +1526,7 @@ class AntigravityAdapter:
                                     target_file_str,
                                     sim_hunks,
                                     base_dir=session.cwd,
+                                    extra_base_dirs=(session.project_dir,),
                                 )
                                 if cumulative is not None:
                                     before_text, after_text = cumulative
@@ -1709,6 +1713,73 @@ class AntigravityAdapter:
     ) -> list[Directive]:
         """The Antigravity bridge renders directives into protojson; pass through."""
         return list(directives)
+
+
+def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
+    """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks."""
+    target = Path(file_path)
+    if file_path.startswith("~"):
+        try:
+            target = target.expanduser()
+        except RuntimeError:
+            pass
+    if not target.is_absolute() and base_dir:
+        target = Path(base_dir) / target
+    return target
+
+
+def _canonical_trusted_roots(roots: Sequence[str | None]) -> set[Path]:
+    """Return canonical resolved paths for non-empty non-root workspace directories."""
+    resolved_set: set[Path] = set()
+    for raw in roots:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            candidate = Path(raw).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if candidate != Path(candidate.anchor):
+            resolved_set.add(candidate)
+    return resolved_set
+
+
+def _canonical_home_root() -> Path | None:
+    """Return canonical resolved user home directory (for ``~/.claude/...`` mount matching)."""
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        return None
+    return home if home != Path(home.anchor) else None
+
+
+def _any_symlink_below(anchor: Path, target: Path) -> bool:
+    """True when any path component strictly below ``anchor`` down to ``target`` is a symlink."""
+    rel = target.relative_to(anchor)
+    if ".." in rel.parts:
+        return True
+    current = anchor
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _walk_strict_from_root(target: Path) -> bool:
+    """Walk ``target`` from filesystem root or CWD, skipping only OS-standard root symlinks."""
+    if target.is_absolute():
+        current = Path(target.anchor)
+        parts = target.parts[1:]
+    else:
+        current = Path(".")
+        parts = target.parts
+    for part in parts:
+        current = current / part
+        if current in _OS_ROOT_SYMLINKS:
+            continue
+        if current.is_symlink():
+            return True
+    return False
 
 
 def normalize_events(

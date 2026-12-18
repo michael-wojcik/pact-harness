@@ -935,3 +935,114 @@ def test_doctor_antigravity_r16_s1_n1_none_safe_reg_sort_and_sanitized_duplicate
     ), payload_ansi["errors"]
     for err in payload_ansi["errors"]:
         assert "\x1b" not in err, err
+
+
+def test_doctor_antigravity_r17_n1_detects_non_sock_warm_socket_under_pact_harness_and_dedupes_sock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R17-N1: `pact doctor --adapter antigravity` surfaces stale_worker for custom non-.sock warmSocket under <state_root>/pact-harness and deduplicates .sock."""
+    import subprocess
+    import sys
+
+    from pact_harness import paths
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.runtime import worker_identity
+
+    home, state = prepare(tmp_path, monkeypatch)
+    agy_cfg = Path(os.environ["ANTIGRAVITY_CONFIG_DIR"])
+    agy_cfg.mkdir(parents=True, exist_ok=True)
+    root = paths.find_harness_root()
+    assert root is not None
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_mcp=False,
+        include_skills=False,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    worker_dir = state / worker_identity.WORKER_DIR
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    non_sock = worker_dir / "ag-warm"
+    dot_sock = worker_dir / "ag-abc.sock"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(non_sock), str(dot_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # 1) Non-.sock warmSocket under <state_root>/pact-harness/ag-warm IS detected by doctor.
+        worker_identity.identity_record_path(non_sock).write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(non_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(plugin),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": str(non_sock)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_non, payload_non = run_doctor(capsys, adapter="antigravity")
+        assert code_non == 0, payload_non["errors"]
+        non_matches = [
+            item
+            for item in payload_non["worker_identity"]["findings"]
+            if item.startswith("stale_worker:") and str(non_sock) in item
+        ]
+        assert len(non_matches) == 1, payload_non["worker_identity"]
+        assert any(
+            w.startswith("stale_worker:") and str(non_sock) in w for w in payload_non["warnings"]
+        ), payload_non["warnings"]
+
+        # 2) .sock warmSocket under <state_root>/pact-harness/ag-abc.sock is deduplicated (emitted once).
+        worker_identity.identity_record_path(non_sock).unlink(missing_ok=True)
+        worker_identity.identity_record_path(dot_sock).write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(dot_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(plugin),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": str(dot_sock)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_dot, payload_dot = run_doctor(capsys, adapter="antigravity")
+        assert code_dot == 0, payload_dot["errors"]
+        dot_matches = [
+            item
+            for item in payload_dot["worker_identity"]["findings"]
+            if item.startswith("stale_worker:") and str(dot_sock) in item
+        ]
+        assert len(dot_matches) == 1, payload_dot["worker_identity"]
+        dot_warns = [
+            w
+            for w in payload_dot["warnings"]
+            if w.startswith("stale_worker:") and str(dot_sock) in w
+        ]
+        assert len(dot_warns) == 1, payload_dot["warnings"]
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)

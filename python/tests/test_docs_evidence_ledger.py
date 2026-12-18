@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1642  # re-measured after Peer Review r16 Cycle 16 remediation Tracks 1-3 (PACT v4.9.5)
+P8_COLLECTED = 1647  # re-measured after Peer Review r17 Cycle 17 remediation Tracks 1-3 (PACT v4.9.5)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

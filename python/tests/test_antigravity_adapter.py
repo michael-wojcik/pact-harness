@@ -11938,3 +11938,274 @@ def test_cycle16_track1_regressions(
     assert "omitted" not in roles_n2["sessions"]
     # Structured JSON IDs (even alphabetic) remain accepted
     assert bridge_mod._extract_spawned_child_ids('{"conversationId": "childalpha"}') == ["childalpha"]
+
+
+# ─── Cycle 17 Track 1 Regressions (R17-S1) ───────────────────────────────────
+
+
+def test_cycle17_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R17-S1: CLAUDE.md simulation allows mount-level symlinks (cwd/project_dir/$HOME ~/.claude) while hard-denying any symlink inside workspace/home or via '..' escape."""
+    real_mount = tmp_path / "real-mount"
+    real_repo = real_mount / "repo"
+    real_pkg = real_repo / "packages" / "api"
+    real_pkg.mkdir(parents=True)
+    _init_git_repo(real_repo)
+    real_claude_dir = real_repo / ".claude"
+    real_claude_dir.mkdir()
+    real_claude_md = real_claude_dir / "CLAUDE.md"
+    real_claude_md.write_text("# Pins\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+
+    mount_link = tmp_path / "mount-link"
+    mount_link.symlink_to(real_mount)
+
+    st_r17 = tmp_path / "st-r17"
+    cfg_r17 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_r17,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    noop_eval = lambda _ev: []  # noqa: E731
+
+    def _run_append_and_edit(
+        *,
+        cwd: str,
+        workspace_paths: list[str],
+        target_path: str,
+        use_real_eval: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        append_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c1700001-1111-4111-8111-000000000001",
+            rootConversationId="c1700001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=cwd,
+            workspacePaths=workspace_paths,
+            toolCall={
+                "id": "t_r17_append",
+                "name": "write_file",
+                "args": {
+                    "Path": target_path,
+                    "Content": "- Pin 3\n",
+                    "Append": True,
+                },
+            },
+        )
+        edit_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c1700001-1111-4111-8111-000000000001",
+            rootConversationId="c1700001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=cwd,
+            workspacePaths=workspace_paths,
+            toolCall={
+                "id": "t_r17_edit",
+                "name": "edit_file",
+                "args": {
+                    "Path": target_path,
+                    "Edits": [
+                        {"Target": "- Pin 1", "Replacement": "- Pin 1 (v2)"},
+                        {"Target": "- Pin 2", "Replacement": "- Pin 2 (v2)"},
+                    ],
+                },
+            },
+        )
+        ev_fn = None if use_real_eval else noop_eval
+        return (
+            handle_hook_payload(append_frame, cfg_r17, evaluator=ev_fn),
+            handle_hook_payload(edit_frame, cfg_r17, evaluator=ev_fn),
+        )
+
+    # (a) Symlinked mount + subdirectory cwd while editing <mount_link>/repo/.claude/CLAUDE.md
+    mount_repo = mount_link / "repo"
+    mount_pkg = mount_repo / "packages" / "api"
+    mount_claude = mount_repo / ".claude" / "CLAUDE.md"
+    res_a_app, res_a_edit = _run_append_and_edit(
+        cwd=str(mount_pkg),
+        workspace_paths=[str(mount_repo)],
+        target_path=str(mount_claude),
+        use_real_eval=True,
+    )
+    assert res_a_app == {"decision": "allow"}
+    assert res_a_edit == {"decision": "allow"}
+    # Confirm full simulation genuinely happened (not silently skipped)
+    sim_a = normalize_events(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(mount_pkg),
+            workspacePaths=[str(mount_repo)],
+            toolCall={
+                "id": "t_r17_sim_a",
+                "name": "write_file",
+                "args": {"Path": str(mount_claude), "Content": "- Pin 3\n", "Append": True},
+            },
+        ),
+        default_role="lead",
+    )
+    assert sim_a[0].tool is not None
+    assert "- Pin 1\n- Pin 2\n- Pin 3\n" in sim_a[0].tool.input["content"]
+
+    # (b1) Canonical cwd/workspacePaths vs symlinked-mount Path
+    res_b1_app, res_b1_edit = _run_append_and_edit(
+        cwd=str(real_repo),
+        workspace_paths=[str(real_repo)],
+        target_path=str(mount_claude),
+    )
+    assert res_b1_app == {"decision": "allow"}
+    assert res_b1_edit == {"decision": "allow"}
+
+    # (b2) Symlinked-mount cwd/workspacePaths vs canonical Path (vice versa)
+    res_b2_app, res_b2_edit = _run_append_and_edit(
+        cwd=str(mount_repo),
+        workspace_paths=[str(mount_repo)],
+        target_path=str(real_claude_md),
+    )
+    assert res_b2_app == {"decision": "allow"}
+    assert res_b2_edit == {"decision": "allow"}
+
+    # (c) Symlinked $HOME mount for ~/.claude/CLAUDE.md (expanded, tilde, and canonical)
+    real_homes = tmp_path / "real-homes"
+    real_alice = real_homes / "alice"
+    (real_alice / ".claude").mkdir(parents=True)
+    alice_claude = real_alice / ".claude" / "CLAUDE.md"
+    alice_claude.write_text("# User Pins\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+    (real_alice / "other-sub").mkdir()
+    (real_alice / "other-sub" / "CLAUDE.md").write_text("# Other\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+    sym_homes = tmp_path / "sym-homes"
+    sym_homes.symlink_to(real_homes)
+    sym_alice = sym_homes / "alice"
+
+    unrelated_repo = tmp_path / "unrelated-repo"
+    unrelated_repo.mkdir()
+
+    with monkeypatch.context() as mp_home:
+        mp_home.setenv("HOME", str(sym_alice))
+        for home_target in (
+            str(sym_alice / ".claude" / "CLAUDE.md"),
+            "~/.claude/CLAUDE.md",
+            str(alice_claude),
+        ):
+            r_app, r_ed = _run_append_and_edit(
+                cwd=str(unrelated_repo),
+                workspace_paths=[str(unrelated_repo)],
+                target_path=home_target,
+            )
+            assert r_app == {"decision": "allow"}, home_target
+            assert r_ed == {"decision": "allow"}, home_target
+
+        # Negative: non-.claude path under symlinked $HOME (outside workspace) is NOT exempt!
+        r_non_claude_app, r_non_claude_ed = _run_append_and_edit(
+            cwd=str(unrelated_repo),
+            workspace_paths=[str(unrelated_repo)],
+            target_path=str(sym_alice / "other-sub" / "CLAUDE.md"),
+        )
+        assert r_non_claude_app["decision"] == "deny"
+        assert "symlinked CLAUDE.md" in r_non_claude_app["reason"]
+        assert r_non_claude_ed["decision"] == "deny"
+        assert "symlinked CLAUDE.md" in r_non_claude_ed["reason"]
+
+        # Negative: symlinked ~/.claude/CLAUDE.md leaf under symlinked $HOME STILL denies!
+        outside_target = tmp_path / "outside-secret.md"
+        outside_target.write_text("# Outside\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+        alice_claude.unlink()
+        alice_claude.symlink_to(outside_target)
+        r_leaf_app, r_leaf_ed = _run_append_and_edit(
+            cwd=str(unrelated_repo),
+            workspace_paths=[str(unrelated_repo)],
+            target_path=str(sym_alice / ".claude" / "CLAUDE.md"),
+        )
+        assert r_leaf_app["decision"] == "deny" and "symlinked CLAUDE.md" in r_leaf_app["reason"]
+        assert r_leaf_ed["decision"] == "deny" and "symlinked CLAUDE.md" in r_leaf_ed["reason"]
+
+        # Negative: symlinked ~/.claude directory itself under symlinked $HOME STILL denies!
+        alice_claude.unlink()
+        (real_alice / ".claude").rmdir()
+        outside_dir = tmp_path / "outside-home-claude"
+        outside_dir.mkdir()
+        (outside_dir / "CLAUDE.md").write_text("# Escaped\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+        (real_alice / ".claude").symlink_to(outside_dir)
+        r_hdir_app, r_hdir_ed = _run_append_and_edit(
+            cwd=str(unrelated_repo),
+            workspace_paths=[str(unrelated_repo)],
+            target_path=str(sym_alice / ".claude" / "CLAUDE.md"),
+        )
+        assert r_hdir_app["decision"] == "deny" and "symlinked CLAUDE.md" in r_hdir_app["reason"]
+        assert r_hdir_ed["decision"] == "deny" and "symlinked CLAUDE.md" in r_hdir_ed["reason"]
+
+    # (d) Negative security controls: symlinks INSIDE symlinked-mount workspace & '..' escapes STILL hard-deny!
+    outside_ws_dir = tmp_path / "outside-ws"
+    outside_ws_dir.mkdir()
+    outside_ws_md = outside_ws_dir / "CLAUDE.md"
+    outside_ws_md.write_text("# Escaped\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+
+    # (d1) Symlinked subdir inside workspace
+    (real_repo / "sub-link").symlink_to(outside_ws_dir)
+    # (d2) Self-referential symlink loop inside workspace (repo/loop -> real_repo)
+    (real_repo / "loop").symlink_to(real_repo)
+    # (d3) Symlinked CLAUDE.md leaf inside workspace
+    (real_repo / "leaf-dir").mkdir()
+    (real_repo / "leaf-dir" / "CLAUDE.md").symlink_to(outside_ws_md)
+    # (d4) Symlinked .claude dir in a sibling repo under the same symlinked mount
+    bad_claude_repo = real_mount / "bad-claude-repo"
+    bad_claude_repo.mkdir()
+    (bad_claude_repo / ".claude").symlink_to(outside_ws_dir)
+
+    denied_cases: list[tuple[str, str, list[str], str]] = [
+        (
+            "subdir_symlink",
+            str(mount_repo),
+            [str(mount_repo)],
+            str(mount_repo / "sub-link" / "CLAUDE.md"),
+        ),
+        (
+            "subdir_symlink_as_cwd",
+            str(mount_repo / "sub-link"),
+            [str(mount_repo)],
+            str(mount_repo / "sub-link" / "CLAUDE.md"),
+        ),
+        (
+            "self_loop_inside_workspace",
+            str(mount_repo),
+            [str(mount_repo)],
+            str(mount_repo / "loop" / ".claude" / "CLAUDE.md"),
+        ),
+        (
+            "leaf_symlink_inside_workspace",
+            str(mount_repo),
+            [str(mount_repo)],
+            str(mount_repo / "leaf-dir" / "CLAUDE.md"),
+        ),
+        (
+            "dot_claude_symlink_inside_workspace",
+            str(mount_link / "bad-claude-repo"),
+            [str(mount_link / "bad-claude-repo")],
+            str(mount_link / "bad-claude-repo" / ".claude" / "CLAUDE.md"),
+        ),
+        (
+            "dotdot_escape_from_symlinked_mount",
+            str(mount_pkg),
+            [str(mount_repo)],
+            f"{mount_repo}/packages/../../outside-ws/CLAUDE.md",
+        ),
+        (
+            "dotdot_smuggle_through_subdir_symlink",
+            str(mount_repo),
+            [str(mount_repo)],
+            f"{mount_repo}/sub-link/../repo/.claude/CLAUDE.md",
+        ),
+    ]
+    for label, case_cwd, case_ws, case_target in denied_cases:
+        d_app, d_ed = _run_append_and_edit(
+            cwd=case_cwd,
+            workspace_paths=case_ws,
+            target_path=case_target,
+        )
+        assert d_app["decision"] == "deny", (label, d_app)
+        assert "symlinked CLAUDE.md" in d_app["reason"], (label, d_app)
+        assert d_ed["decision"] == "deny", (label, d_ed)
+        assert "symlinked CLAUDE.md" in d_ed["reason"], (label, d_ed)

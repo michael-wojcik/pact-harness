@@ -5286,3 +5286,263 @@ def test_r16_n3_no_skills_avoids_dangling_skills_links_in_global_and_workspace_a
             content = file_path.read_text(encoding="utf-8", errors="replace")
             for needle in forbidden_host_paths:
                 assert needle not in content, f"leaked {needle!r} into {file_path}"
+
+
+def test_r17_b1_enforce_to_shadow_restores_default_git_commit_check_unless_opted_out(
+    tmp_path: Path,
+) -> None:
+    """R17-B1: --mode enforce -> --mode shadow restores default git_commit_check when enforceGates is empty, unless explicitly opted out."""
+    from pact_harness.adapters.antigravity_bridge import load_bridge_config, mode_of
+
+    source = pin_plugin_root()
+
+    # (a) --mode off -> --mode enforce -> --mode shadow restores enforceGates=["git_commit_check"]
+    agy_a = tmp_path / "agy-r17-b1-a"
+    install_antigravity(source, antigravity_home=agy_a, mode="off")
+    enf_a = install_antigravity(source, antigravity_home=agy_a, mode="enforce")
+    assert enf_a.mode == "enforce"
+    assert enf_a.enforce_gates == ()
+    sh_a = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
+    assert sh_a.mode == "shadow"
+    assert sh_a.enforce_gates == ("git_commit_check",)
+    assert sh_a.gates == {}
+    assert mode_of("git_commit_check", load_bridge_config(sh_a.config_path)) == "enforce"
+
+    # (b) --mode shadow --enforce-gate merge_guard_pre -> --mode enforce -> --mode shadow restores git_commit_check
+    agy_b = tmp_path / "agy-r17-b1-b"
+    install_antigravity(
+        source,
+        antigravity_home=agy_b,
+        mode="shadow",
+        enforce_gates=("merge_guard_pre",),
+    )
+    enf_b = install_antigravity(source, antigravity_home=agy_b, mode="enforce")
+    assert enf_b.mode == "enforce"
+    assert enf_b.enforce_gates == ()
+    sh_b = install_antigravity(source, antigravity_home=agy_b, mode="shadow")
+    assert sh_b.mode == "shadow"
+    assert sh_b.enforce_gates == ("git_commit_check",)
+    assert sh_b.gates == {}
+    assert mode_of("git_commit_check", load_bridge_config(sh_b.config_path)) == "enforce"
+
+    # (c) Explicit user opt-out under enforce (gates["git_commit_check"] = "shadow" or "off") stays opted out
+    for opt_out_mode in ("shadow", "off"):
+        agy_c = tmp_path / f"agy-r17-b1-optout-{opt_out_mode}"
+        first_c = install_antigravity(source, antigravity_home=agy_c, mode="enforce")
+        cfg_c = json.loads(first_c.config_path.read_text(encoding="utf-8"))
+        cfg_c["enforceGates"] = []
+        cfg_c.setdefault("gates", {})["git_commit_check"] = opt_out_mode
+        first_c.config_path.write_text(json.dumps(cfg_c, indent=2) + "\n", encoding="utf-8")
+
+        sh_c = install_antigravity(source, antigravity_home=agy_c, mode="shadow")
+        assert sh_c.mode == "shadow"
+        assert sh_c.enforce_gates == ()
+        assert mode_of("git_commit_check", load_bridge_config(sh_c.config_path)) == opt_out_mode
+
+    # (d) Hand-edited enforce config with shadowed T2-incompatible gate in enforceGates still restores git_commit_check
+    agy_d = tmp_path / "agy-r17-b1-d"
+    first_d = install_antigravity(source, antigravity_home=agy_d, mode="enforce")
+    cfg_d = json.loads(first_d.config_path.read_text(encoding="utf-8"))
+    cfg_d["enforceGates"] = ["merge_guard_pre"]
+    cfg_d["gates"] = {"merge_guard_pre": "shadow"}
+    first_d.config_path.write_text(json.dumps(cfg_d, indent=2) + "\n", encoding="utf-8")
+    sh_d = install_antigravity(source, antigravity_home=agy_d, mode="shadow")
+    assert sh_d.enforce_gates == ("git_commit_check",)
+    assert sh_d.gates == {}
+
+    # (e) Non-empty custom enforceGates under enforce is preserved on --mode shadow
+    agy_e = tmp_path / "agy-r17-b1-e"
+    install_antigravity(
+        source,
+        antigravity_home=agy_e,
+        mode="shadow",
+        enforce_gates=("worktree_guard",),
+    )
+    install_antigravity(source, antigravity_home=agy_e, mode="enforce")
+    sh_e = install_antigravity(source, antigravity_home=agy_e, mode="shadow")
+    assert sh_e.enforce_gates == ("worktree_guard",)
+    assert mode_of("worktree_guard", load_bridge_config(sh_e.config_path)) == "enforce"
+
+
+def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_modes(
+    tmp_path: Path,
+) -> None:
+    """R17-S2 & R17-S3: wrapped skill references/full.md, bundled protocols/, and compiled commands have zero broken relative Markdown links across all 4 install modes."""
+    import re
+
+    from pact_harness.install.antigravity import (
+        _MD_LINK_RE,
+        _inline_code_ranges,
+        _shift_wrapped_skill_links,
+    )
+
+    # Unit check on fenced code block, inline code span, backticked label, URL, and anchor preservation
+    sample_md = (
+        "See [`pact-teachback`](../pact-teachback/SKILL.md#action) and "
+        "[algedonic](../../protocols/algedonic.md) and "
+        "[pyramid](references/test-pyramid.md) and "
+        "[orch](../../commands/orchestrate.md#top) and "
+        "[ext](https://example.com/a) and [anc](#local) and "
+        "`[inline-code](../not-a-link.md)`.\n"
+        "```markdown\n"
+        "[inside-fence](../../protocols/algedonic.md)\n"
+        "```\n"
+        "~~~\n"
+        "[inside-tilde](../pact-teachback/SKILL.md)\n"
+        "~~~\n"
+    )
+    shifted = _shift_wrapped_skill_links(
+        sample_md,
+        command_stem_map={"orchestrate": "pact-orchestrate"},
+    )
+    assert "[`pact-teachback`](../../pact-teachback/SKILL.md#action)" in shifted
+    assert "[algedonic](../../../protocols/algedonic.md)" in shifted
+    assert "[pyramid](test-pyramid.md)" in shifted
+    assert "[orch](../../pact-orchestrate/SKILL.md#top)" in shifted
+    assert "[ext](https://example.com/a)" in shifted
+    assert "[anc](#local)" in shifted
+    assert "`[inline-code](../not-a-link.md)`" in shifted
+    assert "[inside-fence](../../protocols/algedonic.md)" in shifted
+    assert "[inside-tilde](../pact-teachback/SKILL.md)" in shifted
+
+    def _strip_fenced_blocks(text: str) -> str:
+        kept: list[str] = []
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        for line in text.splitlines(keepends=True):
+            stripped = line.lstrip(" ")
+            if not in_fence:
+                m = re.match(r"^(`{3,}|~{3,})", stripped)
+                if m and len(line) - len(stripped) <= 3:
+                    in_fence = True
+                    fence_char = m.group(1)[0]
+                    fence_len = len(m.group(1))
+                    continue
+                kept.append(line)
+            else:
+                if (
+                    len(line) - len(stripped) <= 3
+                    and stripped.startswith(fence_char * fence_len)
+                    and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+                ):
+                    in_fence = False
+        return "".join(kept)
+
+    def _collect_broken_links(plugin_dir: Path) -> list[tuple[str, str]]:
+        broken: list[tuple[str, str]] = []
+        for md_file in sorted(plugin_dir.rglob("*.md")):
+            rel_md = str(md_file.relative_to(plugin_dir))
+            cleaned = _strip_fenced_blocks(md_file.read_text(encoding="utf-8"))
+            for line in cleaned.splitlines():
+                if "](" not in line:
+                    continue
+                code_ranges = _inline_code_ranges(line)
+                for m in _MD_LINK_RE.finditer(line):
+                    if any(cs <= m.start(2) < ce for cs, ce in code_ranges):
+                        continue
+                    raw_target = m.group(2)
+                    if raw_target.startswith(
+                        ("http://", "https://", "mailto:", "file://", "data:", "#", "${", "{")
+                    ):
+                        continue
+                    path_part = raw_target.split("#", 1)[0]
+                    if not path_part:
+                        continue
+                    target_path = Path(path_part)
+                    if target_path.is_absolute():
+                        exists = target_path.exists()
+                    else:
+                        exists = (md_file.parent / target_path).exists() or (
+                            plugin_dir / target_path
+                        ).exists()
+                    if not exists:
+                        broken.append((rel_md, raw_target))
+        return broken
+
+    source = pin_plugin_root()
+    root_str = str(source.resolve()).rstrip("/")
+
+    modes = [
+        ("global-default", "global", True),
+        ("ws-default", "workspace", True),
+        ("global-noskills", "global", False),
+        ("ws-noskills", "workspace", False),
+    ]
+    for label, scope_name, with_skills in modes:
+        if scope_name == "global":
+            res = install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=tmp_path / f"agy-{label}",
+                include_skills=with_skills,
+            )
+        else:
+            ws = tmp_path / f"ws-{label}"
+            ws.mkdir(parents=True, exist_ok=True)
+            res = install_antigravity(
+                source,
+                scope="workspace",
+                target=ws,
+                include_skills=with_skills,
+            )
+            forbidden_host = (root_str, str(ws.resolve()), str(tmp_path.resolve()))
+            for file_path in res.plugin_dir.rglob("*"):
+                if file_path.is_file():
+                    text = file_path.read_text(encoding="utf-8", errors="replace")
+                    for needle in forbidden_host:
+                        assert needle not in text, f"{label}: leaked {needle!r} in {file_path}"
+
+        broken = _collect_broken_links(res.plugin_dir)
+        assert broken == [], f"{label} has broken Markdown links: {broken}"
+
+        proto_comp = (res.plugin_dir / "protocols" / "pact-completeness.md").read_text(
+            encoding="utf-8"
+        )
+        proto_auth = (res.plugin_dir / "protocols" / "pact-completion-authority.md").read_text(
+            encoding="utf-8"
+        )
+        if with_skills:
+            assert "../skills/pact-orchestrate/SKILL.md" in proto_comp
+            assert "../commands/orchestrate.md" not in proto_comp
+            assert "../skills/pact-impact/SKILL.md" in proto_auth
+            assert "../skills/pact-teachback/SKILL.md" in proto_auth
+
+            # Wrapped vendored skill shifted links resolve directly from references/
+            teams_full = (
+                res.plugin_dir / "skills" / "pact-agent-teams" / "references" / "full.md"
+            ).read_text(encoding="utf-8")
+            assert "(../../../protocols/algedonic.md)" in teams_full
+            assert "(../../pact-teachback/SKILL.md)" in teams_full
+            assert "(../../protocols/" not in teams_full
+            assert "(../pact-teachback/" not in teams_full
+
+            testing_full = (
+                res.plugin_dir / "skills" / "pact-testing-strategies" / "references" / "full.md"
+            ).read_text(encoding="utf-8")
+            assert "(test-pyramid.md)" in testing_full
+            assert "(references/test-pyramid.md)" not in testing_full
+
+            # Compiled command sibling links resolve directly from each emitting file's parent
+            impact_skill = (
+                res.plugin_dir / "skills" / "pact-impact" / "SKILL.md"
+            ).read_text(encoding="utf-8")
+            assert "(../pact-orchestrate/SKILL.md)" in impact_skill
+            compact_full = (
+                res.plugin_dir / "skills" / "pact-compact" / "references" / "full.md"
+            ).read_text(encoding="utf-8")
+            assert "(../../pact-orchestrate/SKILL.md#agent-stall-detection)" in compact_full
+            wrap_skill = (
+                res.plugin_dir / "skills" / "pact-wrap-up" / "SKILL.md"
+            ).read_text(encoding="utf-8")
+            assert "(../pact-pause/SKILL.md)" in wrap_skill
+            wrap_full = (
+                res.plugin_dir / "skills" / "pact-wrap-up" / "references" / "full.md"
+            ).read_text(encoding="utf-8")
+            assert "(../../pact-pause/SKILL.md)" in wrap_full
+        else:
+            expected_prefix = "${PACT_PLUGIN_ROOT}" if scope_name == "workspace" else root_str
+            assert f"({expected_prefix}/commands/orchestrate.md)" in proto_comp
+            assert "../commands/orchestrate.md" not in proto_comp
+            assert f"({expected_prefix}/skills/pact-teachback/SKILL.md)" in proto_auth
+            assert "../skills/pact-teachback/SKILL.md" not in proto_auth
