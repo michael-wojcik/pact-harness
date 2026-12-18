@@ -444,7 +444,7 @@ def serve(
     except TreeUnstableError as exc:
         raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         socket_path.unlink()
     except FileNotFoundError:
@@ -452,6 +452,7 @@ def serve(
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(socket_path))
+    bound_stat = os.lstat(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)
     if idle_timeout_s is not None:
@@ -524,11 +525,19 @@ def serve(
             except (ValueError, OSError):
                 pass
         server.close()
-        remove_identity_record(socket_path)
+        remove_identity_record(socket_path, expected_pid=os.getpid())
         try:
-            socket_path.unlink()
+            cur_stat = os.lstat(str(socket_path))
         except FileNotFoundError:
-            pass
+            cur_stat = None
+        if cur_stat is not None and (cur_stat.st_dev, cur_stat.st_ino) == (
+            bound_stat.st_dev,
+            bound_stat.st_ino,
+        ):
+            try:
+                socket_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _handle(
@@ -775,7 +784,7 @@ def spawn_worker(
     start_timeout_s: float = WORKER_START_TIMEOUT_S,
 ) -> WarmWorkerProcess:
     """Start a warm worker and wait until it accepts a connection."""
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = dict(os.environ if base_env is None else base_env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     # A worker started from a checkout must find the package it is asked to

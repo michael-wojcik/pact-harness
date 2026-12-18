@@ -271,19 +271,63 @@ def write_identity_record(
         }
     )
     path = identity_record_path(socket_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
     return path
 
 
-def remove_identity_record(socket_path: Path) -> None:
-    """Remove the record when the worker exits; absence is not an error."""
+def remove_identity_record(
+    socket_path: Path, *, expected_pid: int | None = None
+) -> None:
+    """Remove the record when the worker exits; absence is not an error.
+
+    When ``expected_pid`` is supplied, unlinks the identity file ONLY when its
+    recorded ``pid`` matches ``expected_pid`` and the inode has not changed, so
+    an older or orphaned worker never removes a replacement worker's record.
+    """
+    path = identity_record_path(socket_path)
+    if expected_pid is not None:
+        try:
+            opened = read_regular_file(path, max_bytes=WORKER_RECORD_MAX_BYTES)
+        except (RecordReadError, OSError):
+            return
+        if opened is None:
+            return
+        raw, info = opened
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError, OSError):
+            return
+        if not isinstance(record, dict):
+            return
+        recorded_pid = record.get("pid")
+        if (
+            not isinstance(recorded_pid, int)
+            or isinstance(recorded_pid, bool)
+            or recorded_pid != expected_pid
+        ):
+            return
+        try:
+            fresh = os.lstat(str(path))
+        except OSError:
+            return
+        if (fresh.st_dev, fresh.st_ino) != (info.st_dev, info.st_ino):
+            return
     try:
-        identity_record_path(socket_path).unlink()
+        path.unlink()
     except FileNotFoundError:
         pass
 

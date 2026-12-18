@@ -149,30 +149,15 @@ def hermetic_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pact_home = tmp_path / "pact-home"
     for directory in (home, agy_config, pact_home):
         directory.mkdir()
-    for var in (
-        "ANTIGRAVITY_APP_DATA_DIR",
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
-        "ANTIGRAVITY_AGENT",
-        "ANTIGRAVITY_PLUGIN_ROOT",
-        "ANTIGRAVITY_SESSION_ID",
-        "AGY_SESSION_ID",
-        "DSH_HOME",
-        "DSH_PROFILE",
-        "DSH_SESSION_ID",
-        "KIMI_CODE_HOME",
-        "KIMI_PLUGIN_ROOT",
-        "CLAUDE_CONFIG_DIR",
-        "CLAUDE_PLUGIN_ROOT",
-        "PACT_ADAPTER",
-        "PACT_ANTIGRAVITY_WARM",
-        "PACT_PLUGIN_ROOT",
-        "PACT_TEST_MEMORY_DIR",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_config))
     monkeypatch.setenv("PACT_HOME", str(pact_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(pact_home))
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     yield SimpleNamespace(home=home, agy_config=agy_config, pact_home=pact_home)
     assert list(home.iterdir()) == []
@@ -1442,3 +1427,107 @@ def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flu
         == 0
     )
     assert json.loads(out_post_again.getvalue()) == {}
+
+
+@pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
+def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
+    tmp_path: Path, namespace: str
+) -> None:
+    """COLD-N1: pre-existing owner-owned 0755 pact-harness/ succeeds and tightens to 0700."""
+    project = tmp_path / f"project-{namespace}"
+    project.mkdir()
+    state_root = tmp_path / f"state-{namespace}"
+    shared_dir = state_root / "pact-harness"
+    shared_dir.mkdir(parents=True)
+    shared_dir.chmod(0o755)
+    assert stat.S_IMODE(shared_dir.stat().st_mode) == 0o755
+
+    created = Board(state_root, namespace=namespace).create_team(
+        project, f"session-{namespace}", "pact-tighten"
+    )
+    assert created["team"]["name"] == "pact-tighten"
+    assert stat.S_IMODE(shared_dir.stat().st_mode) == 0o700
+    shared_lock = shared_dir / ".legacy-projection.lock"
+    assert shared_lock.is_file()
+    assert stat.S_IMODE(shared_lock.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("bad_mode", [0o775, 0o777])
+@pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
+def test_shared_lock_dir_refuses_group_or_world_writable(
+    tmp_path: Path, namespace: str, bad_mode: int
+) -> None:
+    """COLD-N1: group- or world-writable pact-harness/ fails closed with unsafe_state."""
+    project = tmp_path / f"project-{namespace}-{oct(bad_mode)}"
+    project.mkdir()
+    state_root = tmp_path / f"state-{namespace}-{oct(bad_mode)}"
+    shared_dir = state_root / "pact-harness"
+    shared_dir.mkdir(parents=True)
+    shared_dir.chmod(bad_mode)
+
+    with pytest.raises(BoardError) as exc:
+        Board(state_root, namespace=namespace).create_team(
+            project, "session-bad-mode", "pact-refuse"
+        )
+    assert exc.value.code == "unsafe_state"
+    assert stat.S_IMODE(shared_dir.stat().st_mode) == bad_mode
+
+
+@pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
+def test_shared_lock_dir_refuses_symlink(tmp_path: Path, namespace: str) -> None:
+    """COLD-N1: symlinked pact-harness/ fails closed with unsafe_state without touching target."""
+    project = tmp_path / f"project-symlink-{namespace}"
+    project.mkdir()
+    outside = tmp_path / f"outside-shared-{namespace}"
+    outside.mkdir()
+    outside.chmod(0o700)
+    state_root = tmp_path / f"state-symlink-{namespace}"
+    state_root.mkdir()
+    (state_root / "pact-harness").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(BoardError) as exc:
+        Board(state_root, namespace=namespace).create_team(
+            project, "session-symlink", "pact-refuse"
+        )
+    assert exc.value.code == "unsafe_state"
+    assert list(outside.iterdir()) == []
+
+
+def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Path) -> None:
+    """COLD-N11: 0644 bridge config.json fails closed with unsafe_state; 0600 adopts cleanly."""
+    project = tmp_path / "project-config-mode"
+    project.mkdir()
+    state_root = tmp_path / "state-config-mode"
+    cfg_path = _write_bridge_team(
+        state_root,
+        "session-mode",
+        session_id="sid-mode",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    cfg_path.chmod(0o644)
+    before_bytes = cfg_path.read_bytes()
+
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-mode", "team": "session-mode"},
+            ToolOptions(adapter_id="antigravity", state_root=state_root),
+        ),
+        "unsafe_state",
+    )
+    assert cfg_path.read_bytes() == before_bytes
+    assert not (state_root / "antigravity" / "legacy-project.json").exists()
+
+    cfg_path.chmod(0o600)
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-mode", "team": "session-mode"},
+            ToolOptions(adapter_id="antigravity", state_root=state_root),
+        )
+    )
+    assert created["team"]["name"] == "session-mode"
+    adopted = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in adopted
+    assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600

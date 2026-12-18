@@ -27,7 +27,7 @@
       "Stop"
     ],
     "liveNativeTools": 18,
-    "warmSocket": "PACT_HOME/pact-harness/antigravity.sock",
+    "warmSocket": "PACT_HOME/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock",
     "boardRoot": "PACT_HOME/antigravity/board/projects/<project-hash>/",
     "pluginValidation": "agy plugin validate --strict (0 errors, 0 warnings, 34 copied skills, 0 symlinks)"
   },

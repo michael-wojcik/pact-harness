@@ -28,6 +28,7 @@ from pact_harness.install.antigravity import (
     MAX_SKILL_BODY_BYTES,
     PLUGIN_NAME,
     SCHEMA_VERSION,
+    _render_hook_shim,
     _render_hooks_json,
     _tools_for_persona,
     _validate_safe_entry_name,
@@ -3138,5 +3139,274 @@ def test_rem05_read_only_allowlist_protocols_subdir_and_escaping_skill_md(tmp_pa
     evil_skill_md.symlink_to(outside_md)
     with pytest.raises(AntigravityInstallError, match="resolves outside"):
         install_antigravity(synth_plugin, antigravity_home=tmp_path / "agy-evil-skill")
+
+
+def test_cold_n4_state_root_rejects_dot_segments_and_normalizes_relative_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """COLD-N4: reject dot segments in state_root pre-flight (zero writes), normalize clean relative paths to absolute across config/MCP/result, and validate preserved paths."""
+    source = pin_plugin_root()
+
+    # 1) Raw dot-segment paths fail pre-flight without writing any plugin files
+    for bad_state in ("../pact-state", "./rel-state", "/tmp/a/../b", Path("/tmp/a/../b")):
+        agy_home = tmp_path / f"agy-bad-{abs(hash(str(bad_state)))}"
+        with pytest.raises(AntigravityInstallError, match="dot segments"):
+            install_antigravity(source, antigravity_home=agy_home, state_root=bad_state)
+        assert not (agy_home / "plugins" / PLUGIN_NAME).exists(), bad_state
+
+    # 2) Clean relative path is absolutized against cwd and persisted identically everywhere
+    work_dir = tmp_path / "cwd-rel"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    expected_abs = work_dir / "rel-state"
+
+    agy_home = tmp_path / "agy-rel"
+    result = install_antigravity(source, antigravity_home=agy_home, state_root="rel-state")
+    assert result.state_root == expected_abs
+    assert result.state_root.is_absolute()
+
+    cfg = json.loads(result.config_path.read_text(encoding="utf-8"))
+    assert cfg["stateRoot"] == str(expected_abs)
+
+    assert result.mcp_config_path is not None
+    mcp_cfg = json.loads(result.mcp_config_path.read_text(encoding="utf-8"))
+    pact_server = mcp_cfg["mcpServers"]["pact"]
+    assert pact_server["env"]["PACT_HOME"] == str(expected_abs)
+    assert pact_server["env"]["CLAUDE_CONFIG_DIR"] == str(expected_abs)
+    args = pact_server["args"]
+    idx = args.index("--state-root")
+    assert args[idx + 1] == str(expected_abs)
+
+    # Real hook invocation succeeds against the normalized absolute stateRoot
+    proc = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=json.dumps(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "conv-cold-n4",
+                "toolCall": {"name": "read_file", "arguments": {"Path": "/tmp/demo.txt"}},
+            }
+        ),
+        capture_output=True,
+        text=True,
+        cwd=str(result.plugin_dir),
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip()) == {"decision": "allow"}
+
+    # 3) Preserved dot-segment stateRoot / warmSocket refused on global reinstall until --reset
+    cfg["stateRoot"] = "../evil-preserved"
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="dot segments"):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    cfg.pop("stateRoot")
+    cfg["warmSocket"] = "/tmp/../evil.sock"
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="dot segments"):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    reset_res = install_antigravity(source, antigravity_home=agy_home, reset=True)
+    assert reset_res.state_root is None
+    assert reset_res.warm_socket is None
+
+
+def test_cold_n6_shim_stdlib_config_parity_for_all_bridge_fields(tmp_path: Path) -> None:
+    """COLD-N6: broken-PYTHONPATH shim validates defaultRole, warmWorker, stateRoot, warmSocket, pluginRoot, and python 1:1 with load_bridge_config()."""
+    plugin_dir = tmp_path / "cold-n6-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    config_path = plugin_dir / CONFIG_NAME
+
+    broken_pkg_root = tmp_path / "broken-src"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    def _run_pretooluse(cfg: dict) -> dict:
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+            input="{}",
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip())
+
+    # Every malformed BridgeConfig field must fail CLOSED even under mode="off" or enforceGates=[]
+    for bad_cfg in (
+        {"mode": "off", "defaultRole": "INVALID"},
+        {"mode": "off", "defaultRole": "teammate"},
+        {"mode": "off", "defaultRole": None},
+        {"mode": "off", "default_role": None},
+        {"mode": "shadow", "enforceGates": [], "warmWorker": "yes"},
+        {"mode": "off", "warmWorker": 1},
+        {"mode": "off", "warm_worker": "false"},
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "../bad"},
+        {"mode": "off", "state_root": "/tmp/a/../b"},
+        {"mode": "off", "stateRoot": 123},
+        {"mode": "shadow", "enforceGates": [], "warmSocket": "/tmp/../bad.sock"},
+        {"mode": "off", "warm_socket": "./bad.sock"},
+        {"mode": "off", "warmSocket": 456},
+        {"mode": "shadow", "enforceGates": [], "python": 123},
+        {"mode": "off", "pluginRoot": 99},
+        {"mode": "off", "plugin_root": ["bad"]},
+    ):
+        out = _run_pretooluse(bad_cfg)
+        assert out["decision"] == "deny", f"expected fail-closed deny for {bad_cfg!r}, got {out!r}"
+
+    # Genuinely valid non-enforcing configs still allow cleanly
+    for valid_allow_cfg in (
+        {"mode": "off"},
+        {
+            "mode": "off",
+            "defaultRole": "lead",
+            "warmWorker": False,
+            "stateRoot": "/tmp/ok-state",
+            "warmSocket": "/tmp/ok.sock",
+            "pluginRoot": "/tmp/ok-plugin",
+            "python": "/usr/bin/python3",
+        },
+        {"mode": "shadow", "enforceGates": []},
+        {
+            "mode": "shadow",
+            "enforceGates": [],
+            "warmWorker": None,
+            "stateRoot": "",
+            "warmSocket": "   ",
+            "pluginRoot": None,
+            "python": None,
+        },
+    ):
+        out = _run_pretooluse(valid_allow_cfg)
+        assert out == {"decision": "allow"}, f"expected allow for {valid_allow_cfg!r}, got {out!r}"
+
+
+def test_sec_b5_res_shim_unified_secret_redaction_and_multiline_boundaries(tmp_path: Path) -> None:
+    """SEC-B5-RES: shim redacts truncated quotes, colon/hyphen/prefix keys, AccountKey=, 20+ AIza keys, and respects newline boundaries before flattening."""
+    plugin_dir = tmp_path / "sec-b5-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+
+    broken_pkg_root = tmp_path / "broken-src"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    broken_init = broken_pkg_root / "pact_harness" / "__init__.py"
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    cases = [
+        ('password = "SuperSecretPasswor...', "SuperSecretPasswor", None),
+        ('password: "mysecret123"', "mysecret123", None),
+        ("DB_PASSWORD=topsecret", "topsecret", None),
+        ("api-key: secret_val_99", "secret_val_99", None),
+        ("AccountKey=abcd1234==", "abcd1234==", None),
+        ("AIzaSyAbCdEfGhIjKlMnOpQr", "AIzaSyAbCdEfGhIjKlMnOpQr", None),
+        ('password = "SuperSecretPasswor...\nsafe second line', "SuperSecretPasswor", "safe second line"),
+        ('password = "Super Secret\r\nsafe crlf line', "Super Secret", "safe crlf line"),
+    ]
+    for raw_error, secret_fragment, preserved_line in cases:
+        broken_init.write_text(
+            f"raise RuntimeError({raw_error!r})\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+            input="{}",
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout.strip())
+        assert out["decision"] == "deny"
+        for channel_name, text in (("reason", out["reason"]), ("stderr", proc.stderr)):
+            assert secret_fragment not in text, f"leaked {secret_fragment!r} in {channel_name}: {text!r}"
+            assert "[REDACTED]" in text, f"missing [REDACTED] in {channel_name}: {text!r}"
+            if preserved_line is not None:
+                assert preserved_line in text, (
+                    f"multiline redaction consumed trailing line {preserved_line!r} in {channel_name}: {text!r}"
+                )
+
+
+def test_cold_n9_shim_stdin_peek_uses_anchored_hook_event_name_regex(tmp_path: Path) -> None:
+    """COLD-N9: truncated (>4 KiB) PreInvocation frame mentioning 'PreToolUse'/'Stop' returns {}, while truncated PreToolUse/Stop frames still match."""
+    plugin_dir = tmp_path / "cold-n9-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+
+    broken_pkg_root = tmp_path / "broken-src"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    def _invoke_no_event(stdin_payload: str) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py"],
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip())
+
+    # 1) >4096-byte truncated PreInvocation mentioning "PreToolUse" and "Stop" in user input -> {}
+    preinv_frame = json.dumps(
+        {
+            "hookEventName": "PreInvocation",
+            "lastUserInput": "Please explain PreToolUse and Stop hook semantics " + ("a" * 5000),
+        }
+    )
+    assert len(preinv_frame) > 4096
+    assert _invoke_no_event(preinv_frame) == {}
+
+    # 2) >4096-byte truncated PreToolUse frame with hookEventName near the start -> fail-closed deny
+    pretool_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {"name": "run_command", "arguments": {"CommandLine": "x" * 5000}},
+        }
+    )
+    assert len(pretool_frame) > 4096
+    out_pretool = _invoke_no_event(pretool_frame)
+    assert out_pretool["decision"] == "deny"
+    assert out_pretool["reason"].startswith("PACT harness unavailable:")
+
+    # 3) >4096-byte truncated Stop frame with hookEventName near the start -> allow
+    stop_frame = json.dumps(
+        {
+            "hookEventName": "Stop",
+            "transcript": "y" * 5000,
+        }
+    )
+    assert len(stop_frame) > 4096
+    assert _invoke_no_event(stop_frame) == {"decision": "allow"}
+
 
 

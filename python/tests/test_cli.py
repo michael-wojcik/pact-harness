@@ -556,18 +556,23 @@ def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
 def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """REM-17: CLI install forwards --state-root, --python, workspace --python, and --venv."""
-    from pact_harness.install.venv import VenvResult
-
+    """REM-17 + COLD-N2: CLI install forwards --state-root/--python, validates relative --state-root before --venv, and never forwards memory-CLI venv python into hooks/MCP."""
     home = tmp_path / "home"
     agy_home = tmp_path / "agy-home"
     custom_state = tmp_path / "custom-state"
     workspace_dir = tmp_path / "workspace-repo"
     for directory in (home, agy_home, custom_state, workspace_dir):
         directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
 
     custom_python = "/opt/custom/bin/python3.12"
     code_global = cli.main(
@@ -612,49 +617,143 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
     ws_cfg = json.loads(Path(ws_res["config_path"]).read_text(encoding="utf-8"))
     assert ws_cfg["python"] == ws_python
 
-    # --venv --state-root creates/resolves venv under --state-root and passes venv Python.
-    seen_venv_paths: list[Path] = []
+    # COLD-N2: --state-root with '..' or '.' segments fails BEFORE ensure_venv runs.
+    monkeypatch.chdir(tmp_path)
+    bad_rel_code = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            "../bad-state",
+            "--venv",
+            "--json",
+        ]
+    )
+    assert bad_rel_code == cli.EXIT_PROBLEM
+    assert not (tmp_path.parent / "bad-state" / "venv").exists()
+    capsys.readouterr()
 
-    def fake_ensure_venv(path: Path, **_kwargs: object) -> VenvResult:
-        seen_venv_paths.append(path)
-        return VenvResult(
-            path=path,
-            created=True,
-            interpreter=sys.executable,
-            python_version="3.12.3",
-        )
+    # COLD-N2: real non-mocked workspace install with --venv + clean relative --state-root:
+    # creates real venv under cwd/rel-ws-state/venv, keeps portable python="python3", and runs hook cleanly.
+    ws_venv_repo = tmp_path / "ws-venv-repo"
+    ws_venv_repo.mkdir()
+    code_ws_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(ws_venv_repo),
+            "--state-root",
+            "rel-ws-state",
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_ws_venv == cli.EXIT_OK
+    ws_venv_res = json.loads(capsys.readouterr().out)
+    expected_ws_state = tmp_path / "rel-ws-state"
+    assert (expected_ws_state / "venv").is_dir()
+    ws_venv_cfg = json.loads(Path(ws_venv_res["config_path"]).read_text(encoding="utf-8"))
+    assert ws_venv_cfg["python"] == "python3"
+    assert ws_venv_cfg["stateRoot"] == str(expected_ws_state)
 
-    from pact_harness.install import venv as venv_mod
+    # Execute the generated workspace scripts/pact-hook.py against a real PreToolUse frame.
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    hook_env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": src_root,
+        "PACT_HOME": str(expected_ws_state),
+        "PACT_ANTIGRAVITY_WARM": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    pre_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-ws-venv",
+            "rootConversationId": "conv-ws-venv",
+            "cwd": str(ws_venv_repo),
+            "workspacePaths": [str(ws_venv_repo)],
+            "toolCall": {
+                "id": "call-ws-1",
+                "name": "read_file",
+                "args": {"Path": str(ws_venv_repo / "README.md")},
+            },
+        }
+    )
+    ws_hook_run = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=pre_frame,
+        cwd=ws_venv_res["plugin_dir"],
+        env=hook_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ws_hook_run.returncode == 0, ws_hook_run.stderr
+    assert "No module named" not in ws_hook_run.stderr
+    ws_hook_out = json.loads(ws_hook_run.stdout)
+    assert ws_hook_out.get("decision") != "deny", ws_hook_out
 
-    monkeypatch.setattr(venv_mod, "ensure_venv", fake_ensure_venv)
-    venv_state = tmp_path / "venv-state"
-    venv_state.mkdir()
+    # COLD-N2: real non-mocked global install with --venv --state-root preserves sys.executable
+    # (NOT memory-CLI venv python), runs generated hook cleanly, and passes live doctor MCP probe!
+    global_venv_state = tmp_path / "global-venv-state"
+    global_venv_state.mkdir()
     agy_venv_home = tmp_path / "agy-venv-home"
     agy_venv_home.mkdir()
-    code_venv = cli.main(
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_venv_home))
+    code_global_venv = cli.main(
         [
             "install",
             "antigravity",
             "--antigravity-home",
             str(agy_venv_home),
             "--state-root",
-            str(venv_state),
+            str(global_venv_state),
             "--venv",
             "--json",
         ]
     )
-    assert code_venv == cli.EXIT_OK
-    venv_res = json.loads(capsys.readouterr().out)
-    assert seen_venv_paths == [venv_state / "venv"]
-    expected_venv_python = str(
-        venv_state
-        / "venv"
-        / ("Scripts" if os.name == "nt" else "bin")
-        / ("python.exe" if os.name == "nt" else "python")
+    assert code_global_venv == cli.EXIT_OK
+    global_venv_res = json.loads(capsys.readouterr().out)
+    assert (global_venv_state / "venv").is_dir()
+    global_venv_cfg = json.loads(
+        Path(global_venv_res["config_path"]).read_text(encoding="utf-8")
     )
-    venv_cfg = json.loads(Path(venv_res["config_path"]).read_text(encoding="utf-8"))
-    assert venv_cfg["python"] == expected_venv_python
-    assert venv_cfg["stateRoot"] == str(venv_state)
+    assert global_venv_cfg["python"] == sys.executable
+    assert str(global_venv_state / "venv") not in global_venv_cfg["python"]
+    assert global_venv_cfg["stateRoot"] == str(global_venv_state)
+
+    global_hook_run = subprocess.run(
+        [global_venv_cfg["python"], "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=pre_frame,
+        cwd=global_venv_res["plugin_dir"],
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PACT_ANTIGRAVITY_WARM": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert global_hook_run.returncode == 0, global_hook_run.stderr
+    assert "No module named" not in global_hook_run.stderr
+    global_hook_out = json.loads(global_hook_run.stdout)
+    assert global_hook_out.get("decision") != "deny", global_hook_out
+
+    code_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_payload = json.loads(capsys.readouterr().out)
+    assert code_doc == cli.EXIT_OK, doc_payload["errors"]
+    assert doc_payload["antigravity_plugin"]["mcp_probe"]["ok"] is True
+    assert len(doc_payload["antigravity_plugin"]["mcp_probe"]["tools"]) == 19
 
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(

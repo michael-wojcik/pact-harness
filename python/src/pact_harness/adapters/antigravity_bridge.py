@@ -74,6 +74,7 @@ from .antigravity import (
     AntigravityAdapter,
     _extract_subagent_specs,
     canonicalize_tool,
+    conversation_ids_differ,
     is_child_conversation,
     normalize_tool_arguments,
     root_conversation_id,
@@ -120,19 +121,29 @@ WARM_STALE_WAIT_S = 0.5
 WARM_IDLE_TIMEOUT_S = 600
 _AF_UNIX_MAX_PATH_BYTES = 100
 
-#: Session/worktree environment variables stripped when spawning a detached warm worker
-#: so per-conversation state never leaks into the shared long-lived worker process.
-_WARM_STRIPPED_ENV_VARS: frozenset[str] = frozenset(
-    {
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
-        "ANTIGRAVITY_TRAJECTORY_ID",
-        "ANTIGRAVITY_SESSION_ID",
-        "AGY_SESSION_ID",
-        "PLUGIN_ROOT",
-        "PLUGIN_DATA",
-        "PACT_WORKTREE_PATH",
-    }
+#: Strict OS/runtime/TLS/XDG environment allowlist copied into a spawned
+#: detached warm worker so per-session secrets and ambient host variables never
+#: leak across sessions sharing a global warm worker (SEC-B2-RES).
+_WARM_WORKER_ALLOWED_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "VIRTUAL_ENV",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
 )
 
 #: OS-standard root symlinks resolved before descending unanchored user directories
@@ -271,10 +282,10 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
-    re.compile(
-        r"(?i)\b(?:[A-Za-z0-9_]*_)?(?:password|passwd|secret|api_key|access_token)"
-        r"(?:_[A-Za-z0-9_]*)?\s*=\s*(?:'[^'\r\n]*'|\"[^\"\r\n]*\"|[^\s,;\"'\]})]+)"
-    ),
+)
+_ASSIGNMENT_REDACTION_RE = re.compile(
+    r"(?im)\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
+    r"[A-Za-z0-9_-]*)\s*([=:])\s*(?:'[^'\r\n]*(?:'|$)|\"[^\"\r\n]*(?:\"|$)|[^\s,;\]})]+)"
 )
 
 #: Type for a custom event evaluator hook (mainly for testing).
@@ -336,6 +347,7 @@ def _redact_secrets(text: str) -> str:
     redacted = text
     for pattern in _SECRET_REDACTION_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)
+    redacted = _ASSIGNMENT_REDACTION_RE.sub(r"\1\2[REDACTED]", redacted)
     return redacted
 
 
@@ -351,23 +363,22 @@ def _sanitize_reason(
     bound: int = DENY_REASON_MAX_CHARS,
     fallback: str = "",
 ) -> str:
-    """Redact credentials and head-bound model-visible reason text via G-63/G-66 policy."""
+    """Redact credentials (before newline collapse) and head-bound reason text via G-63/G-66."""
     if not isinstance(text, str) or not text:
         return fallback
-    pre_cleaned = sanitize_directive_text(text, bound=max(bound * 4, bound))
-    if not pre_cleaned:
-        return fallback
-    redacted = _redact_secrets(pre_cleaned)
+    capped = text[: max(bound * 8, 8192)]
+    redacted = _redact_secrets(capped)
     cleaned = sanitize_directive_text(redacted, bound=bound)
     return cleaned if cleaned else fallback
 
 
 def _redact_shadow_reason(text: str | None) -> str:
-    """Redact common credential patterns and bound shadow-log reason text."""
+    """Redact common credential patterns (before newline collapse) and bound shadow-log text."""
     if not isinstance(text, str) or not text:
         return ""
-    cleaned = _redact_secrets(
-        sanitize_directive_text(text, bound=MAX_SHADOW_REASON_CHARS * 4)
+    capped = text[: max(MAX_SHADOW_REASON_CHARS * 8, 8192)]
+    cleaned = sanitize_directive_text(
+        _redact_secrets(capped), bound=MAX_SHADOW_REASON_CHARS * 4
     )
     if len(cleaned) > MAX_SHADOW_REASON_CHARS:
         return cleaned[: MAX_SHADOW_REASON_CHARS - 3] + "..."
@@ -387,6 +398,7 @@ class BridgeConfig:
     python: str | None = None
     warm_socket: Path | None = None
     warm_worker: bool = True
+    config_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in GATE_MODES:
@@ -445,6 +457,9 @@ class BridgeConfig:
             raise ValueError(
                 f"warm_worker must be a bool, got {type(self.warm_worker).__name__}"
             )
+        object.__setattr__(
+            self, "config_dir", _optional_path(self.config_dir, "config_dir")
+        )
 
 
 def _open_read_regular_safe(
@@ -527,6 +542,14 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
     raw_warm_worker = data.get("warmWorker", data.get("warm_worker", True))
     warm_worker = True if raw_warm_worker is None else raw_warm_worker
 
+    resolved_config_dir: Path | None
+    try:
+        resolved_config_dir = (
+            None if config_path.parent.is_symlink() else config_path.resolve().parent
+        )
+    except (OSError, RuntimeError):
+        resolved_config_dir = config_path.parent
+
     return BridgeConfig(
         mode=mode,
         enforce_gates=tuple(raw_enforced) if isinstance(raw_enforced, list) else raw_enforced,
@@ -537,6 +560,7 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
         python=python,
         warm_socket=warm_socket,
         warm_worker=warm_worker,
+        config_dir=resolved_config_dir,
     )
 
 
@@ -1650,8 +1674,8 @@ def _resolve_conversation_identity(
     proj_key = _normalize_project_key(project_dir)
     state_dir = harness_state_dir(state_root)
 
-    # 1. Deterministic subagent: conversationId != rootConversationId
-    if clean_root is not None and clean_root != clean_sid:
+    # 1. Deterministic subagent: unified leaf + sanitized comparison (COLD-N10)
+    if conversation_ids_differ(session_id, root_session_id):
         path = state_dir / ROLES_FILENAME
         lock_path = _roles_lock_path(state_root)
         with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
@@ -1908,8 +1932,7 @@ def claim_lead_role(
     after late ``SessionStart`` succeeds.
     """
     clean_sid = sanitize_session_id(session_id)
-    clean_root = sanitize_session_id(root_session_id) if root_session_id else None
-    if clean_root is not None and clean_root != clean_sid:
+    if conversation_ids_differ(session_id, root_session_id):
         return "teammate", False
 
     state_dir = harness_state_dir(state_root)
@@ -1989,6 +2012,7 @@ def _bootstrap_allowed_plugin_roots(
     *,
     plugin_root: Path | None = None,
     project_dir: str | None = None,
+    config_dir: Path | None = None,
 ) -> list[Path]:
     """Return the trusted PACT plugin roots eligible for Read-based bootstrap claim."""
     roots: list[Path] = []
@@ -2015,6 +2039,7 @@ def _bootstrap_allowed_plugin_roots(
             resolved = None
         _add(resolved)
 
+    _add(config_dir)
     _add(os.environ.get("PLUGIN_ROOT"))
     _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
     try:
@@ -2050,6 +2075,7 @@ def _is_bootstrap_read_trigger(
     *,
     plugin_root: Path | None = None,
     project_dir: str | None = None,
+    config_dir: Path | None = None,
 ) -> bool:
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, Mapping):
@@ -2107,7 +2133,10 @@ def _is_bootstrap_read_trigger(
     candidate_os_norm = _os_prefix_normalized(candidate_root)
 
     for allowed_root in _bootstrap_allowed_plugin_roots(
-        payload, plugin_root=plugin_root, project_dir=project_dir
+        payload,
+        plugin_root=plugin_root,
+        project_dir=project_dir,
+        config_dir=config_dir,
     ):
         if candidate_norm == _normalize_compare_path(allowed_root):
             return True
@@ -2171,10 +2200,33 @@ def _synthesize_session_start_payload(payload: Mapping[str, Any]) -> dict[str, A
 # ─── Team & specialist mirroring (BLK-10, BLK-13, MIN-03) ────────────────────
 
 
+def _normalize_team_name(raw_name: str) -> str:
+    """Validate path safety and normalize a team name to ``board_legacy.py`` SAFE_COMPONENT.
+
+    Refuses unsafe path components (``/``, ``..``, control chars, etc.) with
+    ``ValueError`` BEFORE normalizing safe mixed-case/underscored identifiers
+    (e.g. ``Session_ABC_123`` -> ``session-abc-123``) to match
+    ``^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`` (<= 64 chars) so ``board_legacy.py``
+    can always adopt bridge-mirrored teams (COLD-N8).
+    """
+    if (
+        not isinstance(raw_name, str)
+        or not raw_name
+        or not _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
+    ):
+        raise ValueError(f"unsafe team name: {raw_name!r}")
+    slug = re.sub(r"[^a-z0-9]+", "-", raw_name.lower()).strip("-")[:64].rstrip("-")
+    if slug and _BOARD_SLUG_RE.fullmatch(slug):
+        return slug
+    digest = hashlib.sha256(raw_name.encode("utf-8")).hexdigest()[:8]
+    return f"session-{digest}"
+
+
 def team_name_for_session(session_id: str) -> str:
     """Derive the session team name matching vendored ``generate_team_name``."""
     cleaned = str(session_id or "")
-    suffix = re.sub(r"[^a-f0-9-]", "", cleaned[:8])
+    suffix = re.sub(r"[^a-f0-9-]+", "", cleaned.lower()[:8]).strip("-")
+    suffix = re.sub(r"-+", "-", suffix)
     return f"session-{suffix or '00000000'}"
 
 
@@ -2233,7 +2285,7 @@ def resolve_session_team_name(
                     and persisted
                     and _SAFE_PATH_COMPONENT_RE.fullmatch(persisted)
                 ):
-                    return persisted
+                    return _normalize_team_name(persisted)
     return team_name_for_session(session_id)
 
 
@@ -2350,13 +2402,12 @@ def ensure_team(
     """
     if not team_name:
         return None
-    if not _SAFE_PATH_COMPONENT_RE.fullmatch(team_name):
-        raise ValueError(f"unsafe team name: {team_name!r}")
+    normalized_team = _normalize_team_name(team_name)
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
         if _is_board_legacy_owned(root):
             return None
-        team_dir = root / "teams" / team_name
+        team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
         with _safe_dir_fd(team_dir, anchor=root, create=True) as team_fd:
             assert team_fd is not None
@@ -2366,7 +2417,7 @@ def ensure_team(
             with _exclusive_file_lock(lock_path, dir_fd=team_fd):
                 return _ensure_team_locked(
                     team_dir,
-                    team_name=team_name,
+                    team_name=normalized_team,
                     session_id=session_id,
                     cwd=cwd,
                     dir_fd=team_fd,
@@ -2393,8 +2444,7 @@ def record_team_member(
     raw_name = str(name or "").strip()
     if not team_name or not raw_name:
         return None
-    if not _SAFE_PATH_COMPONENT_RE.fullmatch(team_name):
-        raise ValueError(f"unsafe team name: {team_name!r}")
+    normalized_team = _normalize_team_name(team_name)
     member_name = (
         raw_name
         if _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
@@ -2404,7 +2454,7 @@ def record_team_member(
     with _acquire_legacy_projection_lock(root):
         if _is_board_legacy_owned(root):
             return None
-        team_dir = root / "teams" / team_name
+        team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
         config_path = team_dir / "config.json"
         lock_path = team_dir / ".config.lock"
@@ -2416,7 +2466,7 @@ def record_team_member(
                 with _exclusive_file_lock(lock_path, dir_fd=team_fd):
                     config = _ensure_team_locked(
                         team_dir,
-                        team_name=team_name,
+                        team_name=normalized_team,
                         session_id=session_id,
                         cwd=cwd,
                         dir_fd=team_fd,
@@ -2432,7 +2482,7 @@ def record_team_member(
                     if not known:
                         members.append(
                             {
-                                "agentId": f"{member_name}@{team_name}",
+                                "agentId": f"{member_name}@{normalized_team}",
                                 "name": member_name,
                                 "agentType": str(agent_type or member_name),
                                 "joinedAt": int(time.time() * 1000),
@@ -2476,7 +2526,7 @@ def record_team_member(
                     else:
                         _write_json_atomic_safe(
                             inbox_path,
-                            {"name": member_name, "team": team_name, "messages": []},
+                            {"name": member_name, "team": normalized_team, "messages": []},
                             dir_fd=inboxes_fd,
                         )
                     return config
@@ -2490,7 +2540,7 @@ def _team_name_for_event(state_root: Path, event: EventV1) -> str:
         and event.team.name
         and _SAFE_PATH_COMPONENT_RE.fullmatch(event.team.name)
     ):
-        return event.team.name
+        return _normalize_team_name(event.team.name)
     project_dir = event.session.project_dir or event.session.cwd
     return resolve_session_team_name(state_root, event.session.id, project_dir)
 
@@ -2766,8 +2816,14 @@ def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
 
 def _ping_warm_socket_info(
     socket_path: Path, *, timeout_s: float = 0.25
-) -> tuple[bool, dict[str, Any] | None]:
-    """Send a short JSONL ping to ``socket_path``; return ``(reachable, reply)``."""
+) -> tuple[str, dict[str, Any] | None]:
+    """Send a short JSONL ping to ``socket_path``; return ``(status, reply)``.
+
+    ``status`` distinguishes:
+      - ``"ok"``: worker responded with a JSON object
+      - ``"busy"``: socket exists and timed out or backlog-throttled (live worker)
+      - ``"dead"``: socket refused connection or vanished (safe to reap if PID dead)
+    """
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(timeout_s)
@@ -2781,14 +2837,60 @@ def _ping_warm_socket_info(
                 chunks.append(chunk)
                 if b"\n" in chunk:
                     break
-    except OSError:
-        return False, None
+    except (TimeoutError, socket.timeout):
+        return "busy", None
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.ETIMEDOUT):
+            return "busy", None
+        return "dead", None
+    if not chunks:
+        return "busy", None
     try:
         raw = b"".join(chunks).split(b"\n", 1)[0]
         reply = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
-        return True, None
-    return True, reply if isinstance(reply, dict) else None
+        return "busy", None
+    return ("ok", reply) if isinstance(reply, dict) else ("busy", None)
+
+
+def _identity_pid_state(
+    socket_path: Path, *, state_root: Path | None = None
+) -> tuple[int | None, bool]:
+    """Read ``identity_record_path(socket_path)`` safely and return ``(pid, is_alive)``."""
+    ident_path = identity_record_path(socket_path)
+    anchor: Path | None = None
+    if state_root is not None:
+        is_under, _ = _path_is_lexically_under(ident_path.parent, Path(state_root))
+        if is_under:
+            anchor = Path(state_root)
+    record: dict[str, Any] | None = None
+    try:
+        with _safe_dir_fd(ident_path.parent, anchor=anchor, create=False) as parent_fd:
+            if parent_fd is not None:
+                record = _read_json_safe(
+                    ident_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=parent_fd
+                )
+    except (OSError, UnsafeStatePathError):
+        return None, False
+    if not isinstance(record, dict):
+        return None, False
+    raw_pid = record.get("pid")
+    if (
+        not isinstance(raw_pid, int)
+        or isinstance(raw_pid, bool)
+        or raw_pid <= 0
+        or raw_pid > 2**31 - 1
+    ):
+        return None, False
+    try:
+        os.kill(raw_pid, 0)
+    except ProcessLookupError:
+        return raw_pid, False
+    except PermissionError:
+        return raw_pid, True
+    except OSError:
+        return raw_pid, False
+    return raw_pid, True
 
 
 def _ping_warm_socket(
@@ -2798,8 +2900,8 @@ def _ping_warm_socket(
     expected_plugin_root: Path | None = None,
 ) -> bool:
     """Send a short JSONL ping to ``socket_path``; True iff worker replies ok (and matches plugin_root)."""
-    reachable, reply = _ping_warm_socket_info(socket_path, timeout_s=timeout_s)
-    if not reachable or not isinstance(reply, dict) or reply.get("status") != "ok":
+    status, reply = _ping_warm_socket_info(socket_path, timeout_s=timeout_s)
+    if status != "ok" or not isinstance(reply, dict) or reply.get("status") != "ok":
         return False
     if expected_plugin_root is not None:
         return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
@@ -2818,7 +2920,7 @@ def _socket_matches_plugin_root(
     before connecting. If the identity record is absent, falls back to a ping
     probe:
       - ``True``: verified match
-      - ``False``: verified mismatch (do NOT execute hooks against this socket)
+      - ``False``: verified mismatch or unverified live/busy socket (do NOT execute hooks against it)
       - ``None``: identity record absent and socket unreachable (stale/dead)
     """
     if expected_plugin_root is None:
@@ -2853,10 +2955,10 @@ def _socket_matches_plugin_root(
                     record.get("plugin_root"), expected_plugin_root
                 )
 
-    reachable, reply = _ping_warm_socket_info(socket_path, timeout_s=0.2)
-    if not reachable:
+    status, reply = _ping_warm_socket_info(socket_path, timeout_s=0.2)
+    if status == "dead":
         return None
-    if not isinstance(reply, dict) or reply.get("status") != "ok":
+    if status != "ok" or not isinstance(reply, dict) or reply.get("status") != "ok":
         return False
     return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
 
@@ -2868,12 +2970,13 @@ def _spawn_warm_worker_detached(
     state_root: Path,
     socket_path: Path,
 ) -> subprocess.Popen[bytes]:
-    """Spawn a detached ``pact serve`` worker with stdio on DEVNULL and idle timeout.
+    """Spawn a detached ``pact serve`` worker with strict env allowlist and idle timeout.
 
     Attaching stdin/stdout/stderr to ``subprocess.DEVNULL``, closing inherited
-    FDs, starting a new session, and stripping per-conversation env vars
-    guarantees Antigravity's hook stdout pipe never hangs waiting for worker
-    EOF (F-06) and per-session state never leaks into the shared worker.
+    FDs, starting a new session, and constructing the child environment strictly
+    from ``_WARM_WORKER_ALLOWED_ENV_KEYS`` guarantees Antigravity's hook stdout
+    pipe never hangs (F-06) and per-session secrets or ambient host variables
+    never leak into the shared long-lived worker (SEC-B2-RES).
     """
     cmd = [
         python_exe,
@@ -2888,16 +2991,22 @@ def _spawn_warm_worker_detached(
         "--idle-timeout",
         str(WARM_IDLE_TIMEOUT_S),
     ]
-    env = dict(os.environ)
-    for stripped_var in _WARM_STRIPPED_ENV_VARS:
-        env.pop(stripped_var, None)
+    env: dict[str, str] = {}
+    for key in _WARM_WORKER_ALLOWED_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PACT_HOME"] = str(state_root)
+    env["CLAUDE_CONFIG_DIR"] = str(state_root)
     package_src = str(Path(__file__).resolve().parents[2])
-    existing_py = env.get("PYTHONPATH", "")
+    existing_py = os.environ.get("PYTHONPATH", "")
     parts = [p for p in existing_py.split(os.pathsep) if p]
     if package_src not in parts:
         env["PYTHONPATH"] = os.pathsep.join([package_src, *parts])
+    else:
+        env["PYTHONPATH"] = os.pathsep.join(parts)
 
     return subprocess.Popen(
         cmd,
@@ -2954,10 +3063,25 @@ def _ensure_warm_worker(
                 )
                 if match is False:
                     return False
-                if match is True and _ping_warm_socket(
-                    socket_path, expected_plugin_root=plugin_root
-                ):
-                    return True
+                ping_status, ping_reply = _ping_warm_socket_info(socket_path)
+                if ping_status == "ok":
+                    if (
+                        isinstance(ping_reply, dict)
+                        and ping_reply.get("status") == "ok"
+                        and _plugin_roots_match(ping_reply.get("plugin_root"), plugin_root)
+                    ):
+                        return True
+                    return False
+                if ping_status == "busy":
+                    # Live worker is busy handling a >250ms hook: NEVER unlink or
+                    # spawn a duplicate worker; let this single hook fall back cold.
+                    return False
+                # ping_status == "dead": only unlink if no live PID owns the identity record.
+                _rec_pid, pid_alive = _identity_pid_state(
+                    socket_path, state_root=state_root
+                )
+                if pid_alive:
+                    return False
                 try:
                     socket_path.unlink()
                 except FileNotFoundError:
@@ -3392,17 +3516,26 @@ def _handle_hook_with_ack(
     *,
     evaluator: Evaluator | None = None,
     stderr: TextIO | None = None,
+    event_hint: str = "",
 ) -> tuple[dict[str, Any], Callable[[], None] | None]:
     """Process one Antigravity hook stdin JSON payload; return ``(protojson, post_stdout_ack)``."""
     err_stream = stderr if stderr is not None else sys.stderr
     raw_hook_event = payload.get("hookEventName")
     if not isinstance(raw_hook_event, str) or not raw_hook_event.strip():
         _stderr_log(err_stream, "pact-antigravity: missing hookEventName in stdin payload")
-        return {}, None
+        return _empty_response_for(event_hint), None
     hook_event = raw_hook_event.strip()
 
     adapter = AntigravityAdapter()
-    session_id = sanitize_session_id(payload.get("conversationId"))
+    raw_conv_val = payload.get("conversationId")
+    raw_conv_for_role = (
+        raw_conv_val if isinstance(raw_conv_val, str) and raw_conv_val.strip() else ""
+    )
+    raw_root_val = payload.get("rootConversationId")
+    raw_root_for_role = (
+        raw_root_val if isinstance(raw_root_val, str) and raw_root_val.strip() else None
+    )
+    session_id = sanitize_session_id(raw_conv_val)
     root_id = root_conversation_id(payload)
     is_deterministic_subagent = is_child_conversation(payload)
     project_dir = _project_dir_from_payload(payload)
@@ -3452,10 +3585,10 @@ def _handle_hook_with_ack(
             try:
                 ident = _resolve_conversation_identity(
                     state_root,
-                    session_id=session_id,
+                    session_id=raw_conv_for_role,
                     project_dir=project_dir,
                     default_role=config.default_role,
-                    root_session_id=root_id,
+                    root_session_id=raw_root_for_role,
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -3557,10 +3690,10 @@ def _handle_hook_with_ack(
         try:
             ident = _resolve_conversation_identity(
                 state_root,
-                session_id=session_id,
+                session_id=raw_conv_for_role,
                 project_dir=project_dir,
                 default_role=config.default_role,
-                root_session_id=root_id,
+                root_session_id=raw_root_for_role,
             )
         except (OSError, ValueError, PactHarnessError) as exc:
             _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -3590,10 +3723,10 @@ def _handle_hook_with_ack(
         try:
             claim_lead_role(
                 state_root,
-                session_id=session_id,
+                session_id=raw_conv_for_role,
                 project_dir=project_dir,
                 mark_session_init=True,
-                root_session_id=root_id,
+                root_session_id=raw_root_for_role,
             )
         except (OSError, ValueError, PactHarnessError) as exc:
             _stderr_log(err_stream, f"pact-antigravity: role pin skipped: {exc}")
@@ -3649,10 +3782,10 @@ def _handle_hook_with_ack(
             try:
                 claim_lead_role(
                     state_root,
-                    session_id=session_id,
+                    session_id=raw_conv_for_role,
                     project_dir=project_dir,
                     mark_session_init=False,
-                    root_session_id=root_id,
+                    root_session_id=raw_root_for_role,
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: role pin skipped: {exc}")
@@ -3728,10 +3861,10 @@ def _handle_hook_with_ack(
                 try:
                     promoted_role, should_run_init = claim_lead_role(
                         state_root,
-                        session_id=session_id,
+                        session_id=raw_conv_for_role,
                         project_dir=project_dir,
                         mark_session_init=False,
-                        root_session_id=root_id,
+                        root_session_id=raw_root_for_role,
                     )
                 except (OSError, ValueError, PactHarnessError) as exc:
                     _stderr_log(err_stream, f"pact-antigravity: bootstrap claim skipped: {exc}")
@@ -3890,8 +4023,9 @@ def _handle_hook_with_ack(
             and not _frame_has_explicit_identity(payload)
             and _is_bootstrap_read_trigger(
                 payload,
-                plugin_root=config.plugin_root or resolve_plugin_root(),
+                plugin_root=config.plugin_root,
                 project_dir=project_dir,
+                config_dir=config.config_dir,
             )
         ):
             try:
@@ -3905,10 +4039,10 @@ def _handle_hook_with_ack(
                 try:
                     promoted_role, should_run_init = claim_lead_role(
                         state_root,
-                        session_id=session_id,
+                        session_id=raw_conv_for_role,
                         project_dir=project_dir,
                         mark_session_init=False,
-                        root_session_id=root_id,
+                        root_session_id=raw_root_for_role,
                     )
                 except (OSError, ValueError, PactHarnessError) as exc:
                     _stderr_log(err_stream, f"pact-antigravity: bootstrap claim skipped: {exc}")
@@ -4297,6 +4431,7 @@ def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
         python=args.python if args.python else base.python,
         warm_socket=args.warm_socket if args.warm_socket else base.warm_socket,
         warm_worker=base.warm_worker,
+        config_dir=base.config_dir,
     )
 
 
@@ -4557,7 +4692,9 @@ def run_cli_hook(
 
     ack_cb: Callable[[], None] | None = None
     try:
-        result, ack_cb = _handle_hook_with_ack(payload, config, stderr=err_stream)
+        result, ack_cb = _handle_hook_with_ack(
+            payload, config, stderr=err_stream, event_hint=hook_event
+        )
     except Exception as exc:  # noqa: BLE001 -- top-level fail-closed safety net
         _stderr_log(err_stream, f"pact-antigravity: unexpected bridge error: {exc}")
         if hook_event == "PreToolUse":

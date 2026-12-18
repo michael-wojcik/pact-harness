@@ -268,42 +268,42 @@ def sanitize_id(value: str, fallback: str = "unknown") -> str:
     return text[:64]
 
 
-def sanitize_session_id(value: Any, fallback: str = "session") -> str:
-    """Sanitise an Antigravity conversationId into a contract session id.
+def _extract_conversation_leaf(raw: str) -> str:
+    """Return the final non-empty ``/``-delimited segment of a conversation ID."""
+    if "/" not in raw:
+        return raw.strip()
+    segments = [segment.strip() for segment in raw.split("/") if segment.strip()]
+    return segments[-1] if segments else ""
 
-    Remote Antigravity conversation IDs carry hierarchical path prefixes such as
-    ``v1/default/jetski_remote_agents_3p_devbox/<uuid>``. Extracting the last
-    non-empty ``/``-delimited segment before sanitisation preserves uniqueness
-    within the 64-character contract bound instead of truncating the UUID tail.
-    """
+
+def sanitize_session_id(value: Any, fallback: str = "session") -> str:
+    """Sanitise an Antigravity conversationId (extracting any hierarchical leaf) into <=64 chars."""
     raw = _string(value)
     if raw is None:
         return sanitize_id("", fallback=fallback)
-    candidate = raw
-    if "/" in raw:
-        segments = [segment.strip() for segment in raw.split("/") if segment.strip()]
-        candidate = segments[-1] if segments else ""
-    return sanitize_id(candidate, fallback=fallback)
+    return sanitize_id(_extract_conversation_leaf(raw), fallback=fallback)
 
 
 def root_conversation_id(frame: Mapping[str, Any]) -> str | None:
     """Return the sanitised ``rootConversationId`` when present in ``frame``, else None."""
     raw = _string(frame.get("rootConversationId"))
-    if raw is None:
-        return None
-    return sanitize_session_id(raw)
+    return sanitize_session_id(raw) if raw is not None else None
+
+
+def conversation_ids_differ(conv_id: Any, root_id: Any) -> bool:
+    """True only when both IDs have non-empty leaves and their leaf or sanitized forms differ."""
+    raw_conv = _string(conv_id)
+    raw_root = _string(root_id)
+    conv_leaf = _extract_conversation_leaf(raw_conv) if raw_conv is not None else ""
+    root_leaf = _extract_conversation_leaf(raw_root) if raw_root is not None else ""
+    if not conv_leaf or not root_leaf:
+        return False
+    return conv_leaf != root_leaf or sanitize_id(conv_leaf, fallback="session") != sanitize_id(root_leaf, fallback="session")
 
 
 def is_child_conversation(frame: Mapping[str, Any]) -> bool:
     """True only when both ``conversationId`` and ``rootConversationId`` are non-empty and differ."""
-    raw_conv = _string(frame.get("conversationId"))
-    raw_root = _string(frame.get("rootConversationId"))
-    if raw_conv is None or raw_root is None:
-        return False
-    return (
-        raw_conv.strip() != raw_root.strip()
-        or sanitize_session_id(raw_conv) != sanitize_session_id(raw_root)
-    )
+    return conversation_ids_differ(frame.get("conversationId"), frame.get("rootConversationId"))
 
 
 def _now() -> str:
@@ -1737,6 +1737,7 @@ __all__ = [
     "UNSUPPORTED_TOOLS",
     "AntigravityAdapter",
     "canonicalize_tool",
+    "conversation_ids_differ",
     "is_child_conversation",
     "normalize_events",
     "normalize_tool_arguments",

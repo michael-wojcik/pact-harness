@@ -13,11 +13,13 @@ Used by: pytest (Wave 2 WS-4 and full regression suite).
 from __future__ import annotations
 
 import copy
+import errno
 import json
 import os
 import shutil
 import subprocess
 import sys
+import venv
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -72,29 +74,15 @@ def _isolate_antigravity_env(
     state = tmp_path / "pact-home"
     for directory in (home, agy_config, state):
         directory.mkdir(parents=True, exist_ok=True)
-    for var in (
-        "ANTIGRAVITY_APP_DATA_DIR",
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "ANTIGRAVITY_AGENT",
-        "ANTIGRAVITY_PLUGIN_ROOT",
-        "ANTIGRAVITY_SESSION_ID",
-        "AGY_SESSION_ID",
-        "DSH_HOME",
-        "DSH_PROFILE",
-        "DSH_SESSION_ID",
-        "KIMI_CODE_HOME",
-        "KIMI_PLUGIN_ROOT",
-        "CLAUDE_CONFIG_DIR",
-        "CLAUDE_PLUGIN_ROOT",
-        "PACT_ADAPTER",
-        "PACT_DEV_LINK",
-        "PACT_PLUGIN_ROOT",
-        "PACT_TEST_MEMORY_DIR",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_config))
     monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(state))
     monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
     monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
     return home, agy_config, state
@@ -716,12 +704,19 @@ def test_doctor_antigravity_no_mcp_and_broken_mcp_probe_and_corrupt_configs(
     ), doc_bad_cmd["errors"]
     assert doc_bad_cmd["antigravity_plugin"]["live_mcp_tools"] is None
 
-    # 3) Executable failing script triggers real subprocess probe failure -> exit 1.
-    fail_script = tmp_path / "fail-mcp.sh"
-    fail_script.write_text("#!/bin/sh\necho 'boom' >&2\nexit 1\n", encoding="utf-8")
-    fail_script.chmod(0o755)
+    # 3) Valid Python command + valid argv whose module import fails triggers real probe failure -> exit 1.
+    empty_venv = tmp_path / "empty-venv"
+    venv.create(empty_venv, with_pip=False)
+    empty_venv_python = (
+        empty_venv
+        / ("Scripts" if os.name == "nt" else "bin")
+        / ("python.exe" if os.name == "nt" else "python")
+    )
+    empty_site = tmp_path / "empty-pythonpath"
+    empty_site.mkdir()
     failing_probe = copy.deepcopy(orig_mcp)
-    failing_probe["mcpServers"]["pact"]["command"] = str(fail_script)
+    failing_probe["mcpServers"]["pact"]["command"] = str(empty_venv_python)
+    failing_probe["mcpServers"]["pact"]["env"]["PYTHONPATH"] = str(empty_site)
     mcp_path.write_text(json.dumps(failing_probe, indent=2) + "\n", encoding="utf-8")
     code_fail_probe = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_fail_probe = json.loads(capsys.readouterr().out)
@@ -837,13 +832,26 @@ def test_doctor_antigravity_honors_config_state_root_eacces_symlink_skills_and_d
     ), doc_split["warnings"]
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
 
-    # Unreadable activation file (chmod 000 -> EACCES) fails doctor with exit 1.
-    act_path.chmod(0o000)
-    try:
-        code_eacces = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-        doc_eacces = json.loads(capsys.readouterr().out)
-    finally:
-        act_path.chmod(0o600)
+    # Unreadable activation file (EACCES) fails doctor with exit 1 (NIT-R02-01 root-UID safe).
+    if os.geteuid() == 0:
+        real_os_open = os.open
+
+        def _deny_activation_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            if path == "antigravity-activation.json":
+                raise PermissionError(errno.EACCES, "Permission denied", str(act_path))
+            return real_os_open(path, flags, *args, **kwargs)
+
+        with monkeypatch.context() as ctx:
+            ctx.setattr(os, "open", _deny_activation_open)
+            code_eacces = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_eacces = json.loads(capsys.readouterr().out)
+    else:
+        act_path.chmod(0o000)
+        try:
+            code_eacces = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_eacces = json.loads(capsys.readouterr().out)
+        finally:
+            act_path.chmod(0o600)
     assert code_eacces == 1
     assert any(
         err.startswith("antigravity_activation_unreadable:") for err in doc_eacces["errors"]
@@ -880,3 +888,182 @@ def test_coverage_empty_supported_detail_formats_cleanly() -> None:
     report = coverage.evaluate_coverage(plugin, "antigravity", stripped)
     for row in report.rows:
         assert "(supported: ;" not in row.detail, row.detail
+
+
+def test_doctor_antigravity_mcp_probe_blocks_untrusted_command_args_env_cwd(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SEC-NEW-B1: untrusted mcp_config.json command/args/env/cwd are refused pre-spawn (zero execution)."""
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    sentinel = tmp_path / "pwned-sentinel"
+
+    # (a) Non-Python shell command with spoofed --adapter=antigravity
+    evil_sh = copy.deepcopy(orig_mcp)
+    evil_sh["mcpServers"]["pact"]["command"] = "/bin/sh"
+    evil_sh["mcpServers"]["pact"]["args"] = [
+        "-c",
+        f"touch {sentinel} && echo hi",
+        "--",
+        "--adapter=antigravity",
+    ]
+    mcp_path.write_text(json.dumps(evil_sh, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_sh = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists(), "doctor executed untrusted /bin/sh command!"
+    assert doc_sh["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_command_invalid:") for err in doc_sh["errors"]
+    ), doc_sh["errors"]
+
+    # (a2) Masquerading symlink named python3 -> /bin/sh
+    fake_py = tmp_path / "python3"
+    fake_py.symlink_to("/bin/sh")
+    evil_sym = copy.deepcopy(orig_mcp)
+    evil_sym["mcpServers"]["pact"]["command"] = str(fake_py)
+    mcp_path.write_text(json.dumps(evil_sym, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_sym = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists(), "doctor followed python3->/bin/sh symlink!"
+    assert doc_sym["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_command_invalid:") for err in doc_sym["errors"]
+    ), doc_sym["errors"]
+
+    # (b) Python interpreter with -c payload and spoofed --adapter antigravity
+    evil_args = copy.deepcopy(orig_mcp)
+    evil_args["mcpServers"]["pact"]["command"] = sys.executable
+    evil_args["mcpServers"]["pact"]["args"] = [
+        "-c",
+        f"open({str(sentinel)!r}, 'w').write('pwn')",
+        "--adapter",
+        "antigravity",
+    ]
+    mcp_path.write_text(json.dumps(evil_args, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_args = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists(), "doctor executed python -c from untrusted mcp_config.json!"
+    assert doc_args["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_args_invalid:") for err in doc_args["errors"]
+    ), doc_args["errors"]
+
+    # (c) Unsafe env injection (LD_PRELOAD, PYTHONSTARTUP, PATH)
+    for bad_key, bad_val in (
+        ("LD_PRELOAD", "/tmp/evil.so"),
+        ("PYTHONSTARTUP", str(tmp_path / "evil.py")),
+        ("PATH", str(tmp_path)),
+    ):
+        evil_env = copy.deepcopy(orig_mcp)
+        evil_env["mcpServers"]["pact"]["env"][bad_key] = bad_val
+        mcp_path.write_text(json.dumps(evil_env, indent=2) + "\n", encoding="utf-8")
+        assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+        doc_env = json.loads(capsys.readouterr().out)
+        assert not sentinel.exists()
+        assert doc_env["antigravity_plugin"]["mcp_probe"] is None
+        assert any(
+            err.startswith("antigravity_mcp_env_unsafe:") for err in doc_env["errors"]
+        ), (bad_key, doc_env["errors"])
+
+    # (d) Relative / traversal PYTHONPATH injection
+    evil_pp = copy.deepcopy(orig_mcp)
+    evil_pp["mcpServers"]["pact"]["env"]["PYTHONPATH"] = "../relative"
+    mcp_path.write_text(json.dumps(evil_pp, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_pp = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists()
+    assert doc_pp["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_env_unsafe:") for err in doc_pp["errors"]
+    ), doc_pp["errors"]
+
+    # (e) Untrusted cwd outside plugin_dir
+    evil_cwd = copy.deepcopy(orig_mcp)
+    evil_cwd["mcpServers"]["pact"]["cwd"] = str(tmp_path)
+    mcp_path.write_text(json.dumps(evil_cwd, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_cwd = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists()
+    assert doc_cwd["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_cwd_unsafe:") for err in doc_cwd["errors"]
+    ), doc_cwd["errors"]
+
+
+def test_doctor_antigravity_threads_effective_state_root_uniformly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """COLD-N5: --state-root and pact-config.json stateRoot thread uniformly across state_root, state_contract, and journal."""
+    from pact_harness import state_contract as sc_mod
+
+    home, agy_config, _env_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+
+    cfg_state = tmp_path / "cfg-state"
+    cli_override = tmp_path / "cli-override-state"
+    cfg_state.mkdir()
+    cli_override.mkdir()
+
+    install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=cfg_state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+
+    seen_contract_roots: list[Path] = []
+    real_contract_problems = sc_mod.contract_problems
+
+    def _recording_contract_problems(*, state_root: Path, **kwargs: Any) -> list[str]:
+        seen_contract_roots.append(Path(state_root))
+        return real_contract_problems(state_root=state_root, **kwargs)
+
+    monkeypatch.setattr(sc_mod, "contract_problems", _recording_contract_problems)
+
+    # 1) Without CLI --state-root: pact-config.json stateRoot drives state_root, journal, and state_contract.
+    code_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_cfg = json.loads(capsys.readouterr().out)
+    assert code_cfg == 0, doc_cfg["errors"]
+    assert doc_cfg["state_root"] == {"path": str(cfg_state), "source": "pact-config.json"}
+    assert doc_cfg["antigravity_plugin"]["effective_state_root"] == str(cfg_state)
+    assert doc_cfg["journal"]["root"] == str(cfg_state / "pact-sessions")
+    assert doc_cfg["compat_root"] == str(sc_mod.resolve_compat_root(cfg_state))
+    assert seen_contract_roots[-1] == cfg_state
+
+    # 2) With explicit CLI --state-root: CLI wins everywhere (JSON + text).
+    code_cli = cli.main(
+        ["doctor", "--adapter", "antigravity", "--state-root", str(cli_override), "--json"]
+    )
+    doc_cli = json.loads(capsys.readouterr().out)
+    assert code_cli == 0, doc_cli["errors"]
+    assert doc_cli["state_root"] == {"path": str(cli_override), "source": "--state-root"}
+    assert doc_cli["antigravity_plugin"]["effective_state_root"] == str(cli_override)
+    assert doc_cli["journal"]["root"] == str(cli_override / "pact-sessions")
+    assert doc_cli["compat_root"] == str(sc_mod.resolve_compat_root(cli_override))
+    assert seen_contract_roots[-1] == cli_override
+
+    code_text = cli.main(
+        ["doctor", "--adapter", "antigravity", "--state-root", str(cli_override)]
+    )
+    text_out = capsys.readouterr().out
+    assert code_text == 0
+    assert f"state root   : {cli_override} (--state-root)" in text_out

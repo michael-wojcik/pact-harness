@@ -146,7 +146,7 @@ class LegacyTransaction:
             try:
                 self.root_fd = os.open(str(self.root_open_path), _dir_flags())
                 # Acquire cross-adapter/bridge shared lock BEFORE namespace lock.
-                self.shared_control_fd = self._open_directory((SHARED_LOCK_DIR,), create=True)
+                self.shared_control_fd = self._open_shared_lock_directory()
                 self.shared_lock_fd = os.open(
                     SHARED_LOCK_FILE,
                     _file_flags(os.O_RDWR | os.O_CREAT),
@@ -155,7 +155,12 @@ class LegacyTransaction:
                 )
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
-            self._check_regular(self.shared_lock_fd, SHARED_LOCK_FILE, strict_mode=True)
+            self._check_regular(
+                self.shared_lock_fd,
+                SHARED_LOCK_FILE,
+                strict_mode=True,
+                check_owner=True,
+            )
             fcntl.flock(self.shared_lock_fd, fcntl.LOCK_EX)
             try:
                 self.control_fd = self._open_directory((self.namespace,), create=True)
@@ -228,13 +233,77 @@ class LegacyTransaction:
         return canonical
 
     def _check_regular(
-        self, descriptor: int, label: str, *, strict_mode: bool = False
+        self,
+        descriptor: int,
+        label: str,
+        *,
+        strict_mode: bool = False,
+        check_owner: bool = False,
     ) -> None:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise BoardError("unsafe_state", f"{label} must be a regular non-symlink file")
+        if check_owner and hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+            raise BoardError("unsafe_state", f"{label} must be owned by the current user")
         if strict_mode and stat.S_IMODE(info.st_mode) & 0o077:
             raise BoardError("unsafe_state", f"{label} permissions must be 0600")
+
+    def _open_shared_lock_directory(self) -> int:
+        """Open or create SHARED_LOCK_DIR safely, tightening owner-only 0755 to 0700."""
+        _safe_component(SHARED_LOCK_DIR, "legacy directory")
+        try:
+            os.mkdir(SHARED_LOCK_DIR, DIR_MODE, dir_fd=self.root_fd)
+            self.created_directories.add(SHARED_LOCK_DIR)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: {SHARED_LOCK_DIR}",
+            ) from exc
+        try:
+            descriptor = os.open(SHARED_LOCK_DIR, _dir_flags(), dir_fd=self.root_fd)
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real non-symlink directory: {SHARED_LOCK_DIR}",
+            ) from exc
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISDIR(info.st_mode):
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must be a real non-symlink directory: {SHARED_LOCK_DIR}",
+                )
+            if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must be owned by the current user: {SHARED_LOCK_DIR}",
+                )
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & 0o022:
+                raise BoardError(
+                    "unsafe_state",
+                    f"legacy directory must not be group- or world-writable: {SHARED_LOCK_DIR}",
+                )
+            if mode & 0o077:
+                try:
+                    os.fchmod(descriptor, DIR_MODE)
+                    info = os.fstat(descriptor)
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+                    ) from exc
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+                    )
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
 
     def _open_directory(self, parts: tuple[str, ...], *, create: bool) -> int:
         descriptor = os.dup(self.root_fd)
@@ -272,7 +341,14 @@ class LegacyTransaction:
             os.close(descriptor)
             raise
 
-    def _read_bytes(self, descriptor: int, name: str, *, missing_ok: bool = True) -> bytes | None:
+    def _read_bytes(
+        self,
+        descriptor: int,
+        name: str,
+        *,
+        missing_ok: bool = True,
+        strict_mode: bool = False,
+    ) -> bytes | None:
         try:
             file_descriptor = os.open(name, _file_flags(os.O_RDONLY), dir_fd=descriptor)
         except FileNotFoundError:
@@ -282,7 +358,7 @@ class LegacyTransaction:
         except OSError as exc:
             raise BoardError("unsafe_state", f"{name} must be a regular non-symlink file") from exc
         try:
-            self._check_regular(file_descriptor, name)
+            self._check_regular(file_descriptor, name, strict_mode=strict_mode)
             stream = os.fdopen(file_descriptor, "rb")
         except BaseException:
             os.close(file_descriptor)
@@ -528,7 +604,9 @@ class LegacyTransaction:
                         os.close(lock_fd)
                 elif child == "inboxes":
                     self._assert_antigravity_bridge_inboxes(entry_fd, entry)
-            raw = self._read_bytes(entry_fd, "config.json", missing_ok=True)
+            raw = self._read_bytes(
+                entry_fd, "config.json", missing_ok=True, strict_mode=True
+            )
         finally:
             os.close(entry_fd)
         if raw is None:
