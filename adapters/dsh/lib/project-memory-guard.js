@@ -1402,8 +1402,35 @@ const MD_UNKNOWN = 'UNKNOWN';
 const MARKDOWN_OPENER = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/;
 const MARKDOWN_CONTAINER_FENCE = /^ {0,3}(?:>[ \t]*|(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)+(?:\x60{3,}[^\x60]*|~{3,}[^\n]*)$/;
 const MARKDOWN_REST_OF_COMMENT = /^(?:(?!-->)[^\n])*-->[ \t]*$/;
+// Pinned claude_md_markers._HTML_BLOCKS compiles its type-1 start/end tokens
+// with Python re.I, whose literal fold is not ECMAScript /iu: Python literal
+// i/I also matches U+0130 and U+0131 (s/S adds U+017F; k/K adds U+212A).
+// Spell every literal position out as an explicit flag-free character class,
+// measured against the pinned oracle, so matching cannot drift with host
+// regex ignore-case canonicalization or locale.
+const PYTHON_IGNORECASE_LITERAL_CLASSES = Object.freeze({
+  i: 'iI\u0130\u0131',
+  k: 'kK\u212a',
+  s: 'sS\u017f',
+});
+function pythonIgnoreCaseLiteralSource(literal) {
+  let source = '';
+  for (const character of literal) {
+    if (character >= 'a' && character <= 'z') {
+      source += '[' + (PYTHON_IGNORECASE_LITERAL_CLASSES[character] || character + character.toUpperCase()) + ']';
+    } else {
+      source += character.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+    }
+  }
+  return source;
+}
+const PYTHON_HTML_TYPE1_TOKENS_SOURCE = ['script', 'pre', 'style', 'textarea']
+  .map(pythonIgnoreCaseLiteralSource).join('|');
 const MARKDOWN_HTML_BLOCKS = Object.freeze([
-  Object.freeze({ start: /^ {0,3}<(?:script|pre|style|textarea)(?:[ \t>]|$)/iu, end: /<\/(?:script|pre|style|textarea)>/iu }),
+  Object.freeze({
+    start: new RegExp('^ {0,3}<(?:' + PYTHON_HTML_TYPE1_TOKENS_SOURCE + ')(?:[ \\t>]|$)'),
+    end: new RegExp('</(?:' + PYTHON_HTML_TYPE1_TOKENS_SOURCE + ')>'),
+  }),
   Object.freeze({ start: /^ {0,3}<!--/, end: /-->/ }),
   Object.freeze({ start: /^ {0,3}<\?/, end: /\?>/ }),
   Object.freeze({ start: /^ {0,3}<![A-Za-z]/, end: />/ }),

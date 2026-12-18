@@ -582,7 +582,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-22 truth: adapter-owned socket-parent ancestor-ownership hardening and F-ARCH-R21-01 verified-not-defect record; prior revisions remain dated history."""
+    """Round-23 truth: pinned-session resolver documentation correction (cyclic typed pathless negatives vs valid positive baseline resolution) and measured S1 JS pin-state type-1 Unicode parity fix; Round-22 behavior retained; prior revisions remain dated history."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -609,13 +609,13 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         'On the pinned derivation RuntimeError path the adapter classifies a real loop by probing the operands baseline/parent first and then the pinned session candidate, mirroring pinned slug/session sanitization only to identify which component loops and never matching exception text; a baseline or parent loop keeps its stable baseline diagnosis, a cyclic session leaf reports the session message, and a valid sibling baseline still resolves when only the session leaf loops.',
         'A non-loop pinned-derivation RuntimeError, and the Python 3.12-style loop normalization that is not attributable to a real loop by operand probing, keeps the distinct generic typed diagnosis pinned session directory derivation failed: RuntimeError: ... rather than the cyclic session message; other canonicalization errors retain their prior handling.',
         'The failure is typed and pathless with no baselinePath, no tree or state mutation, and existing point-in-time metadata-only reading without openat2, pinned directory handles or path-absence guarantees remains unchanged.',
-        'These Round-21 corrections install no installed host patch and change no parity verdict or promotion; dated owner and lead candidate observations are not official evidence, and only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.',
+        'Those Round-21 corrections installed no installed host patch and changed no parity verdict or promotion; at that earlier freeze dated owner and lead candidate observations were not official evidence, and only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree established the then-current measured counts.',
         'Earlier Round-20 default derived-socket repair and session-leaf loop-classification statements are historical only and superseded by these current rules.',
     ]
 
-    # ---- Plan Revision 25 controls; Revision 24 (§33), 23 (§32), 22 (§31), 21 (§30), 20 (§29), 19 (§28) and 18 (§27) are dated history. ----
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 25)")
-    assert plan.count("Revision 25 and Section 34 control") == 3
+    # ---- Plan Revision 27 controls; Revision 26 (§35), Revision 25 (§34), 24 (§33), 23 (§32), 22 (§31), 21 (§30), 20 (§29), 19 (§28) and 18 (§27) are dated history. ----
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 27)")
+    assert plan.count("Revision 27 and Section 36 control") == 3
     historic = plan.index("## 27. Revision 18 Addendum")
     previous = plan.index("## 28. Revision 19 Addendum")
     historical = plan.index("## 29. Revision 20 Addendum")
@@ -623,9 +623,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     r19_history = plan.index("## 31. Revision 22 Addendum")
     r20_history = plan.index("## 32. Revision 23 Addendum")
     r21_history = plan.index("## 33. Revision 24 Addendum")
-    current = plan.index("## 34. Revision 25 Addendum")
-    assert historic < previous < historical < prior_docs < r19_history < r20_history < r21_history < current
-    for heading in ["## 27. Revision 18 Addendum", "## 28. Revision 19 Addendum", "## 29. Revision 20 Addendum", "## 30. Revision 21 Addendum", "## 31. Revision 22 Addendum", "## 32. Revision 23 Addendum", "## 33. Revision 24 Addendum", "## 34. Revision 25 Addendum"]:
+    r22_history = plan.index("## 34. Revision 25 Addendum")
+    r23_initial_history = plan.index("## 35. Revision 26 Addendum")
+    current = plan.index("## 36. Revision 27 Addendum")
+    assert historic < previous < historical < prior_docs < r19_history < r20_history < r21_history < r22_history < r23_initial_history < current
+    for heading in ["## 27. Revision 18 Addendum", "## 28. Revision 19 Addendum", "## 29. Revision 20 Addendum", "## 30. Revision 21 Addendum", "## 31. Revision 22 Addendum", "## 32. Revision 23 Addendum", "## 33. Revision 24 Addendum", "## 34. Revision 25 Addendum", "## 35. Revision 26 Addendum", "## 36. Revision 27 Addendum"]:
         assert plan.count(heading) == 1, heading
     history = plan[historic:previous]
     initial_history = plan[previous:historical]
@@ -633,82 +635,141 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     docs_history = plan[prior_docs:r19_history]
     plan_r19_history = plan[r19_history:r20_history]
     plan_r20_history = plan[r20_history:r21_history]
-    plan_r21_history = plan[r21_history:current]
+    plan_r21_history = plan[r21_history:r22_history]
+    plan_r22_history = plan[r22_history:r23_initial_history]
+    plan_r23_initial_history = plan[r23_initial_history:current]
     plan_current = plan[current:]
     require("plan historical section 27", history, [
-        "(historical; superseded by Revision 25 §34)",
+        "(historical; superseded by Revision 27 §36)",
         "Revision 18 was the controlling Round-16 truth reconciliation",
         "under plan revision 18 and audit run final-round16-",
         "it is never evidence, an oracle or source truth.",
     ])
     require("plan historical section 28", initial_history, [
         "Revision 19 was the controlling Round-17 truth reconciliation at that earlier freeze",
-        "Revision 25 §34 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, corrected bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
-        "(historical; superseded by Revision 25 §34)",
+        "Revision 27 §36 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, corrected bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
+        "(historical; superseded by Revision 27 §36)",
         "Revision 19 Addendum",
     ])
     require("plan historical section 29", plan_history, [
-        "Revision 20 recorded the accepted Round-17c/d behavior and evidence state at that earlier freeze; this section is retained only as history under Revision 25 §34.",
-        "Its old delivery-observer lifecycle and byte-count wording was inaccurate and is withdrawn; §34 states the corrected semantics.",
+        "Revision 20 recorded the accepted Round-17c/d behavior and evidence state at that earlier freeze; this section is retained only as history under Revision 27 §36.",
+        "Its old delivery-observer lifecycle and byte-count wording was inaccurate and is withdrawn; §36 states the corrected semantics.",
         "Round-17c/d behavior remains landed without a product or receipts-production change in Round 18.",
         "The initial Round-17 official generation and the earlier Round-17c/d official generation are superseded historical evidence and supply no current proof at this freeze.",
-        "(historical; superseded by Revision 25 §34)",
-        "The earlier Revision 20 observer lifecycle and byte-count wording was inaccurate and is superseded by the accurate character-count and bounded-retry semantics, residual limits and observer scope recorded in Revision 25 §34.",
+        "(historical; superseded by Revision 27 §36)",
+        "The earlier Revision 20 observer lifecycle and byte-count wording was inaccurate and is superseded by the accurate character-count and bounded-retry semantics, residual limits and observer scope recorded in Revision 27 §36.",
     ])
     require("plan historical section 30 Round-18 docs-only record", docs_history, [
-        "(historical; superseded by Revision 25 §34)",
-        "Revision 21 was the controlling Round-18 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 25 §34.",
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 21 was the controlling Round-18 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 27 §36.",
         "Round 18 was documentation-only: it corrected the description of the existing Round-17c/d delivery observer, removed an obsolete duplicate gate paragraph from the DSH platform page, and updated proof labels and tests without changing product, receipts-production or host behavior.",
-        "Its observer lifecycle and character-count correction remains accurate landed truth and is restated for the current freeze in §34.3.",
+        "Its observer lifecycle and character-count correction remains accurate landed truth and is restated for the current freeze in §35.3.",
         "The Round-18 official generation and the earlier Round-17c/d and Round-17 initial official generations are superseded historical evidence and supply no current proof at this freeze.",
     ])
     require("plan retained historical Round-19 record", plan_r19_history, [
-        "(historical; superseded by Revision 25 §34)",
-        "Revision 22 recorded the accepted Round-19 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 25 §34.",
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 22 recorded the accepted Round-19 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 27 §36.",
         "Round 19 landed two product corrections and their owned truth and tests with no installed-host patch and no gate verdict or promotion change.",
-        "Its closed affirmative native-bash-only legacy flat success admission, dual lexical-plus-canonical project-memory pinned-baseline containment, and its then-current F-TR-01 evidence condition and dated scoped observations are accurate history and remain retained where §34 does not supersede them.",
+        "Its closed affirmative native-bash-only legacy flat success admission, dual lexical-plus-canonical project-memory pinned-baseline containment, and its then-current F-TR-01 evidence condition and dated scoped observations are accurate history and remain retained where §35 does not supersede them.",
         "The Round-19 official generation and all earlier official generations are superseded historical evidence at this freeze and cannot retain eligibility.",
         "Strict installed foreground DTO normalization for bash and pwsh, descriptor-only JSON argument admission and all other parity verdicts are unchanged.",
     ])
     require("plan historical Round-20 revision record", plan_r20_history, [
-        "(historical; superseded by Revision 25 §34)",
-        "Revision 23 recorded the accepted Round-20 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 25 §34.",
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 23 recorded the accepted Round-20 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 27 §36.",
         "At that earlier freeze Round 20 landed two further product corrections and their owned truth and tests without patching the installed DSH host, changing host behavior, or changing any gate verdict, parity or promotion.",
         "The installed DSH host remained the externally supplied 0.3.0-rc.4 executable; no host behavior change or graceful host turn-end claim was made.",
         "Revision 22's Round-19 strict closed affirmative legacy flat bash admission and dual normalized lexical-plus-canonical project-memory pinned-baseline containment remain landed behavior from that earlier round.",
         "Revision 21's Round-18 documentation-only observer lifecycle and character-count correction, Revision 20's accepted Round-17c/d raw gate/origin/block/observer semantics, and the retained receipt authority and task/state hardening remain accurate where not superseded here.",
         "The Round-19 official generation and all earlier official generations are superseded historical evidence.",
         "At that earlier freeze proof was only final official Round-20 evidence emitted and audited on the exact frozen Round-20 source tree, and that authority is superseded.",
-        "The Round-20 official generation is superseded historical evidence; current proof is only final official Round-22 evidence emitted and audited on the exact frozen Round-22 source tree, and missing, stale, unaudited or mismatching evidence supplies none.",
+        "The Round-20 official generation is superseded historical evidence; current proof is only final official Round-23 evidence emitted and audited on the exact frozen Round-23 source tree, and missing, stale, unaudited or mismatching evidence supplies none.",
         "Round-20's regular-file state-leaf checks and state-root/baseline loop rejection remain landed retained behavior; its earlier default derived socket-parent repair and cyclic session-leaf baseline classification are historical only and superseded by Round-21 and later Round-22 ownership qualifications.",
     ])
     require("plan historical Round-21 revision record", plan_r21_history, [
-        "(historical; superseded by Revision 25 §34)",
-        "Revision 24 recorded the accepted Round-21 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 25 §34.",
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 24 recorded the accepted Round-21 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 27 §36.",
         "At that earlier freeze Round 21 landed two product corrections and their owned truth and tests without patching the installed DSH host, changing host behavior or changing any gate verdict, parity or promotion.",
         "The installed DSH host remained externally supplied 0.3.0-rc.4; no host behavior change or graceful host turn-end claim was made.",
         "D7 remained shadow, blocked and ineligible with EXT-F05 a documented external limit; D8 and worktree_guard remained shadow, blocked and ineligible as previously documented, and no frozen oracle verdict was upgraded.",
         "At that earlier freeze proof was only the final official emitted-and-audited Round-21 evidence on the exact frozen Round-21 source tree, and that authority is superseded.",
-        "The Round-21 official generation and all earlier official generations are superseded historical evidence; current proof is only the final official emitted-and-audited Round-22 evidence on the exact frozen Round-22 source tree, and missing, stale, unaudited or mismatching evidence supplies none.",
-        "Round-21's narrow adapter-owned strict socket-parent mode and dedicated cyclic pinned-session-leaf rejection remain landed behavior, with Round-22's ancestor-ownership refinement and verified-not-defect classification stated in Revision 25 §34.",
+        "The Round-21 official generation and all earlier official generations are superseded historical evidence; current proof is only the final official emitted-and-audited Round-23 evidence on the exact frozen Round-23 source tree, and missing, stale, unaudited or mismatching evidence supplies none.",
+        "Round-21's narrow adapter-owned strict socket-parent mode and dedicated cyclic pinned-session-leaf rejection remain landed behavior, with Round-22's ancestor-ownership refinement and verified-not-defect classification stated in Revision 27 §36.",
         "Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot.",
         "Round-21 also extends project-memory symlink-loop refusal to the pinned session-directory leaf",
         "**F-TR-01 and Round-21 evidence contract.**",
         "Dated owner candidate observations in the historical Round-21 record are not official evidence and established no current measured count or eligibility.",
     ])
-    require("plan current Round-22 introduction", plan_current, [
-        "Revision 25 is the controlling Round-22 truth reconciliation.",
-        "Round 22 lands two corrections with owned truth and regression tests without patching the installed DSH host, changing host behavior or changing any gate verdict, parity or promotion.",
-        "The installed DSH host remains externally supplied 0.3.0-rc.4; no host behavior change or graceful host turn-end claim is made.",
-        "D7 remains shadow, blocked and ineligible with EXT-F05 a documented external limit; D8 and worktree_guard remain shadow, blocked and ineligible as previously documented, and no frozen oracle verdict is upgraded.",
-        "Current proof authority is only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree.",
+    require("plan historical Round-22 record", plan_r22_history, [
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 25 recorded the accepted Round-22 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 27 §36.",
+        "Round 22 landed two corrections with owned truth and regression tests without patching the installed DSH host, changing host behavior or changing any gate verdict, parity or promotion.",
+        "At that earlier freeze, Round-22 proof authority was only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree; the Round-23 pinned-session resolver documentation correction supersedes that authority.",
+        "Dated owner candidate observations were not official evidence and established no measured count or eligibility; only final emitted and audited Round-22 receipts at the exact frozen Round-22 source tree established that freeze measured counts.",
+        "The cyclic negative cases return typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation.",
+        "The separate valid non-cyclic baseline-resolution case returns status ok and ok true with baselinePath present at the resolved existing dotted baseline claude-md-baseline.json and sessionDir at the distinct sanitized underscore leaf claude-md-baseline_json; it does not create that sanitized leaf and leaves the tree and state unchanged.",
+        "Round-22 ancestor-ownership refinement and verified-not-defect correction governed the then-current socket-parent and pinned-session-leaf classification",
         "The original immutable architectural review remains untouched; the lead-approved excluded addendum docs/review/dsh-parity-remediation-2026-12-17/reviews/final-peer-review-r21-architect-lead-correction.md records the F-ARCH-R21-01 evidence and verified-not-defect outcome.",
     ])
-    for stale_control in ["Revision 24 is the controlling Round-21 truth reconciliation.", "Revision 22 is the controlling Round-19 truth reconciliation.", "Revision 21 was the controlling Round-18 truth reconciliation"]:
-        assert stale_control not in plan_current
-    assert "initial Round-17 official generation is superseded historical evidence and supplies no current proof." not in plan_current
-    assert "Current proof is only the final official Round-17c/d evidence generation" not in plan_current
-    assert "Round-17c/d adds a bounded embedded reporting stdout delivery observer" not in plan_current
+    require("plan current Round-23 two-part integration scope", plan_current, [
+        "Revision 27 is the controlling Round-23 truth reconciliation.",
+        "Round-23 comprises two changes on the same tracked source: first, correction of the inaccurate Round-22 pinned-session resolver documentation truth; second, the S1 JavaScript pin-state classifier Unicode parity fix for type-1 HTML block tokens.",
+        "The pinned-session resolver tests were always correct; the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn.",
+        "Round-23 does not change resolver production code, receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion.",
+        "Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification.",
+        "The cyclic negative resolver cases return typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation; the separate valid non-cyclic baseline-resolution case returns status ok and ok true with baselinePath present at the resolved existing dotted baseline claude-md-baseline.json and sessionDir at the distinct sanitized underscore leaf claude-md-baseline_json, does not create that sanitized leaf, and leaves the tree and state unchanged.",
+        "Earlier R21 behavior and the R22 adapter-owned socket-parent truth stated in §34.2 and retained in §35.1–§35.2 remain landed.",
+    ])
+    require("plan current S1 defect and bounded fix", plan_current, [
+        "The S1 product defect was in adapters/dsh/lib/project-memory-guard.js: JS bestEffortPinState matched HTML type-1 block tokens with ECMAScript /iu rather than following the non-ASCII literal folds of the pinned Python shared.claude_md_markers._HTML_BLOCKS re.I oracle.",
+        "Counterexamples measured against that real pinned oracle include the opening <scrİpt> (U+0130), which drove pinned pin-state found with count 2 while the old JS classifier returned found with count 1; closing and no_markers variants also diverged, risking a wrong stored pin state or count.",
+        "The Round-23 S1 fix changes only MARKDOWN_HTML_BLOCKS type-1 start and end recognition for the four tokens script, pre, style and textarea in adapters/dsh/lib/project-memory-guard.js.",
+        "It replaces /iu with explicit flag-free character classes built from Python re.I literal folds: i/I with U+0130 and U+0131, s/S with U+017F, and the internal helper also encodes k/K with U+212A although the four type-1 tokens do not use k.",
+        "The generic helper and tokens list are internal; other Markdown parsing, pin counting, types 2–5, exports and dependencies are unchanged.",
+        "The fix makes no claim of universal or full Python-versus-JavaScript regex or Unicode parity beyond these measured type-1 HTML token literals.",
+        "No installed host is patched and no receipts-production code changes.",
+    ])
+    require("plan current S1 tests and dated scoped observations", plan_current, [
+        "Round-23 adds JavaScript tests only in adapters/dsh/test/project_memory_guard.test.js.",
+        "The existing real pinned-oracle differential is extended with 10 named Unicode type-1 cases.",
+        "A type-1 token matrix covers 228 documents: 60 distinct positive variants plus 168 negative fold controls, each with fixed independently derived verdicts cross-checked against the real pinned Python oracle.",
+        "A deterministic corpus covers 180 seeded Unicode mixed documents plus two structured positive found cases, verified against the real pinned oracle.",
+        "As dated, scoped pre-freeze owner and lead candidate observations only, the owning product owner reported the targeted two-file Node run at 43 passed for adapters/dsh/test/project_memory_guard.test.js and adapters/dsh/test/project_memory_integration.test.js, and the full Node tests/*.test.js suite at 524 passed, 0 failed, 0 skipped and 0 cancelled.",
+        "The lead independently re-ran the focused matrix green.",
+        "Those candidate results are not official Round-23 evidence, receipt predicates, eligibility, permanent stable counts or final frozen-suite results, and they add no predicates or arms to the deterministic runtime-witness contract.",
+    ])
+    require("plan current controlling proof and limits", plan_current, [
+        "Only the final official emitted-and-audited Round-23 receipts on the exact frozen Round-23 source tree establish current measured counts or eligibility; no official Round-23 count, fingerprint or receipt hash is anticipated here, and no fresh complete official Round-23 runtime-witness or evidence-suite pass count is asserted.",
+        "The Round-22 official generation and all earlier official generations are superseded historical evidence and supply no current proof.",
+        "F-TR-01 remains controlling: promotion eligibility is human-maintained static governance metadata bound by owned docs and tests, not enforced or verified by audit_receipts; gates.py checks static parity and blockers only; audit structure checks never establish eligible:true justification.",
+        "The declarative Round-23 eligible:true condition is justified only when final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS schemaVersion 2 comparison.result match, all emitted predicates true, full emitted arm matrix matched pinned-hook expectations and bound to that exact frozen source.",
+        "Existing external and unproven limits remain unchanged: D7 remains shadow, blocked and ineligible with EXT-F05 a documented external limit and no graceful host turn ending; D8 and worktree_guard remain shadow, blocked and ineligible; frozen oracle verdicts are unchanged and no verdict or promotion is upgraded.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-23 witness and provenance snapshot under plan revision 27 and audit run final-round23- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes or suppress freshness failures.",
+    ])
+    require("plan historical initial Round-23 resolver deliverable explicitly superseded", plan_r23_initial_history, [
+        "(historical; superseded by Revision 27 §36)",
+        "Revision 26 recorded the first accepted Round-23 deliverable, a pinned-session resolver documentation truth correction.",
+        "At that initial deliverable boundary it changed no resolver production code, receipts-production behavior, installed host, gate verdict, parity verdict or promotion.",
+        "That resolver documentation correction remains accurate and is part of Round-23, but Revision 26 predates and does not incorporate the later S1 JavaScript product fix.",
+        "Its historical phrasing treating Round-23 as limited to resolver documentation, as changing no product behavior, or as making no full pin-state parity claim is superseded for full Round-23 scope by Revision 27 §36.",
+        "The S1 product defect is separate from the always-correct pinned-session resolver tests.",
+        "That initial deliverable was scoped to pinned-session resolver documentation and predates the S1 product fix; Revision 27 §36 states the full Round-23 scope and the bounded measured type-1 parity claim.",
+        "The original immutable architectural review remains untouched and the approved excluded lead-correction addendum remains nonofficial.",
+    ])
+    for stale_control in ["Revision 25 is the controlling Round-22 truth reconciliation.", "Revision 24 is the controlling Round-21 truth reconciliation.", "Revision 26 recorded the earlier accepted Round-22 corrections", "Revision 19 is the controlling Round-17 truth reconciliation at that earlier freeze"]:
+        assert stale_control not in plan_current, stale_control
+    assert "Revision 26 recorded the earlier accepted Round-22 corrections" not in plan
+    old_r22_universal = "All retain typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation."
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("historical Round-22 record", plan_r22_history)]:
+        assert old_r22_universal not in surface, label
+    for stale_scope in [
+        "Revision 26 is the controlling Round-23 truth reconciliation for the pinned-session resolver documentation correction.",
+        "Round-23 corrects the Round-22 pinned-session resolver documentation truth only, with no change to resolver production code",
+        "Scoped to that pinned-session resolver boundary, this correction changes no resolver production code",
+        "makes no claim of full pin-state Unicode parity or that it is Round 23's only change.",
+    ]:
+        assert stale_scope not in plan_current, stale_scope
     # Round-19 product truth in the controlling addendum.
     require("plan historical Round-19 legacy-flat closure", plan_r19_history, [
         "The legacy flat compatibility fixture is a closed affirmative native-bash-only shape: a plain own-data record with no own kind, keys restricted to stdout and stderr strings, exitCode a finite number exactly equal to 0, and optional own interrupted exactly false.",
@@ -750,10 +811,10 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     ])
 
     require("README historical Round-20 pinned-baseline record", readme, [
-        "Historical Round-20 record, superseded by Round-21 and later Round-22 and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
+        "Historical Round-20 record, superseded by Round-21 and later rounds and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
         "At Round-20 a cyclic pinned session-directory derivation RuntimeError containing a symlink loop mapped to the baseline loop mismatch while other RuntimeErrors kept their distinct pinned-derivation diagnostic; Round-21 superseded that session-leaf classification with the dedicated typed session-directory message and operand probing; Round-22 retains that behavior and records F-ARCH-R21-01 as verified not a defect.",
         "Those checks were point-in-time only, added no pinned directory handle or openat2 and made no TOCTOU-free, existence or creation guarantee; other resolver paths were not refactored.",
-        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-22 evidence on the exact frozen Round-22 source tree.",
+        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-23 evidence on the exact frozen Round-23 source tree.",
     ])
     require("README current Round-22 ownership and verified-not-defect truth", readme, [
         "Round-22 makes no installed-host patch and no gate verdict or promotion change. It refines Round-21 ownership checks for the adapter-owned strict socket-parent mode and records F-ARCH-R21-01 as verified not a defect while retaining the dedicated cyclic session-leaf rejection.",
@@ -764,17 +825,39 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "Round-21's earlier same-UID-only ancestor wording and dated proof authority are historical and superseded by Round-22; Round-20's regular-leaf checks and raw baseline-loop rejection remain landed, while its withdrawn default repair and cyclic mapping remain historical.",
         'Round-22 refines ownership checks for the Round-21 adapter-owned strict socket-parent mode without adding an installed-host patch or widening legacy helpers. In JS strict existing-state validation, existing non-final ancestors may be owned by the current uid or root uid 0 (for example root-owned /private/tmp platform aliases); foreign-owned ancestors are refused before creating state or private directories or repairing them, while the final existing adapter-owned state root must be owned by the current uid and newly created directories are owned by the current user with mode 0700. A missing canonical root beneath a root-owned platform prefix is supported; root-owned existing final state roots and foreign roots or ancestors are refused. Python _canonical_adapter_root refuses the filesystem root, requires an existing physical canonical root to be a real directory owned by the current effective uid, and for a missing root requires its nearest existing physical ancestor to be owned by the current effective uid or root; foreign ancestors are refused before creation. The retained Round-21 guarantees remain: adapter-owned mode requires the exact raw derived parent and dsh-<pid>-<counter>.sock leaf shape; explicit configured paths, direct/default CLI without opt-in and unopted helpers retain prior contracts; raw alias spelling is returned for bind, identity and cleanup; JS and Python validations occur before hooks import, after tree pin before unlink/bind, and before identity payload, dead-record pruning or temp creation. Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation. These remain point-in-time cooperating same-UID pathname checks, not inode or directory-handle identity, openat2 atomicity, privilege separation, or TOCTOU immunity.',
     ])
-    require("README current Round-22 resolver and proof authority truth", readme, [
+    require("README historical Round-22 record and current Round-23 correction", readme, [
+        "Historical Round-22 record, accepted at that earlier freeze and retained for provenance only: its product behavior remains landed, while its inaccurate universal description of all new resolver tests is withdrawn and corrected by the Round-23 paragraph below.",
         "Round-22 retains Round-21's dedicated cyclic pinned-session-leaf rejection and records architectural concern F-ARCH-R21-01 as verified not a defect, with no production resolver change.",
         "The pinned PACT v4.9.5 session-directory derivation sanitizes every character outside [A-Za-z0-9_-] to underscore, including dots; a raw public session id claude-md-baseline.json therefore maps to the distinct underscore leaf claude-md-baseline_json and cannot name the dotted baseline leaf claude-md-baseline.json.",
         "A cycle at the actual dotted baseline with a reserved-looking raw id truthfully reports the baseline message; a cycle at the actual sanitized underscore session leaf reports the dedicated message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory, even when the raw id contains dots.",
         "New Round-22 tests cover cyclic dotted baseline self and multi-step cases with a reserved-looking raw id, cyclic sanitized underscore session-leaf self and multi-step cases with that raw dotted id, and valid baseline resolution with the session id landing at its distinct sanitized leaf.",
-        "All retain typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation.",
+        "The cyclic negative cases return typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation.",
+        "The separate valid non-cyclic baseline-resolution case returns status ok and ok true with baselinePath present at the resolved existing dotted baseline claude-md-baseline.json and sessionDir at the distinct sanitized underscore leaf claude-md-baseline_json; it does not create that sanitized leaf and leaves the tree and state unchanged.",
         "Earlier R21 behavior remains landed: baseline/parent and state-root cyclic messages are retained; RuntimeError classification probes operands rather than matching exception text, keeps a distinct generic pinned-derivation diagnostic for non-loop or unattributable failures, and reads metadata only point-in-time without openat2, pinned handles or path-absence guarantees.",
-        "The earlier Round-21 official proof authority and its dated ownership wording are historical after Round-22 source changes; Round-22's ancestor-ownership refinement and verified-not-defect correction govern the current socket-parent and pinned-session-leaf classification.",
-        "Current proof authority is only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree.",
+        "The earlier Round-21 official proof authority and its dated ownership wording are historical after Round-22 source changes; Round-22's ancestor-ownership refinement and verified-not-defect correction governed the then-current Round-22 socket-parent and pinned-session-leaf classification.",
+        "At that earlier freeze, Round-22 proof authority was only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree.",
         "These corrections change no installed host, parity verdict or promotion.",
-        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-22 receipts at the exact frozen Round-22 source tree establish current measured counts.",
+        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-22 receipts at the exact frozen Round-22 source tree established that freeze measured counts.",
+        "That Round-22 official proof authority is historical and superseded by Round-23.",
+        "Round-23 comprises two changes on the same tracked source: correction of the inaccurate Round-22 pinned-session resolver documentation truth and the S1 JavaScript pin-state type-1 HTML block Unicode parity fix described below.",
+        "It does not change resolver production code, receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion.",
+        "The pinned-session resolver tests were always correct; the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn.",
+        "Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification.",
+        "Current proof authority is only the final official emitted-and-audited Round-23 receipts on the exact frozen Round-23 source tree.",
+        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-23 receipts at the exact frozen Round-23 source tree establish current measured counts.",
+    ])
+    require("README Round-23 S1 defect, bounded JS fix and scoped tests", readme, [
+        "The S1 product defect was in adapters/dsh/lib/project-memory-guard.js: JS bestEffortPinState matched HTML type-1 block tokens with ECMAScript /iu rather than following the pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds.",
+        "Counterexamples measured against that pinned oracle include the opening <scrİpt> (U+0130), which drove pinned pin-state found with count 2 while the old JS classifier returned found with count 1; closing and no_markers variants also diverged, risking a wrong stored pin state or count.",
+        "The Round-23 S1 fix changes only MARKDOWN_HTML_BLOCKS type-1 start and end recognition for the four tokens script, pre, style and textarea in adapters/dsh/lib/project-memory-guard.js, replacing /iu with explicit flag-free character classes built from Python re.I literal folds: i/I with U+0130 and U+0131, s/S with U+017F, and the internal helper also encodes k/K with U+212A although the four type-1 tokens do not use k.",
+        "The generic helper and tokens list are internal; other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged.",
+        "The fix makes no claim of universal or full Python-versus-JavaScript regex or Unicode parity beyond these measured type-1 HTML token literals.",
+        "Round-23 JS tests are added only in adapters/dsh/test/project_memory_guard.test.js.",
+        "The existing pinned-oracle differential is extended with 10 named Unicode type-1 cases.",
+        "A type-1 token matrix covers 228 documents: 60 distinct positive variants plus 168 negative fold controls, each with fixed independently derived verdicts cross-checked against the real pinned Python oracle.",
+        "A deterministic corpus covers 180 seeded Unicode mixed documents plus two structured positive found cases, verified against the real pinned oracle.",
+        "As dated, scoped pre-freeze owner and lead candidate observations only, the owning product owner reported the targeted two-file Node run at 43 passed for project_memory_guard.test.js and project_memory_integration.test.js, and the full Node tests/*.test.js suite at 524 passed, 0 failed, 0 skipped and 0 cancelled; the lead independently re-ran the focused matrix green.",
+        "These are not official Round-23 evidence, receipt predicates, eligibility or final frozen-suite results. No official Round-23 receipt count or hash is claimed here.",
     ])
     require("README Round-20 state-leaf publication truth", readme, [
         "Round-20 tightens that same atomic-publication confinement: both the existing-leaf preflight before any temporary is created and the second leaf check after fsync and close require a regular file after symlink refusal.",
@@ -785,10 +868,10 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "For adapter state publication, an existing directory or other non-regular leaf was rejected in preflight and the second check as described above with no chmod of an existing file and cleanup of only the owned temporary, while at rename only a native EISDIR error mapped to typed STATE_PATH_UNSAFE preserving its original cause; other errnos were rethrown identically and neither broad errno guessing nor prevention or rollback of same-UID substitution was claimed.",
     ])
     require("DSH historical Round-20 pinned-baseline record", dsh, [
-        "Historical Round-20 record, superseded by Round-21 and later Round-22 and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
+        "Historical Round-20 record, superseded by Round-21 and later rounds and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
         "At Round-20 a cyclic pinned session-directory derivation RuntimeError containing a symlink loop mapped to the baseline loop mismatch while other RuntimeErrors kept their distinct pinned-derivation diagnostic; Round-21 superseded that session-leaf classification with the dedicated typed session-directory message and operand probing; Round-22 retains that behavior and records F-ARCH-R21-01 as verified not a defect.",
         "Those checks were point-in-time only, added no pinned directory handle or openat2 and made no TOCTOU-free, existence or creation guarantee; other resolver paths were not refactored.",
-        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-22 evidence on the exact frozen Round-22 source tree.",
+        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-23 evidence on the exact frozen Round-23 source tree.",
     ])
     require("DSH current Round-21 worker socket-parent truth", dsh, [
         "Round-21 handles a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot".replace("handles", "adds"),
@@ -803,10 +886,10 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         'These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write.',
     ])
     require("DSH retained Round-21 resolver record and Round-22 supersession", dsh, resolver_claims[:6] + [
-        "The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only; current proof authority is only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree.",
-        "These Round-21 product corrections change no installed host, parity verdict or promotion.",
-        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.",
-        "Round-22 supersedes that Round-21 official proof authority and its earlier ancestor-ownership wording; the current Round-22 rules that follow govern.",
+        "The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only. At that earlier Round-21 freeze, proof authority was only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree.",
+        "Those Round-21 product corrections changed no installed host, parity verdict or promotion.",
+        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; at that earlier freeze only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree established the then-current measured counts.",
+        "Round-22 superseded that Round-21 official proof authority and its earlier ancestor-ownership wording at that earlier freeze; those Round-22 rules no longer govern current proof.",
         "Round-22 refines ownership checks for the Round-21 adapter-owned strict socket-parent mode without adding an installed-host patch or widening legacy helpers.",
         "Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation.",
         "These remain point-in-time cooperating same-UID pathname checks, not inode or directory-handle identity, openat2 atomicity, privilege separation, or TOCTOU immunity.",
@@ -862,14 +945,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here.",
     ])
     # Current Round-19 documentation-only observer lifecycle and character semantics.
-    require("plan current observer ownership and counts", plan_current, [
+    require("plan historical retained §35.3 observer ownership and counts", plan_r23_initial_history, [
         "Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior.",
         "In owned evidence tooling, payload serialization and the literal cleanup failsafe are bounded in memory before attaching the embedded reporting stdout delivery observer, which wraps only the active Python-level stdout text seam.",
         "It records Python-level write and flush outcomes, counts Python str characters returned by strict built-in int counts against the staged text length, and confirms delivery only after at least one write, exact complete character counts, and a clean unambiguous flush.",
         "These are character counts, not byte measurements: the active json.dumps default ASCII escaping makes them coincide with UTF-8 byte counts for that active serialized payload only, and this fact does not generalize to arbitrary Unicode text or native streams.",
         "Payload serialization and the literal cleanup failsafe are therefore prepared before observer attachment; the observer counts Python str characters, and only the active ASCII-escaped JSON payload happens to equate those character counts with UTF-8 bytes.",
     ])
-    require("plan current observer retry and fail-closed boundaries", plan_current, [
+    require("plan historical retained §35.3 observer retry and fail-closed boundaries", plan_r23_initial_history, [
         "After attachment, failed attempts retry only while the observer reports the stream untouched, with zero characters forwarded and no ambiguity; only a rejected write returning strict integer zero can leave it untouched for bounded retry, whereas an exception, non-integer, None, out-of-range or short positive count, or non-None flush result is ambiguous and suppresses any further write.",
         "Complete confirmed delivery returns immediately and is never retried.",
         "A writer seam claiming success without observer confirmation while untouched breaks to a single checked direct cleanup failsafe, or fails the ordinary commit; bounded retry exhaustion also fails closed.",
@@ -878,19 +961,16 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream.",
         "The older description that retried cleanup serialization only while delivery was confirmed or spoke of complete-byte counts is withdrawn.",
     ])
-    require("plan current retained authority and limits", plan_current, [
-        "The existing ordinary and cleanup authority, reserved exit 86, accurate owned_group_verified proof propagation, preserved scratch, and direct-file-descriptor/native/non-Python limits remain retained; no fresh complete Round-22 passing runtime-witness or evidence-suite count and no officially measured Round-22 predicate total are asserted here.",
+    require("plan historical retained §35.3 retained authority and limits", plan_r23_initial_history, [
+        "The existing ordinary and cleanup authority, reserved exit 86, accurate owned_group_verified proof propagation, preserved scratch, and direct-file-descriptor/native/non-Python limits remain retained; no fresh complete Round-23 passing runtime-witness or evidence-suite count and no officially measured Round-23 predicate total are asserted here.",
     ])
-    assert "re-raises the original exception" not in plan_current
-    require("plan current T0 governance", plan_current, [
-        "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
-        "Audit success says nothing about whether eligible:true is justified.",
-        "The declarative Round-22 eligible:true condition is justified only when the final official emitted-and-audited Round-22 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-22 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
-        "Only final emitted and audited Round-22 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
-        "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
-        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-22 witness and provenance snapshot under plan revision 25 and audit run final-round22- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
-        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
+    assert "re-raises the original exception" not in plan_r23_initial_history
+    require("plan current T0 governance and proof scope", plan_current, [
+        "F-TR-01 remains controlling: promotion eligibility is human-maintained static governance metadata bound by owned docs and tests, not enforced or verified by audit_receipts; gates.py checks static parity and blockers only; audit structure checks never establish eligible:true justification.",
+        "The declarative Round-23 eligible:true condition is justified only when final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS schemaVersion 2 comparison.result match, all emitted predicates true, full emitted arm matrix matched pinned-hook expectations and bound to that exact frozen source.",
+        "Existing external and unproven limits remain unchanged: D7 remains shadow, blocked and ineligible with EXT-F05 a documented external limit and no graceful host turn ending; D8 and worktree_guard remain shadow, blocked and ineligible; frozen oracle verdicts are unchanged and no verdict or promotion is upgraded.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-23 witness and provenance snapshot under plan revision 27 and audit run final-round23- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes or suppress freshness failures.",
     ])
     # Current claims never retain the withdrawn prose or mislabel dated history.
     for stale in [
@@ -900,15 +980,15 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "complete-looking ordinary bytes may already be present",
         "initial Round-17 official generation is superseded historical evidence and supplies no current proof.",
     ]:
-        assert stale not in plan_current, stale
+        assert stale not in plan_r23_initial_history, stale
     for stale in ["## 27. Revision 19 Addendum", "## 28. Revision 20 Addendum"]:
         assert stale not in plan, stale
 
     # ---- README current c/d condition, observer authority and limits. ----
     require("README current proof", readme, [
-        "Current proof is the final official Round-22 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-22 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
+        "Current proof is the final official Round-23 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-23 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "The Round-22 official generation, The Round-21 official generation, The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
     ])
     require("README R17cd summary", readme, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
@@ -975,14 +1055,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
 
     # ---- DSH: dated status, raw admission, enforced-first policy, observer and provenance. ----
     require("DSH current status", dsh, [
-        "**Round-22 final evidence status.** Current official evidence is the final Round-22 evidence generation only when emitted and audited on the exact frozen Round-22 source tree.",
+        "**Round-23 final evidence status.** Current official evidence is the final Round-23 evidence generation only when emitted and audited on the exact frozen Round-23 source tree.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes.",
-        "The Round-21 official generation, The Round-20 official generation, The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The Round-22 official generation, The Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation, the Round-15 official generation, the Round-14 official generation, the Round-13 official generation, the Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts",
     ])
     require("DSH current proof and sidecar", dsh, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
-        "The excluded claims sidecar is a supplementary Round-22 witness/provenance snapshot bound to the final official emitted-and-audited Round-22 generation when current, under plan revision 25 with audit run name final-round22- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
-        "The Round-21 official generation, The Round-20 official generation, The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The excluded claims sidecar is a supplementary Round-23 witness/provenance snapshot bound to the final official emitted-and-audited Round-23 generation when current, under plan revision 27 with audit run name final-round23- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "The Round-22 official generation, The Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation, the Round-15 official generation, the Round-14 official generation, the Round-13 official generation, the Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts",
     ])
     require("DSH raw gate admission", dsh, [
         "Round-17c/d makes the gate admission rule a shared raw policy contract.",
@@ -1011,7 +1091,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved.",
         "Fresh D7 acceptance for acceptance_stall_launcher requires the real additive gate on the validated v2 stop and rejects missing, null, blank, overlong, non-string, wrong-origin or cross-mode-differing gates; it verifies controlled calls 1–6, shadow never steering enforcement, and structured intent plus diagnostic guidance only.",
-        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-22 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
+        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-23 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
         "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel.",
     ])
     require("DSH governance summary policy and fresh validators", dsh, [
@@ -1026,7 +1106,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved, and no graceful host turn end, steering capability or enforcement promotion is claimed.",
         "Fresh D7 validation requires the real additive gate naming acceptance_stall_launcher and rejects missing, null, raw-blank, overlong, non-string, wrong-origin and cross-mode-differing gates while retaining its deterministic 209 emitted predicates and controlled calls 1–6 shadow-never-steering evidence.",
-        "Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-22 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted.",
+        "Fresh F05 boundary validation likewise requires the real additive gate. The fresh controlled rc4 F05 probe exercises 14 checks and the Round-23 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
         "This remains structured intent and diagnostic guidance only: no installed live host or model turn is ended gracefully, D7 stays shadow, blocked and ineligible, and EXT-F05 remains a documented external limit.",
         "These turn-stop and policy corrections are product/contract changes separate from owned receipts observation tooling and change no installed host, gate verdict, parity verdict or promotion status.",
     ])
@@ -1105,9 +1185,9 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     ])
     historical_wrapper = "Historical earlier-round record, superseded by Round-21 and later Round-22 and retained for provenance only:"
     historical_r21 = "Historical Round-21 record, retained as accepted at that earlier freeze for provenance only; its product behavior remains landed except where Round-22 ownership qualifications refine it, and its official proof authority is superseded by Round-22."
-    revised_old_r21 = "Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements were later superseded or refined and do not describe current Round-22 startup or resolver classification; Round-22 further refines ancestor ownership and records F-ARCH-R21-01 as verified not a defect."
+    revised_old_r21 = "Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements were later superseded or refined and do not describe the then-current Round-22 startup or resolver classification; Round-22 further refines ancestor ownership and records F-ARCH-R21-01 as verified not a defect."
     require("matrix current Round-22 merge witness truth and historical ownership supersession", merge_w, [historical_wrapper, revised_old_r21, historical_r21,
-        "Round-22 supersedes that Round-21 official proof authority and its earlier ancestor-ownership wording; the current Round-22 rules that follow govern.",
+        "Round-22 superseded that Round-21 official proof authority and its earlier ancestor-ownership wording at that earlier freeze; those Round-22 rules no longer govern current proof.",
         "Round-22 refines ownership checks for the Round-21 adapter-owned strict socket-parent mode without adding an installed-host patch or widening legacy helpers.",
         "In JS strict existing-state validation, existing non-final ancestors may be owned by the current uid or root uid 0 (for example root-owned /private/tmp platform aliases); foreign-owned ancestors are refused before creating state or private directories or repairing them, while the final existing adapter-owned state root must be owned by the current uid and newly created directories are owned by the current user with mode 0700.",
         "Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation.",
@@ -1123,7 +1203,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The pinned PACT v4.9.5 session-directory derivation sanitizes every character outside [A-Za-z0-9_-] to underscore, including dots;",
     ])
     require("matrix current Round-22 merge side effects truth and historical supersession", merge_s, [historical_wrapper, historical_r21,
-        "Round-22 supersedes that Round-21 official proof authority and its earlier ancestor-ownership wording; the current Round-22 rules that follow govern.",
+        "Round-22 superseded that Round-21 official proof authority and its earlier ancestor-ownership wording at that earlier freeze; those Round-22 rules no longer govern current proof.",
         "Round-22 refines Round-21 adapter-owned socket-parent ownership: JS strict existing-state validation permits existing non-final ancestors owned by the current uid or root uid 0 but still requires the final existing adapter-owned state root to be owned by the current uid, refuses foreign ancestors before creation and creates missing owned directories at mode 0700;",
         "Python _canonical_adapter_root refuses the filesystem root and existing root-owned or foreign roots, requires an existing physical canonical root owned by the current effective uid, and permits a missing root only beneath an existing physical ancestor owned by the current effective uid or root, refusing foreign ancestors before creation.",
     ])
@@ -1136,9 +1216,26 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "claim veto": veto, "claim turn": turn, "claim stop": stop,
     }
     for label, surface in fields.items():
-        assert "Round-22" in surface, label
-        assert any(marker in surface for marker in ["final official Round-22", "final official emitted-and-audited Round-22", "final emitted and audited Round-22"]), label
+        assert "Round-23" in surface, label
+        assert any(marker in surface for marker in ["final official Round-23", "final official emitted-and-audited Round-23", "final emitted and audited Round-23"]), label
+        # Round 22 is retained only as historical record; every selected current-proof surface
+        # lists that official generation as superseded while the Round-23 authority governs.
+        assert ("Round-22 official generation" in surface or "Round-22 official," in surface), label
         assert ("Round-21 official generation" in surface or "Round-21 official," in surface), label
+        for stale_current in [
+            "The Round-22 runtime contract and promotion condition records",
+            "fresh Round-22 F05 boundary receipt carries 18 emitted predicates",
+            "Only the final official emitted-and-audited Round-22 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-22 source tree establishes the current condition",
+            "Current deterministic evidence is the final official Round-22 runtime receipt",
+            "Current deterministic runtime evidence is the final official Round-22 EV-RUNTIME-D7-CALLS",
+            "current boundary evidence is the final official Round-22 EV-BOUND-F05",
+            "current boundary evidence is the final official Round-22 EV-BOUND-D08",
+            "Current boundary proof condition is the final official Round-22 boundary receipt",
+            "Current boundary evidence for the separate product-scope external limit is the final official Round-22 EV-BOUND-D08",
+            "final official Round-22 boundary receipt is the only current receipt proof",
+            "the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree establish current measured counts",
+        ]:
+            assert stale_current not in surface, (label, stale_current)
         assert "Only final emitted and audited Round-20 receipts establish actual measured counts" not in surface, label
         assert "current proof authority is only the final official emitted-and-audited Round-20 receipts" not in surface, label
         assert "final-round20-" not in surface and "final-round19-" not in surface, label
@@ -1161,7 +1258,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
         "A present gate must be a string of at most 200 Unicode code points",
-        "the fresh Round-22 F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-23 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
     require("matrix merge witness receipt and observer corrected observer truth", merge_w, observer_truth)
@@ -1171,25 +1268,25 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "Round-17 initial official, Round-16 official, Round-15 official",
     ])
     require("matrix worktree boundary", worktree, [
-        "the final official Round-22 boundary receipt is the only current receipt proof",
+        "the final official Round-23 boundary receipt is the only current receipt proof",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
         "The Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation",
         "These conservative false negatives are deliberate. This proves adapter fail-closed behavior only on controlled synthetic tool.pre events, not a live installed-host invocation or filesystem edit, and worktree_guard remains shadow, blocked and ineligible for its separate unproven hook-side promotion facts regardless of matching evidence.",
     ])
     require("matrix D08 witness", d7_witness, [
-        "The current boundary proof condition is the final official Round-22 boundary receipt",
+        "The current boundary proof condition is the final official Round-23 boundary receipt",
         "all 11 emitted predicates true and bound to that final source",
         "the adapter emits no runtime warning — the product-scope limit is documentation-level only.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
         "Round-17 initial official generation",
     ])
     require("matrix D08 boundary", d7_boundary, [
-        "current boundary evidence is the final official Round-22 EV-BOUND-D08",
-        "all 11 emitted predicates true and bound to the exact frozen Round-22 source",
+        "current boundary evidence is the final official Round-23 EV-BOUND-D08",
+        "all 11 emitted predicates true and bound to the exact frozen Round-23 source",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
     ])
     require("matrix D7 current runtime", d7_runtime + " " + d7_again, [
-        "Current deterministic evidence is the final official Round-22 runtime receipt",
+        "Current deterministic evidence is the final official Round-23 runtime receipt",
         "all 209 emitted predicates true and bound to that final source",
         "This gate stays shadow, parity blocked and ineligible even when the receipt matches",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
@@ -1197,19 +1294,19 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     require("matrix F05 and EXT-F05", f05_boundary + " " + ext_f05 + " " + turn, [
         "all 18 emitted predicates true and bound to that final source",
         "identical mirror boundaries/ext-f05.json regenerated from the same evidence",
-        "final official Round-22 EV-BOUND-F05",
+        "final official Round-23 EV-BOUND-F05",
         "closed_documented_external_limit, not parity promotion",
         "stays shadow, parity blocked and ineligible",
         "no installed live host/model turn-end claim is made",
     ])
     require("matrix veto governance", veto, [
-        "Only the final official emitted-and-audited Round-22 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-22 source tree establishes the current condition",
+        "Only the final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-23 source tree establishes the current condition",
         "It is static governance metadata, not a dynamically computed result",
-        "retained through Round-22",
+        "retained through Round-23",
         "There is no numeric PGID liveness check or signalling after",
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
-        "the fresh Round-22 F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-23 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
     require("matrix veto governance corrected observer truth", veto, observer_truth)
@@ -1218,7 +1315,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "validate_handoff parity is blocked",
         "stays shadow, blocked and ineligible and is not promoted by evidence.",
         "the adapter emits no runtime warning.",
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-22 EV-BOUND-D08",
+        "Current boundary evidence for the separate product-scope external limit is the final official Round-23 EV-BOUND-D08",
     ])
 
     # Preserve the accepted safety, provenance and governance regression coverage on the
@@ -1236,28 +1333,17 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The fresh controlled rc4 F05 boundary probe exercises 14 checks",
         "The Round-17c/d hermetic Python collect-only census measured 1,509 tests, up from the initial Round-17 measured 1,477 and the Round-16 reopened measured 1,417",
     ])
-    require("current Round-22 F-TR-01 governance and sidecar limits", plan_current, [
-        "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
-        "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
-        "Audit success says nothing about whether eligible:true is justified.",
-        "The declarative Round-22 eligible:true condition is justified only when the final official emitted-and-audited Round-22 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-22 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
-        "Only final emitted and audited Round-22 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
-        "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
-        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-22 witness and provenance snapshot under plan revision 25 and audit run final-round22- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
-        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
+    require("current Round-23 F-TR-01 governance and sidecar limits", plan_current, [
+        "F-TR-01 remains controlling: promotion eligibility is human-maintained static governance metadata bound by owned docs and tests, not enforced or verified by audit_receipts; gates.py checks static parity and blockers only; audit structure checks never establish eligible:true justification.",
+        "The declarative Round-23 eligible:true condition is justified only when final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS schemaVersion 2 comparison.result match, all emitted predicates true, full emitted arm matrix matched pinned-hook expectations and bound to that exact frozen source.",
+        "Existing external and unproven limits remain unchanged: D7 remains shadow, blocked and ineligible with EXT-F05 a documented external limit and no graceful host turn ending; D8 and worktree_guard remain shadow, blocked and ineligible; frozen oracle verdicts are unchanged and no verdict or promotion is upgraded.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-23 witness and provenance snapshot under plan revision 27 and audit run final-round23- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes or suppress freshness failures.",
     ])
-    assert plan.count("Section 34 states the controlling Round-22 evidence gate") == 1
-    assert plan.count("Section 34 states the controlling Round-22 contract and evidence condition") == 1
-    assert "Section 30 states the controlling Round-22" not in plan
-    assert "Section 31 states the controlling Round-22" not in plan
-    assert "Section 33 states the controlling Round-22" not in plan
-    assert "Section 32 states the controlling Round-22" not in plan
-    assert "Revision 20 §29 controls" not in plan
-    assert "that earlier count was superseded by the Round-17c/d measured count recorded in Section 29." in initial_history
-    assert "Round-19 measured count recorded in Section 29" not in plan
-    assert plan.count("**Bounded embedded stdout delivery observer and residual limits (withdrawn historical wording; corrected by Revision 25 §34).**") == 1
-
-    # ---- Negative controls: weakening truth, stale proof, false promotion or universal guarantees must fail. ----
+    assert plan.count("Section 36 states the controlling Round-23 evidence gate") == 1
+    assert plan.count("Section 36 states the controlling Round-23 contract and evidence condition") == 1
+    for stale_section in ("Section 30", "Section 31", "Section 32", "Section 33", "Section 34", "Section 35"):
+        assert stale_section + " states the controlling Round-23" not in plan, stale_section
     eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
     for label, surface in [("README", readme), ("DSH", dsh), ("veto", veto)]:
         assert eligibility in surface, label
@@ -1283,12 +1369,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     no_host_end = "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel."
     assert no_host_end in dsh
     assert _missing(dsh.replace(no_host_end, "The installed host now ends the turn gracefully."), [no_host_end]) == [no_host_end]
-    assert "Round-22 EV-RUNTIME-F01-ARMS" in plan_current and "final-round22-" in plan_current
-    old_proof = plan_current.replace("Round-22 EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
-    assert old_proof != plan_current and "Round-17 EV-RUNTIME-F01-ARMS" in old_proof and _missing(old_proof, ["Round-22 EV-RUNTIME-F01-ARMS"]) == ["Round-22 EV-RUNTIME-F01-ARMS"]
-    stale_sidecar = plan_current.replace("final-round22-", "final-round17-")
-    assert stale_sidecar != plan_current and _missing(stale_sidecar, ["final-round21-"]) == ["final-round21-"]
-    removed_roster = "The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, "
+    assert "Round-23 EV-RUNTIME-F01-ARMS" in plan_current and "final-round23-" in plan_current
+    old_proof = plan_current.replace("Round-23 EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
+    assert old_proof != plan_current and "Round-17 EV-RUNTIME-F01-ARMS" in old_proof and _missing(old_proof, ["Round-23 EV-RUNTIME-F01-ARMS"]) == ["Round-23 EV-RUNTIME-F01-ARMS"]
+    stale_sidecar = plan_current.replace("final-round23-", "final-round17-")
+    assert stale_sidecar != plan_current and _missing(stale_sidecar, ["final-round21-", "final-round23-"]) == ["final-round21-", "final-round23-"]
+    removed_roster = "The Round-22 official generation, The Round-21 official generation, The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, the Round-16 official, "
     assert readme.count(removed_roster) == 1
     stale_superseded = readme.replace(removed_roster, "", 1)
     assert stale_superseded != readme and removed_roster not in stale_superseded and len(stale_superseded) == len(readme) - len(removed_roster)
@@ -1340,21 +1426,22 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     conflation = "turn-stopping uses the first visible enforced block and logs hostAlreadyStopping:true"
     assert conflation not in plan_current and conflation not in readme and conflation not in dsh
     ordinary_truth = "Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86."
-    assert ordinary_truth in readme and ordinary_truth in plan_current
+    assert ordinary_truth in readme and ordinary_truth in plan_r23_initial_history
     wrong_prefix = readme.replace(ordinary_truth, "Every ordinary report is delivered completely before exit status is known.")
     assert "Every ordinary report is delivered completely before exit status is known." in wrong_prefix and _missing(wrong_prefix, [ordinary_truth]) == [ordinary_truth]
     old_wrong_prefix = "Partial or ambiguous ordinary delivery is a ProcessCleanupError mapped to reserved exit 86, complete-looking ordinary bytes may remain alongside exit 86, and partial cleanup JSON may leave only a prefix."
     assert old_wrong_prefix not in readme and old_wrong_prefix not in plan_history
     exactly_truth = "it is not transactional and gives no exactly-once guarantee on a broken stream."
-    assert exactly_truth in plan_current
-    wrong_exactly = plan_current.replace(exactly_truth, "Output is transactional and exactly-once even on failure.")
+    assert exactly_truth in plan_r23_initial_history
+    wrong_exactly = plan_r23_initial_history.replace(exactly_truth, "Output is transactional and exactly-once even on failure.")
     assert "Output is transactional and exactly-once even on failure." in wrong_exactly and _missing(wrong_exactly, [exactly_truth]) == [exactly_truth]
-    assert "There is no exactly-once output guarantee on a broken stream." not in plan_current
+    assert "There is no exactly-once output guarantee on a broken stream." not in plan_r23_initial_history
     provenance_truth = "initial Round-17 provenance snapshot recorded 38 objects while the final accepted manifest and audit recorded 40."
     assert provenance_truth in readme
     wrong_provenance = readme.replace(provenance_truth, "initial Round-17 provenance snapshot recorded 40 objects and is authoritative over the final manifest.", 1)
     assert wrong_provenance != readme and "recorded 40 objects and is authoritative over the final manifest" in wrong_provenance and _missing(wrong_provenance, [provenance_truth]) == [provenance_truth]
-    supersede_truth = "Current proof authority is only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree."
+    supersede_truth = "The Round-22 official generation and all earlier official generations are superseded historical evidence and supply no current proof."
+    assert "Only the final official emitted-and-audited Round-23 receipts on the exact frozen Round-23 source tree establish current measured counts or eligibility" in plan_current
     assert supersede_truth in plan_current
     wrong_supersede = plan_current.replace(supersede_truth, "The earlier initial Round-17 official receipt remains current proof after any edit.", 1)
     assert "The earlier initial Round-17 official receipt remains current proof after any edit." in wrong_supersede and _missing(wrong_supersede, [supersede_truth]) == [supersede_truth]
@@ -1363,17 +1450,17 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert merge_promotion_truth in merge_w
     wrong_merge = merge_w.replace(merge_promotion_truth, "all emitted predicates were sampled without checking the full arm matrix.", 1)
     assert wrong_merge != merge_w and "sampled without checking the full arm matrix" in wrong_merge and _missing(wrong_merge, ["its full emitted arm matrix matched pinned-hook expectations"]) == ["its full emitted arm matrix matched pinned-hook expectations"]
-    counts_truth = "only final emitted and audited Round-22 receipts at the exact frozen Round-22 source tree establish current measured counts."
+    counts_truth = "Only the final official emitted-and-audited Round-23 receipts on the exact frozen Round-23 source tree establish current measured counts or eligibility"
     assert counts_truth in plan_current
     wrong_counts = plan_current.replace(counts_truth, "Fixed future F01 predicate totals are anticipated in advance and are official without receipts.", 1)
     assert "Fixed future F01 predicate totals are anticipated in advance" in wrong_counts and _missing(wrong_counts, [counts_truth]) == [counts_truth]
     assert "The Round-17c/d hermetic Python collect-only census measured 1,509 tests" in plan_history
     assert "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here." in plan_history
-    current_limit_truth = "no fresh complete Round-22 passing runtime-witness or evidence-suite count and no officially measured Round-22 predicate total are asserted here."
+    current_limit_truth = "no fresh complete official Round-23 runtime-witness or evidence-suite pass count is asserted."
     assert current_limit_truth in plan_current
-    wrong_current_count = plan_current.replace(current_limit_truth, "A fresh complete Round-20 passing runtime-witness count is officially measured here.", 1)
+    wrong_current_count = plan_current.replace(current_limit_truth, "A fresh complete official Round-20 passing runtime-witness count is officially measured here.", 1)
     assert _missing(wrong_current_count, [current_limit_truth]) == [current_limit_truth]
-    readme_count_truth = "Round-22 truth reconciliation does not assert a fresh complete evidence-suite passing count here."
+    readme_count_truth = "No official Round-23 receipt count or hash is claimed here."
     assert readme_count_truth in readme
     assert _missing(readme.replace(readme_count_truth, "Round-20 officially measured a fresh complete evidence-suite pass here."), [readme_count_truth]) == [readme_count_truth]
     # Round-20 historical and retained negative controls: typed ELOOP rejection and narrow native EISDIR mapping are not interchangeable with permissive loops or blanket error mapping.
@@ -1406,12 +1493,34 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     ownership_truth = "Round-22 refines ownership checks for the Round-21 adapter-owned strict socket-parent mode without adding an installed-host patch or widening legacy helpers."
     foreign_truth = "foreign-owned ancestors are refused before creating state or private directories or repairing them"
     r22_resolver_truth = "Round-22 retains Round-21's dedicated cyclic pinned-session-leaf rejection and records architectural concern F-ARCH-R21-01 as verified not a defect, with no production resolver change."
-    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+    # The controlling Round-23 addendum carries the landed resolver truth in its scoped form;
+    # the exact Round-22 sentence remains in the historical addendum and must not be demanded current.
+    plan_r22_resolver_truth = "The cyclic negative resolver cases return typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation; the separate valid non-cyclic baseline-resolution case returns status ok and ok true with baselinePath present at the resolved existing dotted baseline claude-md-baseline.json and sessionDir at the distinct sanitized underscore leaf claude-md-baseline_json, does not create that sanitized leaf, and leaves the tree and state unchanged."
+    plan_r22_retained_scope = "Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification."
+    for label, surface in [("README", readme), ("DSH", dsh), ("merge witness", merge_w), ("claim veto", veto)]:
         for truth, wrong_claim in [(ownership_truth, "Round-22 widens legacy helpers and automatically repairs broad foreign ancestor directories."), (foreign_truth, "foreign-owned ancestors are repaired and adopted before creation"), (r22_resolver_truth, "Round-22 changes production resolver classification to map cyclic session leaves to the baseline loop mismatch.")]:
             assert truth in surface, (label, truth)
             mutated = surface.replace(truth, wrong_claim)
             assert mutated != surface and wrong_claim in mutated and _missing(mutated, [truth]) == [truth], (label, truth)
-    assert "F-ARCH-R21-01 as verified not a defect" in readme and "F-ARCH-R21-01 as verified not a defect" in dsh and "F-ARCH-R21-01 as verified not a defect" in plan_current and "F-ARCH-R21-01 as verified not a defect" in merge_w and "F-ARCH-R21-01 as verified not a defect" in veto
+    for truth, wrong_claim in [(plan_r22_retained_scope, "Round-22 product behavior is withdrawn and no longer governs current socket-parent or pinned-session-leaf classification."), (plan_r22_resolver_truth, "Round-22 changes production resolver classification to map cyclic session leaves to the baseline loop mismatch.")]:
+        assert truth in plan_current, truth
+        mutated = plan_current.replace(truth, wrong_claim)
+        assert mutated != plan_current and wrong_claim in mutated and _missing(mutated, [truth]) == [truth], truth
+    # The historical Round-22 addendum and the initial Round-23 resolver documentation
+    # deliverable retain the earlier technical truth; they are not current authority.
+    for truth in [ownership_truth, foreign_truth, "Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation.", "These are dated scoped candidate observations only, never official evidence"]:
+        assert truth in plan_r22_history, truth
+        wrong = "Round-22 widens legacy helpers, repairs foreign ancestors, destroys error-code classification and treats candidate counts as official proof."
+        assert _missing(plan_r22_history.replace(truth, wrong), [truth]) == [truth], truth
+    for truth in [ownership_truth, foreign_truth, "Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation.", "approved excluded lead-correction addendum records the sanitizer evidence"]:
+        assert truth in plan_r23_initial_history, truth
+        wrong = "The initial Round-23 deliverable withdrew the retained Round-22 truth, widened foreign adoption and treated candidate counts as official proof."
+        assert _missing(plan_r23_initial_history.replace(truth, wrong), [truth]) == [truth], truth
+    wrong_retained_scope = plan_current.replace(plan_r22_retained_scope, "Round-22 product behavior is withdrawn and no longer governs current socket-parent or pinned-session-leaf classification.")
+    assert _missing(wrong_retained_scope, [plan_r22_retained_scope]) == [plan_r22_retained_scope]
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+        verified_record = "F-ARCH-R21-01 verified-not-defect record" if label == "plan current" else "F-ARCH-R21-01 as verified not a defect"
+        assert verified_record in surface, label
     assert "never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf" in dsh and "never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf" in merge_w and "never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf" in veto
     assert "never matching exception text" in dsh and "never matching exception text" in merge_w and "never matching exception text" in veto
     assert "Round-21 automatically repairs an existing broad socket parent" not in readme and "Round-21 maps cyclic session leaves to the baseline diagnosis" not in dsh
@@ -1419,7 +1528,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     old_socket_classification = "Existing broad, foreign-owned, below-root symlink, non-directory or bad-shape leaves are refused typed STATE_PATH_UNSAFE without victim mutation."
     retained_socket_classification = "Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation."
     summary_socket_classification = "Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation."
-    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan §35 retained", plan_r23_initial_history), ("merge witness", merge_w), ("claim veto", veto)]:
         surface_truth = retained_socket_classification if label in ("DSH", "merge witness", "claim veto") else summary_socket_classification
         assert surface_truth in surface, label
         wrong_class = surface.replace(surface_truth, "below-root symlinked socket parents are automatically repaired as STATE_PATH_UNSAFE after chmod and victim mutation")
@@ -1427,9 +1536,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         assert old_socket_classification not in surface, label
     assert "below-root symlinked socket parents are automatically repaired" not in readme and "below-root symlinked socket parents are automatically repaired" not in dsh and old_socket_classification not in readme and old_socket_classification not in dsh
     # R22 addendum and dated candidate observations must stay scoped and nonofficial.
-    assert plan_current.count("final-peer-review-r21-architect-lead-correction.md") == 1
-    assert "lead-approved excluded addendum" in plan_current and "records the F-ARCH-R21-01 evidence and verified-not-defect outcome" in plan_current
-    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current)]:
+    # Round 22's accepted provenance and dated candidate observations live in its historical
+    # addendum after Round 23 becomes controlling; current Round 23 carries no new such counts.
+    assert plan.count("final-peer-review-r21-architect-lead-correction.md") == 1 and plan_r22_history.count("final-peer-review-r21-architect-lead-correction.md") == 1
+    assert "lead-approved excluded addendum" in plan_r22_history and "records the F-ARCH-R21-01 evidence and verified-not-defect outcome" in plan_r22_history
+    assert "approved excluded lead-correction addendum records the sanitizer evidence" in plan_r23_initial_history
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan Round-22 record", plan_r22_history)]:
         assert "For Round-22, dated scoped" in surface, label
         assert "522 passed" in surface and "DIRECT_313_OK" in surface, label
     nonofficial_candidates = "These are dated, scoped candidate observations only, not official evidence"
@@ -1438,6 +1550,97 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         overstated = surface.replace(nonofficial_candidates, "These are official Round-22 proof counts")
         assert overstated != surface and "official Round-22 proof counts" in overstated and _missing(overstated, [nonofficial_candidates]) == [nonofficial_candidates], label
     plan_nonofficial_candidates = "These are dated scoped candidate observations only, never official evidence"
-    assert plan_nonofficial_candidates in plan_current
-    overstated_plan = plan_current.replace(plan_nonofficial_candidates, "These are official Round-22 proof counts")
-    assert overstated_plan != plan_current and "official Round-22 proof counts" in overstated_plan and _missing(overstated_plan, [plan_nonofficial_candidates]) == [plan_nonofficial_candidates]
+    assert plan_nonofficial_candidates in plan_r22_history
+    overstated_plan = plan_r22_history.replace(plan_nonofficial_candidates, "These are official Round-22 proof counts")
+    assert overstated_plan != plan_r22_history and "official Round-22 proof counts" in overstated_plan and _missing(overstated_plan, [plan_nonofficial_candidates]) == [plan_nonofficial_candidates]
+
+    # Round-23 has two changes on the same tracked source. The earlier documentation
+    # truth correction is joined by the measured S1 JS pin-state type-1 parity fix.
+    # Reject either the old global documentation-only scope or an overclaim of full parity.
+    r23_readme_intro = "Round-23 comprises two changes on the same tracked source: correction of the inaccurate Round-22 pinned-session resolver documentation truth and the S1 JavaScript pin-state type-1 HTML block Unicode parity fix described below."
+    r23_common_intro = "Round-23 comprises two changes on the same tracked source: first, correction of the inaccurate Round-22 pinned-session resolver documentation truth; second, the S1 JavaScript pin-state classifier Unicode parity fix for type-1 HTML block tokens."
+    r23_matrix_intro = "Round-23 comprises two changes on the same tracked source: first, correction of the inaccurate Round-22 pinned-session resolver documentation truth, withdrawing the universal statement that all new resolver tests were pathless typed errors; second, the S1 JavaScript pin-state classifier Unicode parity fix for type-1 HTML block tokens."
+    r23_change_scope = "Round-23 does not change resolver production code, receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion."
+    r23_fix_only = "The Round-23 S1 fix changes only MARKDOWN_HTML_BLOCKS type-1 start and end recognition for the four tokens script, pre, style and textarea in adapters/dsh/lib/project-memory-guard.js"
+    r23_bound = "no claim of universal or full Python-versus-JavaScript regex or Unicode parity beyond these measured type-1 HTML token literals."
+    r23_tests_correct = "The pinned-session resolver tests were always correct"
+    r23_withdrawal = "the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn"
+    bad_scope = "The fix claims universal and full Python-versus-JavaScript regex and Unicode parity across all Markdown and host versions."
+    bad_fix = "The Round-23 S1 fix changes Python and JavaScript pin counting, types 2-5, exports and dependencies."
+    assert r23_readme_intro in readme
+    for label, surface in [("DSH", dsh), ("plan current", plan_current)]:
+        assert r23_common_intro in surface, label
+    matrix_scope_surfaces = [("merge witness", merge_w), ("merge side effects", merge_s), ("claim veto", veto)]
+    for label, surface in matrix_scope_surfaces:
+        assert r23_matrix_intro in surface, label
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current)] + matrix_scope_surfaces:
+        assert r23_change_scope in surface, label
+        assert r23_fix_only in surface, label
+        assert r23_bound in surface, label
+        assert r23_tests_correct in surface, label
+        assert "opening <scrİpt> (U+0130)" in surface, label
+        assert "count 2" in surface and "count 1" in surface, label
+        assert "i/I with U+0130 and U+0131, s/S with U+017F" in surface, label
+        assert "k/K with U+212A" in surface, label
+        assert "The generic helper and tokens list are internal" in surface, label
+        for test_truth in ["10 named Unicode type-1 cases", "228 documents", "60 distinct positive variants", "168 negative", "180 seeded", "two structured positive found cases", "43 passed", "524 passed", "0 failed, 0 skipped and 0 cancelled", "As dated, scoped pre-freeze owner and lead candidate observations only", "not official Round-23 evidence, receipt predicates, eligibility"]:
+            assert test_truth in surface, (label, test_truth)
+        mut_bound = surface.replace(r23_bound, bad_scope)
+        assert bad_scope in mut_bound and r23_bound not in mut_bound, label
+        mut_fix = surface.replace(r23_fix_only, bad_fix)
+        assert bad_fix in mut_fix and r23_fix_only not in mut_fix, label
+        mut_tests = surface.replace(r23_tests_correct, "The pinned-session resolver tests had a product defect and were not always correct")
+        assert "had a product defect" in mut_tests and r23_tests_correct not in mut_tests, label
+        mut_official = surface.replace("not official Round-23 evidence, receipt predicates, eligibility", "official Round-23 proof counts for every consumer")
+        assert "official Round-23 proof counts for every consumer" in mut_official and "not official Round-23 evidence, receipt predicates, eligibility" not in mut_official, label
+    mut_readme_intro = readme.replace(r23_readme_intro, bad_scope)
+    assert bad_scope in mut_readme_intro and r23_readme_intro not in mut_readme_intro
+    for label, surface in [("DSH", dsh), ("plan current", plan_current)]:
+        mut_intro = surface.replace(r23_common_intro, bad_scope)
+        assert bad_scope in mut_intro and r23_common_intro not in mut_intro, label
+        assert r23_withdrawal in surface, label
+        mut_withdraw = surface.replace(r23_withdrawal, "All new resolver tests remain described as pathless typed errors and that statement was never withdrawn.")
+        assert "never withdrawn" in mut_withdraw and r23_withdrawal not in mut_withdraw, label
+    assert r23_withdrawal in readme
+    mut_readme_withdraw = readme.replace(r23_withdrawal, "All new resolver tests remain described as pathless typed errors and that statement was never withdrawn.")
+    assert "never withdrawn" in mut_readme_withdraw and r23_withdrawal not in mut_readme_withdraw
+    for label, surface in matrix_scope_surfaces:
+        mut_intro = surface.replace(r23_matrix_intro, bad_scope)
+        assert bad_scope in mut_intro and r23_matrix_intro not in mut_intro, label
+    assert "all new resolver tests were pathless typed errors" in r23_matrix_intro and "withdrawing the universal statement" in r23_matrix_intro
+    defect_js = "JS bestEffortPinState matched HTML type-1 block tokens with ECMAScript /iu rather than following the pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds."
+    defect_plan = "JS bestEffortPinState matched HTML type-1 block tokens with ECMAScript /iu rather than following the non-ASCII literal folds of the pinned Python shared.claude_md_markers._HTML_BLOCKS re.I oracle."
+    defect_matrix = "bestEffortPinState matched type-1 HTML block tokens with ECMAScript /iu rather than following pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds."
+    for label, surface, defect in [("README", readme, defect_js), ("DSH", dsh, defect_js), ("plan current", plan_current, defect_plan)] + [(label, surface, defect_matrix) for label, surface in matrix_scope_surfaces]:
+        assert defect in surface, (label, defect)
+        mut_defect = surface.replace(defect, "bestEffortPinState previously matched HTML type-1 tokens ASCII case-sensitively with no Unicode fold divergence.")
+        assert "no Unicode fold divergence" in mut_defect and defect not in mut_defect, label
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        no_official_count = "No official Round-23 receipt count or hash is claimed here."
+        assert no_official_count in surface, label
+        mut_count = surface.replace(no_official_count, "Official Round-23 receipt counts and hashes are finally established here.")
+        assert "finally established here" in mut_count and no_official_count not in mut_count, label
+    assert "Its historical phrasing treating Round-23 as limited to resolver documentation, as changing no product behavior, or as making no full pin-state parity claim is superseded for full Round-23 scope by Revision 27 §36." in plan_r23_initial_history
+    assert "predates the S1 product fix" in plan_r23_initial_history
+    assert "The S1 product defect is separate from the always-correct pinned-session resolver tests." in plan_r23_initial_history
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("merge side effects", merge_s), ("claim veto", veto), ("claim turn", turn), ("claim stop", stop), ("worktree", worktree)]:
+        for invalid_global in [
+            "Round-23 is a documentation-only",
+            "Round-23 is documentation-only",
+            "Round-23 was a documentation-only",
+            "there was no product defect",
+            "was the only defect",
+            "Round-23 corrects Round-22 documentation truth only",
+            "Round-23 changes no product behavior",
+            "Round-23 adds no product or receipts-production behavior change.",
+            "Round-23 was the only wrong wording",
+            "only wording was wrong",
+            "Round-23 adds no product or receipts-production code change.",
+            "Round-23 corrects the Round-22 pinned-session resolver documentation truth only",
+            "no claim of full pin-state Unicode parity or that it is Round 23's only change",
+            "The pinned-session resolver tests were always correct; no resolver product defect is claimed.",
+            "Scoped to pinned-session resolver documentation, Round-23 changes no resolver production behavior",
+            "Round-23 adds no resolver production code or receipts-production behavior change.",
+            "Round-23 changes no resolver production code or receipts-production behavior",
+        ]:
+            assert invalid_global not in surface, (label, invalid_global)

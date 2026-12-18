@@ -22,6 +22,27 @@ const guardPath = fileURLToPath(new URL('../lib/project-memory-guard.js', import
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const RESOLVER = { module: 'shared.claude_md_manager', function: 'resolve_managed_document', pluginRoot: '/plugin' };
 
+function runPinnedPinStateOracle(cases) {
+  const hooksPath = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
+  const oracleScript = [
+    'import json, sys',
+    'from shared.claude_md_drift import _pin_state',
+    'documents = json.load(sys.stdin)',
+    'print(json.dumps([list(_pin_state(document)) for document in documents]))',
+  ].join('\n');
+  const run = spawnSync('python3', ['-c', oracleScript], {
+    input: JSON.stringify(cases.map((entry) => entry.document)),
+    encoding: 'utf8',
+    cwd: hooksPath,
+    env: { ...process.env, PYTHONPATH: hooksPath, PYTHONDONTWRITEBYTECODE: '1' },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.equal(run.status, 0, 'real pinned Python _pin_state oracle failed: ' + String(run.stderr || run.error));
+  const results = JSON.parse(run.stdout);
+  assert.equal(results.length, cases.length);
+  return results;
+}
+
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-guard-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1548,6 +1569,21 @@ test('pin_state_differential_matches_real_pinned_python_oracle', () => {
   add('html-script', '<script>\n### no\n</script>\n' + PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n');
   add('html-type4-decl', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!DOCTYPE\n### maybe\n>\n### B\n' + PACT_MEMORY_END + '\n');
   add('html-unclosed-after-memory', PACT_MEMORY_START + '\n## Pinned Context\n### A\n' + PACT_MEMORY_END + '\n<script>\n');
+  // Round-23 Unicode type-1 token regressions. Pinned claude_md_markers uses
+  // Python re.I; these are the measured cold-lane counterexamples where the
+  // old ECMAScript /iu matcher disagreed on the closing token or counted a
+  // heading inside a backtick fence hidden by an exotic opening token.
+  const unicodeType1 = (opener, closer) => PACT_MEMORY_START + '\n## Pinned Context\n### One\n' + opener + '\n' + T + T + T + '\n### Two\n' + T + T + T + '\n' + closer + '\n' + PACT_MEMORY_END + '\n';
+  add('unicode-html-type1-cold-dotless-capital-i-opening', unicodeType1('<scr\u0130pt>', '</script>'));
+  add('unicode-html-type1-cold-dotless-small-i-opening', unicodeType1('<scr\u0131pt>', '</script>'));
+  add('unicode-html-type1-cold-unicode-i-closing', unicodeType1('<script>', '</scr\u0130pt>'));
+  add('unicode-html-type1-cold-both-unicode-i-tokens', unicodeType1('<scr\u0130pt>', '</scr\u0131pt>'));
+  add('unicode-html-type1-cold-long-s-and-unicode-i', unicodeType1('<\u017fcr\u0130pt>', '</\u017fCR\u0130PT>'));
+  add('unicode-html-type1-no-marker-minimized-both-exotic', '<scr\u0130pt>\n## Pinned Context\n### One\n</scr\u0130pt>\n');
+  add('unicode-html-type1-no-marker-ascii-open-exotic-close', '<script>\n## Pinned Context\n### One\n</scr\u0130pt>\n');
+  add('unicode-html-type1-negative-kelvin-is-not-an-s', unicodeType1('<\u212acript>', '</script>'));
+  add('unicode-html-type1-negative-long-s-is-not-an-s-except-where-pinned-folds', unicodeType1('<s\u017fript>', '</script>'));
+  add('unicode-html-type1-negative-dotted-capital-i-is-not-an-s', unicodeType1('<\u0130cript>', '</script>'));
   add('pinned-marker-extra-text', PACT_MEMORY_START + ' x\n## Pinned Context\n### A\n');
   add('pinned-markers-without-memory', PINNED_START_MARKER + '\n## Pinned Context\n### A\n### B\n' + PINNED_END_MARKER + '\n');
   add('pact-boundary-terminator', PACT_MEMORY_START + '\n## Pinned Context\n### A\n<!-- PACT_ROUTING_START -->\n### B\n' + PACT_MEMORY_END + '\n');
@@ -1598,6 +1634,126 @@ test('pin_state_differential_matches_real_pinned_python_oracle', () => {
       'pin-state parity mismatch for ' + name + ': ' + JSON.stringify(document),
     );
   }
+});
+
+test('pin_state_unicode_type1_token_matrix_matches_pinned_oracle_and_known_verdicts', () => {
+  // Python re.I literal equivalence for every character that occurs in the
+  // four type-1 HTML tokens. Enumerate each token position, opening and
+  // closing, including ASCII case and the measured non-ASCII folds. The
+  // verdicts are fixed independently of the JS implementation: a recognized
+  // type-1 opener makes the following fenced fake heading ordinary prose so
+  // both real pins count; with an ASCII opener, recognizing a closing token
+  // ends the HTML block before the managed end markers, again yielding two
+  // pins. A rejected closer leaves the block unclosed through those markers
+  // (not_found); a rejected opener leaves the backtick fence active (one pin).
+  const foldClasses = Object.freeze({
+    i: ['i', 'I', '\u0130', '\u0131'],
+    s: ['s', 'S', '\u017f'],
+    k: ['k', 'K', '\u212a'],
+  });
+  const tokens = ['script', 'pre', 'style', 'textarea'];
+  const specialFoldCodePoints = ['\u0130', '\u0131', '\u017f', '\u212a'];
+  const cases = [];
+  const addCase = (name, document, expected) => cases.push({ name, document, expected });
+  for (const token of tokens) {
+    for (const [kind, literal, canonicalOther] of [
+      ['opening', '<' + token + '>', '</' + token + '>'],
+      ['closing', '</' + token + '>', '<' + token + '>'],
+    ]) {
+      const documentFor = (variant) => kind === 'opening'
+        ? PACT_MEMORY_START + '\n## Pinned Context\n### One\n' + variant + '\n' + T + T + T + '\n### Two\n' + T + T + T + '\n' + canonicalOther + '\n' + PACT_MEMORY_END + '\n'
+        : PACT_MEMORY_START + '\n## Pinned Context\n### One\n' + canonicalOther + '\n' + T + T + T + '\n### Two\n' + T + T + T + '\n' + variant + '\n' + PACT_MEMORY_END + '\n';
+      const seenPositive = new Set();
+      for (let pos = 0; pos < literal.length; pos += 1) {
+        const original = literal[pos];
+        if (original < 'a' || original > 'z') continue;
+        const equivalents = foldClasses[original] || [original, original.toUpperCase()];
+        for (const replacement of equivalents) {
+          const variant = literal.slice(0, pos) + replacement + literal.slice(pos + 1);
+          if (seenPositive.has(variant)) continue;
+          seenPositive.add(variant);
+          const codePoint = 'U+' + replacement.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+          addCase(kind + '-' + token + '-pos' + pos + '-' + codePoint, documentFor(variant), ['found', 2]);
+        }
+      }
+      // Near misses: Unicode fold characters that Python does not admit for
+      // this literal (for example Kelvin sign for an s, long s for an i, or
+      // dotless/dotted I for a non-i). Recognition must not be overbroad.
+      for (let pos = 0; pos < literal.length; pos += 1) {
+        const original = literal[pos];
+        if (original < 'a' || original > 'z') continue;
+        const equivalents = foldClasses[original] || [original, original.toUpperCase()];
+        for (const special of specialFoldCodePoints) {
+          if (equivalents.includes(special)) continue;
+          const variant = literal.slice(0, pos) + special + literal.slice(pos + 1);
+          assert.ok(!seenPositive.has(variant), 'negative fold character must not be one of the positive variants');
+          const codePoint = 'U+' + special.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+          // A rejected opener leaves the following backtick fence active (one
+          // real pin); a rejected closer leaves the HTML block open through
+          // the managed markers (no visible pin section).
+          addCase('negative-' + kind + '-' + token + '-pos' + pos + '-' + codePoint, documentFor(variant), kind === 'opening' ? ['found', 1] : ['not_found', null]);
+        }
+      }
+    }
+  }
+  assert.equal(cases.filter((entry) => !entry.name.startsWith('negative-')).length, 60, 'every opening and closing token position and its Python-equivalent choices are exercised');
+  assert.equal(cases.filter((entry) => entry.name.startsWith('negative-')).length, 168, 'every non-equivalent special fold character at every letter position is a negative control');
+  // Pin the cold-lane counterexamples explicitly, not only by oracle round-trip.
+  const cold = '\x3C!-- PACT_MEMORY_START -->\n## Pinned Context\n### One\n<scr\u0130pt>\n' + T + T + T + '\n### Two\n' + T + T + T + '\n</script>\n\x3C!-- PACT_MEMORY_END -->\n';
+  assert.deepEqual(bestEffortPinState(cold), { state: 'found', count: 2 }, 'U+0130 in the script opener must be recognized as the pinned type-1 HTML start');
+  assert.deepEqual(bestEffortPinState('<scr\u0130pt>\n## Pinned Context\n### One\n</scr\u0130pt>\n'), { state: 'not_found', count: null }, 'exotic opening and closing hide the no-marker section exactly like pinned Python');
+  const oracle = runPinnedPinStateOracle(cases);
+  for (let index = 0; index < cases.length; index += 1) {
+    const { name, document, expected } = cases[index];
+    assert.deepEqual(oracle[index], expected, 'real pinned _pin_state verdict for ' + name + ': ' + JSON.stringify(document));
+    assert.deepEqual(bestEffortPinState(document), { state: expected[0], count: expected[1] }, 'JS pin-state parity for ' + name);
+  }
+});
+
+test('pin_state_deterministic_unicode_mixed_line_corpus_matches_real_pinned_oracle', () => {
+  const pool = [
+    PACT_MEMORY_START, PACT_MEMORY_END, PINNED_START_MARKER, PINNED_END_MARKER, PACT_MANAGED_START, PACT_MANAGED_END,
+    '## Pinned Context', '## Pinned Context\u00a0', '## Other', '### Pin A', '### Pin B', '### Hidden?', '### ', '',
+    '- bullet', '  - nested', '1. ordered', 'plain prose', '   ### indented3?', '\t### tab', T + T + T, T + T + T + 'md', '~~~', '~~~md',
+    '<script>', '</script>', '<pre>', '</pre>', '<STYLE>', '</STYLE>', '<TeXtArEa>', '</TeXtArEa>',
+    '<scr\u0130pt>', '</scr\u0130pt>', '<scr\u0131pt>', '</scr\u0131pt>', '<SCR\u0130PT>', '</SCR\u0130PT>',
+    '<\u017fcript>', '</\u017fcript>', '<\u017fCR\u0130PT>', '</\u017fCR\u0130PT>', '<\u017fTYLE>', '</\u017fTYLE>',
+    '<sCr\u0131Pt>', '</sCr\u0131Pt>', '<scr\u0130Pt>', '</scr\u0130Pt>',
+    '<\u212acript>', '</\u212acript>', '<s\u017fript>', '</s\u017fript>', '<\u0130cript>', '</\u0130cript>',
+    '<!-- comment -->', '<!--', '-->', '<?x?>', '<?', '?>', '<!DOCTYPE', '<!D', '<!A', '>', '<![CDATA[', ']]>', '<!\u0130', '<!\u017f', '<!\u212a',
+    '    ' + PACT_MEMORY_START, '> ' + PACT_MEMORY_START, T + PACT_MEMORY_START + T, '\x3C!-- PACT_ROUTING_START -->', '\x3C!-- SESSION_END -->',
+  ];
+  const cases = [];
+  let seed = 0x5eedc0de;
+  const nextRandom = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+  for (let index = 0; index < 180; index += 1) {
+    const count = 4 + (nextRandom() % 24);
+    const lines = [];
+    for (let row = 0; row < count; row += 1) lines.push(pool[nextRandom() % pool.length]);
+    const separator = nextRandom() % 5 === 0 ? '\r\n' : '\n';
+    cases.push({ name: 'deterministic-unicode-corpus-' + index, document: lines.join(separator) + (nextRandom() % 2 ? separator : '') });
+  }
+  assert.equal(cases.length, 180);
+  // Add structured marker documents alongside the random mixtures so the corpus
+  // also exercises positive found verdicts with exotic type-1 tokens.
+  cases.push({
+    name: 'deterministic-unicode-corpus-structured-found-dotless-capital-i',
+    document: PACT_MEMORY_START + '\n## Pinned Context\n### One\n<scr\u0130pt>\n' + T + T + T + '\n### Two\n' + T + T + T + '\n</script>\n' + PACT_MEMORY_END + '\n',
+  });
+  cases.push({
+    name: 'deterministic-unicode-corpus-structured-found-long-s-and-unicode-i-closing',
+    document: PACT_MEMORY_START + '\n## Pinned Context\n### One\n### Two\n<\u017fCR\u0130PT>\n## Other\n</scr\u0131pt>\n### Three\n' + PACT_MEMORY_END + '\n',
+  });
+  assert.ok(new Set(cases.map((entry) => entry.document)).size > 150, 'deterministic corpus is varied rather than repeating one fixture');
+  const oracle = runPinnedPinStateOracle(cases);
+  const verdicts = new Set();
+  for (let index = 0; index < cases.length; index += 1) {
+    const { name, document } = cases[index];
+    const expected = { state: oracle[index][0], count: oracle[index][1] };
+    verdicts.add(JSON.stringify(expected));
+    assert.deepEqual(bestEffortPinState(document), expected, 'pin-state Unicode corpus parity mismatch for ' + name + ': ' + JSON.stringify(document));
+  }
+  assert.ok(verdicts.size >= 3, 'the corpus must exercise multiple pinned outcomes, saw ' + JSON.stringify([...verdicts]));
 });
 
  // ── A16: the real JS client talks to the pinned Python resolver ────────────

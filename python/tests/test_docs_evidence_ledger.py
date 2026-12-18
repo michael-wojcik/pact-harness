@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1543  # current-tree pin: Round-22 hermetic collection re-measured 1543 tests (Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
+P8_COLLECTED = 1543  # current-tree pin: Round-23 hermetic collection re-measured 1543 tests (Round-22 measured 1543; Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
