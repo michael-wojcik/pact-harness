@@ -1740,7 +1740,7 @@ child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
 with open(parent_pid_path, "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
 subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(60)
+time.sleep(600)
 """
 
 _LINGERING_PARENT_SOURCE = """import os, subprocess, sys, time
@@ -1766,10 +1766,23 @@ print("parent-finished", flush=True)
 """
 
 
+
+_PIPE_HOLDER_PARENT_SOURCE = """import os, subprocess, sys, time
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path, "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+# Deliberately inherit stdout/stderr pipes into a detached new-session writer.
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, start_new_session=True)
+deadline = time.monotonic() + 600.0
+while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
+    time.sleep(0.005)
+print("parent-finished", flush=True)
+"""
+
 def _owned_tree_scripts(base: Path) -> dict[str, Path]:
     base.mkdir(parents=True, exist_ok=True)
     scripts = {}
-    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE), ("detached_parent.py", _DETACHED_PARENT_SOURCE)):
+    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE), ("detached_parent.py", _DETACHED_PARENT_SOURCE), ("pipe_holder_parent.py", _PIPE_HOLDER_PARENT_SOURCE)):
         script = base / name
         script.write_text(source, encoding="utf-8")
         scripts[name] = script
@@ -1855,21 +1868,33 @@ def _archived_runner_ownership_namespace(scratch: Path) -> dict:
 
 
 @contextmanager
-def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, startup_timeout: float = 90.0):
-    """Delay the timeout window until both fresh stub interpreters are live.
+def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, startup_timeout: float = 90.0, force_wait_for: Path | None = None):
+    """Delay the production timeout window until both fresh stub interpreters are live.
 
-    _run_owned_process calls communicate(timeout=...) only after Popen returns.
-    Under CPU contention two Python interpreter startups can take longer than a
-    short timeout, so this test-only Popen wrapper waits for the parent pid,
-    child pid, and first writer tick before returning the real process.  The
-    production timeout then exercises real SIGTERM/SIGKILL cleanup instead of
-    racing interpreter startup.  Production code is not patched.
+    Test-only Popen interception wraps ONLY the stubborn_parent.py stub command,
+    never ps snapshots or production internals.  It waits for the parent pid,
+    child pid, and first writer tick before returning the real Popen; production
+    timeout cleanup then exercises real anchored SIGTERM/SIGKILL supervision.
+    No Popen.poll/wait/reap occurs during readiness.  If readiness itself fails,
+    the disposable test group is killed through its still-unreaped leader and
+    reaped only here in the test helper.  Natural stub lifetime (600s) exceeds
+    the bounded 90s readiness window so a slow-start failure cannot masquerade
+    as natural parent exit.
+
+    force_wait_for is an optional never-created sentinel used by the dedicated
+    readiness-failure regression; it keeps the stub live until the wrapper
+    bound expires and proves failure cleanup also removes its child writer.
     """
     real_popen = subprocess.Popen
     ready_state = {"ready_at": None}
 
     def ready_popen(*args, **kwargs):
+        argv = args[0] if args else kwargs.get("args")
+        is_target = isinstance(argv, (list, tuple)) and any(str(part).endswith("stubborn_parent.py") for part in argv)
+        if not is_target:
+            return real_popen(*args, **kwargs)
         proc = real_popen(*args, **kwargs)
+        ready_state["proc"] = proc
         try:
             deadline = time.monotonic() + startup_timeout
             while True:
@@ -1879,24 +1904,26 @@ def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_
                 except (OSError, ValueError):
                     child_ready = parent_ready = False
                 tick_ready = _tick_value(tick_path) is not None
-                if child_ready and parent_ready and tick_ready:
+                if child_ready and parent_ready and tick_ready and (force_wait_for is None or force_wait_for.exists()):
                     ready_state["ready_at"] = time.monotonic()
                     return proc
-                if proc.poll() is not None:
-                    raise AssertionError("stub parent exited before parent, child, and tick were ready")
                 if time.monotonic() >= deadline:
                     raise AssertionError("stub parent/child readiness exceeded %.1fs" % startup_timeout)
                 time.sleep(0.01)
         except BaseException:
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
-                    proc.wait(timeout=15.0)
-                except subprocess.TimeoutExpired:
-                    pass
+            # Test-only disposable fixture: this Popen is fresh, was not polled,
+            # and its leader is still unreaped (live or zombie).  Therefore the
+            # fixture-owned PGID cannot have been recycled; SIGKILL only this
+            # disposable group, then reap the leader here (never in production).
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                _, status = os.waitpid(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+            except ChildProcessError:
+                pass
             raise
 
     with monkeypatch.context() as patch:
@@ -1939,39 +1966,77 @@ def test_archived_runner_reaps_stubborn_owned_group_members_on_timeout_and_norma
         _force_cleanup_owned_pidfiles(timeout_pid, timeout_parent_pid, linger_pid, linger_parent_pid)
 
 
-def test_stop_owned_process_reaps_in_group_lingerer_but_reports_true_for_detached_new_session_writer(tmp_path):
+def _observe_zombie_without_reaping(proc: subprocess.Popen, timeout: float = 120.0) -> None:
+    """Wait until the fixture leader exits while deliberately leaving it unreaped."""
+    waitid = getattr(os, "waitid", None)
+    assert waitid is not None and hasattr(os, "WNOWAIT")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if status is not None:
+            assert proc.returncode is None
+            return
+        time.sleep(0.01)
+    raise AssertionError("fixture leader did not exit while unreaped")
+
+
+def _dispose_disposable_test_process(proc: subprocess.Popen | None) -> None:
+    """Kill/reap a fresh unreaped fixture leader only; never called by production."""
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(proc.pid, 0)
+    except ChildProcessError:
+        pass
+
+
+def test_stop_owned_process_uses_verified_zombie_anchor_and_ignores_detached_new_session_writer(tmp_path):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     attached_pid, attached_tick, attached_parent = tmp_path / "attached-child.pid", tmp_path / "attached-ticks.txt", tmp_path / "attached-parent.pid"
     detached_pid, detached_tick, detached_parent = tmp_path / "detached-child.pid", tmp_path / "detached-ticks.txt", tmp_path / "detached-parent.pid"
+    attached = detached = None
     try:
-        # An already-exited leader can still own a group with a stubborn member.
+        # The leader has exited (zombie) and is deliberately left unreaped as
+        # the verified identity anchor for its still-live same-group writer.
         attached = subprocess.Popen(_owned_tree_args(scripts, "lingering_parent.py", attached_pid, attached_tick, attached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        assert attached.wait(timeout=120) == 0
+        _observe_zombie_without_reaping(attached)
+        attached_anchor = receipts._capture_leader_anchor(attached)
+        assert attached_anchor["pid"] == attached_anchor["pgid"] == attached.pid and attached_anchor["start"]
         attached_child = int(attached_pid.read_text(encoding="utf-8"))
         assert int(attached_parent.read_text(encoding="utf-8")) == attached.pid
         attached_before = _wait_for_tick(attached_tick)
         assert _pid_alive(attached_child) and os.getpgid(attached_child) == attached.pid
-        assert receipts._stop_owned_process(attached) is True
+        assert receipts._stop_owned_process(attached, attached_anchor) is True
         assert _wait_dead(attached_child)
         stopped_value = _tick_value(attached_tick)
         assert stopped_value is not None and stopped_value >= attached_before
         time.sleep(0.12)
         assert _tick_value(attached_tick) == stopped_value
+        assert attached.wait(timeout=15.0) == 0
 
         # A setsid/start_new_session descendant is outside that owned group.
         detached = subprocess.Popen(_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        assert detached.wait(timeout=120) == 0
+        _observe_zombie_without_reaping(detached)
+        detached_anchor = receipts._capture_leader_anchor(detached)
+        assert detached_anchor["pid"] == detached_anchor["pgid"] == detached.pid and detached_anchor["start"]
         detached_writer = int(detached_pid.read_text(encoding="utf-8"))
         assert int(detached_parent.read_text(encoding="utf-8")) == detached.pid
         assert detached_writer != detached.pid
         detached_before = _wait_for_tick(detached_tick)
         assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
-        # Cleanup truthfully reports the owned group gone; the new-session
-        # writer remains alive and keeps writing after that True return.
-        assert receipts._stop_owned_process(detached) is True
+        # Only the owned group (verified exited zombie, no live in-group member)
+        # is gone; the new-session writer is untouched and keeps writing.
+        assert receipts._stop_owned_process(detached, detached_anchor) is True
+        assert detached.wait(timeout=15.0) == 0
         assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
         assert _wait_tick_changes(detached_tick, detached_before), "detached writer did not continue beyond the owned-group cleanup return"
     finally:
+        _dispose_disposable_test_process(attached)
+        _dispose_disposable_test_process(detached)
         _cleanup_owned_pidfiles(attached_pid, attached_parent, detached_pid, detached_parent)
 
 
@@ -1993,7 +2058,6 @@ def test_archived_runner_normal_exit_does_not_observe_detached_new_session_write
         assert parent_pid != detached_writer
         before = _wait_for_tick(detached_tick)
         assert not _pid_alive(parent_pid)
-        assert namespace["_group_alive"](parent_pid) is False
         assert _pid_alive(detached_writer) and os.getpgid(detached_writer) == detached_writer
         assert _wait_tick_changes(detached_tick, before), "detached writer outside the owned group kept writing after normal runner return"
     finally:
@@ -2034,23 +2098,32 @@ def test_unconfirmed_owned_group_death_is_never_masked_and_preserves_producer_sc
         assert kept.is_dir() and (kept / "live-writer-marker.txt").read_text(encoding="utf-8") == "preserved\n"
     finally:
         shutil.rmtree(kept)
-    # Force the ownership probe to report live members after real TERM/KILL.
-    real_group_alive = receipts._group_alive
+    # Fresh snapshots continue to report a live anchored member after the real
+    # TERM/KILL signals, so verification cannot authorize final reap/success.
+    real_snapshot = receipts._owned_group_snapshot
+    def snapshot_with_survivor(proc, anchor):
+        info = dict(real_snapshot(proc, anchor))
+        info["leader_exited"] = False
+        info["live_members"] = [{"pid": anchor["pgid"], "pgid": anchor["pgid"], "state": "S"}]
+        return info
     try:
         with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
-            monkeypatch.setattr(receipts, "_group_alive", lambda pgid: True)
+            monkeypatch.setattr(receipts, "_owned_group_snapshot", snapshot_with_survivor)
             with pytest.raises(receipts.ProcessCleanupError) as caught:
                 receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=0.5, timeout_grace=0.02, hard_timeout=0.03)
             elapsed = time.monotonic() - ready["ready_at"]
+        # The disposable leader was SIGKILLed but deliberately left unreaped
+        # by the failed fail-closed call; the owning test fixture reaps it.
+        ready["proc"].wait(timeout=15.0)
         message = str(caught.value)
-        assert "timed out after 0.5s" in message and "owned process-group cleanup failed" in message
+        assert "timed out after 0.5s" in message and "anchored owned process-group cleanup failed" in message
         assert 0.5 <= elapsed < 30.0
         assert not isinstance(caught.value, receipts.OwnedProcessTimeout)
         child_pid = int(pid_path.read_text(encoding="utf-8"))
         parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
         assert _wait_dead(child_pid) and _wait_dead(parent_pid)
     finally:
-        monkeypatch.setattr(receipts, "_group_alive", real_group_alive)
+        monkeypatch.setattr(receipts, "_owned_group_snapshot", real_snapshot)
         _force_cleanup_owned_pidfiles(pid_path, parent_pid_path)
     # A producer reporting unconfirmed death must not let the scratch context
     # run rmtree; the original ProcessCleanupError propagates with the path.
@@ -2079,7 +2152,10 @@ def test_inner_cleanup_failure_exit_code_and_producer_preserve_scratch(tmp_path,
     namespace = _archived_runner_ownership_namespace(scratch)
     namespace["PROJECT"] = scratch
     namespace["main"] = lambda: namespace["run"]([sys.executable, "-c", "pass"], timeout=5.0) and None
+    real_inner_stop = namespace["_stop_owned_process"]
     def unconfirmed_inner(*args, **kwargs):
+        assert real_inner_stop(*args, **kwargs) is True
+        assert args[0].wait(timeout=10.0) == 0
         raise namespace["ProcessCleanupError"]("simulated unreaped inner descendant")
     namespace["_stop_owned_process"] = unconfirmed_inner
     assert namespace["_main_exit_code"]() == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
@@ -2128,8 +2204,9 @@ def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_
             assert len(keys) == 13 and "GH_TELEMETRY" not in keys
             assert "processTreeSupervised" not in rec["stateDiff"]
             assert rec["stateDiff"]["processGroupSupervised"] is True
+            assert rec["stateDiff"]["processGroupAnchoring"] == "identity_anchored_non_reaping_unreaped_leader"
             assert rec["stateDiff"]["processGroupScope"] == receipts.OWNED_PROCESS_GROUP_SCOPE
-            assert any("fresh producer-owned session/process group" in item and "setsid/start_new_session" in item for item in rec["limitations"])
+            assert any("identity-anchored and non-reaping" in item and "setsid/start_new_session" in item for item in rec["limitations"])
             assert all("non-L8 probes set GH_TELEMETRY" not in item for item in rec["limitations"])
         else:
             non_l8 += 1
@@ -2137,8 +2214,9 @@ def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_
             assert any("set GH_TELEMETRY=false for real gh readiness invocations only" in item for item in rec["limitations"])
             assert "processTreeSupervised" not in rec["stateDiff"]
             assert rec["stateDiff"]["processGroupSupervised"] is True
+            assert rec["stateDiff"]["processGroupAnchoring"] == "identity_anchored_non_reaping_unreaped_leader"
             assert rec["stateDiff"]["processGroupScope"] == receipts.OWNED_PROCESS_GROUP_SCOPE
-            assert any("each command's fresh owned session/process group" in item and "setsid/start_new_session" in item for item in rec["limitations"])
+            assert any("identity-anchored and non-reaping" in item and "setsid/start_new_session" in item for item in rec["limitations"])
             raw = _read_json(fresh_root / "raw" / rec["receiptId"] / "runner-stdout.txt")
             assert raw["environment"]["envKeys"] == keys and "GH_TELEMETRY" in raw["environment"]["envKeys"]
             # The assertion is about supervision and truthful recorded state, not
@@ -2179,3 +2257,123 @@ def test_producer_owned_process_reaps_stubborn_group_members_on_timeout_and_norm
         assert linger_tick.read_text(encoding="utf-8") == linger_before
     finally:
         _force_cleanup_owned_pidfiles(timeout_pid, timeout_parent_pid, linger_pid, linger_parent_pid)
+
+
+# --- Round-14: identity-anchored non-reaping supervision regressions ---
+
+
+def test_stub_readiness_failure_reaps_disposable_group_without_poll_or_orphan(tmp_path, monkeypatch):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    pid_path, tick_path, parent_pid_path = tmp_path / "child.pid", tmp_path / "ticks.txt", tmp_path / "parent.pid"
+    never_ready = tmp_path / "readiness-sentinel-that-is-never-created"
+    with pytest.raises(AssertionError, match="readiness exceeded"):
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, startup_timeout=6.0, force_wait_for=never_ready) as ready:
+            receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=120.0, timeout_grace=0.5, hard_timeout=2.0)
+    # The wrapper never called Popen.poll/wait during readiness.  Its failure
+    # path killed the disposable group through the still-unreaped fixture
+    # leader and then reaped that leader; the child writer must also be gone.
+    assert ready["proc"].returncode == -signal.SIGKILL
+    parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+    child_pid = int(pid_path.read_text(encoding="utf-8"))
+    assert parent_pid > 0 and child_pid > 0 and parent_pid != child_pid
+    assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    before = _tick_value(tick_path)
+    assert before is not None
+    time.sleep(0.12)
+    assert _tick_value(tick_path) == before
+
+
+def test_cold_unrelated_live_victim_group_is_never_signalled_without_current_verified_anchor(tmp_path, monkeypatch):
+    victim = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        assert os.getpgid(victim.pid) == victim.pid
+        namespace = _archived_runner_ownership_namespace(tmp_path)
+        class Foreign:
+            pid = victim.pid
+            returncode = None
+        class AlreadyReaped:
+            pid = victim.pid
+            returncode = -9
+        calls = []
+        def spy(pgid, sig):
+            calls.append((pgid, int(sig)))
+            raise AssertionError("numeric PGID signal attempted without a valid current anchor")
+        with monkeypatch.context() as patch:
+            patch.setattr(receipts.os, "killpg", spy)
+            anchor = receipts._capture_leader_anchor(victim)
+            assert anchor["pid"] == anchor["pgid"] == victim.pid and anchor["start"]
+            for stop, error_type in ((receipts._stop_owned_process, receipts.ProcessCleanupError), (namespace["_stop_owned_process"], namespace["ProcessCleanupError"])):
+                with pytest.raises(error_type, match="without a positively captured"):
+                    stop(Foreign())
+                with pytest.raises(error_type, match="identity mismatch"):
+                    stop(Foreign(), {"pid": victim.pid, "pgid": victim.pid, "start": "deliberately-wrong-start-token"})
+                with pytest.raises(error_type, match="was reaped"):
+                    stop(AlreadyReaped(), anchor)
+            assert calls == [], "a foreign numeric group received a signal"
+        assert victim.poll() is None and _pid_alive(victim.pid), "the unrelated live victim was harmed"
+    finally:
+        victim.kill()
+        victim.wait(timeout=15.0)
+
+
+def test_unavailable_snapshot_fails_closed_without_signal_and_verified_anchor_then_cleans_real_group(tmp_path, monkeypatch):
+    proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    anchor = None
+    try:
+        anchor = receipts._capture_leader_anchor(proc)
+        calls = []
+        def forbidden_signal(pgid, sig):
+            calls.append((pgid, int(sig)))
+            raise AssertionError("must not signal when the fresh snapshot is unavailable")
+        with monkeypatch.context() as patch:
+            patch.setattr(receipts, "_read_process_snapshot", lambda: (None, "simulated ps snapshot unavailable"))
+            patch.setattr(receipts.os, "killpg", forbidden_signal)
+            with pytest.raises(receipts.ProcessCleanupError, match="cannot verify anchored owned group.*no numeric signal sent"):
+                receipts._stop_owned_process(proc, anchor, grace=0.1, hard_timeout=0.2)
+            assert calls == []
+        # Restoring a real snapshot allows the normal anchored cleanup path.
+        assert proc.poll() is None
+        assert receipts._stop_owned_process(proc, anchor, grace=0.3, hard_timeout=2.0) is True
+        assert proc.wait(timeout=15.0) < 0  # terminated by the anchored cleanup signal
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=15.0)
+
+
+def test_anchored_supervisor_preserves_large_output_unicode_replacement_partial_timeout_and_pipe_holders(tmp_path):
+    env = dict(os.environ)
+    large = receipts._run_owned_process([sys.executable, "-I", "-c", "import sys; sys.stdout.write('x' * 1500000); sys.stderr.write('done-err'); sys.exit(7)"], cwd=tmp_path, env=env, timeout=20.0)
+    assert large.returncode == 7 and len(large.stdout) == 1500000 and set(large.stdout) == {"x"} and large.stderr == "done-err"
+    replaced = receipts._run_owned_process([sys.executable, "-I", "-c", "import sys; sys.stdout.buffer.write(bytes([97,255,98]))"], cwd=tmp_path, env=env, timeout=20.0)
+    assert replaced.returncode == 0 and replaced.stdout == "a�b" and replaced.stderr == ""
+    partial_code = "import sys, time; sys.stdout.buffer.write('hello-☃'.encode('utf-8') + bytes([10])); sys.stdout.buffer.flush(); sys.stderr.write('err-part'); sys.stderr.flush(); time.sleep(60)"
+    started = time.monotonic()
+    with pytest.raises(receipts.OwnedProcessTimeout) as caught:
+        receipts._run_owned_process([sys.executable, "-I", "-c", partial_code], cwd=tmp_path, env=env, timeout=4.0, timeout_grace=0.2, hard_timeout=2.0)
+    elapsed = time.monotonic() - started
+    assert caught.value.timeout == 4.0 and caught.value.stdout == "hello-☃\n" and caught.value.stderr == "err-part"
+    assert 4.0 <= elapsed < 20.0
+
+    # A detached new-session descendant that inherits stdout/stderr keeps the
+    # pipes open beyond the leader exit.  Cleanup only claims the owned group,
+    # so supervised capture must surface a bounded timeout, never a false pass.
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    holder_pid, holder_tick, holder_parent = tmp_path / "holder-child.pid", tmp_path / "holder-ticks.txt", tmp_path / "holder-parent.pid"
+    try:
+        started = time.monotonic()
+        with pytest.raises(receipts.OwnedProcessTimeout) as held:
+            receipts._run_owned_process(_owned_tree_args(scripts, "pipe_holder_parent.py", holder_pid, holder_tick, holder_parent), cwd=tmp_path, env=env, timeout=3.0, timeout_grace=0.2, hard_timeout=2.0)
+        elapsed = time.monotonic() - started
+        assert held.value.timeout == 3.0 and held.value.stdout == "parent-finished\n" and held.value.stderr == ""
+        assert 3.0 <= elapsed < 20.0
+        writer_pid = int(holder_pid.read_text(encoding="utf-8"))
+        parent_pid = int(holder_parent.read_text(encoding="utf-8"))
+        assert writer_pid != parent_pid and not _pid_alive(parent_pid)
+        before = _wait_for_tick(holder_tick)
+        assert _pid_alive(writer_pid) and os.getpgid(writer_pid) == writer_pid
+        assert _wait_tick_changes(holder_tick, before, timeout=15.0), "detached pipe holder stopped ticking unexpectedly"
+    finally:
+        _cleanup_owned_pidfiles(holder_pid, holder_parent)

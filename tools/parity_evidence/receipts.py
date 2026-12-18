@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from . import archive, frozen_fixture
@@ -523,7 +524,7 @@ def audit_receipts(root: Path) -> dict:
 # The archived runner is deliberately a single self-contained source payload:
 # its exact executed bytes are what archive/scripts/<sha256> retains.
 PROBE_RUNNER = r'''#!/usr/bin/env python3
-import sys, os, json, subprocess, time, hashlib, signal
+import sys, os, json, subprocess, time, hashlib, signal, threading, shutil
 from pathlib import Path
 
 LANE, OLD_ID, WT, SCRATCH = sys.argv[1:5]
@@ -533,13 +534,15 @@ ENV_KEYS = sorted(os.environ.keys())
 COMMANDS = []
 RESULTS = {}
 
-# Each command owns a fresh session/process group whose id is the leader pid.
-# The producer likewise owns this runner in an outer process group. On SIGTERM
-# we clean up the active owned command group before exiting; on normal return
-# we confirm that the owned process group has no remaining members before the
-# producer may remove scratch. This is group-scoped supervision only: a
-# descendant that calls setsid/start_new_session leaves the owned group and is
-# neither observed nor guaranteed killed by this portable group-only cleanup.
+# Each command runs in a fresh session/process group whose id is the leader
+# pid. Supervision is identity-anchored and non-reaping: the unreaped leader
+# (live or zombie) holds the numeric PGID allocation while C-locale ps
+# snapshots revalidate pid==pgid and the captured start token. The numeric
+# group is signalled only immediately after positive fresh revalidation, and
+# Popen.wait reaps only after a verified snapshot shows an exited/zombie leader
+# and no live group members. Unverifiable/revoked ownership fails closed.
+# A descendant that calls setsid/start_new_session leaves the owned group and
+# is neither observed nor guaranteed killed by this portable anchoring.
 class OwnedProcessTimeout(RuntimeError):
     def __init__(self, argv, timeout, stdout, stderr):
         super().__init__("command %r timed out after %ss" % (list(argv), timeout))
@@ -551,74 +554,252 @@ class ProcessCleanupError(RuntimeError):
 class _OwnedTermination(BaseException):
     pass
 
-def _group_alive(pgid):
+def _read_process_snapshot():
+    """Return (rows, error) from C-locale ps; any uncertainty is fail-closed."""
+    ps = shutil.which("ps") or "/bin/ps"
+    child_env = dict(os.environ)
+    child_env["LC_ALL"] = "C"
+    child_env["LANG"] = "C"
     try:
-        os.killpg(pgid, 0)
-        return True
+        cp = subprocess.run([ps, "-axo", "pid=,ppid=,pgid=,stat=,lstart="],
+                            capture_output=True, text=True, timeout=5.0, env=child_env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, "process snapshot unavailable: %s" % (exc,)
+    if cp.returncode != 0:
+        return None, "process snapshot exited %s: %s" % (cp.returncode, (cp.stderr or "").strip()[:200])
+    rows = []
+    seen = set()
+    for line in (cp.stdout or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.strip().split(None, 4)
+        if len(parts) != 5:
+            return None, "malformed process snapshot row"
+        pid_s, ppid_s, pgid_s, state, start = parts
+        try:
+            pid, ppid, pgid = int(pid_s), int(ppid_s), int(pgid_s)
+        except ValueError:
+            return None, "non-numeric pid/ppid/pgid in process snapshot"
+        start = " ".join(start.split())
+        if pid <= 0 or pgid <= 0 or not state or not start:
+            return None, "incomplete process identity in snapshot"
+        if pid in seen:
+            return None, "duplicate pid %d in process snapshot" % pid
+        seen.add(pid)
+        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid, "state": state, "start": start})
+    if not rows:
+        return None, "empty process snapshot"
+    return rows, None
+
+
+def _capture_leader_anchor(p):
+    """Capture pid==pgid==leader plus its start token while Popen is unreaped."""
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader was already reaped before its identity was anchored")
+    rows, error = _read_process_snapshot()
+    if error is not None:
+        raise ProcessCleanupError("cannot verify owned leader identity before reaping: %s" % error)
+    matches = [row for row in rows if row["pid"] == p.pid]
+    if len(matches) != 1:
+        raise ProcessCleanupError("owned unreaped leader pid %d is absent or ambiguous in process snapshot" % p.pid)
+    leader = matches[0]
+    if leader["pgid"] != p.pid or not leader["start"]:
+        raise ProcessCleanupError("pid %d is not verified as the fresh session/process-group leader (pgid=%d, start=%r)" % (p.pid, leader["pgid"], leader["start"]))
+    return {"pid": p.pid, "pgid": p.pid, "start": leader["start"]}
+
+
+def _owned_group_snapshot(p, anchor):
+    """Freshly verify an anchor while its leader is still unreaped; no numeric signal here."""
+    if not isinstance(anchor, dict) or anchor.get("pid") != p.pid or anchor.get("pgid") != p.pid or not anchor.get("start"):
+        raise ProcessCleanupError("refusing owned-group operation without a positively captured matching leader anchor")
+    if anchor["pgid"] <= 1 or anchor["pgid"] == os.getpgrp():
+        raise ProcessCleanupError("refusing numeric signalling of supervisor/invalid group %d" % anchor["pgid"])
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader pid %d was reaped; its numeric group identity is revoked and never signalled" % p.pid)
+    rows, error = _read_process_snapshot()
+    if error is not None:
+        raise ProcessCleanupError("cannot verify anchored owned group %d: %s; no numeric signal sent" % (anchor["pgid"], error))
+    leaders = [row for row in rows if row["pid"] == anchor["pid"]]
+    if len(leaders) != 1:
+        raise ProcessCleanupError("anchored leader pid %d is absent or ambiguous; ownership revoked, no numeric signal sent" % anchor["pid"])
+    leader = leaders[0]
+    if leader["pgid"] != anchor["pgid"] or leader["start"] != anchor["start"]:
+        raise ProcessCleanupError("anchored leader identity mismatch for pid %d (pgid=%d, start=%r != %r); ownership revoked" % (anchor["pid"], leader["pgid"], leader["start"], anchor["start"]))
+    live_members = [row for row in rows if row["pgid"] == anchor["pgid"] and row["pid"] != anchor["pid"] and not row["state"].startswith("Z")]
+    return {"leader": leader, "leader_exited": leader["state"].startswith("Z"), "live_members": live_members}
+
+
+def _signal_anchored_group(p, anchor, sig):
+    """Signal a numeric PGID only immediately after positive fresh anchor verification."""
+    info = _owned_group_snapshot(p, anchor)
+    if info["leader_exited"] and not info["live_members"]:
+        return info
+    try:
+        os.killpg(anchor["pgid"], sig)
     except ProcessLookupError:
-        return False
-    except PermissionError:
+        pass
+    except PermissionError as exc:
+        raise ProcessCleanupError("permission denied signalling anchored owned group %d; cleanup unverified" % anchor["pgid"]) from exc
+    return info
+
+
+def _stop_owned_process(p: subprocess.Popen, anchor: dict | None = None, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
+    """Terminate an anchored owned group while its leader is still unreaped.
+
+    The Popen child is never polled or waited by this helper.  Its unreaped pid
+    (live or zombie) holds the numeric PGID allocation, and fresh C-locale ps
+    snapshots must match pid==pgid and the captured start token before any
+    numeric group signal.  Returning True is allowed only after a fresh
+    snapshot shows the leader exited/zombie and no live non-zombie group
+    members.  The caller alone may then Popen.wait.  Missing/mismatched
+    snapshots, an already-reaped/unanchored Popen, or survivors at the bound
+    raise ProcessCleanupError; numeric signalling is never authorized by an
+    unverified or revoked anchor.
+    """
+    info = _owned_group_snapshot(p, anchor)
+    if info["leader_exited"] and not info["live_members"]:
         return True
 
-def _stop_owned_process(p, grace=0.5, hard_timeout=3.0):
-    pgid = p.pid
-    def send(sig):
-        try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            pass
-    def drained(seconds):
+    def drained(seconds: float) -> bool:
         deadline = time.monotonic() + seconds
         while True:
-            if p.poll() is None:
-                remaining = deadline - time.monotonic()
-                if remaining > 0:
-                    try:
-                        p.wait(timeout=min(0.02, remaining))
-                    except subprocess.TimeoutExpired:
-                        pass
-                else:
-                    p.poll()
-            if p.poll() is not None and not _group_alive(pgid):
+            current = _owned_group_snapshot(p, anchor)
+            if current["leader_exited"] and not current["live_members"]:
                 return True
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.01)
-    if p.poll() is not None and not _group_alive(pgid):
-        return True
-    send(signal.SIGTERM)
+
+    _signal_anchored_group(p, anchor, signal.SIGTERM)
     if drained(grace):
         return True
-    send(signal.SIGKILL)
+    _signal_anchored_group(p, anchor, signal.SIGKILL)
     if drained(hard_timeout):
         return True
-    raise ProcessCleanupError("process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss)" % (pgid, grace, hard_timeout))
+    raise ProcessCleanupError("anchored owned process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss); ownership was reverified but cleanup is unverified" % (anchor["pgid"], grace, hard_timeout))
+
+
+def _leader_has_exited(p) -> bool:
+    """Observe leader exit without reaping it, so the zombie keeps the anchor."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is None or not hasattr(os, "WNOWAIT"):
+        raise ProcessCleanupError("os.waitid WNOWAIT is unavailable; cannot observe exit without reaping the ownership anchor")
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader pid %d was reaped before anchored supervision observed exit" % p.pid)
+    try:
+        status = waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError as exc:
+        raise ProcessCleanupError("cannot observe unreaped owned leader pid %d without reaping it" % p.pid) from exc
+    return status is not None
+
+
+def _output_text(sink) -> str:
+    return b"".join(tuple(sink["chunks"])).decode("utf-8", errors="replace")
+
+
+def _start_output_reader(stream, sink):
+    def drain():
+        try:
+            fd = stream.fileno()
+            while True:
+                block = os.read(fd, 65536)
+                if not block:
+                    break
+                sink["chunks"].append(block)
+        except (OSError, ValueError) as exc:
+            sink["error"] = str(exc)
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    return thread
+
+
+def _join_output_readers(threads, timeout: float) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            thread.join(remaining)
+    return all(not thread.is_alive() for thread in threads)
+
 
 def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
-    p = subprocess.Popen(argv, cwd=str(cwd), env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    def partial(value):
-        if value is None: return ""
-        return value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+    """Run one command under identity-anchored, non-reaping group supervision.
+
+    The fresh Popen leader is captured from ps while unreaped and observed via
+    waitid(WNOWAIT).  Its zombie remains the ownership anchor through cleanup;
+    only then may Popen.wait reap it.  There is no numeric killpg or
+    getpgid/killpg liveness probe after reaping or without a verified anchor.
+    Timeout/interruption/normal-exit cleanup failures raise ProcessCleanupError
+    so the producer preserves scratch.  Portable limits remain: descendants
+    that call setsid/start_new_session leave the owned group unobserved; ps or
+    waitid absence/failure is fail-closed; lstart granularity is coarse and
+    this is not pidfd/cgroup containment.  A detached descendant keeping the
+    stdout/stderr pipes open can prevent EOF and surface as a timeout, never a
+    false successful capture.
+    """
+    p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    out_sink = {"chunks": [], "error": None}
+    err_sink = {"chunks": [], "error": None}
+    readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+    started = time.monotonic()
+    deadline = started + timeout
     try:
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        out, err = partial(exc.stdout), partial(exc.stderr)
-        try:
-            _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
-        except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r timed out after %ss and owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
-        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+        anchor = _capture_leader_anchor(p)
+    except ProcessCleanupError as exc:
+        raise ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc)) from exc
+    except BaseException as exc:
+        raise ProcessCleanupError("command %r was interrupted during ownership capture (%s); refusing unanchored cleanup" % (list(argv), type(exc).__name__)) from exc
+
+    timed_out = False
+    try:
+        while True:
+            if _leader_has_exited(p):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            time.sleep(min(0.01, remaining))
     except BaseException as exc:
         try:
-            _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
+            _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+        try:
+            p.wait(timeout=hard_timeout)
+        except subprocess.TimeoutExpired as wait_exc:
+            raise ProcessCleanupError("command %r was interrupted and verified-group cleanup completed but leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
         raise
+
+    if timed_out:
+        out, err = _output_text(out_sink), _output_text(err_sink)
+        try:
+            _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+        try:
+            p.wait(timeout=hard_timeout)
+        except subprocess.TimeoutExpired as wait_exc:
+            raise ProcessCleanupError("command %r timed out and anchored group verification passed but final leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
+        _join_output_readers(readers, min(0.2, grace))
+        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+
     try:
-        _stop_owned_process(p, grace=grace, hard_timeout=hard_timeout)
+        _stop_owned_process(p, anchor, grace=0.5, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
-        raise ProcessCleanupError("command %r exited but owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
-    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+        raise ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+    try:
+        returncode = p.wait(timeout=hard_timeout)
+    except subprocess.TimeoutExpired as wait_exc:
+        raise ProcessCleanupError("command %r exited; anchored group verified empty but final leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
+    finished = _join_output_readers(readers, max(deadline - time.monotonic(), 0.05))
+    out, err = _output_text(out_sink), _output_text(err_sink)
+    if out_sink["error"] or err_sink["error"]:
+        raise RuntimeError("failed reading supervised command output after verified cleanup: %s" % (out_sink["error"] or err_sink["error"]))
+    if not finished:
+        raise OwnedProcessTimeout(argv, timeout, out, err)
+    return subprocess.CompletedProcess(argv, returncode, out, err)
 
 def run(argv, timeout=90):
     started = time.monotonic()
@@ -904,11 +1085,10 @@ RUNNER_BYTES = PROBE_RUNNER.encode("utf-8")
 RUNNER_SHA256 = hashlib.sha256(RUNNER_BYTES).hexdigest()
 # Kept in sync with the embedded _main_exit_code cleanup-failure return value.
 RUNNER_CLEANUP_FAILURE_EXIT = 86
-OWNED_PROCESS_GROUP_SCOPE = ("fresh owned session/process group only; descendants that call "
-                              "setsid/start_new_session are not observed or guaranteed killed")
+OWNED_PROCESS_GROUP_SCOPE = ("fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed")
 
 class OwnedProcessTimeout(RuntimeError):
-    """An owned producer command exceeded its bound; its owned process group was reaped."""
+    """An owned producer command exceeded its bound; its anchored group was verified gone before final reap."""
 
     def __init__(self, argv, timeout, stdout, stderr):
         super().__init__("command %r timed out after %ss" % (list(argv), timeout))
@@ -919,114 +1099,253 @@ class ProcessCleanupError(RuntimeError):
     """An owned process group could not be confirmed gone; scratch MUST NOT be removed."""
 
 
-def _group_alive(pgid: int) -> bool:
+def _read_process_snapshot():
+    """Return (rows, error) from C-locale ps; any uncertainty is fail-closed."""
+    ps = shutil.which("ps") or "/bin/ps"
+    child_env = dict(os.environ)
+    child_env["LC_ALL"] = "C"
+    child_env["LANG"] = "C"
     try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
-def _stop_owned_process(p: subprocess.Popen, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
-    """Terminate or kill as needed, reap the leader, and confirm the owned group is gone.
-
-    Ownership is scoped to the fresh session/process group created for ``p``
-    (its process-group id equals ``p.pid``). Members that remain in that group
-    are signalled and polled, including descendants still there after the
-    leader exits. A descendant that calls setsid/start_new_session leaves this
-    group; portable group-only signalling cannot observe or guarantee killing
-    it. Returning True means the leader is reaped and no live member remains in
-    the owned group, not that every arbitrary descendant is dead.
-
-    The leader is reaped while the group is polled. A cleanup failure is
-    raised with the group id, never swallowed; callers keep scratch on disk
-    in that case so a still-live group member can never race a successful
-    rmtree.
-    """
-    pgid = p.pid
-
-    def send(sig: int) -> None:
+        cp = subprocess.run([ps, "-axo", "pid=,ppid=,pgid=,stat=,lstart="],
+                            capture_output=True, text=True, timeout=5.0, env=child_env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, "process snapshot unavailable: %s" % (exc,)
+    if cp.returncode != 0:
+        return None, "process snapshot exited %s: %s" % (cp.returncode, (cp.stderr or "").strip()[:200])
+    rows = []
+    seen = set()
+    for line in (cp.stdout or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.strip().split(None, 4)
+        if len(parts) != 5:
+            return None, "malformed process snapshot row"
+        pid_s, ppid_s, pgid_s, state, start = parts
         try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            pass
+            pid, ppid, pgid = int(pid_s), int(ppid_s), int(pgid_s)
+        except ValueError:
+            return None, "non-numeric pid/ppid/pgid in process snapshot"
+        start = " ".join(start.split())
+        if pid <= 0 or pgid <= 0 or not state or not start:
+            return None, "incomplete process identity in snapshot"
+        if pid in seen:
+            return None, "duplicate pid %d in process snapshot" % pid
+        seen.add(pid)
+        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid, "state": state, "start": start})
+    if not rows:
+        return None, "empty process snapshot"
+    return rows, None
+
+
+def _capture_leader_anchor(p):
+    """Capture pid==pgid==leader plus its start token while Popen is unreaped."""
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader was already reaped before its identity was anchored")
+    rows, error = _read_process_snapshot()
+    if error is not None:
+        raise ProcessCleanupError("cannot verify owned leader identity before reaping: %s" % error)
+    matches = [row for row in rows if row["pid"] == p.pid]
+    if len(matches) != 1:
+        raise ProcessCleanupError("owned unreaped leader pid %d is absent or ambiguous in process snapshot" % p.pid)
+    leader = matches[0]
+    if leader["pgid"] != p.pid or not leader["start"]:
+        raise ProcessCleanupError("pid %d is not verified as the fresh session/process-group leader (pgid=%d, start=%r)" % (p.pid, leader["pgid"], leader["start"]))
+    return {"pid": p.pid, "pgid": p.pid, "start": leader["start"]}
+
+
+def _owned_group_snapshot(p, anchor):
+    """Freshly verify an anchor while its leader is still unreaped; no numeric signal here."""
+    if not isinstance(anchor, dict) or anchor.get("pid") != p.pid or anchor.get("pgid") != p.pid or not anchor.get("start"):
+        raise ProcessCleanupError("refusing owned-group operation without a positively captured matching leader anchor")
+    if anchor["pgid"] <= 1 or anchor["pgid"] == os.getpgrp():
+        raise ProcessCleanupError("refusing numeric signalling of supervisor/invalid group %d" % anchor["pgid"])
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader pid %d was reaped; its numeric group identity is revoked and never signalled" % p.pid)
+    rows, error = _read_process_snapshot()
+    if error is not None:
+        raise ProcessCleanupError("cannot verify anchored owned group %d: %s; no numeric signal sent" % (anchor["pgid"], error))
+    leaders = [row for row in rows if row["pid"] == anchor["pid"]]
+    if len(leaders) != 1:
+        raise ProcessCleanupError("anchored leader pid %d is absent or ambiguous; ownership revoked, no numeric signal sent" % anchor["pid"])
+    leader = leaders[0]
+    if leader["pgid"] != anchor["pgid"] or leader["start"] != anchor["start"]:
+        raise ProcessCleanupError("anchored leader identity mismatch for pid %d (pgid=%d, start=%r != %r); ownership revoked" % (anchor["pid"], leader["pgid"], leader["start"], anchor["start"]))
+    live_members = [row for row in rows if row["pgid"] == anchor["pgid"] and row["pid"] != anchor["pid"] and not row["state"].startswith("Z")]
+    return {"leader": leader, "leader_exited": leader["state"].startswith("Z"), "live_members": live_members}
+
+
+def _signal_anchored_group(p, anchor, sig):
+    """Signal a numeric PGID only immediately after positive fresh anchor verification."""
+    info = _owned_group_snapshot(p, anchor)
+    if info["leader_exited"] and not info["live_members"]:
+        return info
+    try:
+        os.killpg(anchor["pgid"], sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError as exc:
+        raise ProcessCleanupError("permission denied signalling anchored owned group %d; cleanup unverified" % anchor["pgid"]) from exc
+    return info
+
+
+def _stop_owned_process(p: subprocess.Popen, anchor: dict | None = None, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
+    """Terminate an anchored owned group while its leader is still unreaped.
+
+    The Popen child is never polled or waited by this helper.  Its unreaped pid
+    (live or zombie) holds the numeric PGID allocation, and fresh C-locale ps
+    snapshots must match pid==pgid and the captured start token before any
+    numeric group signal.  Returning True is allowed only after a fresh
+    snapshot shows the leader exited/zombie and no live non-zombie group
+    members.  The caller alone may then Popen.wait.  Missing/mismatched
+    snapshots, an already-reaped/unanchored Popen, or survivors at the bound
+    raise ProcessCleanupError; numeric signalling is never authorized by an
+    unverified or revoked anchor.
+    """
+    info = _owned_group_snapshot(p, anchor)
+    if info["leader_exited"] and not info["live_members"]:
+        return True
 
     def drained(seconds: float) -> bool:
         deadline = time.monotonic() + seconds
         while True:
-            if p.poll() is None:
-                remaining = deadline - time.monotonic()
-                if remaining > 0:
-                    try:
-                        p.wait(timeout=min(0.02, remaining))
-                    except subprocess.TimeoutExpired:
-                        pass
-                else:
-                    p.poll()
-            if p.poll() is not None and not _group_alive(pgid):
+            current = _owned_group_snapshot(p, anchor)
+            if current["leader_exited"] and not current["live_members"]:
                 return True
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.01)
 
-    if p.poll() is not None and not _group_alive(pgid):
-        return True
-    send(signal.SIGTERM)
+    _signal_anchored_group(p, anchor, signal.SIGTERM)
     if drained(grace):
         return True
-    send(signal.SIGKILL)
+    _signal_anchored_group(p, anchor, signal.SIGKILL)
     if drained(hard_timeout):
         return True
-    raise ProcessCleanupError("process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss)" % (pgid, grace, hard_timeout))
+    raise ProcessCleanupError("anchored owned process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss); ownership was reverified but cleanup is unverified" % (anchor["pgid"], grace, hard_timeout))
+
+
+def _leader_has_exited(p) -> bool:
+    """Observe leader exit without reaping it, so the zombie keeps the anchor."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is None or not hasattr(os, "WNOWAIT"):
+        raise ProcessCleanupError("os.waitid WNOWAIT is unavailable; cannot observe exit without reaping the ownership anchor")
+    if p.returncode is not None:
+        raise ProcessCleanupError("owned leader pid %d was reaped before anchored supervision observed exit" % p.pid)
+    try:
+        status = waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError as exc:
+        raise ProcessCleanupError("cannot observe unreaped owned leader pid %d without reaping it" % p.pid) from exc
+    return status is not None
+
+
+def _output_text(sink) -> str:
+    return b"".join(tuple(sink["chunks"])).decode("utf-8", errors="replace")
+
+
+def _start_output_reader(stream, sink):
+    def drain():
+        try:
+            fd = stream.fileno()
+            while True:
+                block = os.read(fd, 65536)
+                if not block:
+                    break
+                sink["chunks"].append(block)
+        except (OSError, ValueError) as exc:
+            sink["error"] = str(exc)
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    return thread
+
+
+def _join_output_readers(threads, timeout: float) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            thread.join(remaining)
+    return all(not thread.is_alive() for thread in threads)
 
 
 def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: float,
                        timeout_grace: float = 4.0, hard_timeout: float = 3.0) -> subprocess.CompletedProcess:
-    """Run one producer command in a new session and supervise its owned process group.
+    """Run one command under identity-anchored, non-reaping group supervision.
 
-    The fresh group id is the leader pid. On timeout or interruption the leader
-    is reaped and group members still present are sent SIGTERM, then SIGKILL
-    after the bounded grace. A normal exit still checks the owned group for
-    lingering members before returning to scratch-owning code. A descendant
-    that calls setsid/start_new_session leaves the owned group and is neither
-    observed nor guaranteed killed by this portable group-only cleanup; this
-    is not arbitrary process-tree containment.
-
-    The archived runner puts each inner command in its own session and handles
-    SIGTERM by unwinding and reaping that inner group. ``timeout_grace`` is the
-    outer bound for that handshake; SIGKILL of the outer group follows if it
-    does not complete.
+    The fresh Popen leader is captured from ps while unreaped and observed via
+    waitid(WNOWAIT).  Its zombie remains the ownership anchor through cleanup;
+    only then may Popen.wait reap it.  There is no numeric killpg or
+    getpgid/killpg liveness probe after reaping or without a verified anchor.
+    Timeout/interruption/normal-exit cleanup failures raise ProcessCleanupError
+    so the producer preserves scratch.  Portable limits remain: descendants
+    that call setsid/start_new_session leave the owned group unobserved; ps or
+    waitid absence/failure is fail-closed; lstart granularity is coarse and
+    this is not pidfd/cgroup containment.  A detached descendant keeping the
+    stdout/stderr pipes open can prevent EOF and surface as a timeout, never a
+    false successful capture.
     """
-    p = subprocess.Popen(argv, cwd=str(cwd), env=env, text=True, errors="replace",
+    p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-
-    def partial(value) -> str:
-        if value is None:
-            return ""
-        return value if isinstance(value, str) else value.decode("utf-8", errors="replace")
-
+    out_sink = {"chunks": [], "error": None}
+    err_sink = {"chunks": [], "error": None}
+    readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+    started = time.monotonic()
+    deadline = started + timeout
     try:
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        out, err = partial(exc.stdout), partial(exc.stderr)
-        try:
-            _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
-        except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r timed out after %ss and owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
-        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+        anchor = _capture_leader_anchor(p)
+    except ProcessCleanupError as exc:
+        raise ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc)) from exc
+    except BaseException as exc:
+        raise ProcessCleanupError("command %r was interrupted during ownership capture (%s); refusing unanchored cleanup" % (list(argv), type(exc).__name__)) from exc
+
+    timed_out = False
+    try:
+        while True:
+            if _leader_has_exited(p):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            time.sleep(min(0.01, remaining))
     except BaseException as exc:
         try:
-            _stop_owned_process(p, grace=timeout_grace, hard_timeout=hard_timeout)
+            _stop_owned_process(p, anchor, grace=timeout_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            raise ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+        try:
+            p.wait(timeout=hard_timeout)
+        except subprocess.TimeoutExpired as wait_exc:
+            raise ProcessCleanupError("command %r was interrupted and verified-group cleanup completed but leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
         raise
+
+    if timed_out:
+        out, err = _output_text(out_sink), _output_text(err_sink)
+        try:
+            _stop_owned_process(p, anchor, grace=timeout_grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            raise ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
+        try:
+            p.wait(timeout=hard_timeout)
+        except subprocess.TimeoutExpired as wait_exc:
+            raise ProcessCleanupError("command %r timed out and anchored group verification passed but final leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
+        _join_output_readers(readers, min(0.2, timeout_grace))
+        raise OwnedProcessTimeout(argv, timeout, out, err) from None
+
     try:
-        _stop_owned_process(p, grace=0.5, hard_timeout=hard_timeout)
+        _stop_owned_process(p, anchor, grace=0.5, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
-        raise ProcessCleanupError("command %r exited but owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
-    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+        raise ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+    try:
+        returncode = p.wait(timeout=hard_timeout)
+    except subprocess.TimeoutExpired as wait_exc:
+        raise ProcessCleanupError("command %r exited; anchored group verified empty but final leader reap failed: %s" % (list(argv), wait_exc)) from wait_exc
+    finished = _join_output_readers(readers, max(deadline - time.monotonic(), 0.05))
+    out, err = _output_text(out_sink), _output_text(err_sink)
+    if out_sink["error"] or err_sink["error"]:
+        raise RuntimeError("failed reading supervised command output after verified cleanup: %s" % (out_sink["error"] or err_sink["error"]))
+    if not finished:
+        raise OwnedProcessTimeout(argv, timeout, out, err)
+    return subprocess.CompletedProcess(argv, returncode, out, err)
 
 
 @contextmanager
@@ -1338,7 +1657,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
                     "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
                     "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
-                    "Process supervision is scoped to each command's fresh owned session/process group: the leader is reaped and remaining members of that group are signalled until the group is gone; a normal exit checks that owned group is gone. A descendant that calls setsid/start_new_session leaves that group and is neither observed nor guaranteed killed by this portable group-only cleanup.",
+                    "Process supervision is identity-anchored and non-reaping: the fresh leader stays unreaped (live or zombie) as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate TERM/KILL only on positive revalidation. A verified snapshot showing an exited/zombie leader and no live group members is required before final Popen.wait. A descendant that calls setsid/start_new_session leaves the owned group and is neither observed nor guaranteed killed. Unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError; this is not pidfd/cgroup or complete process-tree containment.",
                 ]
                 receipt = build_receipt(
                     root, receipt_id=new_id, lane=lane, rows=rows, scope_claims=scopes,
@@ -1352,7 +1671,7 @@ def _run_non_l8(root: Path, worktree: Path, frozen: Path, baseline: dict, tool: 
                     raw_artifacts=raw_artifacts,
                     controls={"positive": [{"check": k, "passed": bool(v)} for k, v in checks.items() if v],
                               "negative": [{"check": k, "failedAsObserved": True} for k, v in checks.items() if not v] or [{"description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.", "rawArtifact": "raw/%s/runner-stdout.txt" % new_id}]},
-                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's leader was reaped and the fresh owned process group was signalled and confirmed gone before scratch cleanup; descendants that left that group by calling setsid/start_new_session are outside this group-only guarantee.", "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
+                    state_diff={"summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's fresh leader remained unreaped as the identity anchor through anchored TERM/KILL supervision, exited as a zombie while any surviving group members were removed, and was Popen.wait-reaped only after a fresh snapshot verified the exited/zombie leader and no live group members. Descendants that left the group via setsid/start_new_session are outside this scope; unverifiable anchors fail closed.", "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader", "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
                     sanitization={"credentialsPresent": False, "redactions": [], "environmentForwardedByWhitelist": True},
                     script=runner_archive,
                     replay_command="python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
@@ -1445,11 +1764,13 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                 started = _now()
                 t0 = time.monotonic()
                 # The unmodified recorder keeps its pinned 13-key environment.
-                # Producer supervision is group-scoped: the node recorder and
-                # descendants that stay in its owned process group are signalled
-                # and polled until that group is gone before scratch or stage
-                # removal. Descendants that call setsid/start_new_session leave
-                # the group and are outside this portable group-only guarantee.
+                # Producer supervision keeps the node recorder leader unreaped
+                # as the identity anchor while waitid(WNOWAIT) observes exit.
+                # Fresh C-locale ps snapshots gate anchored TERM/KILL on the
+                # recorded pid==pgid plus start token; only a verified exited
+                # zombie with no live group members allows the final reaping
+                # and scratch/stage removal. setsid/start_new_session escapees
+                # remain outside this scope and unverifiable state fails closed.
                 try:
                     proc = _run_owned_process([node_exe, str(stage / "scripts/record.mjs"), old_id],
                                               cwd=scratch / "project", env=env, timeout=300)
@@ -1516,7 +1837,7 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                 if not isinstance(lims, list) or not lims:
                     lims = ["Recorder limitations were not supplied; see raw stdout and state-diff."]
                 lims = [str(x) for x in lims] + ["Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
-                                               "Process supervision is scoped to the fresh producer-owned session/process group of the unmodified recorder: the recorder leader is reaped and members remaining in that group are signalled until the group is gone before scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves that group and is neither observed nor guaranteed killed by this portable group-only cleanup."]
+                                               "Process supervision is identity-anchored and non-reaping for the fresh producer-owned session/process group of the unmodified recorder: the leader stays unreaped as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate anchored TERM/KILL only after positive revalidation. A verified snapshot showing the exited/zombie leader with no live group members is required before final Popen.wait and scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves the group unobserved; unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError and preserved scratch/stage, not pidfd/cgroup containment."]
                 inputs = dict(old.get("inputs") or {})
                 inputs.update({"freshRunOf": old_id, "originalProducerReceipt": old_id,
                                "originalProducerReceiptSha256": _sha_file(frozen / "probes/l8-tasks-handoff-wake/receipts" / (old_id + ".json")),
@@ -1535,7 +1856,7 @@ def _run_l8_under_lock(root: Path, worktree: Path, frozen: Path, baseline: dict)
                     comparison={"result": result, "summary": comparison_summary,
                                 "predicateResults": preds, "normalisationsApplied": old_comparison.get("normalisationsApplied", [])},
                     raw_artifacts=staged_artifacts, controls=controls,
-                    state_diff={"summary": str(old.get("stateDiff", "scratch files only")), "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
+                    state_diff={"summary": str(old.get("stateDiff", "scratch files only")), "scratchIsolated": True, "liveStateTouched": False, "processGroupSupervised": True, "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader", "processGroupScope": OWNED_PROCESS_GROUP_SCOPE},
                     sanitization=old.get("sanitization") if isinstance(old.get("sanitization"), dict) else {"credentialsPresent": False, "redactions": []},
                     script=record_arch,
                     replay_command="python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",

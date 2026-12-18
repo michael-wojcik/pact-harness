@@ -582,271 +582,266 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-13 truth: test-only fixture robustness changes the source pin only; retained behavior and evidence contracts stay scoped."""
-    plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
-    readme = _plain(_page("README.md"))
-    dsh = _plain(_page("docs/platforms/dsh.md"))
+    """Round 14 hardens owned receipt supervision; R13 remains test-only history."""
+    root = harness_root()
+    readme = _normalise(_plain(_page("README.md")))
+    dsh = _normalise(_plain(_page("docs/platforms/dsh.md")))
+    plan = _normalise(_plain(_page("docs/plans/dsh-behavioral-parity-remediation.md")))
     gate = json.loads(_page("docs/conformance/gate-matrix.json"))
-    claim_doc = json.loads(_page("docs/conformance/claim-matrix.json"))
+    claims = json.loads(_page("docs/conformance/claim-matrix.json"))
     rows = gate["rows"]
-    merge_w = _plain(rows[0]["witness"][0])
-    merge_s = _plain(rows[0]["sideEffects"][1])
-    worktree = _plain(rows[5]["witness"][2])
-    d08_w = _plain(rows[11]["witness"][0])
-    d08_b = _plain(rows[11]["promotion"]["blockedBy"][0])
-    d7_w = _plain(rows[12]["witness"][0])
-    d7_f05 = _plain(rows[12]["witness"][1])
-    d7_b0 = _plain(rows[12]["promotion"]["blockedBy"][0])
-    d7_b1 = _plain(rows[12]["promotion"]["blockedBy"][1])
-    veto = _plain(claim_doc["capabilities"]["control.tool.veto"]["honestLimit"])
-    turn = _plain(claim_doc["capabilities"]["control.turn.block"]["honestLimit"])
-    stop = _plain(claim_doc["capabilities"]["event.agent.stop"]["honestLimit"])
 
-    def check(label: str, text: str, phrases) -> None:
-        for phrase in phrases:
-            assert phrase in text, f"{label}: missing {phrase!r}"
+    def flat(value):
+        return _normalise(_plain(value))
 
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 15)")
-    assert "Revision 15 is the controlling Round-13 truth reconciliation and retains Revision 2 decisions and Revisions 3–14 accuracy corrections where not superseded here." in plan
-    assert "## 24. Revision 15 Addendum — Round-13 test-only evidence-fixture robustness truth" in plan
-    assert "## 23. Revision 14 Addendum — Round-12 root-anchor verification, fail-closed reporting and candidate inventory (historical; superseded by Revision 15 §24)" in plan
-    assert "## 22. Revision 13 Addendum" in plan and "historical; superseded by Revision 15 §24" in plan
-    plan_current = plan[plan.index("## 24. Revision 15 Addendum"):]
+    merge_w = flat(rows[0]["witness"][0])
+    merge_s = flat(rows[0]["sideEffects"][1])
+    worktree = flat(rows[5]["witness"][2])
+    d08_w = flat(rows[11]["witness"][0])
+    d08_b = flat(rows[11]["promotion"]["blockedBy"][0])
+    d7_w = flat(rows[12]["witness"][0])
+    d7_f05 = flat(rows[12]["witness"][1])
+    d7_b0 = flat(rows[12]["promotion"]["blockedBy"][0])
+    d7_b1 = flat(rows[12]["promotion"]["blockedBy"][1])
+    veto = flat(claims["capabilities"]["control.tool.veto"]["honestLimit"])
+    turn = flat(claims["capabilities"]["control.turn.block"]["honestLimit"])
+    stop = flat(claims["capabilities"]["event.agent.stop"]["honestLimit"])
 
-    plan_truth = "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility. gates.py checks static parity/blocker consistency only. Audit success says nothing about whether eligible: true is justified. Missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligibility; stale evidence never rewrites live gate behavior."
-    assert plan_truth in plan_current
-    check("plan current", plan_current, (
-        "Round 13 changes only owned evidence-test fixture startup readiness and timing margins in python/tests/test_parity_evidence.py; it adds no product, receipts/runtime-production or behavior change, no runtime predicate and no arm.",
-        "The installed 0.3.0-rc.4 host remains externally supplied and is not patched or replaced by this worktree.",
-        "Round 13 adds the owned test wrapper _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, startup_timeout=90.0), which delays the timeout until the parent, child and tick readiness signals are ready, and wraps all three timeout fixtures with it.",
-        "_wait_dead 15 seconds, _wait_for_tick and _wait_tick_changes 30 seconds, and lingering/detached-detection waits 120 seconds.",
-        "These are test-fixture synchronization and margin corrections only; no assertion was weakened and no production timeout, retry, cleanup or pass criterion changed.",
-        "The evidence-core owner reported its owned evidence suite at 39 passed in 96 seconds and six CPU-saturation stress iterations returning zero; those are dated, scoped owner observations of the Round-13 candidate, not a fresh complete official evidence result, not receipt predicates and not stable documentation counts.",
-        "The production receipts/evidence-core code is unchanged from Round 12: receipts remain scoped to the fresh owned process group only, with processGroupSupervised: true and processGroupScope, no processTreeSupervised, and no guarantee for descendants that leave with setsid or start_new_session.",
-        "rootAnchorState is never_verified, anchored, verified_empty or revoked",
-        "rootIdentityVerified, rootAnchorCaptured, rootUnverifiedReason (transientSnapshotOrFastExit or rootIdentityMismatchRevoked)",
-        "verified anchored PGIDs are intentionally cleaned with killpg, including unsampled surviving same-group members after an observed detached leader exits, while only verified anchors authorize numeric-group targeting and unverified numeric PGIDs are never signalled; treeSnapshot.groups is candidate pre-signal inventory, not proof of verified anchors or signalling.",
-        "Forced fallback signals only the live unreaped root’s individual PID and remains non-ok (root_group_unverified when gone and reaped are confirmed, otherwise termination_failed).",
-        "transient first-sample or early-exit quiet same-root-group survivors can escape verification, and the bounded PGID-reuse TOCTOU window remains for both root and detached-leader anchors.",
-        "Receipt cleanup failure still reports a dedicated nonzero outcome and preserves scratch beside a possibly live owned-group member.",
-        "The hook-facing AskUserQuestion, task-result and native-recipient projections and their landed limits are unchanged.",
-        "The Round-10 nested descriptor-only snapshots read once apply only to the nested structures actually consumed by the question projection; this is not a universal deep clone, and task arguments still pass nested blocked_by and write_scopes arrays by reference while shallow snapshots retain other nested references.",
-        "Ordinary proven single-select exact-offered clicks and unambiguous Recommended-suffix restorations can mint; multi-select, duplicate offered labels, ambiguous or custom answers remain tagged/refused and cannot mint.",
-        "Repeated-EOF patches remain refused as limited malformed_patch without file_path, never “repaired”; a valid single EOF anchor remains admitted.",
-        "Native pwsh retains its strict closed foreground normalization and narrower sandbox whitelist without remote; legacy flat success remains pinned-worker native-bash-only.",
-        "The D7/acceptance-stall, D8/validate-handoff, F04/F07 boundaries and worktree guard retain their earlier shadow/blocked/ineligible or external-limit statuses where recorded; no frozen verdict is upgraded.",
-        "The matrix row keeps its actual enforce/proven mode, and its static eligible: true declaration is justified only when the final official emitted and audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, the full 27-arm matrix matched and binding to the exact frozen Round-13 source tree.",
-        "Actual measured counts are only those in the final emitted and audited Round-13 receipts, never anticipated counts, a prior generation or a dated candidate observation.",
-        "The deterministic evidence contract is unchanged at 68 owned receipts (63 fresh-equivalent and five fresh L8, with 67 matches and the one honest bounded divergence EV-L8-016, raw exit 1 untouched) plus seven additive boundary receipts, 75 total, zero schema errors, with both nested runtime receipts match only when the final Round-13 emission and audit establish measured values on the exact source.",
-        "Round 13 changes only evidence-test fixture startup readiness and timing margins; it leaves the 27-arm/801-predicate F01 contract and 209-predicate D7 contract unchanged, adds no runtime arm and no dedicated task-result, native pwsh or interactive custom-answer arm.",
-        "no fresh complete passing Round-13 runtime count is asserted and neither is official evidence.",
-        "audit run final-round13- plus the first eight live source-fingerprint characters; it is never evidence, oracle or source truth.",
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 16)")
+    assert not _missing(plan, [
+        "Revision 16 is the controlling Round-14 truth reconciliation",
+        "Round 14 changes receipts/evidence-core production code in owned evidence tooling to identity-anchored, non-reaping process-group supervision.",
+        "It adds no installed-host adapter or runtime behavior, runtime predicate or arm",
+        "Round 13 changed only owned evidence-test fixture startup readiness and wall-clock tolerances, together with docs-truth reconciliation; that test-only robustness correction remains historical and added no product, receipts/runtime-production or behavior change.",
+        "## 24. Revision 15 Addendum — Round-13 test-only evidence-fixture robustness truth (historical; superseded by Revision 16 §25)",
+        "## 25. Revision 16 Addendum — Round-14 identity-anchored non-reaping receipt supervision truth",
+        "The deterministic runtime contract remains 27 arms and 801 predicates for F01 and 209 predicates for D7.",
+        "Round 13 changed only owned evidence-test fixture startup readiness and wall-clock tolerances, plus docs-truth reconciliation; its test-only robustness correction is historical and added no product, receipts/runtime-production or behavior change.",
+        "Receipt commands run in a fresh owned session/process group under Popen(start_new_session=True), supervised without reaping the leader early.",
+        "Root exit is observed with os.waitid(WEXITED|WNOHANG|WNOWAIT), which observes exit without reaping.",
+        "Numeric os.killpg TERM/KILL is sent only after positive fresh ps snapshot revalidation while Popen.returncode is still None.",
+        "An exited zombie leader is retained until a fresh snapshot proves the leader exited or is a zombie and no live non-zombie same-group members remain; only then does Popen.wait reap it.",
+        "There is no numeric PGID liveness check or signal after reaping and no fallback.",
+        "raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage.",
+        "The embedded probe runner preserves cleanup-failure exit 86 and SIGTERM unwinding.",
+        "A descendant that leaves with setsid or start_new_session remains unobserved and outside receipt cleanup; a detached process that holds a pipe surfaces OwnedProcessTimeout, not false success.",
+        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for the fresh owned group verified by the unreaped leader identity and positive fresh revalidation only.",
+        "There is no broader process-tree guarantee and no processTreeSupervised claim.",
+        "The ps lstart field is a portable, coarse, textual start marker, not pidfd or cgroup ownership.",
+        "Default timeout, grace and hard-timeout values are unchanged.",
+        "The evidence-core owner reported for Round 14 that the owned evidence module completed with 43 passed, one third-party warning, in 121.80 seconds with 122.85 seconds wall time, and that the targeted ownership tests passed three CPU-saturation stress runs.",
+        "These are dated, scoped owner observations of the candidate, not a fresh complete official evidence result, not receipt predicates and not stable documentation counts.",
+        "The excluded claims sidecar, when separately authorized after final freeze and emission, is only a supplementary Round-14 witness/provenance snapshot under plan revision 16 and audit run final-round14- plus the first eight live source-fingerprint characters; it is never evidence, an oracle or source truth.",
         "Dynamic tests derive the live fingerprint and read actual emitted receipts, never hardcode a prospective commit, fingerprint or artifact hash, and freshness failures are never suppressed.",
-    ))
-    assert "final official Round-12" not in plan_current and "final-round12-" not in plan_current
+    ])
+    # R13 stays history, including its never-rebound provisional sidecar wording.
+    assert "under plan revision 15 and audit run final-round13-" in plan
+    assert "it was never evidence, an oracle or source truth" in plan
+    assert "was never evidence, an oracle or source truth" in plan
+    assert "pending emission and audit" not in plan
 
-    r13_invalidation = "Round-13 test-only evidence-fixture startup-readiness robustness corrections with no product, receipts/runtime-production or behavior change"
-    r12_invalidation = "Round-12 root-anchor verification, root_group_unverified fail-closed reporting and candidate-inventory corrections"
-    r11_invalidation = "Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections"
-    r10_invalidation = "Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections"
-    eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
-    audit_limit = "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility."
-    gates_limit = "gates.py checks static parity/blocker consistency only, not measured evidence coverage."
-    proof_phrase = "Current proof is the final official Round-13 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source."
-    no_arm_sentence = "Round 13 changes only owned evidence-test fixture startup readiness and timing margins; it adds no product or runtime-production behavior, no runtime predicate or arm, and leaves that 27-arm/801-predicate contract unchanged."
-    check("README current", readme, (
-        "Round-13 test-only evidence-fixture startup-readiness robustness corrections, with no product, receipts/runtime-production or behavior change, Round-12 explicit root-anchor verification state and truthful root_group_unverified reporting corrections, " + r11_invalidation + ", " + r10_invalidation,
-        proof_phrase,
-        "The Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
-        no_arm_sentence,
-        "For the Round-13 test-only correction, the evidence-core owner reported the owned evidence suite at 39 passed in 96 seconds and six CPU-saturation stress iterations returning zero, as dated, scoped development observations only; neither those owner reports nor the earlier candidate observations are official evidence or receipt predicates.",
-        "retained through Round-13, while leaving native/model-facing values untouched.",
-        eligibility, audit_limit, gates_limit,
-        "Audit success therefore says nothing about whether eligible: true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible: true, and stale evidence never rewrites live gate behavior.",
-        "The matrix row keeps its actual enforced/proven mode. Its human-maintained static eligible: true declaration is justified only when the final official emitted and audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, all 801 emitted predicates true, its full arm matrix of 27 unique arms matched and binding to the exact frozen Round-13 source tree.",
-        "The nested structures actually consumed by this projection are snapshotted descriptor-only and read once: questions, each question's optional options array and each option record, answers, each raw answer record and each optional raw selected array.",
-        "Each raw answer must also be a strict plain record with an own nonempty string id; any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to the raw {value}, never a partial mapping or fallback to the first duplicate.",
-        "That scoped descriptor-only guarantee is not a universal deep clone of every tool argument or nested metadata; it applies only to these consumed AskUserQuestion structures.",
-        "normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference, and shallow snapshots retain other nested references.",
-        "Process cleanup claims are scoped to what is actually owned or observed.",
-        "a descendant that calls setsid or start_new_session leaves that owned group and is not observed or guaranteed killed by that receipt cleanup alone.",
-        "Receipts disclose processGroupSupervised: true and processGroupScope for the fresh owned group only, with no broader processTreeSupervised claim.",
-"A normal exit whose root was never verified or was revoked is non-ok root_group_unverified with groupGone: false even when observed residual targets disappear; a final probe failure is observation_failed.",
-"Verified anchored PGIDs are intentionally cleaned with killpg, including a surviving same-group member after its observed detached leader exits even if that member was never sampled itself, because the kernel reserves the PGID while live members remain. Only verified anchors authorize that numeric-group targeting; unverified numeric PGIDs are never signalled as targets.",
-        "A descendant that detaches and is orphaned wholly between samples can survive with status ok.",
-"termination.treeSnapshot.groups is a candidate inventory of numeric groups from the pre-signal snapshot, not a list of verified anchors or proof that every entry was signalled.",
-"A descendant that detaches and is orphaned wholly between samples can survive with status ok.",
-"The same bounded kernel TOCTOU residual applies to both the anchored root group and observed detached-leader anchors. ps lstart is a textual one-second-granularity portable start marker, not pidfd or cgroup ownership.",
-    ))
-
-    check("DSH current", dsh, (
-        "**Round-13 final evidence status.** Current official evidence is the final Round-13 evidence generation only when emitted and audited on the exact frozen Round-13 source tree.",
-        "Round-13 test-only evidence-fixture startup-readiness robustness corrections, with no product, receipts/runtime-production or behavior change, changed the tracked source and, together with the landed corrections below, invalidated the Round-12 official generation and earlier bindings.",
-        r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "Current proof is the final official Round-13 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source. Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official) and Round-4/older receipts are superseded historical evidence and cannot retain eligibility.",
-        "Round-13 changes only owned evidence-test fixture startup readiness and timing margins, adding no product or runtime-production behavior change, runtime predicate or arm; the deterministic 27-arm/801-predicate contract is unchanged.",
-        "For the Round-13 test-only correction, the evidence-core owner reported the owned evidence suite at 39 passed in 96 seconds and six CPU-saturation stress iterations returning zero, as dated, scoped development observations only; no fresh complete Round-13 passing count is claimed here and these owner reports are neither official evidence nor receipt predicates.",
-        "Its human-maintained static eligible: true declaration is justified only when the final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result: match, all emitted predicates true, the full 27-arm matrix matched pinned-hook expectations and binding to the exact frozen Round-13 source tree.",
-        "The declaration is static governance metadata, never a dynamically computed result; stale evidence leaves it unjustified without rewriting it.",
-        eligibility, audit_limit, gates_limit,
-        "Audit success therefore says nothing about whether eligible: true is justified, and stale evidence never rewrites live gate behavior.",
-        "The excluded claims sidecar is a supplementary Round-13 witness/provenance snapshot bound to the final official emitted-and-audited Round-13 generation when current, under plan revision 15 and audit run “final-round13-” plus the first eight hexadecimal characters of the current source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
-        "**Round-5 hardening and process boundaries (scoped through Round 13).**",
-        "Process cleanup claims are scoped to what is actually owned or observed.",
-        "a descendant that calls setsid or start_new_session leaves that owned group and is not observed or guaranteed killed by that receipt cleanup alone.",
-"A normal exit whose root was never verified or was revoked is non-ok root_group_unverified with groupGone:false even if observed residual targets disappear.",
-"Verified anchored PGIDs are intentionally cleaned with killpg, including unsampled surviving same-group members after an observed detached leader exits; only verified anchors authorize numeric-group targeting and unverified numeric PGIDs are never signalled.",
-        "Round-10 snapshots descriptor-only and reads once the nested structures actually consumed by this projection: questions, each question's optional options array and each option record, answers, each raw answer record and each optional raw selected array.",
-"termination.treeSnapshot.groups is candidate pre-signal inventory, not verified anchors or proof of signalling.",
-"Forced inactivity, hard-ceiling or output-limit fallback directly signals only the live unreaped root's individual PID; a forced run that never verifies root remains non-ok, root_group_unverified when gone and reaped is confirmed and otherwise termination_failed.",
-"External limits remain, including transient first-sample or early-exit quiet same-root-group survivors and bounded PGID-reuse TOCTOU.",
-        "The same bounded kernel TOCTOU residual applies to both the anchored root group and observed detached-leader anchors. ps lstart is a textual one-second-granularity portable start marker, not pidfd or cgroup ownership.",
-        "A descendant that detaches and is orphaned wholly between samples can survive with status ok.",
-        "The same bounded kernel TOCTOU residual applies to both the anchored root group and observed detached-leader anchors. ps lstart is a textual one-second-granularity portable start marker, not pidfd or cgroup ownership.",
-    ))
-    for stale in ("**Round-12 final evidence status.**", "final official Round-12 EV-", "final-round12-"):
-        assert stale not in dsh
-
-    matrix_root_rule = "Round-12 makes root-group verification explicit in runtime-witness termination diagnostics: root identity is captured only while proc.poll() is None from a successful snapshot with pid==pgid==root_pid and a ps-start; rootAnchorState is never_verified, anchored, verified_empty or revoked, rootIdentityVerified and rootAnchorCaptured report the condition, and rootUnverifiedReason is transientSnapshotOrFastExit or rootIdentityMismatchRevoked."
-    matrix_gone = "A normal exit whose root was never verified or was revoked is non-ok root_group_unverified with groupGone:false even if observed residual targets disappear."
-    matrix_anchor = "Verified anchored PGIDs are intentionally cleaned with killpg, including unsampled surviving same-group members after an observed detached leader exits; only verified anchors authorize numeric-group targeting and unverified numeric PGIDs are never signalled."
-    matrix_inventory = "termination.treeSnapshot.groups is candidate pre-signal inventory, not verified anchors or proof of signalling."
-    matrix_forced = "Forced inactivity, hard-ceiling or output-limit fallback directly signals only the live unreaped root's individual PID; a forced run that never verifies root remains non-ok, root_group_unverified when gone and reaped is confirmed and otherwise termination_failed."
-    matrix_limits = "External limits remain, including transient first-sample or early-exit quiet same-root-group survivors and bounded PGID-reuse TOCTOU."
-    proof_r13_tokens = "final official emitted-and-audited Round-13 receipt"
-    check("merge witness", merge_w, (
-        "The Round-13 runtime contract and promotion condition records the row's actual enforced/proven mode.",
-        "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json is emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
-        eligibility, audit_limit, gates_limit,
-        "Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "The Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility.",
-        matrix_root_rule, matrix_gone, matrix_anchor, matrix_inventory, matrix_forced, matrix_limits,
-        "This guarantee is limited to those consumed AskUserQuestion structures; it is not a universal deep clone, and normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference while its shallow snapshots retain other nested references.",
-        "The row keeps its actual enforced/proven mode, and its human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes that condition: schemaVersion 2, comparison.result: match, every emitted predicate true, the full arm matrix of 27 unique arms matched, and binding to the exact frozen Round-13 source tree.",
-        "Runtime-witness arms use deterministic real pinned hooks through the real worker, not a live GitHub merge or an installed-host/model run.",
-    ))
-    assert "final official emitted-and-audited Round-12 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion" not in merge_w
-    assert "final official Round-12" not in merge_w
-    check("merge side effects", merge_s, (
-        "retire-after-merge lifecycle: pinned merge_guard_post retires the minted token to .consumed immediately after a confirmed successful guarded merge",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "Only the final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-13 source tree with schemaVersion 2, comparison.result: match, all 801 emitted predicates true and all 27 unique arms matched and bound to that final source supplies current proof;",
-        "Round-12 official, Round-11 official, Round-10 official, Round-9 official, Round-8 official, Round-7 official, Round-6 official, Round-5 staged (never official), Round-4 official, Round-3 official, Round-2 matched, flat-only and Round-1 rc.3 generations are superseded historical evidence and cannot retain eligibility.",
-        "That promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts; the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility, gates.py checks static parity/blocker consistency only, and stale evidence never rewrites live gate behavior.",
-    ))
-
-    check("worktree F07 boundary", worktree, (
-        "Round-13 F07 adapter fail-closed boundary (conservative canonical recognizer with repeated-EOF refusal;",
-        "The current boundary proof condition is the final official Round-13 real-worker boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F07.json emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 25 emitted predicates true and bound to that final source.",
-        "A repeated EOF marker after a hunk is already EOF-anchored makes the whole patch malformed: the recognizer returns limited with reason malformed_patch, bounded targetCount and no file_path, never a second anchor or a guessed target.",
-        "Real-oracle repeated-EOF agreement controls record that both the adapter recognizer and installed rc.4 parser reject plain, spaced and blank-line repeated-EOF forms, while valid single-EOF controls remain admitted.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "worktree_guard remains shadow, blocked and ineligible for its separate unproven hook-side promotion facts regardless of matching evidence.",
-    ))
-    assert "repeated-EOF repair" not in worktree and "repeated-EOF refusal" in worktree
-    check("validate_handoff D08 boundary", d08_w, (
-        "The current boundary proof condition is the final official Round-13 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source, with its identical mirror boundaries/ext-d08.json regenerated from the same evidence.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "Only that final official emitted and audited Round-13 receipt bound to the exact frozen source proves the current boundary; it binds the external host limit and does not promote the gate. This external product-scope limit remains shadow, blocked and ineligible regardless of matching evidence.",
-        "installed DSH provides no Claude-Code SubagentStop hook-control channel",
-        "the adapter emits no runtime warning — the product-scope limit is documentation-level only.",
-    ))
-    check("validate_handoff D08 blocker", d08_b, (
-        "P4 product-scope external limit: current boundary evidence is the final official Round-13 EV-BOUND-D08 (docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json, schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to the exact frozen Round-13 source) only when emitted and audited on that source;",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-    ))
-    check("acceptance_stall_launcher runtime", d7_w, (
-        "Current deterministic evidence is the final official Round-13 runtime receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source;",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "This gate stays shadow, parity blocked and ineligible even when the receipt matches, because the external host limit below is independent of evidence freshness.",
-        "The final official emitted and audited Round-13 receipt meeting that condition confirms the real-bridge + pinned-launcher behavior on the exact frozen Round-13 source tree; it is never a live installed-host/model turn.",
-    ))
-    check("acceptance_stall_launcher F05", d7_f05, (
-        "Current boundary evidence is the final official Round-13 boundary receipt docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json for EXT-F05 only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source, with its identical mirror boundaries/ext-f05.json regenerated from the same evidence.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "the matching final emitted audited Round-13 runtime receipt separately proves calls 1–2 allowed and calls 3–4 pinned deny only.",
-    ))
-    check("D7 F05 blocker", d7_b0, (
-        "P4 / EXT-F05 external host limit: current boundary evidence is the final official Round-13 EV-BOUND-F05 (docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json, schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to the exact frozen Round-13 source) only when emitted and audited on that source;",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-    ))
-    check("D7 runtime blocker", d7_b1, (
-        "Current deterministic runtime evidence is the final official Round-13 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source;",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "Even a deterministic receipt cannot witness an installed live host/model turn actually ending after guidance, so the external host limit keeps the gate shadow, parity blocked and ineligible.",
-    ))
-    for label, field in (("merge witness", merge_w), ("worktree boundary", worktree), ("D8 witness", d08_w), ("D8 blocker", d08_b), ("D7 runtime", d7_w), ("D7 F05", d7_f05), ("D7 F05 blocker", d7_b0), ("D7 runtime blocker", d7_b1)):
-        assert r13_invalidation in field, label
-        assert "final official Round-12" not in field, label
-        assert "final official Round-11" not in field, label
-        assert "Round-12 official" in field, label
-
-    check("claim veto", veto, (
-        "Only the final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-13 source tree establishes the current condition: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source.",
-        "Native pwsh foreground success, landed in Round 7 and retained through Round 13, follows the same strict closed descriptor-only contract and retires the pinned token; malformed, uncertain or disallowed results, including pwsh remote sandbox fields, remain wrapped and active, and the legacy synthetic flat fixture is native-bash-only.",
-        "merge_guard_pre keeps its actual enforced/proven mode, and its human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, every emitted predicate true, the full 27-arm matrix matched and binding to the exact frozen Round-13 source tree.",
-        eligibility, audit_limit, gates_limit,
-        "Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior.",
-        "Round-10 does not claim universal deep cloning, and normalizeTaskArguments passes nested blocked_by and write_scopes arrays by reference while shallow snapshots retain other nested references.",
-        "Round-10 snapshots descriptor-only, once, every nested structure consumed by this projection: questions array, each question's optional options array and option records, answers array, each raw answer record and optional selected array.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-    ))
-    check("claim turn block", turn, (
-        "Current deterministic runtime evidence is the final official Round-13 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-13 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source;",
-        "current boundary evidence is the final official Round-13 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-13 source tree (schemaVersion 2, comparison.result: match, all 16 emitted predicates true and bound to that final source), and missing, stale or mismatching evidence leaves that limit in force.",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "That gate stays shadow, parity blocked and ineligible; no installed live host/model turn-end claim is made, and deterministic guidance cannot remove the external host limit.",
-    ))
-    check("claim agent stop", stop, (
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-13 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-13 source tree (docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source);",
-        r13_invalidation + ", " + r12_invalidation + ", " + r11_invalidation + ", " + r10_invalidation,
-        "This row claims only the event.agent.stop lifecycle emission; the validation surface is product-scope unsupported (docs/platforms/dsh.md, docs/platforms/unsupported.md), and the frozen verdict remains the scoped UNSUPPORTED_VERIFIED.",
-    ))
-    for label, field in (("claim veto", veto), ("claim turn", turn), ("claim stop", stop)):
-        assert r13_invalidation in field, label
-        assert "final official Round-12" not in field and "final official Round-11" not in field, label
-        assert "Round-12 official" in field, label
-
-    # Negative controls: overclaims and stale proof generations must be detectable.
-    forbidden = ("verified by the evidence audit and tests", "checked by gates.py and verified by the evidence audit and tests", "verifies eligibility declarations against actual measured evidence", "declarative evidence-audit metadata", "processTreeSupervised: true", "repeated-EOF repair")
-    for label, surface in (("plan", plan_current), ("README", readme), ("DSH", dsh), ("merge witness", merge_w), ("merge side effects", merge_s), ("claim veto", veto), ("claim turn", turn), ("claim stop", stop)):
-        for bad in forbidden:
-            assert bad not in surface, f"{label}: forbidden {bad!r}"
-    assert plan_truth in plan_current
-    mutated_plan_eligibility = plan_current.replace(plan_truth, "Promotion eligibility is verified by the evidence audit and tests.", 1)
-    assert "verified by the evidence audit and tests" in mutated_plan_eligibility and plan_truth not in mutated_plan_eligibility
-    for label, surface in (("README", readme), ("DSH", dsh), ("merge witness", merge_w), ("claim veto", veto)):
-        assert eligibility in surface, label
-        mutated = surface.replace(eligibility, "Promotion eligibility is verified by the evidence audit and tests.", 1)
-        assert "verified by the evidence audit and tests" in mutated, label
-        assert mutated.count(eligibility) == surface.count(eligibility) - 1, label
-    audit_success = "Audit success therefore says nothing about whether eligible: true is justified"
+    current_proof = (
+        "Current proof is the final official Round-14 EV-RUNTIME-F01-ARMS receipt "
+        "only when emitted and audited on the exact frozen Round-14 source tree: "
+        "schemaVersion 2, comparison.result: match, all 801 emitted predicates true "
+        "and its full arm matrix of 27 unique arms matched pinned-hook expectations, "
+        "bound to that source. Missing, stale, unaudited or mismatching evidence "
+        "supplies no current proof."
+    )
+    eligibility = (
+        "Promotion eligibility is a human-maintained static declaration in the "
+        "governance matrix, bound by owned governance docs and tests rather than "
+        "enforced or verified by audit_receipts."
+    )
+    invalidation = (
+        "Round-14 adds identity-anchored non-reaping receipt process-group "
+        "supervision corrections with no installed-host adapter or runtime behavior change"
+    )
+    dated = (
+        "For Round-14 receipt-supervision hardening, the evidence-core owner reported "
+        "the owned evidence module at 43 passed in 121.80 seconds (wall 122.85 seconds) "
+        "with one third-party warning, and targeted ownership tests passing across "
+        "three CPU-stress runs, as dated, scoped development observations only;"
+    )
+    receipt_metadata = (
+        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: "
+        "identity_anchored_non_reaping_unreaped_leader and processGroupScope for that "
+        "verified fresh group only, with no broader process-tree guarantee."
+    )
+    common = [
+        current_proof,
+        eligibility,
+        invalidation,
+        dated,
+        "it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility.",
+        "gates.py checks static parity/blocker consistency only, not measured evidence coverage.",
+        "Audit success therefore says nothing about whether eligible: true is justified",
+        "43 passed in 121.80 seconds (wall 122.85 seconds) with one third-party warning",
+        "targeted ownership tests passing across three CPU-stress runs",
+        "The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only",
+        "27-arm/801-predicate",
+    ]
     for label, surface in (("README", readme), ("DSH", dsh)):
-        assert audit_success in surface, label
-        mutated = surface.replace(audit_success, "Audit success verifies promotion eligibility", 1)
-        assert "Audit success verifies promotion eligibility" in mutated and "verified by the evidence audit" not in surface, label
-    assert no_arm_sentence in readme
-    mutated_readme = readme.replace(no_arm_sentence, "Round 13 changes product runtime behavior and adds a runtime predicate and arm.", 1)
-    assert no_arm_sentence not in mutated_readme and "changes product runtime behavior" in mutated_readme
-    assert proof_phrase in readme
-    stale_readme = readme.replace(proof_phrase, proof_phrase.replace("Round-13", "Round-12"), 1)
-    assert proof_phrase not in stale_readme and "final official Round-12 EV-RUNTIME-F01-ARMS" in stale_readme
-    assert "final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes" in merge_w
-    stale_merge = merge_w.replace("final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes", "final official emitted-and-audited Round-12 EV-RUNTIME-F01-ARMS receipt establishes", 1)
-    assert "final official emitted-and-audited Round-13 EV-RUNTIME-F01-ARMS receipt establishes" not in stale_merge
-    d7_proof = "Current deterministic evidence is the final official Round-13 runtime receipt"
-    assert d7_proof in d7_w
-    stale_turn = d7_w.replace(d7_proof, d7_proof.replace("Round-13", "Round-12"), 1)
-    assert d7_proof not in stale_turn and "final official Round-12 runtime receipt" in stale_turn
-    assert "audit run final-round13-" in plan_current and "audit run name final-round13-" in dsh
-    stale_sidecar = plan_current.replace("final-round13-", "final-round12-", 1)
-    assert "final-round13-" not in stale_sidecar
-    assert "test-only" in plan_current and "the owned test wrapper _timeout_starts_after_stubborn_stub_ready" in plan_current
-    mutated_plan = plan_current.replace("The evidence-core owner reported its owned evidence suite at 39 passed in 96 seconds", "The evidence-core owner reported a fresh complete official evidence suite at 39 passed in 96 seconds", 1)
-    assert "fresh complete official evidence suite" not in plan_current and "fresh complete official evidence suite" in mutated_plan
-    # The historical Revision 14 §23 and earlier addenda keep their original Round-12 wording.
-    historical = plan[:plan.index("## 24. Revision 15 Addendum")]
-    assert "Only the final official Round-12 generation emitted and audited on the exact frozen Round-12 source tree supplied current proof under Revision 14" in historical
-    assert "historical Revision 14 records Round-12 corrections" in historical or "Revision 14 was the controlling Round-12 truth reconciliation." in historical
+        assert not _missing(surface, common), (label, _missing(surface, common))
+        assert "final official Round-13" not in surface
+        assert "final official emitted-and-audited Round-13" not in surface
+        assert "processTreeSupervised: true" not in surface
+        assert "no assertion was weakened" not in surface
+
+    # README uses prose spacing around its metadata; DSH renders the schema keys
+    # tight to their punctuation. Both must state exactly the same scope.
+    assert receipt_metadata in readme
+    assert receipt_metadata.replace("Supervised: true", "Supervised:true").replace(
+        "Anchoring: identity", "Anchoring:identity"
+    ) in dsh
+    assert not _missing(readme, [
+        "Current proof is the final official Round-14 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-14 source tree: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that source. Missing, stale, unaudited or mismatching evidence supplies no current proof.",
+        "Round 14 changes receipt process-group supervision in owned evidence tooling to identity-anchored non-reaping cleanup; it adds no installed-host adapter or runtime behavior, no runtime predicate or arm, and leaves that 27-arm/801-predicate contract unchanged.",
+        "For Round-14 receipt-supervision hardening, the evidence-core owner reported the owned evidence module at 43 passed in 121.80 seconds (wall 122.85 seconds) with one third-party warning, and targeted ownership tests passing across three CPU-stress runs, as dated, scoped development observations only; neither those owner reports nor the earlier candidate observations are official evidence or receipt predicates.",
+        "Receipt commands run in a fresh owned session/process group under identity-anchored, non-reaping supervision.",
+        "The leader is anchored only while unreaped (live or zombie) by C-locale ps evidence pid == pgid == leader plus its start token.",
+        "an exited zombie leader is retained until a fresh snapshot proves it exited or is a zombie and no live non-zombie same-group members remain, and only then does Popen.wait reap it.",
+        "There is no numeric PGID liveness check or signalling after reaping and no fallback.",
+        "Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage; the embedded runner preserves cleanup-failure exit 86 and SIGTERM unwinding.",
+        "A descendant that calls setsid or start_new_session remains unobserved and outside receipt cleanup; a detached pipe holder surfaces OwnedProcessTimeout, not false success.",
+        "Receipts disclose processGroupSupervised: true, processGroupAnchoring: identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee.",
+        "ps lstart is a coarse textual start marker, not pidfd or cgroup ownership; if verification is unavailable, cleanup may need operator action from the preserved scratch.",
+        "Audit success therefore says nothing about whether eligible: true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible: true, and stale evidence never rewrites live gate behavior.",
+        "Round-13 test-only evidence-fixture startup-readiness robustness corrections, with no product, receipts/runtime-production or behavior change",
+    ])
+    assert not _missing(dsh, [
+        "**Round-14 final evidence status.** Current official evidence is the final Round-14 evidence generation only when emitted and audited on the exact frozen Round-14 source tree.",
+        "Round 14 changes receipt process-group supervision in owned evidence tooling to identity-anchored non-reaping cleanup; it adds no installed-host adapter or runtime behavior, no runtime predicate or arm to that 27-arm/801-predicate contract.",
+        "no fresh complete Round-14 passing count is claimed here and these owner reports are neither official evidence nor receipt predicates.",
+        "The earlier Round-13 test-only correction had a dated evidence-core owner report of the owned evidence suite at 39 passed in 96 seconds and six CPU-saturation stress iterations returning zero; no fresh complete Round-13 passing count was claimed there.",
+        "Receipt command cleanup is identity-anchored non-reaping supervision of the fresh owned session/process group.",
+        "The leader is anchored only while unreaped (live or zombie) by C-locale ps evidence pid == pgid == leader plus its start token.",
+        "Root exit is observed with os.waitid(WEXITED|WNOHANG|WNOWAIT) without reaping.",
+        "Numeric os.killpg TERM/KILL is sent only after positive fresh ps snapshot revalidation while Popen.returncode is still None.",
+        "An exited zombie leader is retained until a fresh snapshot proves it exited or is a zombie and no live non-zombie same-group members remain; only then does Popen.wait reap it.",
+        "There is no numeric PGID liveness check or signalling after reaping and no fallback.",
+        "Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage; the embedded runner preserves cleanup-failure exit 86 and SIGTERM unwinding.",
+        "A descendant that calls setsid or start_new_session remains unobserved and outside receipt cleanup; a detached pipe holder surfaces OwnedProcessTimeout, not false success.",
+        "Receipts disclose processGroupSupervised:true, processGroupAnchoring:identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee.",
+        "ps lstart is a coarse textual start marker, not pidfd or cgroup ownership; if verification is unavailable, cleanup may need operator action from the preserved scratch.",
+        "under plan revision 16 with audit run name final-round14- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "under plan revision 16 and audit run “final-round14-” plus the first eight hexadecimal characters of the current source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "**Round-5 hardening and process boundaries (scoped through Round 14).**",
+        "Round 13 changed only owned evidence-test fixture startup readiness and wall-clock tolerances, adding no product or runtime-production behavior change, runtime predicate or arm.",
+    ])
+    assert "final-round13-" not in dsh
+    # The negative control flips the declarative governance truth into the exact
+    # overclaim the audit docs forbid, and confirms the literal is not already there.
+    overclaim_eligibility = "Promotion eligibility is verified by the evidence audit and owned tests."
+    for label, surface in (("README", readme), ("DSH", dsh), ("merge_w", merge_w), ("claim veto", veto)):
+        assert eligibility in surface, label
+        mutated = surface.replace(eligibility, overclaim_eligibility, 1)
+        assert overclaim_eligibility in mutated and mutated.count(eligibility) == surface.count(eligibility) - 1, label
+
+    # R14 changes owned receipt tooling, never an adapter/runtime predicate. The
+    # negative controls ensure this is a real assertion rather than incidental prose.
+    for label, surface, negative in (("README", readme, "it adds no installed-host adapter or runtime behavior"), ("DSH", dsh, "it adds no installed-host adapter or runtime behavior"), ("plan", plan, "It adds no installed-host adapter or runtime behavior")):
+        assert negative in surface, label
+        before = surface.count(negative)
+        mutated = surface.replace(negative, "it changes installed-host adapter runtime behavior", 1)
+        assert "it changes installed-host adapter runtime behavior" in mutated, label
+        assert mutated.count(negative) == before - 1, label
+    for label, surface in (("README", readme), ("DSH", dsh)):
+        stale = "final official Round-14 EV-RUNTIME-F01-ARMS"
+        assert stale in surface, label
+        assert "final official Round-13 EV-RUNTIME-F01-ARMS" not in surface, label
+        assert "final official Round-13 EV-RUNTIME-F01-ARMS" in surface.replace(stale, "final official Round-13 EV-RUNTIME-F01-ARMS", 1), label
+
+    # Matrix rows: only final R14 receipts are current proof. Historical R13/R12
+    # official generations stay explicitly superseded, not silently relabelled.
+    all_fields = {
+        "merge_w": merge_w, "merge_s": merge_s, "worktree": worktree,
+        "d08_w": d08_w, "d08_b": d08_b, "d7_w": d7_w, "d7_f05": d7_f05,
+        "d7_b0": d7_b0, "d7_b1": d7_b1, "veto": veto, "turn": turn, "stop": stop,
+    }
+    for label, surface in all_fields.items():
+        assert invalidation in surface, label
+        assert "Round-13 official" in surface, label
+        assert "superseded historical evidence and cannot retain eligibility." in surface, label
+        for stale in (
+            "final official Round-13", "final official emitted-and-audited Round-13",
+            "final official emitted-and-audited Round-12", "final official Round-12",
+            "pending emission and audit", "processTreeSupervised: true",
+        ):
+            assert stale not in surface, (label, stale)
+
+    assert "The Round-14 runtime contract and promotion condition records the row's actual enforced/proven mode." in merge_w
+    assert "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt" in merge_w
+    assert "static eligible:true declaration" in merge_w
+    assert "with no broader process-tree guarantee." in merge_w and "processTreeSupervised" not in merge_w
+    assert "identity-anchored non-reaping supervision of the fresh owned session/process group" in merge_w and "identity-anchored non-reaping supervision of the fresh owned session/process group" in veto
+    for surface in (merge_w, veto):
+        assert "The leader is anchored only while unreaped (live or zombie) by C-locale ps pid==pgid==leader plus its start token" in surface
+        assert "its exit is observed with os.waitid WEXITED|WNOHANG|WNOWAIT without reaping." in surface
+        assert "Numeric os.killpg TERM or KILL is sent only after positive fresh ps snapshot revalidation while Popen.returncode is still None." in surface
+        assert "An exited zombie leader is retained until a fresh snapshot proves it exited or is a zombie and no live non-zombie same-group members remain; only then does Popen.wait reap it." in surface
+        assert "There is no numeric PGID liveness check or signalling after reaping and no fallback." in surface
+        assert "Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage" in surface
+        assert "OwnedProcessTimeout" in surface and "Binary reader threads drain stdout/stderr" in surface
+        assert "processGroupSupervised:true, processGroupAnchoring:identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only" in surface
+        assert "ps lstart is a coarse textual start marker, not pidfd or cgroup ownership; if verification is unavailable, cleanup may need operator action from the preserved scratch." in surface
+    for label, surface in (("plan", plan), ("merge_w", merge_w), ("README", readme)):
+        assert "processTreeSupervised: true" not in surface, label
+    assert "no processTreeSupervised claim" in plan
+    assert "This guarantee is limited to those consumed AskUserQuestion structures; it is not a universal deep clone" in merge_w
+    assert "normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference" in merge_w
+    assert "Round-10 does not claim universal deep cloning" in veto
+    assert "normalizeTaskArguments passes nested blocked_by and write_scopes arrays by reference while shallow snapshots retain other nested references." in veto
+
+    assert "retire-after-merge lifecycle" in merge_s and "confirmed successful guarded merge" in merge_s
+    assert "its human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-14 receipt establishes schemaVersion 2, comparison.result: match, every emitted predicate true, the full 27-arm matrix matched and exact-source binding." in merge_s
+    assert "That promotion field is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts" in merge_s
+    assert "the generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only and never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility, gates.py checks static parity/blocker consistency only, and stale evidence never rewrites live gate behavior." in merge_s
+
+    assert "Round-14 F07 adapter fail-closed boundary" in worktree
+    assert "the final official Round-14 boundary receipt is the only current receipt proof" in worktree
+    assert "never a second anchor or a guessed target." in worktree
+    assert "repeated-EOF refusal" in worktree
+
+    assert "The current boundary proof condition is the final official Round-14 boundary receipt" in d08_w
+    assert "EV-BOUND-D08.json emitted and audited on the exact frozen Round-14 source tree" in d08_w
+    assert "installed DSH provides no Claude-Code SubagentStop hook-control channel" in d08_w
+    assert "the adapter emits no runtime warning — the product-scope limit is documentation-level only." in d08_w
+    assert "This external product-scope limit remains shadow, blocked and ineligible regardless of matching evidence." in d08_w
+    assert "P4 product-scope external limit: current boundary evidence is the final official Round-14 EV-BOUND-D08" in d08_b
+    assert "this external limit remains ineligible regardless." in d08_b
+
+    assert "Current deterministic evidence is the final official Round-14 runtime receipt" in d7_w
+    assert "EV-RUNTIME-D7-CALLS.json only when emitted and audited on the exact frozen" in d7_w
+    assert "matching official receipt confirms the measured calls 1–6 behavior." in d7_w
+    assert "Current boundary evidence is the final official Round-14 boundary receipt" in d7_f05
+    assert "EV-BOUND-F05.json for EXT-F05 only when emitted and audited on the exact frozen Round-14 source tree" in d7_f05
+    assert "there is no graceful forced turn-end channel from a denied pre-execute." in d7_f05
+    assert "P4 / EXT-F05 external host limit: current boundary evidence is the final official Round-14 EV-BOUND-F05" in d7_b0
+    assert "this external limit remains ineligible regardless." in d7_b0
+    assert "never a claim of host-managed graceful termination" in d7_b0
+    assert "Current deterministic runtime evidence is the final official Round-14 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-14 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof." in d7_b1
+    assert "Even a deterministic receipt cannot witness an installed live host/model turn actually ending after guidance, so the external host limit keeps the gate shadow, parity blocked and ineligible." in d7_b1
+
+    assert "Only the final official emitted-and-audited Round-14 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-14 source tree establishes the current condition: schemaVersion 2, comparison.result: match, all 801 emitted predicates true and its full arm matrix of 27 unique arms matched pinned-hook expectations, bound to that final source." in veto
+    assert "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts." in veto
+    assert "Current deterministic runtime evidence is the final official Round-14 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-14 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof." in turn
+    assert "shadow never enforces, steers or ends the turn" in turn
+    assert "Current boundary evidence for the separate product-scope external limit is the final official Round-14 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-14 source tree" in stop
+    assert "all 11 emitted predicates true and bound to that final source" in stop
+    assert "it stays shadow, blocked and ineligible and is not promoted by evidence." in stop
+    assert "installed observe-only subagent/end is not a Claude-Code SubagentStop hook-control channel" in stop
+    assert "the adapter emits no runtime warning." in stop
+
+    # A scope regression to broad process-tree/universal containment wording is
+    # rejected by the same literals asserted above; check the mutation is observable.
+    narrower = "There is no numeric PGID liveness check or signal after reaping and no fallback."
+    assert narrower in plan
+    overbroad = plan.replace(narrower, "Numeric PGID signaling after reaping is always available as a fallback.", 1)
+    assert narrower not in overbroad and "always available as a fallback" in overbroad
+    for forbidden in ("complete recorder tree", "universal descendant containment is guaranteed", "always kills every descendant"):
+        assert forbidden not in readme and forbidden not in dsh and forbidden not in plan
+    # The two dated observations are not invented current official passing counts.
+    assert "neither those owner reports nor the earlier candidate observations are official evidence or receipt predicates." in readme
+    assert "no fresh complete Round-14 passing count is claimed here" in dsh
+    assert "Only final official Round-14 receipts emitted and audited on the exact frozen Round-14 source supply current proof." in plan

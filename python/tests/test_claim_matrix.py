@@ -987,13 +987,45 @@ def _assert_receipt_bound(receipt: dict, payload: dict, current: dict, expected_
     assert receipt["baseline"]["sourceTreeFileCount"] == binding["fileCount"] == current["fileCount"]
 
 
+
+
+def _assert_final_sidecar_binding(
+    payload: dict,
+    current: dict,
+    actual_f01_sha: str,
+    runtime_receipt: dict,
+    *,
+    plan_revision: int = 16,
+    audit_round: str = "round14",
+) -> None:
+    """Validate a truthful final sidecar against the exact current source.
+
+    The defaults track the current final contract. Explicit historical values
+    let the in-memory regression exercise the revision-15 final branch after a
+    later round becomes controlling; the strict receipt/code validator is
+    always used unchanged.
+    """
+    binding = payload["codeBinding"]
+    assert binding["receiptId"] == "EV-RUNTIME-F01-ARMS"
+    assert binding["receiptSha256"] == actual_f01_sha
+    assert payload["plan"] == {
+        "path": "docs/plans/dsh-behavioral-parity-remediation.md",
+        "revision": plan_revision,
+    }
+    assert binding["verifiedAgainstCurrentFingerprint"] is True
+    assert payload["finalEvidenceAudit"]["run"] == f"final-{audit_round}-{current['sha256'][:8]}"
+    assert binding["sourceTreeSha256"] == current["sha256"]
+    assert binding["fileCount"] == current["fileCount"]
+    _assert_receipt_bound(runtime_receipt, payload, current, "EV-RUNTIME-F01-ARMS")
+
+
 def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> None:
-    """The excluded sidecar is either the final Round-12 snapshot bound to live source or an explicitly superseded earlier snapshot.
+    """The excluded sidecar is either the truthful final snapshot bound to live source or an explicitly superseded earlier snapshot.
 
     The recognition is narrow: historical metadata is never treated as current
-    eligibility proof, and the actual official Round-12 artifacts on disk are
+    eligibility proof, and the actual official artifacts on disk are
     independently bound dynamically to the live canonical fingerprint. Before
-    the official Round-12 emission/rebind, a pinned earlier snapshot must fail
+    the official emission/rebind, a pinned earlier snapshot must fail
     the strict validator against the changed tree. The strict runtime/code
     binding validator is never weakened; no mutable hash, HEAD or future
     fingerprint literal is hardcoded.
@@ -1004,7 +1036,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 15)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 16)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1043,24 +1075,22 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     actual_f01_sha = hashlib.sha256(actual_f01_raw).hexdigest()
     runtime_receipt = json.loads(actual_f01_raw)
     if final_bound:
-        # Final post-emission rebind: Revision 15, Round-13 audit run, actual
-        # receipts and final audit metadata all bind to the exact live source.
-        assert binding["receiptSha256"] == actual_f01_sha
-        assert payload["plan"] == {"path": "docs/plans/dsh-behavioral-parity-remediation.md", "revision": 14}
-        assert binding["verifiedAgainstCurrentFingerprint"] is True
-        assert final_audit_run == f"final-round13-{current['sha256'][:8]}"
+        # Final post-emission rebind: the accepted final revision and audit
+        # round, actual receipt digest and strict source binding must all agree.
+        _assert_final_sidecar_binding(payload, current, actual_f01_sha, runtime_receipt)
         live_payload = payload
-        assert live_payload["codeBinding"]["sourceTreeSha256"] == current["sha256"]
-        assert live_payload["codeBinding"]["fileCount"] == current["fileCount"]
-        _assert_receipt_bound(runtime_receipt, live_payload, current, "EV-RUNTIME-F01-ARMS")
     else:
-        # Before official Round-12 emission and rebind, only an honestly
+        # Before official emission and rebind, only an honestly
         # pinned superseded snapshot may exist. It can lag even the actual
         # official receipt on disk (for example Round-9 sidecar beside official
         # Round-10 evidence). Its metadata is never treated as current proof,
         # and the actual on-disk official receipt must independently be
-        # well-formed and fail binding to the live working tree.
-        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345)}.get(payload["plan"]["revision"])
+        # well-formed and fail binding to the live working tree. Revisions 14
+        # and 15 retain their own historical records: 14 is Round-12 and 15 is
+        # Round-13. A revision-15 snapshot is current only through final_bound
+        # above; otherwise it is deliberately recognized as superseded after
+        # Round-14 tracked edits, never promoted or rewritten.
+        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345)}.get(payload["plan"]["revision"])
         assert historical_round is not None and payload["plan"]["path"] == "docs/plans/dsh-behavioral-parity-remediation.md"
         round_name, expected_files = historical_round
         assert final_audit_run == f"final-{round_name}-{binding['sourceTreeSha256'][:8]}"
@@ -1126,7 +1156,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
             receipt_path = root / receipt_ref["path"]
             assert receipt_path.is_file(), str(receipt_path)
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            # Every cited receipt actually binds to live Round-9 source (or pinned superseded Round-8) through
+            # Every cited receipt actually binds to the exact frozen source through
             # the strict validator once the official final sidecar is current.
             # A superseded historical receipt is structurally checked here but
             # never treated as current proof (runtime stale binding fails above).
@@ -1329,3 +1359,90 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
         # tuple; after the final rebind binding == current by design.
         historical_only = {"sha256": payload["codeBinding"]["sourceTreeSha256"], "fileCount": payload["codeBinding"]["fileCount"]}
         assert historical_only != {"sha256": current["sha256"], "fileCount": current["fileCount"]}
+
+
+def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings() -> None:
+    """Regression for the P1 final-bound contract mismatch (F-R13-SEC-01).
+
+    Round-14 controls with plan revision 16 and audit run final-round14-;
+    explicit historical arguments keep the superseded Round-13 contract
+    (revision 15, audit run final-round13-) regression-checked. The candidate
+    here is only an in-memory copy; the excluded sidecar and official receipts
+    are never modified. Passing the genuine on-disk receipt through the same
+    strict validator checks both bindings while revision/hash/run/source
+    mismatches still fail closed for the current defaults.
+    """
+    root = harness_root()
+    runtime_rel = Path("docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json")
+    actual_raw = (root / runtime_rel).read_bytes()
+    actual_sha = hashlib.sha256(actual_raw).hexdigest()
+    runtime_receipt = json.loads(actual_raw)
+    current = {
+        "sha256": runtime_receipt["baseline"]["sourceTreeSha256"],
+        "fileCount": runtime_receipt["baseline"]["sourceTreeFileCount"],
+    }
+    candidate = deepcopy(_correction_payload(root))
+    candidate["plan"] = {"path": "docs/plans/dsh-behavioral-parity-remediation.md", "revision": 15}
+    candidate["finalEvidenceAudit"]["run"] = f"final-round13-{current['sha256'][:8]}"
+    candidate["codeBinding"].update(
+        receiptId="EV-RUNTIME-F01-ARMS",
+        receiptSha256=actual_sha,
+        sourceTreeSha256=current["sha256"],
+        fileCount=current["fileCount"],
+        verifiedAgainstCurrentFingerprint=True,
+    )
+    _assert_final_sidecar_binding(
+        candidate,
+        current,
+        actual_sha,
+        runtime_receipt,
+        plan_revision=15,
+        audit_round="round13",
+    )
+
+    # Current contract defaults must track Revision 16 / Round 14. This is a
+    # genuinely shaped in-memory candidate bound to the actual on-disk receipt;
+    # it never claims that receipt is the final Round-14 official emission.
+    current_candidate = deepcopy(candidate)
+    current_candidate["plan"]["revision"] = 16
+    current_candidate["finalEvidenceAudit"]["run"] = f"final-round14-{current['sha256'][:8]}"
+    _assert_final_sidecar_binding(current_candidate, current, actual_sha, runtime_receipt)
+    old_default = deepcopy(current_candidate)
+    old_default["plan"]["revision"] = 15
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(old_default, current, actual_sha, runtime_receipt)
+
+    wrong_revision = deepcopy(candidate)
+    wrong_revision["plan"]["revision"] = 14
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_revision, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    wrong_path = deepcopy(candidate)
+    wrong_path["plan"]["path"] = "docs/plans/other.md"
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_path, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    wrong_run = deepcopy(candidate)
+    wrong_run["finalEvidenceAudit"]["run"] = f"final-round12-{current['sha256'][:8]}"
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_run, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    wrong_digest = deepcopy(candidate)
+    wrong_digest["codeBinding"]["receiptSha256"] = "0" * 64
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_digest, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    wrong_flag = deepcopy(candidate)
+    wrong_flag["codeBinding"]["verifiedAgainstCurrentFingerprint"] = False
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_flag, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    wrong_count = deepcopy(candidate)
+    wrong_count["codeBinding"]["fileCount"] = current["fileCount"] + 1
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(wrong_count, current, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
+    stale_receipt = deepcopy(runtime_receipt)
+    stale_receipt["baseline"]["sourceTreeSha256"] = "0" * 64
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_final_sidecar_binding(candidate, current, actual_sha, stale_receipt, plan_revision=15, audit_round="round13")
+    wrong_source = {**current, "sha256": "f" * 64}
+    wrong_source_candidate = deepcopy(candidate)
+    wrong_source_candidate["codeBinding"]["sourceTreeSha256"] = wrong_source["sha256"]
+    wrong_source_candidate["finalEvidenceAudit"]["run"] = f"final-round13-{wrong_source['sha256'][:8]}"
+    with pytest.raises(AssertionError, match="stale receipt/code hash"):
+        _assert_final_sidecar_binding(wrong_source_candidate, wrong_source, actual_sha, runtime_receipt, plan_revision=15, audit_round="round13")
