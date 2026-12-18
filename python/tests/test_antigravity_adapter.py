@@ -10453,16 +10453,17 @@ def test_cycle13_track1_regressions(
             "pact-antigravity: warm worker unreachable; falling back to cold engine"
         ) == 1
 
-        # Whitespace-only "socket": "   " in .identity.json still backfills str(socket_path)
-        ws_sock = short_root / "ws-ident.sock"
-        ws_ident = identity_record_path(ws_sock)
-        ws_ident.write_text(
-            json.dumps({"pid": os.getpid(), "socket": "   ", "plugin_root": str(plugin_root().resolve())}),
-            encoding="utf-8",
-        )
-        os.chmod(ws_ident, 0o600)
-        ws_pid, ws_owns = bridge_mod._identity_pid_state(ws_sock)
-        assert ws_pid == os.getpid() and ws_owns is False
+        # MIN-R14-01 / R13-N2: BOTH single space " " and multi-space "   " backfill str(socket_path)
+        for ws_idx, ws_val in enumerate((" ", "   ")):
+            ws_sock = short_root / f"ws-ident-{ws_idx}.sock"
+            ws_ident = identity_record_path(ws_sock)
+            ws_ident.write_text(
+                json.dumps({"pid": os.getpid(), "socket": ws_val, "plugin_root": str(plugin_root().resolve())}),
+                encoding="utf-8",
+            )
+            os.chmod(ws_ident, 0o600)
+            ws_pid, ws_owns = bridge_mod._identity_pid_state(ws_sock)
+            assert ws_pid == os.getpid() and ws_owns is False, repr(ws_val)
 
         # No double-log on live worker plugin_root mismatch
         plugin_a = short_root / "plugin-a"
@@ -10624,3 +10625,376 @@ def test_cycle13_track1_regressions(
     assert (st_s3 / "teams" / team_s3 / "inboxes" / "secretary.json").is_file()
     s3_marker = st_s3 / "pact-sessions" / repo_s3.name / conv_s3 / "bootstrap-complete"
     assert s3_marker.is_file(), "bootstrap_marker_writer.py must stamp bootstrap-complete after pact_team_create"
+
+
+# ─── Cycle 14 Track 1 Regressions (R14-B1, R14-B2, R14-N1, R14-S2, R14-N3) ──
+
+
+def test_cycle14_track1_regressions(tmp_path: Path) -> None:
+    """R14-B1 (member slug + lead guard + Order 1/2 board interop), R14-B2/R14-N1 (mandatory legacy_root + strict dir cwd + canonical cwd write), R14-S2 (case-insensitive pact: & pact:pact-orchestrator), R14-N3 (enforced PreToolUse eval stderr)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.adapters.antigravity import LEAD_AGENT_TYPES
+    from pact_harness.mcp.board_tools import call_board_tool
+    from pact_harness.mcp.tools import ToolOptions
+
+    # ── 1. R14-B1: _normalize_member_name slug invariants ──
+    assert bridge_mod._normalize_member_name("Backend Engineer") == "backend-engineer"
+    assert bridge_mod._normalize_member_name("Backend_Coder") == "backend-coder"
+    assert bridge_mod._normalize_member_name("-bad-") == "bad"
+    long_80 = "a" * 80
+    norm_80 = bridge_mod._normalize_member_name(long_80)
+    assert len(norm_80) == 64 and bridge_mod._BOARD_SLUG_RE.fullmatch(norm_80)
+    norm_hyph = bridge_mod._normalize_member_name("a" * 54 + "-" + "b" * 25)
+    assert len(norm_hyph) <= 64 and "--" not in norm_hyph and bridge_mod._BOARD_SLUG_RE.fullmatch(norm_hyph)
+    norm_punct = bridge_mod._normalize_member_name("---")
+    assert norm_punct.startswith("agent-") and bridge_mod._BOARD_SLUG_RE.fullmatch(norm_punct)
+
+    # Whitespace agent_type falls back cleanly to member_name; lead-collision guard refuses team-lead & custom leadAgentId
+    st_unit = tmp_path / "st-r14-b1-unit"
+    repo_unit = tmp_path / "repo-r14-b1-unit"
+    _init_git_repo(repo_unit)
+    t_unit = "session-14000001"
+    assert ensure_team(st_unit, team_name=t_unit, session_id="14000001", cwd=str(repo_unit)) is not None
+    ws_res = record_team_member(
+        st_unit,
+        team_name=t_unit,
+        session_id="14000001",
+        cwd=str(repo_unit),
+        name="Backend_Coder",
+        agent_type="   ",
+    )
+    assert ws_res is not None
+    bc_entry = next(m for m in ws_res["members"] if m["name"] == "backend-coder")
+    assert bc_entry["agentType"] == "backend-coder"
+    assert (st_unit / "teams" / t_unit / "inboxes" / "backend-coder.json").is_file()
+
+    cfg_unit_path = st_unit / "teams" / t_unit / "config.json"
+    before_lead_guard = cfg_unit_path.read_bytes()
+    for lead_alias in ("team-lead", "Team_Lead", "TEAM-LEAD"):
+        assert (
+            record_team_member(
+                st_unit,
+                team_name=t_unit,
+                session_id="14000001",
+                cwd=str(repo_unit),
+                name=lead_alias,
+                agent_type="pact-backend-coder",
+            )
+            is None
+        )
+    assert cfg_unit_path.read_bytes() == before_lead_guard
+    assert not (st_unit / "teams" / t_unit / "inboxes" / "team-lead.json").exists()
+
+    # Custom leadAgentId prefix is also protected against overwrite/duplication
+    doc_custom_lead = json.loads(cfg_unit_path.read_text(encoding="utf-8"))
+    doc_custom_lead["leadAgentId"] = f"chief-lead@{t_unit}"
+    cfg_unit_path.write_text(json.dumps(doc_custom_lead), encoding="utf-8")
+    before_custom = cfg_unit_path.read_bytes()
+    assert (
+        record_team_member(
+            st_unit,
+            team_name=t_unit,
+            session_id="14000001",
+            cwd=str(repo_unit),
+            name="Chief_Lead",
+            agent_type="pact-backend-coder",
+        )
+        is None
+    )
+    assert cfg_unit_path.read_bytes() == before_custom
+
+    # End-to-end Order 1 (hook mirror -> pact_team_create -> pact_task_create -> Session 2 pact_team_create)
+    # and Order 2 (pact_team_create -> hook mirror -> pact_task_create -> Session 2 pact_team_create)
+    spawn_cases: list[dict[str, Any]] = [
+        {"TypeName": "pact-backend-coder", "Role": "Backend Engineer", "Prompt": "work"},
+        {"TypeName": "pact-backend-coder", "Name": "Backend_Coder", "Prompt": "work"},
+        {"TypeName": "pact-backend-coder", "Name": "-bad-", "Prompt": "work"},
+        {"TypeName": "pact-backend-coder", "Name": long_80, "Prompt": "work"},
+        {"TypeName": "   ", "Name": "Blank_Type_Agent", "Prompt": "work"},
+        {"TypeName": "pact-backend-coder", "Name": "team-lead", "Prompt": "work"},
+    ]
+    for order in ("order1_hook_first", "order2_board_first"):
+        st_ord = tmp_path / f"st-{order}"
+        repo_ord = tmp_path / f"repo-{order}"
+        _init_git_repo(repo_ord)
+        conv_1 = "c1400001-1111-4111-8111-000000000001"
+        conv_2 = "c1400002-2222-4222-8222-000000000002"
+        team_1 = team_name_for_session(conv_1)
+        team_2 = team_name_for_session(conv_2)
+        opts = ToolOptions(
+            adapter_id="antigravity",
+            state_root=st_ord,
+            plugin_root=plugin_root(),
+            python=sys.executable,
+        )
+        b_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=st_ord,
+            python=sys.executable,
+            warm_worker=False,
+        )
+
+        def _invoke_board(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+            res = call_board_tool(tool_name, args, opts)
+            assert not res.get("isError"), (order, tool_name, res)
+            return json.loads(res["content"][0]["text"])
+
+        def _run_hook_spawns() -> None:
+            for idx, spec in enumerate(spawn_cases, start=1):
+                handle_hook_payload(
+                    _base_frame(
+                        "PostToolUse",
+                        conversationId=conv_1,
+                        rootConversationId=conv_1,
+                        cwd=str(repo_ord),
+                        workspacePaths=[str(repo_ord)],
+                        result=f'{{"conversationId": "dd14000{idx}-1111-4111-8111-00000000000{idx}"}}',
+                        toolCall={
+                            "id": f"t_{order}_{idx}",
+                            "name": "invoke_subagent",
+                            "args": spec,
+                        },
+                    ),
+                    b_cfg,
+                    evaluator=lambda _e: [],
+                )
+            # Also exercise direct record_team_member with whitespace agent_type
+            record_team_member(
+                st_ord,
+                team_name=team_1,
+                session_id=conv_1,
+                cwd=str(repo_ord),
+                name="Whitespace_Type",
+                agent_type="   ",
+            )
+
+        if order == "order1_hook_first":
+            _run_hook_spawns()
+            created_1 = _invoke_board(
+                "pact_team_create",
+                {"project_dir": str(repo_ord), "session_id": conv_1, "team": team_1},
+            )
+        else:
+            created_1 = _invoke_board(
+                "pact_team_create",
+                {"project_dir": str(repo_ord), "session_id": conv_1, "team": team_1},
+            )
+            _run_hook_spawns()
+
+        lead_ctx_1 = {
+            "project_dir": str(repo_ord),
+            "session_id": conv_1,
+            "team": team_1,
+            "actor": {"role": "lead", "name": "team-lead", "token": created_1["token"]},
+        }
+        _invoke_board(
+            "pact_task_create",
+            {**lead_ctx_1, "subject": "Verify R14-B1", "description": "Valid board projection"},
+        )
+        # Session 2 pact_team_create MUST succeed cleanly (no malformed_state from mirrored members)
+        _invoke_board(
+            "pact_team_create",
+            {"project_dir": str(repo_ord), "session_id": conv_2, "team": team_2},
+        )
+
+        # Verify persisted config.json has only valid SAFE_COMPONENT slugs, no duplicated/tagged team-lead,
+        # and no whitespace-only agentType
+        t1_doc = json.loads((st_ord / "teams" / team_1 / "config.json").read_text(encoding="utf-8"))
+        lead_entries = [m for m in t1_doc["members"] if m["name"] == "team-lead"]
+        assert len(lead_entries) == 1 and "mirroredBy" not in lead_entries[0]
+        for member in t1_doc["members"]:
+            assert bridge_mod._BOARD_SLUG_RE.fullmatch(member["name"]), member
+            assert len(member["name"]) <= 64, member
+            assert isinstance(member["agentType"], str) and member["agentType"].strip(), member
+        if order == "order2_board_first":
+            names_t1 = {m["name"] for m in t1_doc["members"]}
+            assert {"backend-engineer", "backend-coder", "bad", norm_80, "blank-type-agent", "whitespace-type"} <= names_t1
+
+    # _drain_board_messages alignment: "Backend_Coder" resolves to "backend-coder" even with 2 coders;
+    # empty/whitespace agent_name uses member_name=None (never synthesizes "agent-<hash>").
+    st_drain = tmp_path / "st-r14-drain"
+    repo_drain = tmp_path / "repo-r14-drain"
+    _init_git_repo(repo_drain)
+    sid_drain = "c1400003-3333-4333-8333-000000000003"
+    b_drain = board_mod.Board(st_drain, namespace="antigravity")
+    t_drain = b_drain.create_team(project_dir=str(repo_drain), session_id=sid_drain, team="session-c1400003")
+    lctx_drain = {
+        "project_dir": str(repo_drain),
+        "session_id": sid_drain,
+        "team": t_drain["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": t_drain["token"]},
+    }
+    b_drain.add_member(lctx_drain, name="backend-coder", agent_type="pact-backend-coder")
+    b_drain.add_member(lctx_drain, name="other-coder", agent_type="pact-backend-coder")
+    b_drain.send_message(lctx_drain, to="backend-coder", message="slug-aligned-ping")
+    steps_bc, ack_bc = bridge_mod._drain_board_messages(
+        st_drain,
+        role="teammate",
+        agent_type="pact:pact-backend-coder",
+        agent_name="Backend_Coder",
+        project_dir=str(repo_drain),
+        board_session_id=sid_drain,
+        stderr=io.StringIO(),
+    )
+    assert len(steps_bc) == 1 and "slug-aligned-ping" in steps_bc[0]["systemMessage"]["systemMessage"]
+    assert ack_bc is not None
+    ack_bc()
+
+    # Empty/whitespace agent_name with a single unique-profile member uses member_name=None (NOT "agent-<hash>")
+    b_drain.add_member(lctx_drain, name="qa-1", agent_type="pact-test-engineer")
+    b_drain.send_message(lctx_drain, to="qa-1", message="blank-name-profile-ping")
+    steps_blank, ack_blank = bridge_mod._drain_board_messages(
+        st_drain,
+        role="teammate",
+        agent_type="pact:pact-test-engineer",
+        agent_name="   ",
+        project_dir=str(repo_drain),
+        board_session_id=sid_drain,
+        stderr=io.StringIO(),
+    )
+    assert len(steps_blank) == 1 and "blank-name-profile-ping" in steps_blank[0]["systemMessage"]["systemMessage"]
+    assert ack_blank is not None
+    ack_blank()
+
+    # ── 2. R14-B2 (bridge side) & R14-N1: mandatory legacy_root, strict existing-dir cwd, canonical cwd write ──
+    st_b2 = tmp_path / "st-r14-b2"
+    repo_b2 = tmp_path / "repo-r14-b2"
+    _init_git_repo(repo_b2)
+    wt_subdir = repo_b2 / ".worktrees" / "feat-r14"
+    wt_subdir.mkdir(parents=True)
+    sid_b2 = "c1400004-4444-4444-8444-000000000004"
+    team_b2 = team_name_for_session(sid_b2)
+    board_b2 = board_mod.Board(st_b2, namespace="antigravity")
+    board_b2.create_team(project_dir=str(repo_b2), session_id=sid_b2, team=team_b2)
+
+    marker_b2 = st_b2 / "antigravity" / "legacy-project.json"
+    orig_marker_bytes = marker_b2.read_bytes()
+    t_b2_cfg_path = st_b2 / "teams" / team_b2 / "config.json"
+
+    # (a) R14-N1: missing legacy_root causes _is_same_session_antigravity_board_team to reject
+    marker_no_lr = json.loads(orig_marker_bytes.decode("utf-8"))
+    marker_no_lr.pop("legacy_root", None)
+    marker_b2.write_text(json.dumps(marker_no_lr), encoding="utf-8")
+    os.chmod(marker_b2, 0o600)
+    try:
+        assert (
+            bridge_mod._is_same_session_antigravity_board_team(
+                st_b2, team_b2, session_id=sid_b2, cwd=str(repo_b2)
+            )
+            is None
+        )
+        assert (
+            record_team_member(
+                st_b2,
+                team_name=team_b2,
+                session_id=sid_b2,
+                cwd=str(repo_b2),
+                name="secretary",
+                agent_type="pact-secretary",
+            )
+            is None
+        )
+    finally:
+        marker_b2.write_bytes(orig_marker_bytes)
+        os.chmod(marker_b2, 0o600)
+
+    # (b) R14-B2: non-existent subpath cwd is rejected for board_owned=True
+    missing_sub = repo_b2 / "does-not-exist"
+    assert (
+        record_team_member(
+            st_b2,
+            team_name=team_b2,
+            session_id=sid_b2,
+            cwd=str(missing_sub),
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+        is None
+    )
+
+    # (c) R14-B2: valid worktree subdir cwd writes canonical project path into board-owned config.json
+    mirrored_b2 = record_team_member(
+        st_b2,
+        team_name=team_b2,
+        session_id=sid_b2,
+        cwd=str(wt_subdir),
+        name="secretary",
+        agent_type="pact-secretary",
+    )
+    assert mirrored_b2 is not None
+    sec_b2 = next(m for m in mirrored_b2["members"] if m["name"] == "secretary")
+    assert sec_b2["cwd"] == str(repo_b2.resolve())
+    assert sec_b2["mirroredBy"] == MIRRORED_BY_TAG
+    persisted_b2 = json.loads(t_b2_cfg_path.read_text(encoding="utf-8"))
+    assert next(m for m in persisted_b2["members"] if m["name"] == "secretary")["cwd"] == str(repo_b2.resolve())
+
+    # ── 3. R14-S2: lowercase pact: namespace stripping & pact:pact-orchestrator in LEAD_AGENT_TYPES ──
+    assert "pact:pact-orchestrator" in LEAD_AGENT_TYPES
+    adapter = AntigravityAdapter()
+    ev_lower_lead = adapter.normalize(
+        _base_frame("SessionStart", agentType="pact:pact-orchestrator"),
+        default_role="unknown",
+    )
+    assert ev_lower_lead.actor.role == "lead" and ev_lower_lead.actor.type == LEAD_AGENT_TYPE
+
+    ev_lower_sec = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            toolCall={
+                "id": "t_r14_lower_sec",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact:pact-secretary",
+                    "Role": "Session Secretary",
+                    "Prompt": "brief",
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert ev_lower_sec.kind == "agent.spawn.pre"
+    assert ev_lower_sec.payload["name"] == "secretary"
+
+    st_s2_ns = tmp_path / "st-r14-s2"
+    cid_sec_ns = "ee140001-1111-4111-8111-000000000001"
+    record_spawned_children(
+        st_s2_ns,
+        root_session_id=sid_b2,
+        child_specs=[{"TypeName": "pact:pact-secretary", "Role": "Session Secretary"}],
+        result_text=f'{{"conversationId": "{cid_sec_ns}"}}',
+        project_dir=str(repo_b2),
+    )
+    roles_ns = json.loads(roles_state_path(st_s2_ns).read_text(encoding="utf-8"))
+    assert roles_ns["sessions"][cid_sec_ns]["agentName"] == "secretary"
+    # pact:pact-orchestrator cannot be stored as a teammate agentType
+    assert bridge_mod._sanitize_teammate_agent_type("pact:pact-orchestrator") is None
+
+    # ── 4. R14-N3: Enforced PreToolUse evaluation exception logs diagnostic to stderr BEFORE denying ──
+    err_n3 = io.StringIO()
+    cfg_n3 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        state_root=tmp_path / "st-r14-n3",
+        warm_worker=False,
+    )
+
+    def _boom(_ev: EventV1) -> list[Directive]:
+        raise RuntimeError("simulated enforced hook boom")
+
+    res_n3 = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r14_n3", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+        ),
+        cfg_n3,
+        evaluator=_boom,
+        stderr=err_n3,
+    )
+    assert res_n3["decision"] == "deny"
+    assert "simulated enforced hook boom" in res_n3["reason"]
+    assert "pact-antigravity: PreToolUse evaluation error: simulated enforced hook boom" in err_n3.getvalue()

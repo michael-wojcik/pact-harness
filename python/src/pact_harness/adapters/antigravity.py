@@ -58,7 +58,7 @@ LEAD_AGENT_TYPE = "pact-orchestrator"
 
 #: Accepted explicit lead agentType values.
 LEAD_AGENT_TYPES: frozenset[str] = frozenset(
-    {LEAD_AGENT_TYPE, f"PACT:{LEAD_AGENT_TYPE}"}
+    {LEAD_AGENT_TYPE, f"PACT:{LEAD_AGENT_TYPE}", f"pact:{LEAD_AGENT_TYPE}"}
 )
 
 #: Teammate fallback agent_type per docs/architecture/abi.md §4.3 (byte-equal
@@ -427,8 +427,8 @@ def _is_claude_md_target(file_path: str | None) -> bool:
 
 
 def _strip_pact_namespace(value: str) -> str:
-    """Strip one optional leading ``PACT:`` plugin namespace prefix."""
-    return value[5:] if value.startswith("PACT:") else value
+    """Strip one optional leading ``PACT:``/``pact:`` plugin namespace prefix."""
+    return value[5:] if len(value) >= 5 and value[:5].lower() == "pact:" else value
 
 
 def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:

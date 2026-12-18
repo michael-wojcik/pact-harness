@@ -2322,3 +2322,320 @@ def test_r13_s3_order1_and_order2_bridge_member_preservation_lifecycle_and_tampe
             expected_code,
         )
         assert cfg2_path.read_bytes() == before, label
+
+
+def test_r14_b2_deleted_worktree_cwd_succeeds_across_order1_order2_session2_while_escapes_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R14-B2: deleted git worktree member cwds succeed in Order 1, Order 2, and Session 2 while symlink/dangling/loop/NUL/'..' escapes and forged non-slug/blank agentType fail closed."""
+    import shutil
+
+    from pact_harness.adapters.antigravity_bridge import ensure_team, record_team_member
+
+    project = (tmp_path / "repo-r14-b2").resolve()
+    outside = (tmp_path / "outside-r14-b2").resolve()
+    project.mkdir()
+    outside.mkdir()
+
+    # --- (a) Order 1: worktree deleted BEFORE pact_team_create adoption ---
+    wt_ord1 = project / ".worktrees" / "feat-a"
+    wt_ord1.mkdir(parents=True)
+    state_ord1 = tmp_path / "state-r14-ord1"
+    state_ord1.mkdir(mode=0o700)
+    state_ord1.chmod(0o700)
+    opt1 = ToolOptions(adapter_id="antigravity", state_root=state_ord1)
+
+    ensure_team(
+        state_ord1,
+        team_name="session-wt-ord1",
+        session_id="sid-wt-ord1",
+        cwd=str(project),
+    )
+    record_team_member(
+        state_ord1,
+        team_name="session-wt-ord1",
+        session_id="sid-wt-ord1",
+        cwd=str(wt_ord1),
+        name="coder-wt",
+        agent_type="pact-backend-coder",
+    )
+    shutil.rmtree(wt_ord1)
+    assert not wt_ord1.exists()
+
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-wt-ord1", "team": "session-wt-ord1"},
+            opt1,
+        )
+    )
+    cfg1 = json.loads(
+        (state_ord1 / "teams" / "session-wt-ord1" / "config.json").read_text(encoding="utf-8")
+    )
+    assert "mirroredBy" not in cfg1
+    wt_members1 = [m for m in cfg1["members"] if m["name"] == "coder-wt"]
+    assert len(wt_members1) == 1
+    assert wt_members1[0]["cwd"] == str(project)
+    assert wt_members1[0]["mirroredBy"] == "antigravity-bridge"
+
+    # --- (b) Order 2 + Session 2: worktree deleted AFTER mirroring into board-owned config ---
+    wt_ord2 = project / ".worktrees" / "feat-b"
+    wt_ord2.mkdir(parents=True)
+    state_ord2 = tmp_path / "state-r14-ord2"
+    state_ord2.mkdir(mode=0o700)
+    state_ord2.chmod(0o700)
+    opt2 = ToolOptions(adapter_id="antigravity", state_root=state_ord2)
+
+    s1 = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-wt-s1", "team": "session-wt-s1"},
+            opt2,
+        )
+    )
+    lead_s1 = {
+        "project_dir": str(project),
+        "session_id": "sid-wt-s1",
+        "team": "session-wt-s1",
+        "actor": {"role": "lead", "name": "team-lead", "token": s1["token"]},
+    }
+    cfg2_path = state_ord2 / "teams" / "session-wt-s1" / "config.json"
+    doc2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    doc2["members"].append(
+        {
+            "agentId": "wt-coder@session-wt-s1",
+            "name": "wt-coder",
+            "agentType": "pact-backend-coder",
+            "cwd": str(wt_ord2),
+            "joinedAt": 1734500003000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg2_path.write_text(json.dumps(doc2, indent=2) + "\n", encoding="utf-8")
+    cfg2_path.chmod(0o600)
+    shutil.rmtree(wt_ord2)
+    assert not wt_ord2.exists()
+
+    # Session 1 board writes all succeed after worktree deletion and normalize cwd to project root.
+    created_task = _ok(
+        call_board_tool(
+            "pact_task_create",
+            {**lead_s1, "subject": "Work after wt cleanup", "description": "survives rmtree"},
+            opt2,
+        )
+    )["task"]
+    doc2_after_create = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    wt_m2 = [m for m in doc2_after_create["members"] if m["name"] == "wt-coder"]
+    assert len(wt_m2) == 1 and wt_m2[0]["cwd"] == str(project)
+
+    _ok(
+        call_board_tool(
+            "pact_task_update",
+            {**lead_s1, "task_id": created_task["id"], "status": "in_progress"},
+            opt2,
+        )
+    )
+    _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead_s1, "name": "wt-coder", "agent_type": "pact-backend-coder"},
+            opt2,
+        )
+    )
+    _ok(call_board_tool("pact_member_remove", {**lead_s1, "name": "wt-coder"}, opt2))
+
+    # Session 2 pact_team_create succeeds cleanly (including adopting a Session 2 bridge team
+    # whose specialist worktree was already deleted).
+    wt_s2 = project / ".worktrees" / "feat-s2"
+    wt_s2.mkdir(parents=True)
+    s2_cfg = _write_bridge_team(
+        state_ord2,
+        "session-wt-s2",
+        session_id="sid-wt-s2",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    s2_doc = json.loads(s2_cfg.read_text(encoding="utf-8"))
+    s2_doc["members"].append(
+        {
+            "agentId": "s2-coder@session-wt-s2",
+            "name": "s2-coder",
+            "agentType": "pact-backend-coder",
+            "cwd": str(wt_s2),
+            "joinedAt": 1734500004000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    s2_cfg.write_text(json.dumps(s2_doc, indent=2) + "\n", encoding="utf-8")
+    s2_cfg.chmod(0o600)
+    shutil.rmtree(wt_s2)
+
+    s2_res = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-wt-s2", "team": "session-wt-s2"},
+            opt2,
+        )
+    )
+    assert s2_res["team"]["name"] == "session-wt-s2"
+    s2_adopted = json.loads(s2_cfg.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in s2_adopted
+    s2_m = [m for m in s2_adopted["members"] if m["name"] == "s2-coder"]
+    assert len(s2_m) == 1 and s2_m[0]["cwd"] == str(project)
+
+    # --- (c) Security fail-closed: symlink prefix, dangling symlink, loop, NUL, '..' escape ---
+    (project / "escape").symlink_to(outside, target_is_directory=True)
+    (project / "dangling").symlink_to(outside / "nonexistent")
+    (project / "loop_a").symlink_to(project / "loop_b")
+    (project / "loop_b").symlink_to(project / "loop_a")
+
+    escape_cases: tuple[tuple[str, str, str], ...] = (
+        ("symlink_prefix", str(project / "escape" / "nonexistent"), "legacy_root_unowned"),
+        ("dangling_symlink", str(project / "dangling"), "legacy_root_unowned"),
+        ("dangling_child", str(project / "dangling" / "sub"), "legacy_root_unowned"),
+        ("dotdot_escape", f"{project}/../../{outside.name}/nonexistent", "legacy_root_unowned"),
+        ("symlink_loop", str(project / "loop_a" / "sub"), "malformed_state"),
+        ("nul_byte", f"{project}/ok\x00bad", "malformed_state"),
+    )
+
+    # Order 1 (_is_valid_antigravity_bridge_config) rejects every escape with legacy_root_unowned.
+    for label, bad_cwd, _ord2_code in escape_cases:
+        st_esc1 = tmp_path / f"state-esc1-{label}"
+        cfg_esc1 = _write_bridge_team(
+            st_esc1,
+            f"session-esc1-{label.replace('_', '-')}",
+            session_id=f"sid-esc1-{label}",
+            mirrored_by="antigravity-bridge",
+            cwd=project,
+        )
+        esc_doc = json.loads(cfg_esc1.read_text(encoding="utf-8"))
+        esc_doc["members"].append(
+            {
+                "agentId": f"esc@{esc_doc['name']}",
+                "name": "esc-coder",
+                "agentType": "pact-backend-coder",
+                "cwd": bad_cwd,
+                "joinedAt": 1734500005000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg_esc1.write_text(json.dumps(esc_doc, indent=2) + "\n", encoding="utf-8")
+        cfg_esc1.chmod(0o600)
+        before1 = cfg_esc1.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": f"sid-esc1-{label}",
+                    "team": esc_doc["name"],
+                },
+                ToolOptions(adapter_id="antigravity", state_root=st_esc1),
+            ),
+            "legacy_root_unowned",
+        )
+        assert cfg_esc1.read_bytes() == before1, label
+
+    # Order 2 (_normalize_bridge_member) rejects every escape fail-closed.
+    clean_s1_bytes = cfg2_path.read_bytes()
+    for label, bad_cwd, expected_ord2_code in escape_cases:
+        cfg2_path.write_bytes(clean_s1_bytes)
+        cfg2_path.chmod(0o600)
+        d = json.loads(cfg2_path.read_text(encoding="utf-8"))
+        d["members"].append(
+            {
+                "agentId": "esc@session-wt-s1",
+                "name": "esc-coder",
+                "agentType": "pact-backend-coder",
+                "cwd": bad_cwd,
+                "joinedAt": 1734500005000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg2_path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        cfg2_path.chmod(0o600)
+        before2 = cfg2_path.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_task_create",
+                {**lead_s1, "subject": f"Fail {label}", "description": label},
+                opt2,
+            ),
+            expected_ord2_code,
+        )
+        assert cfg2_path.read_bytes() == before2, label
+
+    # --- (d) Strict name/agentType fail-closed on forged disk entries ---
+    for label, forged_name, forged_type in (
+        ("non_slug_name", "Backend_Coder", "pact-backend-coder"),
+        ("whitespace_agent_type", "good-slug", "   "),
+    ):
+        # Order 2 forged entry fails closed with malformed_state.
+        cfg2_path.write_bytes(clean_s1_bytes)
+        cfg2_path.chmod(0o600)
+        d = json.loads(cfg2_path.read_text(encoding="utf-8"))
+        d["members"].append(
+            {
+                "agentId": f"{forged_name}@session-wt-s1",
+                "name": forged_name,
+                "agentType": forged_type,
+                "cwd": str(project),
+                "joinedAt": 1734500006000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg2_path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        cfg2_path.chmod(0o600)
+        before_forged = cfg2_path.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_task_create",
+                {**lead_s1, "subject": f"Forged {label}", "description": label},
+                opt2,
+            ),
+            "malformed_state",
+        )
+        assert cfg2_path.read_bytes() == before_forged, label
+
+        # Order 1 forged entry also fails closed with malformed_state.
+        st_f1 = tmp_path / f"state-forged1-{label}"
+        cfg_f1 = _write_bridge_team(
+            st_f1,
+            f"session-f1-{label.replace('_', '-')}",
+            session_id=f"sid-f1-{label}",
+            mirrored_by="antigravity-bridge",
+            cwd=project,
+        )
+        fd1 = json.loads(cfg_f1.read_text(encoding="utf-8"))
+        fd1["members"].append(
+            {
+                "agentId": f"{forged_name}@{fd1['name']}",
+                "name": forged_name,
+                "agentType": forged_type,
+                "cwd": str(project),
+                "joinedAt": 1734500006000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg_f1.write_text(json.dumps(fd1, indent=2) + "\n", encoding="utf-8")
+        cfg_f1.chmod(0o600)
+        before_f1 = cfg_f1.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": f"sid-f1-{label}",
+                    "team": fd1["name"],
+                },
+                ToolOptions(adapter_id="antigravity", state_root=st_f1),
+            ),
+            "malformed_state",
+        )
+        assert cfg_f1.read_bytes() == before_f1, label

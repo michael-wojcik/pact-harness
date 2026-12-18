@@ -2527,7 +2527,13 @@ def _install_wrapped_vendored_skill(
         ):
             existing_top.unlink()
 
-    declared_name = str(frontmatter.get("name") or skill_name).strip() or skill_name
+    raw_declared_name = frontmatter.get("name")
+    candidate_name = raw_declared_name.strip() if isinstance(raw_declared_name, str) else ""
+    declared_name = (
+        candidate_name
+        if candidate_name and _SAFE_ENTRY_NAME_RE.fullmatch(candidate_name)
+        else skill_name
+    )
     declared_desc = (
         str(frontmatter.get("description") or "").strip() or f"PACT {skill_name} skill"
     )

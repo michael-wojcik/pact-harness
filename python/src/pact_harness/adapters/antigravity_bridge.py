@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,7 +80,6 @@ from .antigravity import (
     is_child_conversation,
     normalize_tool_arguments,
     root_conversation_id,
-    sanitize_id,
     sanitize_session_id,
 )
 
@@ -2379,6 +2379,30 @@ def _normalize_team_name(raw_name: str) -> str:
     return f"session-{digest}"
 
 
+def _normalize_member_name(raw_name: str, *, fallback_prefix: str = "agent") -> str:
+    """Normalize a specialist name to a strict ``board_legacy.py`` SAFE_COMPONENT slug (R14-B1).
+
+    NFKC-normalizes, strips, lowercases, replaces runs of non-``[a-z0-9-]`` with
+    ``-``, collapses repeated hyphens, and trims leading/trailing hyphens. Empty
+    results or slugs >64 chars fall back to a deterministic SHA-256 suffixed slug
+    guaranteed to satisfy ``^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`` and ``<= 64`` chars.
+    """
+    normalized = unicodedata.normalize("NFKC", str(raw_name or "")).strip()
+    slug = re.sub(r"[^a-z0-9-]+", "-", normalized.lower())
+    slug = re.sub(r"-+", "-", slug).strip("-")
+    if not slug:
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+        return f"{fallback_prefix}-{digest}"
+    if len(slug) > 64:
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+        prefix = slug[:55].rstrip("-") or fallback_prefix
+        return f"{prefix}-{digest}"
+    if _BOARD_SLUG_RE.fullmatch(slug):
+        return slug
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+    return f"{fallback_prefix}-{digest}"
+
+
 def team_name_for_session(session_id: str) -> str:
     """Derive the session team name matching vendored ``generate_team_name``."""
     cleaned = str(session_id or "")
@@ -2447,7 +2471,7 @@ def resolve_session_team_name(
 
 
 def _strip_pact_namespace(value: str) -> str:
-    return value[5:] if value.startswith("PACT:") else value
+    return value[5:] if len(value) >= 5 and value[:5].lower() == "pact:" else value
 
 
 def _is_kimi_legacy_owned(state_root: Path) -> bool:
@@ -2523,19 +2547,21 @@ def _is_same_session_antigravity_board_team(
     *,
     session_id: str,
     cwd: str,
-) -> bool:
-    """Verify ``teams/<normalized_team>`` belongs to this project & session's Antigravity MCP board (R13-S3).
+) -> Path | None:
+    """Verify ``teams/<normalized_team>`` belongs to this project & session's Antigravity MCP board (R13-S3 / R14-B2 / R14-N1).
 
     Must be called while holding ``_acquire_legacy_projection_lock(state_root)``.
-    Fails closed (returns False) on Kimi/Claude-owned teams, missing or malformed
-    ``antigravity/legacy-project.json``, permissive directory/file modes (>0700 / >0600),
-    foreign UID, symlinks, cross-project ``cwd``, or mismatched ``leadSessionId``.
+    Returns the verified canonical project ``Path`` on success, or ``None`` (fail
+    closed) on Kimi/Claude-owned teams, missing/malformed ``antigravity/legacy-project.json``
+    (including missing or mismatched mandatory ``legacy_root``), permissive directory/file
+    modes (>0700 / >0600), foreign UID, symlinks, non-existent/non-directory/cross-project
+    ``cwd``, or mismatched ``leadSessionId``.
     """
     session_id_str = str(session_id or "").strip()
     if not session_id_str or _is_synthetic_session_key(
         session_id_str, _role_session_key(session_id_str)
     ):
-        return False
+        return None
 
     root = Path(state_root)
     euid = os.geteuid() if hasattr(os, "geteuid") else None
@@ -2547,69 +2573,66 @@ def _is_same_session_antigravity_board_team(
     try:
         with _safe_dir_fd(ag_dir, anchor=root, create=False) as ag_fd:
             if ag_fd is None:
-                return False
+                return None
             ag_st = os.fstat(ag_fd)
             if not stat.S_ISDIR(ag_st.st_mode) or stat.S_IMODE(ag_st.st_mode) & 0o077:
-                return False
+                return None
             if euid is not None and ag_st.st_uid != euid:
-                return False
+                return None
             try:
                 m_st = os.stat(marker_path.name, dir_fd=ag_fd, follow_symlinks=False)
             except FileNotFoundError:
-                return False
+                return None
             if (
                 stat.S_ISLNK(m_st.st_mode)
                 or not stat.S_ISREG(m_st.st_mode)
                 or stat.S_IMODE(m_st.st_mode) & 0o077
             ):
-                return False
+                return None
             if euid is not None and m_st.st_uid != euid:
-                return False
+                return None
             marker_bytes = _open_read_regular_safe(
                 marker_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=ag_fd
             )
             marker = json.loads(marker_bytes.decode("utf-8"))
     except (OSError, ValueError, RecursionError, UnsafeStatePathError):
-        return False
+        return None
 
     if not isinstance(marker, dict):
-        return False
+        return None
     marker_v = marker.get("v")
     if isinstance(marker_v, bool) or marker_v != 1:
-        return False
+        return None
     project_id = marker.get("project_id")
     if not isinstance(project_id, str) or not project_id.strip():
-        return False
+        return None
     if marker.get("namespace") not in (None, "antigravity"):
-        return False
+        return None
     canonical_raw = marker.get("canonical_path")
     if (
         not isinstance(canonical_raw, str)
         or not canonical_raw.strip()
         or not Path(canonical_raw).is_absolute()
     ):
-        return False
+        return None
     legacy_root_raw = marker.get("legacy_root")
-    if legacy_root_raw is not None:
-        if (
-            not isinstance(legacy_root_raw, str)
-            or not legacy_root_raw.strip()
-            or not Path(legacy_root_raw).is_absolute()
-        ):
-            return False
-        try:
-            if Path(legacy_root_raw).resolve() != root.resolve():
-                return False
-        except OSError:
-            return False
-
+    if (
+        not isinstance(legacy_root_raw, str)
+        or not legacy_root_raw.strip()
+        or not Path(legacy_root_raw).is_absolute()
+    ):
+        return None
     try:
+        if Path(legacy_root_raw).resolve(strict=True) != root.resolve(strict=True):
+            return None
         canonical_project = Path(canonical_raw).resolve(strict=True)
-        resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve()
+        resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve(strict=True)
     except OSError:
-        return False
+        return None
+    if not canonical_project.is_dir() or not resolved_cwd.is_dir():
+        return None
     if not resolved_cwd.is_relative_to(canonical_project):
-        return False
+        return None
 
     # 2. Validate <state_root>/teams/<normalized_team> (0700, non-symlink, same UID)
     #    and config.json (0600, regular non-symlink, same UID, same team & leadSessionId).
@@ -2618,40 +2641,40 @@ def _is_same_session_antigravity_board_team(
     try:
         with _safe_dir_fd(team_dir, anchor=root, create=False) as team_fd:
             if team_fd is None:
-                return False
+                return None
             t_st = os.fstat(team_fd)
             if not stat.S_ISDIR(t_st.st_mode) or stat.S_IMODE(t_st.st_mode) & 0o077:
-                return False
+                return None
             if euid is not None and t_st.st_uid != euid:
-                return False
+                return None
             try:
                 c_st = os.stat(config_path.name, dir_fd=team_fd, follow_symlinks=False)
             except FileNotFoundError:
-                return False
+                return None
             if (
                 stat.S_ISLNK(c_st.st_mode)
                 or not stat.S_ISREG(c_st.st_mode)
                 or stat.S_IMODE(c_st.st_mode) & 0o077
             ):
-                return False
+                return None
             if euid is not None and c_st.st_uid != euid:
-                return False
+                return None
             cfg_bytes = _open_read_regular_safe(
                 config_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=team_fd
             )
             doc = json.loads(cfg_bytes.decode("utf-8"))
     except (OSError, ValueError, RecursionError, UnsafeStatePathError):
-        return False
+        return None
 
     if not isinstance(doc, dict):
-        return False
+        return None
     if doc.get("mirroredBy") == MIRRORED_BY_TAG:
-        return False
+        return None
     if doc.get("name") != normalized_team:
-        return False
+        return None
     if doc.get("leadSessionId") != session_id_str:
-        return False
-    return isinstance(doc.get("members"), list)
+        return None
+    return canonical_project if isinstance(doc.get("members"), list) else None
 
 
 @contextlib.contextmanager
@@ -2794,28 +2817,39 @@ def record_team_member(
     Acquires ``<state_root>/pact-harness/.legacy-projection.lock`` (shared with
     ``mcp/board_legacy.py``) and holds an exclusive team lock across
     read-modify-write so concurrent ``PostToolUse`` subprocesses never drop
-    sibling members from ``config.json``. Yields ownership without writing when
-    Kimi Code owns ``teams/`` or when this specific team's ``config.json`` is
-    owned by the MCP board / Claude Code without ``mirroredBy`` (R5-B3(a)).
+    sibling members from ``config.json``. Normalizes ``name`` to a strict
+    board-safe slug (``R14-B1``) and refuses to overwrite or duplicate the team
+    lead. On same-session, same-project Antigravity MCP board-owned teams
+    (``R13-S3`` / ``R14-B2``), appends per-member ``"mirroredBy": "antigravity-bridge"``
+    entries using the verified canonical project ``cwd`` and ensures
+    ``inboxes/<name>.json`` while leaving top-level ``config.json`` board-owned.
+    Yields without writing on Kimi Code, Claude Code, cross-session, or
+    cross-project board-owned teams.
     """
     raw_name = str(name or "").strip()
     if not team_name or not raw_name:
         return None
     normalized_team = _normalize_team_name(team_name)
-    member_name = (
-        raw_name
-        if _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
-        else sanitize_id(raw_name, fallback="agent")
+    member_name = _normalize_member_name(raw_name)
+    if member_name == "team-lead":
+        return None
+    raw_agent_type = str(agent_type or "").strip()
+    clean_agent_type = (
+        _strip_pact_namespace(raw_agent_type).strip() if raw_agent_type else ""
     )
+    effective_agent_type = clean_agent_type or member_name
+
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
         board_owned = _is_team_board_owned(root, normalized_team)
+        board_canonical_project: Path | None = None
         if board_owned:
             if _is_kimi_legacy_owned(root):
                 return None
-            if not _is_same_session_antigravity_board_team(
+            board_canonical_project = _is_same_session_antigravity_board_team(
                 root, normalized_team, session_id=session_id, cwd=cwd
-            ):
+            )
+            if board_canonical_project is None:
                 return None
         team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
@@ -2845,6 +2879,14 @@ def record_team_member(
                             cwd=cwd,
                             dir_fd=team_fd,
                         )
+                    lead_agent_id = config.get("leadAgentId")
+                    lead_prefix = (
+                        lead_agent_id.split("@", 1)[0].strip().lower()
+                        if isinstance(lead_agent_id, str) and "@" in lead_agent_id
+                        else ""
+                    )
+                    if lead_prefix and member_name == lead_prefix:
+                        return None
                     members = config.get("members")
                     if not isinstance(members, list):
                         members = []
@@ -2854,12 +2896,17 @@ def record_team_member(
                         for member in members
                     )
                     if not known:
+                        member_cwd = (
+                            str(board_canonical_project)
+                            if board_owned and board_canonical_project is not None
+                            else _normalize_team_cwd(cwd)
+                        )
                         member_entry: dict[str, Any] = {
                             "agentId": f"{member_name}@{normalized_team}",
                             "name": member_name,
-                            "agentType": str(agent_type or member_name),
+                            "agentType": effective_agent_type,
                             "joinedAt": int(time.time() * 1000),
-                            "cwd": _normalize_team_cwd(cwd),
+                            "cwd": member_cwd,
                             "subscriptions": [],
                             "backendType": "in-process",
                         }
@@ -3798,6 +3845,7 @@ def _drain_board_messages(
 
     from ..mcp.board import RESERVED_NAMES, BoardError, acknowledge_session, drain_session
 
+    fallback_to_profile = False
     if role == "lead":
         actor_profile = LEAD_AGENT_TYPE
         member_name: str | None = "team-lead"
@@ -3810,30 +3858,56 @@ def _drain_board_messages(
             else TEAMMATE_FALLBACK_AGENT_TYPE
         )
         raw_member = _sanitize_teammate_agent_name(agent_name)
-        candidate_member = raw_member.strip().lower() if raw_member is not None else None
-        member_name = (
-            candidate_member
-            if candidate_member is not None
-            and len(candidate_member) <= 64
-            and _BOARD_SLUG_RE.fullmatch(candidate_member)
-            and candidate_member not in RESERVED_NAMES
-            else None
-        )
+        if raw_member is not None and raw_member.strip():
+            stripped_raw = raw_member.strip()
+            slug_member = _normalize_member_name(stripped_raw)
+            if slug_member in RESERVED_NAMES:
+                member_name = None
+            else:
+                member_name = slug_member
+                fallback_to_profile = stripped_raw.lower() != slug_member
+        else:
+            member_name = None
 
+    effective_member_name = member_name
     try:
         drained = drain_session(
             state_root,
             project_dir,
             board_session_id,
             actor_profile,
-            member_name=member_name,
+            member_name=effective_member_name,
             namespace="antigravity",
         )
-    except (BoardError, OSError, ValueError) as exc:
-        if not (
-            isinstance(exc, BoardError) and getattr(exc, "code", "") == "hook_binding_not_found"
+    except BoardError as exc:
+        if (
+            fallback_to_profile
+            and effective_member_name is not None
+            and getattr(exc, "code", "") == "hook_binding_not_found"
         ):
-            _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
+            effective_member_name = None
+            try:
+                drained = drain_session(
+                    state_root,
+                    project_dir,
+                    board_session_id,
+                    actor_profile,
+                    member_name=None,
+                    namespace="antigravity",
+                )
+            except (BoardError, OSError, ValueError) as retry_exc:
+                if not (
+                    isinstance(retry_exc, BoardError)
+                    and getattr(retry_exc, "code", "") == "hook_binding_not_found"
+                ):
+                    _stderr_log(stderr, f"pact-antigravity: board drain skipped: {retry_exc}")
+                return [], None
+        else:
+            if getattr(exc, "code", "") != "hook_binding_not_found":
+                _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
+            return [], None
+    except (OSError, ValueError) as exc:
+        _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
         return [], None
 
     if isinstance(drained, Mapping):
@@ -3912,7 +3986,7 @@ def _drain_board_messages(
                 board_session_id,
                 actor_profile,
                 ack_ids,
-                member_name=member_name,
+                member_name=effective_member_name,
                 namespace="antigravity",
             )
         except (BoardError, OSError, ValueError) as exc:
@@ -4513,6 +4587,7 @@ def _handle_hook_with_ack(
             for event in events:
                 directives.extend(run_eval(event))
         except Exception as exc:  # noqa: BLE001 -- fail-closed if any gate is enforced
+            _stderr_log(err_stream, f"pact-antigravity: PreToolUse evaluation error: {exc}")
             if should_enforce(HARNESS_FAILURE_RULE, config):
                 return (
                     {
@@ -4524,7 +4599,6 @@ def _handle_hook_with_ack(
                     },
                     None,
                 )
-            _stderr_log(err_stream, f"pact-antigravity: PreToolUse evaluation error: {exc}")
             if mode_of(HARNESS_FAILURE_RULE, config) == "shadow":
                 _log_shadow_safe(
                     state_root,

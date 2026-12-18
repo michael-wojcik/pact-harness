@@ -4878,3 +4878,78 @@ def test_r13_n1_and_n3_shadow_snapshot_prevents_promotion_and_no_skills_step2_tr
     rules_withskills = res_withskills.rules_path.read_text(encoding="utf-8")
     assert "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action" in rules_withskills
     assert len(rules_withskills.encode("utf-8")) <= MAX_RULE_BYTES
+
+
+def test_r14_s3_wrapped_custom_skill_falls_back_to_dir_slug_for_display_title_frontmatter(
+    tmp_path: Path,
+) -> None:
+    """R14-S3: >24,000-byte custom skills with display-title frontmatter names fall back to validated dir slug while honoring safe slugs."""
+    import shutil
+
+    from pact_harness.install.antigravity import _render_wrapped_skill_md
+
+    source = pin_plugin_root()
+    synth_plugin = tmp_path / "custom-plugin-r14-s3"
+    shutil.copytree(source, synth_plugin, symlinks=True)
+
+    oversized_body = "# Custom Skill Reference\n\n" + ("Detailed guidance line for wrapping.\n" * 800)
+    assert len(oversized_body.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+
+    cases = [
+        (
+            "custom-guide",
+            "---\nname: Custom Guide\ndescription: Custom display-title guide\n---\n\n"
+            + oversized_body,
+            "custom-guide",
+        ),
+        (
+            "colon-guide",
+            "---\nname: Custom: Guide\ndescription: Custom colon display-title guide\n---\n\n"
+            + oversized_body,
+            "colon-guide",
+        ),
+        (
+            "slug-alias-dir",
+            "---\nname: custom-valid-slug\ndescription: Safe slug alias skill\n---\n\n"
+            + oversized_body,
+            "custom-valid-slug",
+        ),
+        (
+            "nonstring-name",
+            "---\nname:\n  - First Title\n  - Second Title\ndescription: Non-string name fallback\n---\n\n"
+            + oversized_body,
+            "nonstring-name",
+        ),
+    ]
+
+    for slug, content, _expected_name in cases:
+        skill_dir = synth_plugin / "skills" / slug
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+
+    agy_home = tmp_path / "agy-r14-s3"
+    res = install_antigravity(synth_plugin, antigravity_home=agy_home)
+    manifest = json.loads((res.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    wrapped_names = set(manifest["wrappedVendoredSkillNames"])
+
+    for slug, original_content, expected_name in cases:
+        assert slug in wrapped_names
+        dest_dir = res.plugin_dir / "skills" / slug
+        emitted_skill_md = (dest_dir / "SKILL.md").read_text(encoding="utf-8")
+        assert len(emitted_skill_md.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+        front, body = split_frontmatter(emitted_skill_md)
+        assert front["name"] == expected_name
+        assert f'name: "{expected_name}"\n' in emitted_skill_md
+        assert "references/full.md" in body
+        full_ref = dest_dir / "references" / "full.md"
+        assert full_ref.is_file()
+        assert full_ref.read_text(encoding="utf-8") == original_content
+
+    # Defense-in-depth: direct _render_wrapped_skill_md still rejects unsafe names
+    with pytest.raises(AntigravityInstallError, match="unsafe skill name"):
+        _render_wrapped_skill_md(
+            name="Custom Guide",
+            description="Unsafe direct caller",
+            full_body=oversized_body,
+            full_ref_rel="references/full.md",
+        )

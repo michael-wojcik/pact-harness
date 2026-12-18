@@ -113,6 +113,36 @@ def _team_config(state: Mapping[str, Any], team: Mapping[str, Any]) -> dict[str,
     }
 
 
+def _resolve_contained_bridge_cwd(
+    cwd: Any,
+    canonical_project_path: Path,
+    *,
+    relative: str,
+) -> Path:
+    """Resolve an Antigravity bridge member cwd without requiring it to still exist (R14-B2).
+
+    Uses ``Path.resolve(strict=False)`` so deleted git worktrees under the
+    project stay valid while existing symlink prefixes, dangling symlinks,
+    symlink loops, NUL bytes, relative paths, and ``..`` escapes all fail closed.
+    """
+    if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd:
+        raise BoardError("malformed_state", f"legacy bridge member cwd is invalid: {relative}")
+    cwd_path = Path(cwd)
+    if not cwd_path.is_absolute():
+        raise BoardError("malformed_state", f"legacy bridge member cwd must be absolute: {relative}")
+    try:
+        resolved_cwd = cwd_path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BoardError(
+            "malformed_state", f"legacy bridge member cwd cannot be resolved: {relative}"
+        ) from exc
+    if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
+        canonical_project_path
+    ):
+        raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+    return resolved_cwd
+
+
 class LegacyTransaction:
     def __init__(
         self,
@@ -452,7 +482,7 @@ class LegacyTransaction:
             if not isinstance(member, dict):
                 return False
             cwd = member.get("cwd")
-            if not isinstance(cwd, str) or not cwd.strip():
+            if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd:
                 return False
             cwd_path = Path(cwd)
             if not require_same_project:
@@ -461,15 +491,13 @@ class LegacyTransaction:
                 if cwd != "." and not cwd_path.is_absolute():
                     return False
                 continue
-            if not cwd_path.is_absolute():
-                return False
             try:
-                resolved_cwd = cwd_path.resolve(strict=True)
-            except OSError:
-                return False
-            if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
-                canonical_project_path
-            ):
+                _resolve_contained_bridge_cwd(
+                    cwd,
+                    canonical_project_path,
+                    relative=f"teams/{team_name}/config.json",
+                )
+            except BoardError:
                 return False
         return True
 
@@ -698,25 +726,16 @@ class LegacyTransaction:
         joined_at = entry.get("joinedAt")
         if type(joined_at) is not int or joined_at < 0:
             raise BoardError("malformed_state", f"legacy bridge member joinedAt is invalid: {relative}")
-        cwd = entry.get("cwd")
-        if not isinstance(cwd, str) or not cwd.strip():
-            raise BoardError("malformed_state", f"legacy bridge member cwd is invalid: {relative}")
-        cwd_path = Path(cwd)
-        if not cwd_path.is_absolute():
-            raise BoardError("malformed_state", f"legacy bridge member cwd must be absolute: {relative}")
-        try:
-            resolved_cwd = cwd_path.resolve(strict=True)
-        except OSError as exc:
-            raise BoardError("malformed_state", f"legacy bridge member cwd cannot be resolved: {relative}") from exc
-        if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
-            canonical_project_path
-        ):
-            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+        _resolve_contained_bridge_cwd(
+            entry.get("cwd"),
+            canonical_project_path,
+            relative=relative,
+        )
         return {
             "agentId": f"{name}@{team_name}",
             "name": name,
             "agentType": agent_type.strip(),
-            "cwd": str(resolved_cwd),
+            "cwd": str(canonical_project_path),
             "joinedAt": joined_at,
             "backendType": "in-process",
             "mirroredBy": ANTIGRAVITY_BRIDGE_MARKER,

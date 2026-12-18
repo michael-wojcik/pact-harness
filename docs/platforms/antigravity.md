@@ -303,9 +303,13 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
   for Antigravity on a state root containing only bridge-mirrored team files and
   an empty `tasks/`, `LegacyTransaction` adopts the matching team cleanly and
   writes `PACT_HOME/antigravity/legacy-project.json`; once a team is board-owned
-  (no `"mirroredBy": "antigravity-bridge"` tag), the hook bridge yields that
-  team to the board while sibling cross-project bridge mirrors continue to
-  coexist cleanly. Any foreign file or non-slug directory in `teams/` or
+  (no top-level `"mirroredBy": "antigravity-bridge"` tag), `ensure_team()` yields
+  unconditionally, while `record_team_member()` appends slug-normalized per-member
+  `"mirroredBy": "antigravity-bridge"` entries (using the verified canonical project
+  `cwd`) and `inboxes/<member>.json` only for same-session, same-project Antigravity
+  board-owned teams (`R13-S3` / `R14-B1` / `R14-B2`), yielding untouched on Kimi,
+  Claude, cross-session, or cross-project board-owned teams as sibling bridge
+  mirrors continue to coexist cleanly. Any foreign file or non-slug directory in `teams/` or
   `tasks/` fails closed with `legacy_root_unowned`.
 - **Canonical journal & post-stdout message drain:** `pact_task_update` enforces
   teachback and 6-field HANDOFF invariants and writes canonical `task_created`
