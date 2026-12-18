@@ -572,10 +572,14 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    index = 0\n"
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
-        '        if arg == "--event" and index + 1 < len(argv):\n'
-        "            cleaned = argv[index + 1].strip()\n"
-        "            event_hint = cleaned or None\n"
-        "            index += 2\n"
+        '        if arg == "--event":\n'
+        '            if index + 1 < len(argv) and not argv[index + 1].startswith("-"):\n'
+        "                cleaned = argv[index + 1].strip()\n"
+        "                event_hint = cleaned or None\n"
+        "                index += 2\n"
+        "                continue\n"
+        "            event_hint = None\n"
+        "            index += 1\n"
         "            continue\n"
         '        if arg.startswith("--event="):\n'
         '            cleaned = arg.split("=", 1)[1].strip()\n'
@@ -587,23 +591,38 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    return event_hint, remaining\n"
         "\n"
         "\n"
-        "def _extract_config_path(argv: list[str], default_path: Path) -> Path:\n"
-        '    """Honor the last --config flag in argv, falling back to default_path."""\n'
+        "def _extract_config_path(argv: list[str], default_path: Path) -> Path | None:\n"
+        '    """Honor the last --config flag in argv, returning None on any dangling --config."""\n'
         "    chosen: Path | None = None\n"
+        "    seen_config = False\n"
+        "    dangling = False\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
-        '        if arg == "--config" and index + 1 < len(argv):\n'
-        "            chosen = Path(argv[index + 1]).expanduser()\n"
-        "            index += 2\n"
+        '        if arg == "--config":\n'
+        "            seen_config = True\n"
+        '            if index + 1 < len(argv) and not argv[index + 1].startswith("-"):\n'
+        "                chosen = Path(argv[index + 1]).expanduser()\n"
+        "                index += 2\n"
+        "                continue\n"
+        "            dangling = True\n"
+        "            chosen = None\n"
+        "            index += 1\n"
         "            continue\n"
         '        if arg.startswith("--config="):\n'
+        "            seen_config = True\n"
         '            raw_val = arg.split("=", 1)[1]\n'
-        "            chosen = Path(raw_val).expanduser()\n"
+        "            if raw_val:\n"
+        "                chosen = Path(raw_val).expanduser()\n"
+        "            else:\n"
+        "                dangling = True\n"
+        "                chosen = None\n"
         "            index += 1\n"
         "            continue\n"
         "        index += 1\n"
-        "    return chosen if chosen is not None else default_path\n"
+        "    if dangling:\n"
+        "        return None\n"
+        "    return chosen if seen_config else default_path\n"
         "\n"
         "\n"
         "def _peek_event_from_stdin() -> str | None:\n"
@@ -831,7 +850,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '        sys.stderr.write(f"pact-antigravity: shim startup failure: {safe_detail[:_MAX_REASON_CHARS]}\\n")\n'
         "        resolved_event = event_hint if event_hint is not None else _peek_event_from_stdin()\n"
         '        if resolved_event == "PreToolUse":\n'
-        "            if _stdlib_pretooluse_enforced(effective_config_path):\n"
+        "            if effective_config_path is None or _stdlib_pretooluse_enforced(\n"
+        "                effective_config_path\n"
+        "            ):\n"
         "                return _emit(\n"
         "                    {\n"
         '                        "decision": "deny",\n'
@@ -2594,6 +2615,19 @@ def install_antigravity(
             normalized_enforce, known_gate_ids=known_gate_ids
         )
 
+    # R8-S2: validate preserved per-gate override keys against known vendored gate IDs.
+    if effective_gates:
+        gates_hint = (
+            "; run `pact install antigravity --reset` to restore the defaults"
+            if preserved and scope == "global"
+            else ""
+        )
+        _validate_known_enforce_gates(
+            sorted(effective_gates),
+            known_gate_ids=known_gate_ids,
+            hint=gates_hint,
+        )
+
     if effective_mode == "off":
         effective_enforce_gates = ()
 
@@ -2796,18 +2830,29 @@ def install_antigravity(
         for persona in playbook.personas:
             agent_name = _validate_safe_entry_name(persona.name, "agent")
             _assert_absent_or_non_dir_file(agents_dir / f"{agent_name}.md", "agent file")
-    command_skill_names: list[str] = [
+    previous_command_set: set[str] = {
+        _validate_safe_entry_name(prev_cmd, "command skill")
+        for prev_cmd in previous_command_skills
+    }
+    compiled_command_names: list[str] = [
         _validate_safe_entry_name(command.name, "command skill")
         for command in playbook.commands
     ]
-    for prev_cmd in previous_command_skills:
-        validated_prev = _validate_safe_entry_name(prev_cmd, "command skill")
-        if validated_prev not in command_skill_names:
-            command_skill_names.append(validated_prev)
     if skills_dir.is_dir():
-        for cmd_name in command_skill_names:
+        preflight_command_names = (
+            sorted(previous_command_set | set(compiled_command_names))
+            if include_skills
+            else sorted(previous_command_set)
+        )
+        for cmd_name in preflight_command_names:
             cmd_dir = skills_dir / cmd_name
+            is_owned_cmd = cmd_name in previous_command_set
             if include_skills:
+                # R8-B1: unowned pre-existing user entries under skills/<cmd_name>
+                # will be skipped intact (matching vendored skills); only audit
+                # installer-owned command skill directories we will write or prune.
+                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                    continue
                 _assert_absent_or_real_dir(cmd_dir, "command skill directory")
             else:
                 _assert_not_symlink(cmd_dir, "command skill directory")
@@ -3150,6 +3195,23 @@ def install_antigravity(
                 cmd_name = _validate_safe_entry_name(command.name, "command skill")
                 current_command_names.add(cmd_name)
                 cmd_dir = skills_dir / cmd_name
+                is_owned_cmd = cmd_name in previous_command_set
+                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                    skipped_skills.append(cmd_name)
+                    if cmd_dir.is_symlink():
+                        notes.append(
+                            f"{cmd_dir} is a link this installer does not own; left alone"
+                        )
+                    elif not cmd_dir.is_dir():
+                        notes.append(
+                            f"{cmd_dir} already exists and is not a directory; left alone"
+                        )
+                    else:
+                        notes.append(
+                            f"{cmd_dir} already exists and is not owned by this installer; "
+                            "left alone"
+                        )
+                    continue
                 _ensure_real_dir(cmd_dir)
                 relativized_cmd = Command(
                     name=command.name,
@@ -3189,10 +3251,9 @@ def install_antigravity(
                 generated_commands.append(cmd_name)
 
             # Prune stale command skills removed in a newer PACT version.
-            for prev_cmd in previous_command_skills:
-                validated_prev = _validate_safe_entry_name(prev_cmd, "command skill")
-                if validated_prev not in current_command_names:
-                    _remove_owned_command_skill(skills_dir / validated_prev, notes)
+            for prev_cmd in sorted(previous_command_set):
+                if prev_cmd not in current_command_names:
+                    _remove_owned_command_skill(skills_dir / prev_cmd, notes)
         else:
             if skills_dir.is_dir():
                 for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
@@ -3220,7 +3281,7 @@ def install_antigravity(
                         _remove_owned_wrapped_vendored_skill(
                             wrapped_dir, previous_source_roots, notes
                         )
-                for cmd_name in command_skill_names:
+                for cmd_name in sorted(previous_command_set):
                     _remove_owned_command_skill(skills_dir / cmd_name, notes)
                 if not any(skills_dir.iterdir()):
                     skills_dir.rmdir()

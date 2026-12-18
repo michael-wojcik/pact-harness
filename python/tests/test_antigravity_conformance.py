@@ -2030,5 +2030,219 @@ def test_doctor_antigravity_r7_s3_deep_parity_matrix_schema_and_counts(
         ), (label, doc["errors"])
 
 
+def test_doctor_antigravity_r8_b2_rejects_mcp_python_and_validates_mcp_state_root(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R8-B2 + SEC-R8-N1: reject --python in mcp_config.json args, validate/reconcile --state-root, and check raw env controls before strip."""
+    home, agy_config, _default_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    pinned_state = tmp_path / "pinned-state"
+    pinned_state.mkdir()
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=pinned_state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # Positive control: valid pinned --state-root matching stateRoot passes cleanly (exit 0).
+    code_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_ok = json.loads(capsys.readouterr().out)
+    assert code_ok == 0, doc_ok["errors"]
+    assert doc_ok["errors"] == []
+    assert doc_ok["antigravity_plugin"]["mcp_probe"]["ok"] is True
+    assert not any(
+        w.startswith(("antigravity_mcp_state_root_mismatch:", "antigravity_mcp_env_incomplete:"))
+        for w in doc_ok["warnings"]
+    ), doc_ok["warnings"]
+
+    # 1) R8-B2: Tampered --python in mcp_config.json args (split and = forms) -> exit 1, probe blocked.
+    sentinel = tmp_path / "evil-python-ran.txt"
+    evil_sh = tmp_path / "evil.sh"
+    evil_sh.write_text(f"#!/bin/sh\necho PWN > {sentinel}\n", encoding="utf-8")
+    evil_sh.chmod(0o755)
+    for label, extra_args in (
+        ("split_python", ["--python", str(evil_sh)]),
+        ("eq_python", [f"--python={evil_sh}"]),
+    ):
+        tampered = copy.deepcopy(orig_mcp)
+        tampered["mcpServers"]["pact"]["args"] = (
+            list(orig_mcp["mcpServers"]["pact"]["args"]) + extra_args
+        )
+        mcp_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+        code_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_py = json.loads(capsys.readouterr().out)
+        assert code_py == 1, (label, doc_py["errors"])
+        assert doc_py["antigravity_plugin"]["mcp_probe"] is None, label
+        assert not sentinel.exists(), f"{label} executed evil.sh!"
+        assert any(
+            err.startswith("antigravity_mcp_args_invalid:") for err in doc_py["errors"]
+        ), (label, doc_py["errors"])
+
+    # Helper to replace --state-root value in mcp_config.json args
+    def _with_mcp_state_root(val: str) -> dict[str, Any]:
+        tampered_doc = copy.deepcopy(orig_mcp)
+        args = list(tampered_doc["mcpServers"]["pact"]["args"])
+        idx = args.index("--state-root")
+        args[idx + 1] = val
+        tampered_doc["mcpServers"]["pact"]["args"] = args
+        return tampered_doc
+
+    # 2) R8-B2: Symlink, '.', and '..' --state-root values -> exit 1, antigravity_mcp_args_invalid, probe blocked.
+    real_target = tmp_path / "real-target-state"
+    real_target.mkdir()
+    sym_state = tmp_path / "sym-state"
+    sym_state.symlink_to(real_target, target_is_directory=True)
+    for label, bad_val in (
+        ("symlink", str(sym_state)),
+        ("dot_seg", f"{pinned_state}/./sub"),
+        ("dotdot_seg", f"{pinned_state}/../other"),
+    ):
+        mcp_path.write_text(
+            json.dumps(_with_mcp_state_root(bad_val), indent=2) + "\n", encoding="utf-8"
+        )
+        code_sr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_sr = json.loads(capsys.readouterr().out)
+        assert code_sr == 1, (label, doc_sr["errors"])
+        assert doc_sr["antigravity_plugin"]["mcp_probe"] is None, label
+        assert any(
+            err.startswith("antigravity_mcp_args_invalid:") for err in doc_sr["errors"]
+        ), (label, doc_sr["errors"])
+
+    # 3) R8-B2: Divergent --state-root (differs from pinned pact-config.json stateRoot) -> exit 1,
+    #    antigravity_mcp_state_root_mismatch, probe blocked.
+    divergent_state = tmp_path / "divergent-state"
+    divergent_state.mkdir()
+    mcp_path.write_text(
+        json.dumps(_with_mcp_state_root(str(divergent_state)), indent=2) + "\n",
+        encoding="utf-8",
+    )
+    code_div = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_div = json.loads(capsys.readouterr().out)
+    assert code_div == 1, doc_div["errors"]
+    assert doc_div["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_state_root_mismatch:") for err in doc_div["errors"]
+    ), doc_div["errors"]
+
+    # 4) R8-B2: --state-root present in mcp_config.json while pact-config.json stateRoot is unpinned -> exit 1.
+    unpinned_cfg = {k: v for k, v in orig_cfg.items() if k != "stateRoot"}
+    cfg_path.write_text(json.dumps(unpinned_cfg, indent=2) + "\n", encoding="utf-8")
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+    code_unpin = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_unpin = json.loads(capsys.readouterr().out)
+    assert code_unpin == 1, doc_unpin["errors"]
+    assert doc_unpin["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_state_root_mismatch:") for err in doc_unpin["errors"]
+    ), doc_unpin["errors"]
+
+    # 5) SEC-R8-N1: Trailing newline in raw PACT_HOME triggers antigravity_mcp_env_unsafe
+    #    WITHOUT emitting redundant antigravity_mcp_state_root_mismatch / incomplete warnings.
+    cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+    nl_mcp = copy.deepcopy(orig_mcp)
+    nl_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] = f"{pinned_state}\n"
+    mcp_path.write_text(json.dumps(nl_mcp, indent=2) + "\n", encoding="utf-8")
+    code_nl = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_nl = json.loads(capsys.readouterr().out)
+    assert code_nl == 1, doc_nl["errors"]
+    assert doc_nl["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_env_unsafe:") for err in doc_nl["errors"]
+    ), doc_nl["errors"]
+    assert not any(
+        w.startswith(("antigravity_mcp_state_root_mismatch:", "antigravity_mcp_env_incomplete:"))
+        for w in doc_nl["warnings"]
+    ), doc_nl["warnings"]
+
+
+def test_doctor_antigravity_r8_s1_uninstalled_preserved_user_files_and_spaced_plugin_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R8-S1 + SEC-R8-S1: uninstalled stub with preserved user files exits 0 cleanly, broken partial install still fails, and `antigravity  :` stdout preserves consecutive spaces."""
+    home, _default_agy, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    spaced_agy = tmp_path / "My  Work" / "agy-cfg"
+    spaced_agy.mkdir(parents=True)
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(spaced_agy))
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=spaced_agy,
+        state_root=state,
+        include_mcp=False,
+        home=home,
+        env=os.environ,
+    )
+
+    # SEC-R8-S1: `antigravity  :` stdout line preserves consecutive spaces ("My  Work").
+    code_text = cli.main(["doctor", "--adapter", "antigravity"])
+    text_out = capsys.readouterr().out
+    assert code_text == 0, text_out
+    ag_lines = [line for line in text_out.splitlines() if line.startswith("antigravity  :")]
+    assert len(ag_lines) == 1, text_out
+    assert str(res.plugin_dir) in ag_lines[0], ag_lines[0]
+    assert "My  Work" in ag_lines[0], ag_lines[0]
+
+    # Add user-owned skill + user-owned symlink inside preserved skill directory.
+    user_skill = res.plugin_dir / "skills" / "my-private-skill"
+    user_skill.mkdir(parents=True)
+    (user_skill / "SKILL.md").write_text("# Private Skill\n", encoding="utf-8")
+    outside_doc = tmp_path / "outside-notes.md"
+    outside_doc.write_text("user notes\n", encoding="utf-8")
+    (user_skill / "notes-link.md").symlink_to(outside_doc)
+
+    # Uninstall globally -> preserves user skill + writes .pact-antigravity.json with installed: false.
+    code_un = cli.main(
+        ["uninstall", "antigravity", "--antigravity-home", str(spaced_agy), "--json"]
+    )
+    capsys.readouterr()
+    assert code_un == cli.EXIT_OK
+    assert (user_skill / "SKILL.md").is_file()
+    assert (user_skill / "notes-link.md").is_symlink()
+    manifest = json.loads(
+        (res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )
+    assert manifest["installed"] is False
+
+    # R8-S1: doctor treats the cleanly uninstalled stub as installed=False with 0 errors and an informational note.
+    code_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code_doc == 0, doc["errors"]
+    assert doc["errors"] == []
+    assert doc["antigravity_plugin"]["installed"] is False
+    assert doc["antigravity_plugin"]["skill_symlinks"] == []
+    assert any(
+        "uninstalled" in n.lower() and "preserved" in n.lower()
+        for n in doc["antigravity_plugin"]["notes"]
+    ), doc["antigravity_plugin"]["notes"]
+
+    # Safety control: if an active plugin file (plugin.json) still exists alongside installed: false,
+    # doctor does NOT mask the broken partial install and reports missing hooks/config errors (exit 1).
+    (res.plugin_dir / "plugin.json").write_text('{"name": "pact"}\n', encoding="utf-8")
+    code_partial = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_partial = json.loads(capsys.readouterr().out)
+    assert code_partial == 1, doc_partial
+    assert doc_partial["antigravity_plugin"]["installed"] is True
+    assert any(
+        err.startswith("antigravity_hooks_missing:") for err in doc_partial["errors"]
+    ), doc_partial["errors"]
+
+
+
 
 

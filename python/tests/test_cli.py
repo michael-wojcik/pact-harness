@@ -1200,6 +1200,135 @@ def test_cli_antigravity_hook_r7_n1_consistent_help_and_cmd_handler_and_fail_clo
         assert json.loads(captured_bad.out)["decision"] == "deny", bad_argv
 
 
+def test_cli_install_antigravity_sec_r8_b1_pre_venv_control_char_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SEC-R8-B1: pre-venv preflight rejects control/bidi chars BEFORE `.strip()` across CLI flags, ANTIGRAVITY_CONFIG_DIR, and --python without calling ensure_venv()."""
+    import pact_harness.install.venv as venv_mod
+
+    state_root = tmp_path / "clean-state"
+    state_root.mkdir()
+    clean_agy = tmp_path / "clean-agy"
+    clean_agy.mkdir()
+
+    venv_calls: list[Path] = []
+
+    def _forbid_ensure_venv(root: Path, *_args: object, **_kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on invalid preflight args: {root}")
+
+    monkeypatch.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+    monkeypatch.setenv("PACT_HOME", str(state_root))
+
+    cases: list[tuple[str, dict[str, str | None], list[str]]] = [
+        (
+            "agy_home_trailing_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": None},
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "/tmp/agy\n",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "env_agy_only_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": "\n"},
+            [
+                "install",
+                "antigravity",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "plugin_root_line_sep",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--plugin-root",
+                "/p\u2028",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "python_nul",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--python",
+                "python3\x00",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "python_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--python",
+                "python3\n",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+    ]
+
+    for label, env_overrides, argv in cases:
+        with monkeypatch.context() as mp:
+            for k, v in env_overrides.items():
+                if v is None:
+                    mp.delenv(k, raising=False)
+                else:
+                    mp.setenv(k, v)
+            rc = cli.main(argv)
+        captured = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, captured)
+        assert "control/bidi" in captured.err, (label, captured.err)
+        assert venv_calls == [], (label, venv_calls)
+        assert not (state_root / "venv").exists(), label
+
+    # Positive control: space-only ANTIGRAVITY_CONFIG_DIR ("   ") contains no unsafe controls
+    # and is treated as unset by preflight (returning None error).
+    with monkeypatch.context() as mp_sp:
+        mp_sp.setenv("ANTIGRAVITY_CONFIG_DIR", "   ")
+        ns = cli.argparse.Namespace(
+            scope="global",
+            mode=None,
+            role=None,
+            enforce_gate=None,
+            antigravity_home=None,
+            target=None,
+            plugin_root=None,
+            python=None,
+            state_root=str(state_root),
+            venv=False,
+        )
+        norm_sr, err_sp = cli._preflight_antigravity_install_args(ns)
+        assert err_sp is None, err_sp
+        assert norm_sr == state_root
+
+
+
 
 
 

@@ -834,7 +834,7 @@ _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
     {"ANTIGRAVITY_PLUGIN_ROOT", "PACT_HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH"}
 )
 _ANTIGRAVITY_MCP_ALLOWED_OPTIONS: frozenset[str] = frozenset(
-    {"--adapter", "--plugin-root", "--state-root", "--python"}
+    {"--adapter", "--plugin-root", "--state-root"}
 )
 _ANTIGRAVITY_MCP_SAFE_ENV_KEYS: tuple[str, ...] = (
     "PATH",
@@ -1281,9 +1281,9 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
             adapter_value = value
         elif flag in ("--plugin-root", "--state-root"):
             raw_parts = re.split(r"[/\\]", value)
-            if ".." in raw_parts:
+            if "." in raw_parts or ".." in raw_parts:
                 return (
-                    f"mcp_config.json pact server {flag} must not contain '..' segments"
+                    f"mcp_config.json pact server {flag} must not contain '.' or '..' segments"
                 )
     if adapter_value != "antigravity":
         return "mcp_config.json pact server args must include --adapter antigravity"
@@ -1514,6 +1514,17 @@ def _resolve_antigravity_default_socket(
         return default_antigravity_socket_path(state_root)
 
 
+def _entry_exists_at(dir_fd: int, filename: str) -> bool:
+    """Return True if ``filename`` exists (including as a symlink) relative to ``dir_fd``."""
+    try:
+        os.lstat(filename, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _read_plugin_json_nofollow(
     dir_fd: int, filename: str, *, max_bytes: int = _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES
 ) -> tuple[dict[str, Any] | None, str | None, bool]:
@@ -1694,6 +1705,29 @@ def _doctor_antigravity_plugin_with_paths(
         if not stat.S_ISDIR(dir_st.st_mode):
             errors.append(
                 f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
+            )
+            return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
+
+        # R8-S1: a cleanly uninstalled plugin directory preserving user-owned files
+        # retains `.pact-antigravity.json` with `installed: false` and none of the
+        # active plugin files (`plugin.json`, `hooks.json`, `pact-config.json`).
+        stub_doc, stub_err, stub_exists = _read_plugin_json_nofollow(
+            dir_fd, ".pact-antigravity.json"
+        )
+        if (
+            stub_exists
+            and stub_err is None
+            and isinstance(stub_doc, dict)
+            and stub_doc.get("installed") is False
+            and not any(
+                _entry_exists_at(dir_fd, name)
+                for name in ("plugin.json", "hooks.json", "pact-config.json")
+            )
+        ):
+            payload["installed"] = False
+            notes.append(
+                "Antigravity plugin is uninstalled (preserved user files remain); "
+                "run 'pact install antigravity' to reinstall"
             )
             return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
 
@@ -1927,6 +1961,7 @@ def _doctor_antigravity_plugin_with_paths(
 
                         raw_args = pact_server.get("args", [])
                         expanded_args: list[str] = []
+                        mcp_arg_state_root: Path | None = None
                         if not isinstance(raw_args, list) or not all(
                             isinstance(item, str) for item in raw_args
                         ):
@@ -1949,31 +1984,53 @@ def _doctor_antigravity_plugin_with_paths(
                                 mcp_plugin_root_raw = _extract_mcp_arg_option(
                                     expanded_args, "--plugin-root"
                                 )
-                                if mcp_plugin_root_raw is not None:
+                                mcp_state_root_raw = _extract_mcp_arg_option(
+                                    expanded_args, "--state-root"
+                                )
+                                if (
+                                    mcp_plugin_root_raw is not None
+                                    or mcp_state_root_raw is not None
+                                ):
                                     from .install.antigravity import (
                                         AntigravityInstallError as _AgInstallErr,
                                         _normalize_config_path as _norm_cfg_path,
                                     )
 
-                                    try:
-                                        mcp_plugin_root = _norm_cfg_path(
-                                            mcp_plugin_root_raw, "--plugin-root"
-                                        )
-                                    except _AgInstallErr as exc:
-                                        errors.append(
-                                            "antigravity_mcp_plugin_root_missing: "
-                                            f"{_forge_display_text(str(exc))}"
-                                        )
-                                        mcp_shape_ok = False
-                                    else:
-                                        if not mcp_plugin_root.is_dir() or not (
-                                            mcp_plugin_root / "hooks" / "hooks.json"
-                                        ).is_file():
+                                    if mcp_plugin_root_raw is not None:
+                                        try:
+                                            mcp_plugin_root = _norm_cfg_path(
+                                                mcp_plugin_root_raw, "--plugin-root"
+                                            )
+                                        except _AgInstallErr as exc:
                                             errors.append(
                                                 "antigravity_mcp_plugin_root_missing: "
-                                                "mcp_config.json --plugin-root is missing "
-                                                "hooks/hooks.json: "
-                                                f"{_forge_display_text(str(mcp_plugin_root))}"
+                                                f"{_forge_display_text(str(exc))}"
+                                            )
+                                            mcp_shape_ok = False
+                                        else:
+                                            if not mcp_plugin_root.is_dir() or not (
+                                                mcp_plugin_root / "hooks" / "hooks.json"
+                                            ).is_file():
+                                                errors.append(
+                                                    "antigravity_mcp_plugin_root_missing: "
+                                                    "mcp_config.json --plugin-root is missing "
+                                                    "hooks/hooks.json: "
+                                                    f"{_forge_display_text(str(mcp_plugin_root))}"
+                                                )
+                                                mcp_shape_ok = False
+
+                                    # R8-B2: validate --state-root in mcp_config.json args via
+                                    # _normalize_config_path (rejecting '.', '..', symlinks, controls).
+                                    if mcp_state_root_raw is not None:
+                                        try:
+                                            mcp_arg_state_root = _norm_cfg_path(
+                                                mcp_state_root_raw,
+                                                "mcp_config.json --state-root",
+                                            )
+                                        except _AgInstallErr as exc:
+                                            errors.append(
+                                                "antigravity_mcp_args_invalid: "
+                                                f"{_forge_display_text(str(exc))}"
                                             )
                                             mcp_shape_ok = False
 
@@ -1998,21 +2055,31 @@ def _doctor_antigravity_plugin_with_paths(
                                     errors.append(f"antigravity_mcp_env_unsafe: {env_err}")
                                     mcp_shape_ok = False
 
-                        mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
-                        mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
+                        # SEC-R8-N1: check raw values BEFORE .strip() so trailing controls do not
+                        # slip into mismatch/incomplete warnings after antigravity_mcp_env_unsafe.
+                        raw_mcp_pact_home = expanded_env.get("PACT_HOME", "")
+                        raw_mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "")
                         mcp_env_paths_unsafe = _has_unsafe_path_controls(
-                            mcp_pact_home
-                        ) or _has_unsafe_path_controls(mcp_claude_cfg)
+                            raw_mcp_pact_home
+                        ) or _has_unsafe_path_controls(raw_mcp_claude_cfg)
+                        mcp_pact_home = raw_mcp_pact_home.strip()
+                        mcp_claude_cfg = raw_mcp_claude_cfg.strip()
+                        resolved_pact: Path | None = None
+                        resolved_claude: Path | None = None
+                        try:
+                            resolved_eff = effective_state_root.expanduser().resolve()
+                        except (OSError, ValueError):
+                            resolved_eff = effective_state_root.expanduser()
+
+                        emitted_eff_mismatch_warn = False
                         if not mcp_env_paths_unsafe:
                             if mcp_pact_home and mcp_claude_cfg:
                                 try:
                                     resolved_pact = Path(mcp_pact_home).expanduser().resolve()
                                     resolved_claude = Path(mcp_claude_cfg).expanduser().resolve()
-                                    resolved_eff = effective_state_root.expanduser().resolve()
                                 except (OSError, ValueError):
                                     resolved_pact = Path(mcp_pact_home).expanduser()
                                     resolved_claude = Path(mcp_claude_cfg).expanduser()
-                                    resolved_eff = effective_state_root.expanduser()
                                 if resolved_pact != resolved_claude:
                                     warnings.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
@@ -2024,6 +2091,7 @@ def _doctor_antigravity_plugin_with_paths(
                                         "state root disagrees with effective state root "
                                         f"{_forge_display_text(str(effective_state_root))}"
                                     )
+                                    emitted_eff_mismatch_warn = True
                             elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
                                 # R5-B2: when pact-config.json pins stateRoot, mcp_config.json MUST pin
                                 # both PACT_HOME and CLAUDE_CONFIG_DIR; when unpinned, both omitted is
@@ -2032,6 +2100,65 @@ def _doctor_antigravity_plugin_with_paths(
                                     "antigravity_mcp_env_incomplete: mcp_config.json pact server "
                                     "missing PACT_HOME or CLAUDE_CONFIG_DIR"
                                 )
+
+                        # R8-B2: reconcile validated mcp_config.json --state-root against
+                        # pact-config.json stateRoot, effective_state_root, and env PACT_HOME/CLAUDE_CONFIG_DIR.
+                        if mcp_arg_state_root is not None:
+                            try:
+                                resolved_arg_state = mcp_arg_state_root.expanduser().resolve()
+                            except (OSError, ValueError):
+                                resolved_arg_state = mcp_arg_state_root.expanduser()
+                            if raw_config_state_root is None:
+                                errors.append(
+                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                    "--state-root is set while pact-config.json stateRoot is unpinned: "
+                                    f"{_forge_display_text(str(mcp_arg_state_root))}"
+                                )
+                                mcp_shape_ok = False
+                            else:
+                                try:
+                                    resolved_cfg_state = raw_config_state_root.expanduser().resolve()
+                                except (OSError, ValueError):
+                                    resolved_cfg_state = raw_config_state_root.expanduser()
+                                if resolved_arg_state != resolved_cfg_state:
+                                    errors.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "--state-root disagrees with pact-config.json stateRoot "
+                                        f"{_forge_display_text(str(raw_config_state_root))}"
+                                    )
+                                    mcp_shape_ok = False
+                                elif (
+                                    not explicit_state_root
+                                    and resolved_arg_state != resolved_eff
+                                ):
+                                    errors.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "--state-root disagrees with effective state root "
+                                        f"{_forge_display_text(str(effective_state_root))}"
+                                    )
+                                    mcp_shape_ok = False
+                                elif (
+                                    explicit_state_root
+                                    and resolved_arg_state != resolved_eff
+                                    and not emitted_eff_mismatch_warn
+                                ):
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "--state-root disagrees with effective state root "
+                                        f"{_forge_display_text(str(effective_state_root))}"
+                                    )
+                                elif (
+                                    not mcp_env_paths_unsafe
+                                    and resolved_pact is not None
+                                    and resolved_claude is not None
+                                    and resolved_pact == resolved_claude
+                                    and resolved_arg_state != resolved_pact
+                                    and not emitted_eff_mismatch_warn
+                                ):
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR"
+                                    )
 
                         raw_cwd = pact_server.get("cwd")
                         probe_cwd, cwd_err = _validate_antigravity_mcp_cwd(
@@ -4120,7 +4247,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             else:
                 print("activation   : none recorded for this adapter")
         if antigravity_plugin_payload is not None:
-            plugin_dir_text = _forge_display_text(
+            plugin_dir_text = _sanitize_path_display(
                 str(antigravity_plugin_payload.get("plugin_dir", "")), bound=240
             )
             if antigravity_plugin_payload.get("installed"):
@@ -4280,15 +4407,16 @@ def _validate_antigravity_cli_path(
     parent mount directories (matching ``_assert_contained_destination``) without
     emitting misleading ``--reset`` hints.
     """
-    text = str(raw_value).strip()
-    if not text:
-        return None, f"{field_name} must be a non-empty path"
-    if _has_unsafe_path_controls(text):
+    raw_text = str(raw_value)
+    if _has_unsafe_path_controls(raw_text):
         return (
             None,
             f"{field_name} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(text)}",
+            f"{_forge_display_text(raw_text)}",
         )
+    text = raw_text.strip()
+    if not text:
+        return None, f"{field_name} must be a non-empty path"
     raw_parts = re.split(r"[/\\]", text)
     if ".." in raw_parts:
         return (
@@ -4296,6 +4424,12 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain '..' segments: {_forge_display_text(text)}",
         )
     expanded = Path(text).expanduser()
+    if _has_unsafe_path_controls(str(expanded)):
+        return (
+            None,
+            f"{field_name} must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(str(expanded))}",
+        )
     if expanded.is_symlink():
         return (
             None,
@@ -4355,7 +4489,7 @@ def _preflight_antigravity_install_args(
     scope = getattr(args, "scope", "global")
     if scope == "global":
         raw_agy_home = getattr(args, "antigravity_home", None)
-        if raw_agy_home:
+        if raw_agy_home is not None:
             _, home_err = _validate_antigravity_cli_path(
                 raw_agy_home,
                 "--antigravity-home",
@@ -4364,7 +4498,14 @@ def _preflight_antigravity_install_args(
             if home_err is not None:
                 return None, home_err
         else:
-            env_agy_home = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
+            raw_env_agy_home = os.environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+            if _has_unsafe_path_controls(raw_env_agy_home):
+                return (
+                    None,
+                    "ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
+                    f"{_forge_display_text(raw_env_agy_home)}",
+                )
+            env_agy_home = raw_env_agy_home.strip()
             if env_agy_home:
                 _, env_err = _validate_antigravity_cli_path(
                     env_agy_home,
@@ -4384,8 +4525,20 @@ def _preflight_antigravity_install_args(
         if target_err is not None:
             return None, target_err
 
+    raw_python = getattr(args, "python", None)
+    if raw_python is not None:
+        raw_py_text = str(raw_python)
+        if _has_unsafe_path_controls(raw_py_text):
+            return (
+                None,
+                "--python must not contain NUL or control/bidi characters: "
+                f"{_forge_display_text(raw_py_text)}",
+            )
+        if not raw_py_text.strip():
+            return None, "--python must be a non-empty executable path"
+
     raw_plugin_root = getattr(args, "plugin_root", None)
-    if raw_plugin_root:
+    if raw_plugin_root is not None:
         norm_plugin, plugin_err = _validate_antigravity_cli_path(
             raw_plugin_root, "--plugin-root"
         )
@@ -4402,7 +4555,7 @@ def _preflight_antigravity_install_args(
 
     normalized_state_root: Path | None = None
     raw_state_root = getattr(args, "state_root", None)
-    if raw_state_root:
+    if raw_state_root is not None:
         try:
             normalized_state_root = _normalize_config_path(raw_state_root, "stateRoot")
         except AntigravityInstallError as exc:
@@ -4414,6 +4567,12 @@ def _preflight_antigravity_install_args(
             )
     elif getattr(args, "venv", False):
         default_state = resolve_state_root(adapter="antigravity").path
+        if _has_unsafe_path_controls(str(default_state)):
+            return (
+                None,
+                "stateRoot must not contain NUL or control/bidi characters: "
+                f"{_forge_display_text(str(default_state))}",
+            )
         try:
             _assert_non_symlink_config_path(default_state, "stateRoot")
         except AntigravityInstallError as exc:

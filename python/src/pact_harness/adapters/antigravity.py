@@ -907,7 +907,7 @@ def normalize_tool_arguments(
     elif native_name == "swarm" and resolved == "Agent":
         args.update(_spawn_payload_from_spec(args))
     elif native_name == "swarm" and resolved == "TaskStop":
-        task_id = _arg_str(args, "task_id", "TaskId", "name", "Name")
+        task_id = _arg_str(args, "task_id", "TaskId", "name", "Name", "id", "Id")
         if task_id is not None:
             args["task_id"] = task_id
     elif native_name == "read_file":

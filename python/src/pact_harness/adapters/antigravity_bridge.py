@@ -259,10 +259,10 @@ _BOOTSTRAP_SKILL_NAMES: frozenset[str] = frozenset(
 _PRETOOLUSE_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*PreToolUse\s*"')
 _STOP_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*Stop\s*"')
 _SPAWN_CHILD_JSON_ID_RE = re.compile(
-    r'"conversation(?:Id|_id)"\s*:\s*"([^"]+)"', re.IGNORECASE
+    r'"(?:conversation|session)(?:Id|_id)"\s*:\s*"([^"]+)"', re.IGNORECASE
 )
 _SPAWN_CHILD_TEXT_ID_RE = re.compile(
-    r"\bconversation[_ -]?id\s*[:=]\s*([A-Za-z0-9/_-]+)", re.IGNORECASE
+    r"\b(?:conversation|session)[_ -]?id\s*[:=]\s*([A-Za-z0-9/_-]+)", re.IGNORECASE
 )
 _CONNECT_ERRNO_RE = re.compile(
     rf"\berrno\s+(?:{errno.ECONNREFUSED}|{errno.ENOENT}|111|61|2)\b"
@@ -1560,7 +1560,7 @@ def _extract_spawned_child_ids(
     candidates: list[str] = []
 
     def _collect_from_mapping(obj: Mapping[str, Any]) -> None:
-        for key in ("conversationId", "conversation_id"):
+        for key in ("conversationId", "conversation_id", "sessionId", "session_id"):
             val = obj.get(key)
             if isinstance(val, str) and val.strip():
                 candidates.append(val.strip())
@@ -1580,11 +1580,8 @@ def _extract_spawned_child_ids(
             elif isinstance(item, str) and item.strip():
                 candidates.extend(_extract_spawned_child_ids(item, exclude_id=exclude_id))
     elif isinstance(result_value, str) and result_value.strip():
-        json_matches = _SPAWN_CHILD_JSON_ID_RE.findall(result_value)
-        if json_matches:
-            candidates.extend(json_matches)
-        else:
-            candidates.extend(_SPAWN_CHILD_TEXT_ID_RE.findall(result_value))
+        candidates.extend(_SPAWN_CHILD_JSON_ID_RE.findall(result_value))
+        candidates.extend(_SPAWN_CHILD_TEXT_ID_RE.findall(result_value))
 
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
     seen: set[str] = set()

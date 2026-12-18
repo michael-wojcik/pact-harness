@@ -3770,6 +3770,188 @@ def test_r7_n2_rendered_agents_and_rules_omit_ungranted_swarm_for_task_stop(
     assert "swarm" not in _DEFAULT_ORCHESTRATOR_NOTES
 
 
+def test_r8_b1_command_skill_ownership_preserves_user_dirs_across_no_skills_and_reinstall(
+    tmp_path: Path,
+) -> None:
+    """R8-B1: user-owned dirs/symlinks under skills/<cmd_name> survive --no-skills reinstall, include_skills=True reinstall, and uninstall untouched."""
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r8-b1"
+
+    # (a) Install --no-skills, then user creates skills/pact-next/ (SKILL.md + references/full.md)
+    #     plus a foreign symlink at skills/pact-pause
+    first = install_antigravity(source, antigravity_home=agy_home, include_skills=False)
+    skills_dir = first.plugin_dir / "skills"
+    user_next = skills_dir / "pact-next"
+    (user_next / "references").mkdir(parents=True)
+    user_skill_body = "---\nname: pact-next\ndescription: user custom\n---\nUSER CUSTOM NEXT\n"
+    user_ref_body = "USER CUSTOM FULL REF\n"
+    (user_next / "SKILL.md").write_text(user_skill_body, encoding="utf-8")
+    (user_next / "references" / "full.md").write_text(user_ref_body, encoding="utf-8")
+
+    foreign_pause_target = tmp_path / "foreign-pause"
+    foreign_pause_target.mkdir()
+    foreign_pause_link = skills_dir / "pact-pause"
+    foreign_pause_link.symlink_to(foreign_pause_target, target_is_directory=True)
+
+    # Reinstall --no-skills MUST NOT delete or fail on unowned user dirs/symlinks
+    second = install_antigravity(source, antigravity_home=agy_home, include_skills=False)
+    assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
+    assert (user_next / "references" / "full.md").read_text(encoding="utf-8") == user_ref_body
+    assert foreign_pause_link.is_symlink()
+    assert foreign_pause_link.resolve() == foreign_pause_target.resolve()
+    assert second.command_skills == ()
+
+    # (b) Reinstall WITH skills skips user-owned pact-next and foreign pact-pause while installing the rest
+    third = install_antigravity(source, antigravity_home=agy_home, include_skills=True)
+    assert "pact-next" in third.skipped_skills
+    assert "pact-pause" in third.skipped_skills
+    assert "pact-next" not in third.command_skills
+    assert "pact-pause" not in third.command_skills
+    assert "pact-bootstrap" in third.command_skills
+    assert len(third.command_skills) == 11
+    manifest_third = json.loads(
+        (third.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+    assert "pact-next" not in manifest_third["commandSkillNames"]
+    assert "pact-pause" not in manifest_third["commandSkillNames"]
+    assert "pact-bootstrap" in manifest_third["commandSkillNames"]
+    assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
+    assert (user_next / "references" / "full.md").read_text(encoding="utf-8") == user_ref_body
+    assert foreign_pause_link.is_symlink()
+    assert any("pact-next" in note and "left alone" in note for note in third.notes)
+
+    # (c) Owned command skills DO update on reinstall while unowned pact-next remains untouched
+    owned_bootstrap = skills_dir / "pact-bootstrap" / "SKILL.md"
+    original_bootstrap = owned_bootstrap.read_text(encoding="utf-8")
+    owned_bootstrap.write_text("stale owned content\n", encoding="utf-8")
+    fourth = install_antigravity(source, antigravity_home=agy_home, include_skills=True)
+    assert owned_bootstrap.read_text(encoding="utf-8") == original_bootstrap
+    assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
+    assert "pact-next" in fourth.skipped_skills
+
+    # (d) Reinstall --no-skills cleans owned command skills while leaving user's pact-next & pact-pause intact
+    fifth = install_antigravity(source, antigravity_home=agy_home, include_skills=False)
+    assert fifth.command_skills == ()
+    assert not (skills_dir / "pact-bootstrap").exists()
+    assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
+    assert (user_next / "references" / "full.md").read_text(encoding="utf-8") == user_ref_body
+    assert foreign_pause_link.is_symlink()
+
+    # (e) Reinstall with skills then uninstall cleans owned skills and preserves user's pact-next & pact-pause
+    install_antigravity(source, antigravity_home=agy_home, include_skills=True)
+    uninstalled = uninstall_antigravity(antigravity_home=agy_home)
+    assert uninstalled.removed is True
+    assert not (skills_dir / "pact-bootstrap").exists()
+    assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
+    assert (user_next / "references" / "full.md").read_text(encoding="utf-8") == user_ref_body
+    assert foreign_pause_link.is_symlink()
+
+
+def test_r8_s2_preserved_gates_unknown_key_rejected_until_reset(
+    tmp_path: Path,
+) -> None:
+    """R8-S2: preserved gates map with an unknown/typo gate ID raises AntigravityInstallError with --reset hint, cleared by --reset."""
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r8-s2"
+    first = install_antigravity(source, antigravity_home=agy_home)
+
+    cfg = json.loads(first.config_path.read_text(encoding="utf-8"))
+    cfg["gates"] = {"git_comit_check": "enforce"}
+    first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(
+        AntigravityInstallError,
+        match=r'unknown gate "git_comit_check".*--reset',
+    ):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    # Even explicit --mode off / --mode shadow does not silently swallow typo gate keys
+    for explicit_mode in ("off", "shadow"):
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r'unknown gate "git_comit_check".*--reset',
+        ):
+            install_antigravity(source, antigravity_home=agy_home, mode=explicit_mode)
+
+    # --reset recovers cleanly
+    recovered = install_antigravity(source, antigravity_home=agy_home, reset=True)
+    assert recovered.gates == {}
+    saved = json.loads(recovered.config_path.read_text(encoding="utf-8"))
+    assert saved["gates"] == {}
+
+
+def test_r8_s3_shim_option_like_event_and_dangling_config_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R8-S3: rendered shim never consumes option-like tokens as --event/--config values and fails closed on dangling --config."""
+    plugin_dir = tmp_path / "r8-s3-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "off"}), encoding="utf-8"
+    )
+
+    off_cfg = tmp_path / "allow-shadow.json"
+    off_cfg.write_text(
+        json.dumps({"mode": "shadow", "enforceGates": []}), encoding="utf-8"
+    )
+    enf_cfg = tmp_path / "enforced.json"
+    enf_cfg.write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+
+    broken_pkg_root = tmp_path / "broken-src-r8-s3"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+
+    def _run(argv: list[str], stdin_text: str = pretool_stdin) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, (argv, proc.stderr)
+        return json.loads(proc.stdout.strip())
+
+    # (a) --event --config <cfg> does NOT eat --config as the event value; peeks stdin PreToolUse and reads <cfg>
+    assert _run(["--event", "--config", str(off_cfg)]) == {"decision": "allow"}
+    out_enf = _run(["--event", "--config", str(enf_cfg)])
+    assert out_enf["decision"] == "deny"
+    assert out_enf["reason"].startswith("PACT harness unavailable:")
+
+    # (b) Dangling --config NEVER falls back to an earlier permissive <off_cfg> -> fail-closed deny
+    for dangling_argv in (
+        ["--event", "PreToolUse", "--config", str(off_cfg), "--config"],
+        ["--event", "PreToolUse", "--config", str(off_cfg), "--config", "--unknown"],
+        ["--event", "PreToolUse", "--config", str(off_cfg), "--config="],
+        ["--event", "PreToolUse", "--config", "--config", str(off_cfg)],
+        ["--config", str(off_cfg), "--config"],
+    ):
+        out = _run(dangling_argv)
+        assert out["decision"] == "deny", (dangling_argv, out)
+        assert out["reason"].startswith("PACT harness unavailable:"), (dangling_argv, out)
+
+
+
 
 
 

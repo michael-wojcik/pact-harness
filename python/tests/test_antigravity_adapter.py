@@ -7446,6 +7446,7 @@ def test_rem12_adapter_and_bridge_edge_case_regressions(
         default_role="lead",
     )
     assert swarm_kill[0].tool is not None and swarm_kill[0].tool.canonical == "TaskStop"
+    assert swarm_kill[0].tool.input["task_id"] == "w1"
 
     swarm_add = normalize_events(
         _base_frame("PreToolUse", toolCall={"id": "t_sa", "name": "swarm", "args": {"action": "add", "TypeName": "pact-backend-coder", "Name": "w2", "Prompt": "p"}}),
@@ -9535,6 +9536,43 @@ def test_cycle7_track1_regressions(tmp_path: Path) -> None:
     assert unset.warm_socket is None
     assert unset.plugin_root is None
     assert unset.python is None
+
+
+# ─── Cycle 8 Track 1 Regressions (R8-N1, R8-N2) ──────────────────────────────
+
+
+def test_cycle8_track1_regressions() -> None:
+    """R8-N1 (swarm kill id/Id -> task_id) and R8-N2 (_extract_spawned_child_ids JSON+text with exclude_id)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    # R8-N1: swarm(action="kill", id="w1") and Id="w2" populate canonical task_id
+    ev_lower = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_c8_sk1", "name": "swarm", "args": {"action": "kill", "id": "w1"}}),
+        default_role="lead",
+    )
+    assert len(ev_lower) == 1 and ev_lower[0].tool is not None
+    assert ev_lower[0].tool.canonical == "TaskStop"
+    assert ev_lower[0].tool.input["task_id"] == "w1"
+
+    ev_upper = normalize_events(
+        _base_frame("PreToolUse", toolCall={"id": "t_c8_sk2", "name": "swarm", "args": {"action": "kill", "Id": "w2"}}),
+        default_role="lead",
+    )
+    assert len(ev_upper) == 1 and ev_upper[0].tool is not None
+    assert ev_upper[0].tool.canonical == "TaskStop"
+    assert ev_upper[0].tool.input["task_id"] == "w2"
+
+    # R8-N2: JSON match equal to exclude_id does NOT suppress subsequent text match
+    parent_id = "aa880001-1111-4111-8111-000000000001"
+    child_id_1 = "bb880002-2222-4222-8222-000000000002"
+    child_id_2 = "cc880003-3333-4333-8333-000000000003"
+
+    conv_mixed = f'{{"conversationId": "{parent_id}"}} Spawned conversation id: {child_id_1}'
+    assert bridge_mod._extract_spawned_child_ids(conv_mixed, exclude_id=parent_id) == [child_id_1]
+
+    sess_mixed = f'{{"session_id": "{parent_id}"}} Spawned subagent session_id={child_id_2}'
+    assert bridge_mod._extract_spawned_child_ids(sess_mixed, exclude_id=parent_id) == [child_id_2]
+
 
 
 
