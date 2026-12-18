@@ -37,27 +37,34 @@ function metadataAtDepth(depth) {
   return { handoff: containerChain(depth - 1) };
 }
 
-// This must be the first write in this process so the temp name is the
-// predictable .tmp-<pid>-1 the attacker would plant.
-test('writeTaskFile refuses a planted temp symlink and never writes the victim', () => {
+// This must be the first write in this process, so the legacy writer's
+// predictable .tmp-<pid>-1 name is exactly what an attacker would plant.
+test('writeTaskFile ignores a planted predictable temp symlink and still publishes the real record', () => {
   const stateRoot = fixture();
   try {
     const directory = teamDirectory(stateRoot);
     fs.mkdirSync(directory, { recursive: true });
     const victim = path.join(stateRoot, 'victim.txt');
     fs.writeFileSync(victim, 'ORIGINAL');
+    const victimMode = fs.statSync(victim).mode & 0o777;
     const planted = path.join(directory, 'task-1.json.tmp-' + process.pid + '-1');
     fs.symlinkSync(victim, planted);
 
-    assert.throws(
-      () => tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', status: 'pending' }),
-      (error) => error?.code === 'EEXIST',
-      'O_EXCL must refuse the occupied temp path',
-    );
+    const returned = tasks.writeTaskFile(stateRoot, TEAM, { id: 'task-1', status: 'pending' });
+    const target = path.join(directory, 'task-1.json');
+    assert.equal(returned, target);
     assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL');
-    // The planted link is not ours: the failed write must not remove or follow it.
+    assert.equal(fs.statSync(victim).mode & 0o777, victimMode, 'the victim mode is untouched');
+    // The planted link is not ours: a collision-free name must not remove or follow it.
     assert.equal(fs.lstatSync(planted).isSymbolicLink(), true);
-    assert.equal(fs.existsSync(path.join(directory, 'task-1.json')), false);
+    const published = fs.lstatSync(target);
+    assert.equal(published.isFile(), true, 'the mirror must be a real regular file');
+    assert.equal(published.isSymbolicLink(), false);
+    assert.equal(published.mode & 0o777, 0o600);
+    const record = JSON.parse(fs.readFileSync(target, 'utf8'));
+    assert.equal(record.id, 'task-1');
+    assert.equal(record.status, 'pending');
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['task-1.json', path.basename(planted)].sort());
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -105,6 +112,145 @@ test('the mirror rejects unsafe task ids and team names by allowlist', () => {
     assert.throws(() => tasks.tasksDirectory('   ', TEAM), TypeError);
     assert.equal(fs.existsSync(path.join(stateRoot, 'escape.json')), false);
     assert.equal(fs.existsSync(path.join(stateRoot, 'tasks', 'escape.json')), false);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('R16: padded valid ids normalize once across path, write, read, blocks, claim, and remove', () => {
+  const stateRoot = fixture();
+  try {
+    const directory = teamDirectory(stateRoot);
+    const filePath = path.join(directory, 'task-7.json');
+    assert.equal(tasks.taskFilePath(stateRoot, TEAM, '  task-7\t'), filePath);
+    assert.equal(tasks.canonicalTask({ id: ' \ttask-canon \n' }, {}).id, 'task-canon');
+
+    const returned = tasks.writeTaskFile(stateRoot, TEAM, {
+      id: '  task-7  ',
+      subject: 'padded write',
+      status: 'in_progress',
+      blockedBy: [],
+    });
+    assert.equal(returned, filePath);
+    const written = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    assert.equal(written.id, 'task-7');
+    assert.equal(written.subject, 'padded write');
+    assert.equal(written.status, 'in_progress');
+    assert.equal(fs.lstatSync(filePath).mode & 0o777, 0o600);
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, '  task-7  '), written);
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, 'task-7'), written);
+
+    // The dependency graph derives blocks from canonical filenames even when
+    // both the write that opens the task and the rewrite that refreshes its
+    // blocks use padded ids.
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: '\ttask-a\n',
+      subject: 'teachback gate',
+      status: 'in_progress',
+    });
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: ' task-b ',
+      subject: 'work task',
+      status: 'pending',
+      blockedBy: ['task-a'],
+    });
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: '  task-a  ',
+      subject: 'teachback gate',
+      status: 'in_progress',
+    });
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, '  task-a\t').blocks, ['task-b']);
+
+    const claim = tasks.claimCompletion(stateRoot, TEAM, {
+      id: '  task-7  ',
+      subject: 'padded claim',
+      status: 'completed',
+      ownerName: 'coder',
+      blockedBy: [],
+      writeScopes: [],
+      revision: 2,
+    });
+    assert.equal(claim.previous, 'in_progress');
+    assert.equal(claim.transitioned, true);
+    assert.equal(claim.task.id, 'task-7');
+    assert.equal(tasks.readTaskFile(stateRoot, TEAM, '  task-7  ').status, 'completed');
+    const repeated = tasks.claimCompletion(stateRoot, TEAM, { id: ' task-7 ', status: 'completed' });
+    assert.equal(repeated.previous, 'completed');
+    assert.equal(repeated.transitioned, false);
+
+    tasks.removeTaskFile(stateRoot, TEAM, '\ttask-a\n');
+    assert.equal(fs.existsSync(path.join(directory, 'task-a.json')), false);
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, ' task-a '), {});
+
+    // Deleted revisions also reach the confined remover through the normalized id.
+    const deleted = tasks.claimCompletion(stateRoot, TEAM, { id: '  task-b  ', status: 'deleted' });
+    assert.equal(deleted.previous, 'pending');
+    assert.equal(deleted.transitioned, false);
+    assert.equal(deleted.task, undefined);
+    assert.equal(fs.existsSync(path.join(directory, 'task-b.json')), false);
+    assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, '\ttask-b\n'), {});
+    assert.deepEqual(fs.readdirSync(directory), ['task-7.json'], 'padded ids never mint a padded filename');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('R16: unsafe, empty, and non-string ids fail closed at every entry point', () => {
+  const stateRoot = fixture();
+  try {
+    const invalid = [
+      ['number', 3],
+      ['zero', 0],
+      ['null', null],
+      ['undefined', undefined],
+      ['boolean', false],
+      ['object', {}],
+      ['array', []],
+      ['boxed string', new String('task-1')],
+      ['empty', ''],
+      ['whitespace', '   '],
+      ['tabs and newlines', '\t\n'],
+      ['padded traversal', '  ../escape  '],
+      ['padded slash', ' task/1 '],
+      ['backslash', 'task\\1'],
+      ['NUL', 'task\0id'],
+      ['padded NUL', '\0task'],
+      ['embedded newline', 'task\nid'],
+      ['internal space', 'task id'],
+      ['dot', '.'],
+      ['dotdot', '..'],
+      ['padded dotdot', ' .. '],
+    ];
+    for (const [label, id] of invalid) {
+      const message = label + ' id must fail closed';
+      assert.throws(() => tasks.taskFilePath(stateRoot, TEAM, id), TypeError, message + ' (path)');
+      assert.deepEqual(tasks.readTaskFile(stateRoot, TEAM, id), {}, message + ' (read)');
+      assert.equal(tasks.removeTaskFile(stateRoot, TEAM, id), undefined, message + ' (remove)');
+      assert.throws(
+        () => tasks.writeTaskFile(stateRoot, TEAM, { id, subject: 'must not write' }),
+        TypeError,
+        message + ' (write)',
+      );
+      assert.throws(() => tasks.canonicalTask({ id }, {}), TypeError, message + ' (canonical)');
+      if (id !== null && id !== undefined) {
+        assert.throws(
+          () => tasks.claimCompletion(stateRoot, TEAM, { id, status: 'completed' }),
+          TypeError,
+          message + ' (claim)',
+        );
+      }
+    }
+    assert.throws(() => tasks.writeTaskFile(stateRoot, TEAM, null), TypeError);
+    assert.throws(() => tasks.writeTaskFile(stateRoot, TEAM, {}), TypeError);
+    for (const task of [null, undefined, {}, { id: undefined }, { id: null }]) {
+      assert.deepEqual(tasks.claimCompletion(stateRoot, TEAM, task), {
+        previous: undefined,
+        transitioned: false,
+        task: undefined,
+      });
+    }
+    assert.equal(fs.existsSync(path.join(stateRoot, 'tasks')), false, 'a refused id creates no directory or mirror');
+    assert.equal(fs.existsSync(path.join(stateRoot, 'escape.json')), false);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }

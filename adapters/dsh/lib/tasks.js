@@ -53,7 +53,6 @@ function mirrorError(code, message) {
 
 // One warning per unreadable file, not one per event.
 const warned = new Set();
-let temporaryCounter = 0;
 
 /**
  * File-system location of one mirrored team's task directory.
@@ -75,6 +74,29 @@ export function tasksDirectory(stateRoot, teamName) {
 }
 
 /**
+ * Trim and validate a task id exactly once at the boundary of every mirror
+ * operation. Only a real string with a NAME_PATTERN stem after trimming is a
+ * task id: padded valid ids address the same canonical file and payload id,
+ * while non-strings, empty/whitespace ids, separators, NUL and traversal fail
+ * closed before any filesystem call. Internal helpers below receive this
+ * already-normalized id and never re-interpret the raw caller value.
+ */
+function normalizeTaskId(taskId) {
+  if (typeof taskId !== 'string') {
+    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
+  }
+  const id = taskId.trim();
+  if (!NAME_PATTERN.test(id)) {
+    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
+  }
+  return id;
+}
+
+function taskFilePathForId(stateRoot, teamName, id) {
+  return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
+}
+
+/**
  * File-system location of one mirrored task.
  *
  * The filename is the task id because that is exactly how the vendored reader
@@ -83,11 +105,8 @@ export function tasksDirectory(stateRoot, teamName) {
  * it; the host mints ids, so a well-formed call never hits it.
  */
 export function taskFilePath(stateRoot, teamName, taskId) {
-  const id = String(taskId ?? '').trim();
-  if (!NAME_PATTERN.test(id)) {
-    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
-  }
-  return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
+  const id = normalizeTaskId(taskId);
+  return taskFilePathForId(stateRoot, teamName, id);
 }
 
 /**
@@ -98,11 +117,11 @@ export function taskFilePath(stateRoot, teamName, taskId) {
  * The empty read keeps this module's contract (absent/corrupt/unsafe reads as
  * {}) and never throws into the hook callers that consume it.
  */
-export function readTaskFile(stateRoot, teamName, taskId, logger) {
+function readTaskById(stateRoot, teamName, id, logger) {
   let file;
   try {
-    file = taskFilePath(stateRoot, teamName, taskId);
-    const text = readStateText(stateRoot, ['tasks', teamName, taskId + '.json']);
+    file = taskFilePathForId(stateRoot, teamName, id);
+    const text = readStateText(stateRoot, ['tasks', teamName, id + '.json']);
     if (text === null) return {};
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -124,6 +143,18 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
   }
 }
 
+export function readTaskFile(stateRoot, teamName, taskId, logger) {
+  let id;
+  try {
+    id = normalizeTaskId(taskId);
+  } catch {
+    // An invalid id cannot name a mirrored file; the empty read is the
+    // fail-closed contract of this read path.
+    return {};
+  }
+  return readTaskById(stateRoot, teamName, id, logger);
+}
+
 /**
  * The tasks this task blocks, derived from the rest of the mirrored team.
  *
@@ -135,8 +166,7 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
  * this task is something this task blocks. O(n) over a small team directory; a
  * missing directory is an empty list.
  */
-function derivedBlocks(stateRoot, teamName, taskId, logger) {
-  const id = String(taskId ?? '');
+function derivedBlocks(stateRoot, teamName, id, logger) {
   let names;
   try {
     const listed = readStateDirectory(stateRoot, ['tasks', teamName]);
@@ -152,7 +182,7 @@ function derivedBlocks(stateRoot, teamName, taskId, logger) {
     if (!name.endsWith('.json')) continue;
     const siblingId = name.slice(0, -'.json'.length);
     if (!NAME_PATTERN.test(siblingId) || siblingId === id) continue;
-    const sibling = readTaskFile(stateRoot, teamName, siblingId, logger);
+    const sibling = readTaskById(stateRoot, teamName, siblingId, logger);
     const blockedBy = Array.isArray(sibling.blockedBy) ? sibling.blockedBy.map(String) : [];
     if (blockedBy.includes(id)) blocks.push(siblingId);
   }
@@ -246,8 +276,8 @@ function mergeOnWrite(current, task, options) {
  * must create no directory, retighten no victim directory, and leave an
  * existing mirror byte-identical.
  */
-export function writeTaskFile(stateRoot, teamName, task, options = {}) {
-  const file = taskFilePath(stateRoot, teamName, task?.id);
+function writeTaskById(stateRoot, teamName, id, task, options) {
+  const file = taskFilePathForId(stateRoot, teamName, id);
   // Refuse a symlinked leaf before any read/mutation; the confined atomic
   // writer repeats the no-follow validation below this check too.
   refuseSymlinkedTaskFile(file);
@@ -256,9 +286,12 @@ export function writeTaskFile(stateRoot, teamName, task, options = {}) {
   // read is merged rather than overwritten. The board revision wins every
   // board field; hook-added metadata keys survive; blocks is derived from the
   // mirrored team graph.
-  const current = readTaskFile(stateRoot, teamName, task?.id);
+  const current = readTaskById(stateRoot, teamName, id);
   const payload = mergeOnWrite(current, task, options);
-  payload.blocks = derivedBlocks(stateRoot, teamName, task?.id);
+  // The mirrored record carries the same canonical id as its filename even
+  // when the caller handed us a padded valid id.
+  payload.id = id;
+  payload.blocks = derivedBlocks(stateRoot, teamName, id);
   const depth = metadataDepth(payload.metadata);
   if (depth > MAX_METADATA_DEPTH) {
     throw mirrorError(
@@ -271,16 +304,21 @@ export function writeTaskFile(stateRoot, teamName, task, options = {}) {
         file,
     );
   }
-  temporaryCounter += 1;
   // The confined writer validates/creates tasks and tasks/<team> as real 0700
   // owned directories (repairing a pre-existing group-readable mode), writes a
   // unique same-directory O_EXCL|O_NOFOLLOW 0600 temp, fsyncs, rechecks the leaf
   // and atomically renames. A refused write creates/tightens nothing unsafe.
-  writeStateFileAtomic(stateRoot, ['tasks', teamName, task?.id + '.json'], JSON.stringify(payload, null, 2) + '\n', {
+  // Its default name is cryptographically random, so no caller-supplied or
+  // predictable temporary suffix can be pre-planted by another process.
+  writeStateFileAtomic(stateRoot, ['tasks', teamName, id + '.json'], JSON.stringify(payload, null, 2) + '\n', {
     mode: FILE_MODE,
-    temporarySuffix: '.tmp-' + process.pid + '-' + temporaryCounter,
   });
   return file;
+}
+
+export function writeTaskFile(stateRoot, teamName, task, options = {}) {
+  const id = normalizeTaskId(task?.id);
+  return writeTaskById(stateRoot, teamName, id, task, options);
 }
 
 /** Refuse to replace a task path that is itself a symlink. */
@@ -299,10 +337,8 @@ function refuseSymlinkedTaskFile(file) {
 }
 
 /** Remove one mirrored task (a deleted board revision has no file). */
-export function removeTaskFile(stateRoot, teamName, taskId) {
+function removeTaskById(stateRoot, teamName, id) {
   try {
-    const id = String(taskId ?? '').trim();
-    if (!NAME_PATTERN.test(id)) return;
     // The confined remover refuses symlinked components/leaf without following
     // or unlinking the victim; cleanup is a quiet no-op on any refusal. The
     // board is the source of truth, so a stale mirror waits for a later repair.
@@ -310,6 +346,17 @@ export function removeTaskFile(stateRoot, teamName, taskId) {
   } catch {
     // An unsafe id never produced a file, so there is nothing to remove.
   }
+}
+
+export function removeTaskFile(stateRoot, teamName, taskId) {
+  let id;
+  try {
+    id = normalizeTaskId(taskId);
+  } catch {
+    // An invalid id never produced a file, so there is nothing to remove.
+    return;
+  }
+  removeTaskById(stateRoot, teamName, id);
 }
 
 /**
@@ -335,7 +382,7 @@ export function canonicalTask(source, metadata) {
   const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
   const list = (value) => (Array.isArray(value) ? value.map(String) : []);
   return {
-    id: String(source?.id ?? ''),
+    id: normalizeTaskId(source?.id ?? ''),
     subject: String(source?.subject ?? ''),
     description: String(source?.description ?? ''),
     status: String(source?.status ?? 'pending'),
@@ -394,15 +441,17 @@ export function mergeMetadata(current, patch, { replace = false } = {}) {
  * and the caller skips its dispatch: never dispatch without the file.
  */
 export function claimCompletion(stateRoot, teamName, task, logger) {
-  const id = task?.id;
-  if (!id) return { previous: undefined, transitioned: false, task: undefined };
-  const prior = readTaskFile(stateRoot, teamName, id, logger);
+  if (!task || task.id === undefined || task.id === null) {
+    return { previous: undefined, transitioned: false, task: undefined };
+  }
+  const id = normalizeTaskId(task.id);
+  const prior = readTaskById(stateRoot, teamName, id, logger);
   if (task.status === 'deleted') {
-    removeTaskFile(stateRoot, teamName, id);
+    removeTaskById(stateRoot, teamName, id);
     return { previous: prior.status, transitioned: false, task: undefined };
   }
-  const next = canonicalTask(task, prior.metadata ?? {});
-  writeTaskFile(stateRoot, teamName, next, { priorMetadata: prior.metadata });
+  const next = canonicalTask({ ...task, id }, prior.metadata ?? {});
+  writeTaskById(stateRoot, teamName, id, next, { priorMetadata: prior.metadata });
   return {
     previous: prior.status,
     transitioned: prior.status !== 'completed' && next.status === 'completed',

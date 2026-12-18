@@ -26,6 +26,7 @@ import {
   repositoryFromCwd,
   resolveStateRoot,
   sanitizeMessage,
+  writeForgeReadinessRecord,
 } from '../lib/forge_readiness.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -243,11 +244,75 @@ test('W2: repository identity is fs-only, worktree-aware, origin-first', (t) => 
   assert.equal(repositoryFromCwd(simple, { env: { GIT_DIR: '/elsewhere' } }), null);
 });
 
+test('W2c: case-variant Git config matches the git remote get-url oracle', (t) => {
+  const base = scratch('forge-w2c-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  delete gitEnv.GIT_DIR;
+  delete gitEnv.GIT_WORK_TREE;
+  const makeRepo = (name, config) => {
+    const root = path.join(base, name);
+    fs.mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q', root], { env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(root, '.git', 'config'), config);
+    return root;
+  };
+  const oracle = (root, remote) =>
+    execFileSync('git', ['-C', root, 'remote', 'get-url', remote], {
+      env: gitEnv,
+      encoding: 'utf8',
+    }).trim();
+
+  const upper = 'https://github.com/michael-wojcik/pact-harness.git';
+  const mixed = makeRepo(
+    'mixed',
+    '[Core]\n\trepositoryformatversion = 0\n[Remote "origin"]\n\tURL = ' + upper + '\n',
+  );
+  assert.equal(oracle(mixed, 'origin'), upper);
+  assert.deepEqual(repositoryFromCwd(mixed, { env: {} }), {
+    remoteUrl: upper,
+    repositorySource: 'git-config',
+  });
+
+  const lower = makeRepo('lower', '[remote "origin"]\n\turl = ' + upper + '\n');
+  assert.equal(oracle(lower, 'origin'), upper);
+  assert.equal(repositoryFromCwd(lower, { env: {} }).remoteUrl, upper);
+
+  // A non-origin remote still falls back to its URL, whatever case its header
+  // and key use, and is never reported as origin by Git.
+  const upstream = 'https://github.com/u/r.git';
+  const other = makeRepo('upstream', '[REMOTE "upstream"]\n\tUrl = ' + upstream + '\n');
+  assert.equal(oracle(other, 'upstream'), upstream);
+  assert.throws(() => oracle(other, 'origin'));
+  assert.equal(repositoryFromCwd(other, { env: {} }).remoteUrl, upstream);
+
+  // Section and key names fold case; the subsection remote name does not.
+  const lowerOrigin = 'https://github.com/o/lower.git';
+  const subsections = makeRepo(
+    'subsections',
+    '[remote "aaa"]\n\turl = https://github.com/a/a.git\n' +
+      '[REMOTE "Origin"]\n\tURL = https://github.com/o/capital.git\n' +
+      '[Remote "origin"]\n\tUrl = ' + lowerOrigin + '\n',
+  );
+  assert.equal(oracle(subsections, 'origin'), lowerOrigin);
+  assert.equal(repositoryFromCwd(subsections, { env: {} }).remoteUrl, lowerOrigin);
+
+  // A remote literally named Origin is distinct: Git resolves it under that
+  // name, not as origin, while the first-remote fallback keeps it.
+  const capital = 'https://github.com/o/Origin.git';
+  const capitalOnly = makeRepo('capital', '[REMOTE "Origin"]\n\tuRl = "' + capital + '"\n');
+  assert.equal(oracle(capitalOnly, 'Origin'), capital);
+  assert.throws(() => oracle(capitalOnly, 'origin'));
+  assert.equal(repositoryFromCwd(capitalOnly, { env: {} }).remoteUrl, capital);
+});
+
 test('W2b: the identity path imports no process API and spawns nothing', () => {
   const modulePath = path.join(import.meta.dirname, '..', 'lib', 'forge_readiness.js');
   const source = fs.readFileSync(modulePath, 'utf8');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);
-  assert.deepEqual(imports.sort(), ['node:fs', 'node:os', 'node:path']);
+  // The writer reuses the hardened confined state-path primitives; that is
+  // the only local dependency and it is itself fs/path/crypto only.
+  assert.deepEqual(imports.sort(), ['./state_paths.js', 'node:fs', 'node:os', 'node:path']);
   assert.equal(source.includes('child_process'), false);
   assert.equal(parseRemoteUrl('[remote "origin"]\nurl = x\n'), 'x');
 
@@ -334,7 +399,7 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   assert.equal(JSON.stringify(record).includes('\u001b'), false);
   assert.equal(JSON.stringify(record).includes('\u0007'), false);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.includes('.tmp')), []);
 
   // A second write replaces the record atomically and leaves no temp file.
   await probeAndRecordForgeReadiness({
@@ -345,7 +410,7 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   });
   const again = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(again.status, 'ready');
-  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.includes('.tmp')), []);
 
   // N1: a temp left by a crashed writer is cleaned when it is old, and a fresh
   // write still leaves only the record.
@@ -360,7 +425,7 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
     env: {},
   });
   assert.equal(fs.existsSync(staleTemp), false, 'a stale temp must be cleaned');
-  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), []);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.includes('.tmp')), []);
 
   // B2: the bound slices by code point; a split surrogate pair would write a
   // lone surrogate the Python doctor cannot print.
@@ -388,6 +453,186 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
   assert.equal(hostileRecord.detail, 'beforeafter');
   assert.equal(hostileRecord.service.pluginVersion, 'version');
   assert.equal(JSON.stringify(hostileRecord).includes('\u001b'), false);
+});
+
+test('R16: a planted predictable temp symlink is ignored; the record is a real regular file', (t) => {
+  const stateRoot = scratch('forge-r16-state-');
+  t.after(() => fs.rmSync(stateRoot, { recursive: true, force: true }));
+  const directory = path.join(stateRoot, 'pact-harness');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o755 });
+  fs.chmodSync(directory, 0o755);
+  const victim = path.join(stateRoot, 'victim.txt');
+  fs.writeFileSync(victim, 'VICTIM BYTES');
+  fs.chmodSync(victim, 0o644);
+  // The old writer's exact predictable path under a fixed clock: an attacker
+  // who guesses pid + time plants this symlink, and a deterministic Date.now
+  // makes the regression fail on that old implementation every run.
+  const fixedNow = 1760000000000;
+  const planted = path.join(directory, '.forge-readiness.' + process.pid + '.' + fixedNow + '.tmp');
+  fs.symlinkSync(victim, planted);
+  const record = buildForgeReadinessRecord({
+    status: 'ready',
+    message: 'ok',
+    now: () => new Date(fixedNow),
+  });
+  const realDateNow = Date.now;
+  let returned;
+  try {
+    Date.now = () => fixedNow;
+    returned = writeForgeReadinessRecord(stateRoot, record);
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(returned, recordPath(stateRoot), 'the legacy public path shape is preserved');
+  assert.equal(fs.statSync(directory).mode & 0o777, 0o700, 'a same-uid permissive directory is repaired to 0700');
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'VICTIM BYTES');
+  assert.equal(fs.statSync(victim).mode & 0o777, 0o644, 'the symlink target bytes and mode are untouched');
+  assert.equal(fs.lstatSync(planted).isSymbolicLink(), true, 'the planted link belongs to the attacker and stays put');
+  const published = fs.lstatSync(returned);
+  assert.equal(published.isFile(), true, 'the published record is a real regular file');
+  assert.equal(fs.lstatSync(path.join(directory, 'forge-readiness.json')).isSymbolicLink(), false);
+  assert.equal(published.mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(returned, 'utf8')), record);
+  assert.deepEqual(fs.readdirSync(directory).filter((name) => name.startsWith('forge-readiness.json.tmp-')), []);
+});
+
+test('R16: stale cleanup removes only old regular owned temps and never follows symlinks', (t) => {
+  const stateRoot = scratch('forge-r16-stale-');
+  t.after(() => fs.rmSync(stateRoot, { recursive: true, force: true }));
+  const directory = path.join(stateRoot, 'pact-harness');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(directory, 0o700);
+  const victim = path.join(stateRoot, 'victim-stale.txt');
+  fs.writeFileSync(victim, 'KEEP ME');
+  fs.chmodSync(victim, 0o644);
+  const ancient = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const staleNew = path.join(directory, 'forge-readiness.json.tmp-424242-9-deadbeef');
+  const staleLegacy = path.join(directory, '.forge-readiness.crashed.tmp');
+  const freshNew = path.join(directory, 'forge-readiness.json.tmp-424242-10-feedface');
+  const freshLegacy = path.join(directory, '.forge-readiness.424242.fresh.tmp');
+  const staleLink = path.join(directory, 'forge-readiness.json.tmp-424242-11-0badc0de');
+  const staleLegacyLink = path.join(directory, '.forge-readiness.link.tmp');
+  for (const old of [staleNew, staleLegacy]) {
+    fs.writeFileSync(old, '{}');
+    fs.utimesSync(old, ancient, ancient);
+  }
+  for (const fresh of [freshNew, freshLegacy]) fs.writeFileSync(fresh, '{}');
+  for (const link of [staleLink, staleLegacyLink]) {
+    fs.symlinkSync(victim, link);
+    fs.lutimesSync(link, ancient, ancient);
+  }
+  const record = buildForgeReadinessRecord({ status: 'ready', message: 'after cleanup' });
+  writeForgeReadinessRecord(stateRoot, record);
+  assert.equal(fs.existsSync(staleNew), false, 'an old regular temp from the new writer is cleaned');
+  assert.equal(fs.existsSync(staleLegacy), false, 'an old regular legacy temp is still cleaned');
+  assert.equal(fs.existsSync(freshNew), true, 'another active writer fresh temp is never deleted');
+  assert.equal(fs.existsSync(freshLegacy), true, 'a fresh legacy-shaped temp is never deleted');
+  for (const link of [staleLink, staleLegacyLink]) {
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'even an old symlink temp is not unlinked or followed');
+  }
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'KEEP ME');
+  assert.equal(fs.statSync(victim).mode & 0o777, 0o644);
+  assert.equal(fs.lstatSync(recordPath(stateRoot)).isFile(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(recordPath(stateRoot), 'utf8')), record);
+});
+
+test('R16: unsafe forge destinations fail closed and report typed errors without fabrication', async (t) => {
+  const base = scratch('forge-r16-unsafe-');
+  const cwd = gitRoot({ name: 'r16-unsafe' });
+  t.after(() => {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(path.dirname(cwd), { recursive: true, force: true });
+  });
+  const record = buildForgeReadinessRecord({ status: 'ready', message: 'must not publish' });
+
+  // A symlinked pact-harness parent is refused before listing/chmod/opening it.
+  const linkRoot = path.join(base, 'parent-link-root');
+  fs.mkdirSync(linkRoot, { recursive: true });
+  const victimDirectory = path.join(base, 'victim-directory');
+  fs.mkdirSync(victimDirectory, { recursive: true });
+  fs.chmodSync(victimDirectory, 0o755);
+  const victimRecord = path.join(victimDirectory, 'forge-readiness.json');
+  fs.writeFileSync(victimRecord, 'VICTIM RECORD');
+  fs.chmodSync(victimRecord, 0o644);
+  fs.symlinkSync(victimDirectory, path.join(linkRoot, 'pact-harness'));
+  assert.throws(
+    () => writeForgeReadinessRecord(linkRoot, record),
+    (error) => error?.code === 'MIRROR_SYMLINKED_COMPONENT',
+  );
+  assert.equal(fs.statSync(victimDirectory).mode & 0o777, 0o755);
+  assert.equal(fs.readFileSync(victimRecord, 'utf8'), 'VICTIM RECORD');
+  assert.equal(fs.statSync(victimRecord).mode & 0o777, 0o644);
+  assert.deepEqual(fs.readdirSync(victimDirectory), ['forge-readiness.json']);
+  assert.equal(fs.lstatSync(path.join(linkRoot, 'pact-harness')).isSymbolicLink(), true);
+  const warnings = [];
+  const linkedResult = await recordForgeReadinessWhenReady({
+    ctx: ctxFor(fakeForge()),
+    settings: { stateRoot: linkRoot },
+    cwd,
+    sessionId: 'sess-r16-linked',
+    env: {},
+    delayMs: 0,
+    logger: { warn: (message) => warnings.push(String(message)) },
+  });
+  assert.equal(linkedResult.status, 'error');
+  assert.equal(linkedResult.record, undefined, 'no fabricated record on a refused destination');
+  assert.ok(warnings.some((line) => line.includes('forge readiness probe failed')));
+  assert.equal(fs.readFileSync(victimRecord, 'utf8'), 'VICTIM RECORD');
+
+  // A regular file where the private directory belongs is refused untouched.
+  const fileRoot = path.join(base, 'file-parent-root');
+  fs.mkdirSync(fileRoot, { recursive: true });
+  const fileParent = path.join(fileRoot, 'pact-harness');
+  fs.writeFileSync(fileParent, 'NOT A DIRECTORY');
+  fs.chmodSync(fileParent, 0o644);
+  assert.throws(
+    () => writeForgeReadinessRecord(fileRoot, record),
+    (error) => error?.code === 'STATE_PATH_UNSAFE',
+  );
+  assert.equal(fs.readFileSync(fileParent, 'utf8'), 'NOT A DIRECTORY');
+  assert.equal(fs.statSync(fileParent).mode & 0o777, 0o644);
+
+  // A symlink planted at the record itself is refused, never followed/chmodded.
+  const leafRoot = path.join(base, 'leaf-link-root');
+  const leafDirectory = path.join(leafRoot, 'pact-harness');
+  fs.mkdirSync(leafDirectory, { recursive: true, mode: 0o700 });
+  const leafVictim = path.join(base, 'leaf-victim.txt');
+  fs.writeFileSync(leafVictim, 'LEAF VICTIM');
+  fs.chmodSync(leafVictim, 0o644);
+  fs.symlinkSync(leafVictim, recordPath(leafRoot));
+  assert.throws(
+    () => writeForgeReadinessRecord(leafRoot, record),
+    (error) => error?.code === 'MIRROR_SYMLINKED_COMPONENT',
+  );
+  assert.equal(fs.readFileSync(leafVictim, 'utf8'), 'LEAF VICTIM');
+  assert.equal(fs.statSync(leafVictim).mode & 0o777, 0o644);
+  assert.equal(fs.lstatSync(recordPath(leafRoot)).isSymbolicLink(), true);
+  assert.deepEqual(fs.readdirSync(leafDirectory), ['forge-readiness.json']);
+
+  // A rename failure after the temp is written removes only the owned temp.
+  const dirTargetRoot = path.join(base, 'dir-target-root');
+  const dirTarget = path.join(dirTargetRoot, 'pact-harness');
+  fs.mkdirSync(path.join(dirTarget, 'forge-readiness.json'), { recursive: true });
+  assert.throws(() => writeForgeReadinessRecord(dirTargetRoot, record));
+  assert.deepEqual(fs.readdirSync(dirTarget), ['forge-readiness.json'], 'own temp is cleaned after a failed rename');
+  assert.equal(fs.lstatSync(path.join(dirTarget, 'forge-readiness.json')).isDirectory(), true);
+});
+
+test('R16: the returned legacy path through a state-root alias resolves to the published file', (t) => {
+  const base = scratch('forge-r16-alias-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const realRoot = path.join(base, 'real-root');
+  fs.mkdirSync(realRoot, { recursive: true });
+  const alias = path.join(base, 'alias-root');
+  fs.symlinkSync(realRoot, alias);
+  const record = buildForgeReadinessRecord({ status: 'ready', message: 'aliased' });
+  const returned = writeForgeReadinessRecord(alias, record);
+  assert.equal(returned, path.join(alias, 'pact-harness', 'forge-readiness.json'));
+  assert.equal(fs.lstatSync(returned).isFile(), true);
+  assert.equal(fs.realpathSync(returned), fs.realpathSync(path.join(realRoot, 'pact-harness', 'forge-readiness.json')));
+  assert.equal(fs.statSync(path.join(realRoot, 'pact-harness')).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(returned).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(returned, 'utf8')), record);
 });
 
 test('the bridge and Python resolve one state root from the same environment', (t) => {

@@ -5,6 +5,7 @@ schema, provenance and CLI assertion. Negative controls mutate temporary
 copies only; neither the generated archive nor frozen analysis is written.
 """
 from __future__ import annotations
+import ast
 import copy
 from contextlib import contextmanager
 import errno
@@ -2203,6 +2204,185 @@ def test_unconfirmed_owned_group_death_is_never_masked_and_preserves_producer_sc
             shutil.rmtree(preserved)
 
 
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+@pytest.mark.parametrize("handling", ["transient", "exhausted"])
+def test_cleanup_wrapper_entry_interruptions_are_retried_and_bounded_then_real_cleanup_drains(tmp_path, monkeypatch, copy_name, handling):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    real_stop, error_type, timeout_type = (receipts._stop_owned_process, receipts.ProcessCleanupError, receipts.OwnedProcessTimeout) if copy_name == "module" else (namespace["_stop_owned_process"], namespace["ProcessCleanupError"], namespace["OwnedProcessTimeout"])
+    owner = receipts if copy_name == "module" else namespace
+    real_cleanup = receipts._cleanup_and_reap_owned_process if copy_name == "module" else namespace["_cleanup_and_reap_owned_process"]
+    calls = []
+    def interrupt_entry(p, anchor, *, grace, hard_timeout):
+        calls.append(time.monotonic())
+        if handling == "exhausted" or len(calls) <= 2:
+            raise _InjectedCleanupInterruption("injected at cleanup helper entry attempt %d" % len(calls))
+        return real_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
+    pid_path, tick_path, parent_pid_path = tmp_path / "entry-child.pid", scratch / "entry-ticks.txt", tmp_path / "entry-parent.pid"
+    argv = _owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path)
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_cleanup_and_reap_owned_process", interrupt_entry)
+                else:
+                    patch.setitem(namespace, "_cleanup_and_reap_owned_process", interrupt_entry)
+                started = time.monotonic()
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=0.35, grace=0.15, hard_timeout=2.0)
+                elapsed = time.monotonic() - started
+            proc = ready["proc"]
+        assert not isinstance(caught.value, timeout_type)
+        assert any(isinstance(exc, _InjectedCleanupInterruption) for exc in _exception_cause_chain(caught.value))
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        if handling == "transient":
+            assert caught.value.owned_group_verified is True
+            assert len(calls) == 3 and elapsed < 5.0
+            assert "cleanup is reported failed" in str(caught.value)
+            assert proc.returncode is not None and proc.returncode < 0
+            assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+        else:
+            # A repeatedly interrupted entry can neither proceed nor prove death: bounded, explicitly unverified, scratch-preserving.
+            assert caught.value.owned_group_verified is False
+            assert len(calls) == 8 and elapsed < 4.0
+            assert "entry before the cleanup helper could proceed" in str(caught.value) and "cleanup unverified" in str(caught.value)
+            assert proc.returncode is None and _pid_alive(proc.pid)
+            assert _pid_alive(child_pid) and _pid_alive(parent_pid)
+            assert hasattr(proc, "_owned_stop_state")
+            del proc._owned_stop_state
+            anchor = receipts._capture_leader_anchor(proc)
+            assert real_stop(proc, anchor, grace=0.15, hard_timeout=3.0) is True
+            assert proc.wait(timeout=15.0) < 0
+            assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_organic_real_sigterm_storm_is_bounded_and_truthfully_attributed_in_both_copies(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    real_stop, error_type, timeout_type = (receipts._stop_owned_process, receipts.ProcessCleanupError, receipts.OwnedProcessTimeout) if copy_name == "module" else (namespace["_stop_owned_process"], namespace["ProcessCleanupError"], namespace["OwnedProcessTimeout"])
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "storm-child.pid", scratch / "storm-ticks.txt", tmp_path / "storm-parent.pid", tmp_path / "storm-term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    namespace["_OWNED_TERMINATION_PENDING"] = 0
+    namespace["_OWNED_TERMINATION_DEFERRED"] = False
+    handler_override = namespace["_on_owned_termination"] if copy_name == "embedded" else None
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)) as ready:
+            with _sigterm_supervisor_after_term_marker(marker_path, lambda: _InjectedCleanupInterruption("real organic storm SIGTERM"), burst=80, interval=0.01, handler_override=handler_override) as watcher:
+                started = time.monotonic()
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=0.35, grace=0.45, hard_timeout=1.5)
+                elapsed = time.monotonic() - started
+            proc = ready["proc"]
+        sent, errors = watcher
+        assert errors == [] and len(sent) >= 1 and marker_path.exists()
+        assert not isinstance(caught.value, timeout_type)
+        assert elapsed < 5.0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        if copy_name == "embedded":
+            # The real record-only handler defers all storm signals; cleanup actually drains and reaps, never masks as success/rc1.
+            assert caught.value.owned_group_verified is True
+            assert isinstance(caught.value.__cause__, namespace["_OwnedTermination"])
+            assert "cleanup is reported failed" in str(caught.value) and "verified drained and reaped" in str(caught.value)
+            assert proc.returncode is not None
+            assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+        else:
+            # The injected real handlers exhaust a finite stage budget. Even after the storm stops, that cleanup stays explicitly unverified.
+            assert caught.value.owned_group_verified is False
+            assert len(sent) >= 8
+            assert any(isinstance(exc, _InjectedCleanupInterruption) for exc in _exception_cause_chain(caught.value))
+            assert proc.returncode is None and _pid_alive(proc.pid)
+            assert _pid_alive(child_pid)
+            assert hasattr(proc, "_owned_stop_state")
+            del proc._owned_stop_state
+            anchor = receipts._capture_leader_anchor(proc)
+            assert real_stop(proc, anchor, grace=0.15, hard_timeout=3.0) is True
+            assert proc.wait(timeout=15.0) < 0
+            assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+@pytest.mark.parametrize("mode,parent_name,timeout", [("timeout", "term_marker_parent.py", 0.35), ("normal", "term_marker_exiting_parent.py", 20.0)])
+@pytest.mark.parametrize("nested_failure", ["nested_pce_false", "raw_base_exception"])
+def test_finalizer_never_upgrades_unverified_nested_cleanup_and_reaps_only_after_real_drain(tmp_path, monkeypatch, copy_name, mode, parent_name, timeout, nested_failure):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    real_stop, error_type, timeout_type = (receipts._stop_owned_process, receipts.ProcessCleanupError, receipts.OwnedProcessTimeout) if copy_name == "module" else (namespace["_stop_owned_process"], namespace["ProcessCleanupError"], namespace["OwnedProcessTimeout"])
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "attr-child.pid", scratch / "attr-ticks.txt", tmp_path / "attr-parent.pid", tmp_path / "attr-term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, parent_name, pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    calls = []
+    def nested_cleanup_failure(p, anchor, *, grace, hard_timeout):
+        calls.append(1)
+        if nested_failure == "nested_pce_false":
+            err = error_type("injected nested cleanup wrapper reports unverified")
+            err.owned_group_verified = False
+            raise err
+        raise _InjectedCleanupInterruption("injected raw BaseException escaping nested cleanup wrapper")
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=(parent_name,)) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_run_anchored_cleanup", nested_cleanup_failure)
+                else:
+                    patch.setitem(namespace, "_run_anchored_cleanup", nested_cleanup_failure)
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=timeout, grace=0.2, hard_timeout=2.0)
+            proc = ready["proc"]
+        assert len(calls) == 1 and not isinstance(caught.value, timeout_type)
+        assert caught.value.owned_group_verified is False
+        if nested_failure == "nested_pce_false":
+            assert "injected nested cleanup wrapper reports unverified" in str(caught.value)
+            assert isinstance(caught.value.__cause__, error_type)
+        else:
+            assert isinstance(caught.value.__cause__, _InjectedCleanupInterruption)
+            assert "before completion; cleanup unverified" in str(caught.value)
+        assert proc.returncode is None
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _pid_alive(child_pid)
+        assert hasattr(proc, "_owned_stop_state") is False
+        anchor = receipts._capture_leader_anchor(proc)
+        assert real_stop(proc, anchor, grace=0.15, hard_timeout=3.0) is True
+        reaped = proc.wait(timeout=15.0)
+        assert (reaped == 0) if mode == "normal" else (reaped < 0)
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+        assert marker_path.exists()
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
 def test_inner_cleanup_failure_exit_code_and_producer_preserve_scratch(tmp_path, monkeypatch, capsys):
     # Exercise the actual embedded runner entrypoint: a cleanup failure must not
     # look like an ordinary probe result, or the producer would delete scratch.
@@ -2402,6 +2582,501 @@ def test_unavailable_snapshot_fails_closed_without_signal_and_verified_anchor_th
             proc.wait(timeout=15.0)
 
 
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_raw_interruption_after_verified_reap_retains_true_attribution_without_resignalling(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    error_type = receipts.ProcessCleanupError if copy_name == "module" else namespace["ProcessCleanupError"]
+    owner = receipts if copy_name == "module" else namespace
+    real_cleanup = owner["_cleanup_and_reap_owned_process"] if copy_name == "embedded" else owner._cleanup_and_reap_owned_process
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "reap-child.pid", scratch / "reap-ticks.txt", tmp_path / "reap-parent.pid", tmp_path / "reap-term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_exiting_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    attempts = []
+    def interrupt_only_after_real_reap(p, anchor, *, grace, hard_timeout):
+        attempts.append(time.monotonic())
+        result = real_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        if len(attempts) == 1:
+            raise _InjectedCleanupInterruption("injected raw escape after real verified drain and reap")
+        return result
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_exiting_parent.py",)) as ready:
+            with monkeypatch.context() as patch:
+                if copy_name == "module":
+                    patch.setattr(receipts, "_cleanup_and_reap_owned_process", interrupt_only_after_real_reap)
+                else:
+                    patch.setitem(namespace, "_cleanup_and_reap_owned_process", interrupt_only_after_real_reap)
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=20.0, grace=0.2, hard_timeout=2.0)
+            proc = ready["proc"]
+        assert len(attempts) == 2
+        assert caught.value.owned_group_verified is True
+        assert isinstance(caught.value.__cause__, _InjectedCleanupInterruption)
+        assert "cleanup is reported failed" in str(caught.value) and "verified drained and reaped" in str(caught.value)
+        assert proc.returncode == 0
+        assert proc._owned_stop_state["drained_verified"] is True and proc._owned_stop_state["reaped_verified"] is True
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert marker_path.exists()
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+# --- Round-16: record-only embedded handler, bounded interruption stages, reserved reporting/exit attribution ---
+
+
+def _without_docstrings_or_annotations(node):
+    node = copy.deepcopy(node)
+    for child in ast.walk(node):
+        if isinstance(child, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if child.body and isinstance(child.body[0], ast.Expr) and isinstance(child.body[0].value, ast.Constant) and isinstance(child.body[0].value.value, str):
+                child.body = child.body[1:]
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not child.body:
+                continue
+            for arg in (*child.args.posonlyargs, *child.args.args, *child.args.kwonlyargs):
+                arg.annotation = None
+            if child.args.vararg is not None:
+                child.args.vararg.annotation = None
+            if child.args.kwarg is not None:
+                child.args.kwarg.annotation = None
+            if isinstance(child, ast.FunctionDef):
+                child.returns = None
+    return ast.dump(node, include_attributes=False)
+
+
+def test_embedded_and_module_supervisor_helpers_are_normalized_ast_equivalent_and_runner_sha_is_dynamic():
+    module_ast = ast.parse(Path(receipts.__file__).read_text(encoding="utf-8"))
+    embedded_ast = ast.parse(receipts.RUNNER_BYTES.decode("utf-8"))
+    def top_level(tree):
+        return {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    module_nodes, embedded_nodes = top_level(module_ast), top_level(embedded_ast)
+    shared = sorted((set(module_nodes) & set(embedded_nodes)) - {"_run_owned_process"})
+    required = {"ProcessCleanupError", "_OwnedTermination", "_on_owned_termination", "_checkpoint_owned_termination", "_read_process_snapshot", "_capture_leader_anchor", "_owned_group_snapshot", "_signal_anchored_group", "_new_owned_stop_state", "_ensure_owned_stop_state", "_stop_owned_process_impl", "_stop_owned_process", "_cleanup_and_reap_owned_process", "_run_anchored_cleanup", "_join_readers_after_cleanup", "_finalize_owned_process"}
+    assert required <= set(shared)
+    assert receipts.RUNNER_SHA256 == hashlib.sha256(receipts.RUNNER_BYTES).hexdigest()
+    assert receipts.RUNNER_CLEANUP_FAILURE_EXIT == 86
+    for name in shared:
+        assert _without_docstrings_or_annotations(module_nodes[name]) == _without_docstrings_or_annotations(embedded_nodes[name]), name
+
+
+def _exception_cause_chain(exc):
+    seen = []
+    while exc is not None and exc not in seen:
+        seen.append(exc)
+        exc = exc.__cause__
+    return seen
+
+
+def _fixture_cleanup_unreaped_proc(proc):
+    """Dispose only this fresh fixture-owned group after its leader was never reaped.
+
+    A group that has already vanished raises ESRCH; on macOS a group with only
+    zombies left raises EPERM. Both prove there is no live owned group member to
+    signal, so reap the kept leader with a fixed bound instead. Unexpected cleanup
+    failures raise when the test passed, or annotate the active test failure rather
+    than replacing it; callers put the pidfiles sweep in a nested finally."""
+    if proc is None or proc.returncode is not None:
+        return
+    active_failure = sys.exc_info()[1]
+    cleanup_error = None
+    def remember(exc):
+        nonlocal cleanup_error
+        if cleanup_error is None:
+            cleanup_error = exc
+        else:
+            cleanup_error.add_note("additional fixture cleanup error: %r" % (exc,))
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    except BaseException as exc:
+        remember(exc)
+    try:
+        proc.wait(timeout=15.0)
+    except subprocess.TimeoutExpired as first_timeout:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        except BaseException as kill_exc:
+            remember(kill_exc)
+        try:
+            proc.wait(timeout=5.0)
+        except BaseException as final_exc:
+            final_exc.add_note("fixture leader first reap wait also timed out after 15s")
+            remember(final_exc)
+    except BaseException as exc:
+        remember(exc)
+    if cleanup_error is not None:
+        if active_failure is not None:
+            active_failure.add_note("fixture cleanup also failed without masking the primary failure: %r" % (cleanup_error,))
+        else:
+            raise cleanup_error
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+@pytest.mark.parametrize("stage", ["pre-term", "term-delivery", "term-grace", "kill-delivery", "kill-verification"])
+def test_repeated_interruption_at_every_cleanup_stage_is_bounded_unverified_then_real_cleanup_succeeds(tmp_path, monkeypatch, copy_name, stage):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    owner = receipts if copy_name == "module" else namespace
+    real_stop, error_type, timeout_type = (receipts._stop_owned_process, receipts.ProcessCleanupError, receipts.OwnedProcessTimeout) if copy_name == "module" else (namespace["_stop_owned_process"], namespace["ProcessCleanupError"], namespace["OwnedProcessTimeout"])
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "child.pid", scratch / "ticks.txt", tmp_path / "parent.pid", tmp_path / "term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    real_signal = receipts._signal_anchored_group if copy_name == "module" else namespace["_signal_anchored_group"]
+    real_snapshot = receipts._owned_group_snapshot if copy_name == "module" else namespace["_owned_group_snapshot"]
+    interrupted = {"signals": 0}
+    marked = {"term_delivered": False, "kill_delivered": False}
+    def injected_boundary(p, anchor, sig):
+        if stage == "term-delivery" and sig == signal.SIGTERM:
+            interrupted["signals"] += 1
+            raise _InjectedCleanupInterruption("injected at TERM delivery %d" % interrupted["signals"])
+        if stage == "kill-delivery" and sig == signal.SIGKILL:
+            interrupted["signals"] += 1
+            raise _InjectedCleanupInterruption("injected at KILL delivery %d" % interrupted["signals"])
+        result = real_signal(p, anchor, sig)
+        if sig == signal.SIGTERM:
+            marked["term_delivered"] = True
+        if sig == signal.SIGKILL:
+            marked["kill_delivered"] = True
+        return result
+    def injected_snapshot(p, anchor):
+        if stage == "pre-term" and not marked["term_delivered"]:
+            interrupted["signals"] += 1
+            raise _InjectedCleanupInterruption("injected before TERM verification %d" % interrupted["signals"])
+        if stage == "term-grace" and marked["term_delivered"]:
+            interrupted["signals"] += 1
+            raise _InjectedCleanupInterruption("injected in term grace snapshot %d" % interrupted["signals"])
+        if stage == "kill-verification" and marked["kill_delivered"]:
+            interrupted["signals"] += 1
+            raise _InjectedCleanupInterruption("injected in kill verification snapshot %d" % interrupted["signals"])
+        return real_snapshot(p, anchor)
+    proc = None
+    preserved = None
+    try:
+        if copy_name == "module":
+            monkeypatch.setattr(receipts, "_signal_anchored_group", injected_boundary)
+            monkeypatch.setattr(receipts, "_owned_group_snapshot", injected_snapshot)
+        else:
+            namespace["_signal_anchored_group"] = injected_boundary
+            namespace["_owned_group_snapshot"] = injected_snapshot
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)) as ready:
+            started = time.monotonic()
+            with pytest.raises(error_type) as caught:
+                _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=0.35, grace=0.1, hard_timeout=3.0)
+            elapsed = time.monotonic() - started
+            proc = ready["proc"]
+            assert not isinstance(caught.value, timeout_type)
+            assert caught.value.owned_group_verified is False
+            assert interrupted["signals"] == 8
+            assert elapsed < 4.0
+            assert any(isinstance(exc, _InjectedCleanupInterruption) and ("injected before TERM verification 1" in str(exc) or "injected in term grace snapshot 1" in str(exc) or "injected at TERM delivery 1" in str(exc) or "injected at KILL delivery 1" in str(exc) or "injected in kill verification snapshot 1" in str(exc)) for exc in _exception_cause_chain(caught.value))
+            # Never poll here: even a dead leader must remain unreaped until a fresh snapshot verifies the owned group.
+            assert proc.returncode is None and _pid_alive(proc.pid)
+            child_pid = int(pid_path.read_text(encoding="utf-8"))
+            if stage in ("pre-term", "term-delivery"):
+                assert not marker_path.exists()
+            else:
+                deadline = time.monotonic() + 5.0
+                while not marker_path.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert marker_path.exists()
+            if stage == "kill-verification":
+                # SIGKILL was delivered before each verification snapshot was interrupted. The leader stays unreaped, but the writer must die; observe death with a bounded wait instead of asserting immediate liveness.
+                assert _wait_dead(child_pid, timeout=5.0)
+            else:
+                # Every pre-KILL interruption left SIGKILL undelivered; the TERM-ignoring writer is still alive.
+                assert _pid_alive(child_pid)
+        if copy_name == "module":
+            monkeypatch.setattr(receipts, "_signal_anchored_group", real_signal)
+            monkeypatch.setattr(receipts, "_owned_group_snapshot", real_snapshot)
+        else:
+            namespace["_signal_anchored_group"] = real_signal
+            namespace["_owned_group_snapshot"] = real_snapshot
+        assert hasattr(proc, "_owned_stop_state")
+        del proc._owned_stop_state
+        anchor = receipts._capture_leader_anchor(proc)
+        assert real_stop(proc, anchor, grace=0.15, hard_timeout=3.0) is True
+        assert proc.wait(timeout=15.0) < 0
+        assert _wait_dead(child_pid) and _wait_dead(int(parent_pid_path.read_text(encoding="utf-8")))
+        assert marker_path.exists()
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+class _BoundedReapStub:
+    def __init__(self, *, timeout_once=True):
+        self.pid = 424242
+        self.returncode = None
+        self.timeout_once = timeout_once
+        self.timeouts = []
+        self.kill_calls = 0
+
+    def wait(self, timeout):
+        self.timeouts.append(timeout)
+        if self.timeout_once and len(self.timeouts) == 1:
+            raise subprocess.TimeoutExpired("fixture leader", timeout)
+        self.returncode = -9
+        return -9
+
+    def kill(self):
+        self.kill_calls += 1
+
+
+def test_fixture_cleanup_bounds_reap_and_escalates_on_timeout(monkeypatch):
+    proc = _BoundedReapStub()
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    _fixture_cleanup_unreaped_proc(proc)
+    assert signals == [(424242, signal.SIGKILL)]
+    assert proc.timeouts == [15.0, 5.0] and proc.kill_calls == 1 and proc.returncode == -9
+
+
+@pytest.mark.parametrize("expected_error", [ProcessLookupError, PermissionError], ids=["vanished", "zombie_only"])
+def test_fixture_cleanup_tolerates_vanished_or_zombie_group_errors_and_reaps(monkeypatch, expected_error):
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    real_killpg = os.killpg
+    calls = []
+    def kill_then_raise(pid, sig):
+        calls.append((pid, sig))
+        real_killpg(pid, sig)
+        raise expected_error()
+    monkeypatch.setattr(os, "killpg", kill_then_raise)
+    try:
+        _fixture_cleanup_unreaped_proc(proc)
+        assert calls == [(proc.pid, signal.SIGKILL)]
+        assert proc.returncode is not None and proc.returncode < 0
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def test_fixture_cleanup_unexpected_error_is_not_swallowed_or_masks_primary_failure(monkeypatch):
+    failure = OSError(errno.EINVAL, "unexpected fixture killpg failure")
+    calls = []
+    def raise_unexpected(pid, sig):
+        calls.append((pid, sig))
+        raise failure
+    monkeypatch.setattr(os, "killpg", raise_unexpected)
+    with pytest.raises(AssertionError) as caught:
+        try:
+            assert False, "primary assertion remains visible"
+        finally:
+            _fixture_cleanup_unreaped_proc(_BoundedReapStub(timeout_once=False))
+    assert "primary assertion remains visible" in str(caught.value)
+    assert any("fixture cleanup also failed" in note and "unexpected fixture killpg failure" in note for note in caught.value.__notes__)
+    direct = _BoundedReapStub(timeout_once=False)
+    with pytest.raises(OSError) as propagated:
+        _fixture_cleanup_unreaped_proc(direct)
+    assert propagated.value is failure
+    assert calls == [(424242, signal.SIGKILL), (424242, signal.SIGKILL)]
+    assert direct.returncode == -9
+
+
+@contextmanager
+def _record_only_embedded_sigterm(namespace: dict):
+    """Install the embedded runner's real record-only handler in this test process, restoring it afterwards."""
+    old_handler = signal.getsignal(signal.SIGTERM)
+    namespace["_OWNED_TERMINATION_PENDING"] = 0
+    namespace["_OWNED_TERMINATION_DEFERRED"] = False
+    signal.signal(signal.SIGTERM, namespace["_on_owned_termination"])
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, old_handler)
+
+
+def test_real_sigterm_after_spawn_and_readers_is_structured_rc86_and_group_reaped_embedded(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api("embedded", namespace)
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "setup-child.pid", scratch / "setup-ticks.txt", tmp_path / "setup-parent.pid", tmp_path / "setup-term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    namespace["main"] = lambda: namespace["_run_owned_process"](argv, cwd=tmp_path, env=env, timeout=20.0, grace=0.25, hard_timeout=2.0)
+    real_start = namespace["_start_output_reader"]
+    started_readers = []
+    signalled_at = {"elapsed_before_signal": None}
+    def start_then_interrupt_after_both_readers(stream, sink):
+        reader = real_start(stream, sink)
+        started_readers.append(reader)
+        if len(started_readers) == 2:
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                if _tick_value(tick_path) is not None and parent_pid_path.exists() and pid_path.exists():
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("inner TERM-ignoring group did not become ready inside the post-reader setup hook")
+            signalled_at["elapsed_before_signal"] = time.monotonic()
+            os.kill(os.getpid(), signal.SIGTERM)
+        return reader
+    namespace["_start_output_reader"] = start_then_interrupt_after_both_readers
+    try:
+        with _record_only_embedded_sigterm(namespace):
+            rc = namespace["_main_exit_code"]()
+            elapsed = time.monotonic() - signalled_at["elapsed_before_signal"]
+        out = capsys.readouterr().out
+        lines = out.strip().splitlines()
+        assert len(lines) == 1
+        payload = json.loads(lines[0])
+        assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+        assert payload["processCleanupFailed"] is True
+        assert "interrupted during setup" in payload["runnerError"] and "verified drained and reaped" in payload["runnerError"] and "cleanup is reported failed" in payload["runnerError"]
+        assert len(started_readers) == 2
+        assert namespace["_OWNED_TERMINATION_DEFERRED"] is True and namespace["_OWNED_TERMINATION_PENDING"] == 0
+        assert marker_path.exists(), "the TERM-ignoring inner writer never observed cleanup TERM"
+        assert elapsed < 5.0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_module_interruption_during_setup_after_readers_cleans_anchored_group_and_preserves_truth(tmp_path, monkeypatch):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "module-setup-child.pid", scratch / "module-setup-ticks.txt", tmp_path / "module-setup-parent.pid", tmp_path / "module-setup-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    real_capture = receipts._capture_leader_anchor
+    calls = []
+    def interrupted_setup_capture(p):
+        calls.append(p.pid)
+        if len(calls) == 1:
+            raise _InjectedCleanupInterruption("module setup after Popen and readers")
+        return real_capture(p)
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)) as ready:
+            with monkeypatch.context() as patch:
+                patch.setattr(receipts, "_capture_leader_anchor", interrupted_setup_capture)
+                started = time.monotonic()
+                with pytest.raises(receipts.ProcessCleanupError) as caught:
+                    _call_owned_supervisor("module", namespace, argv, cwd=tmp_path, env=env, timeout=20.0, grace=0.25, hard_timeout=2.0)
+                elapsed = time.monotonic() - started
+            proc = ready["proc"]
+        assert len(calls) == 2
+        assert caught.value.owned_group_verified is True
+        assert isinstance(caught.value.__cause__, _InjectedCleanupInterruption)
+        assert "interrupted during setup" in str(caught.value) and "verified drained and reaped" in str(caught.value)
+        assert proc.returncode is not None and proc.returncode < 0
+        assert elapsed < 5.0
+        assert marker_path.exists()
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_real_sigterm_during_cleanup_failure_reporting_preserves_structured_rc86_and_producer_scratch(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path = tmp_path / "report-exit86.pid", tmp_path / "report-exit86-tick.txt", tmp_path / "report-exit86-parent.pid"
+    env = dict(os.environ)
+    argv = _owned_tree_args(scripts, "term_exit86.py", pid_path, tick_path, parent_pid_path)
+    namespace["main"] = lambda: namespace["_run_owned_process"](argv, cwd=tmp_path, env=env, timeout=0.35, grace=0.8, hard_timeout=2.0)
+    real_dumps = json.dumps
+    reporting_signals = []
+    def sigterm_while_formatting_failure(payload, *args, **kwargs):
+        if isinstance(payload, dict) and payload.get("processCleanupFailed") is True:
+            reporting_signals.append(dict(payload))
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_dumps(payload, *args, **kwargs)
+    proc = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_exit86.py",)) as ready:
+            with _record_only_embedded_sigterm(namespace):
+                with monkeypatch.context() as patch:
+                    patch.setattr(json, "dumps", sigterm_while_formatting_failure)
+                    started = time.monotonic()
+                    rc = namespace["_main_exit_code"]()
+                    elapsed = time.monotonic() - started
+                proc = ready["proc"]
+                # The handler has been restored; the scheduling pending count is the evidence that SIGTERM landed in reporting.
+                assert namespace["_OWNED_TERMINATION_PENDING"] == 1 and namespace["_OWNED_TERMINATION_DEFERRED"] is False
+        out = capsys.readouterr().out
+        lines = out.strip().splitlines()
+        assert len(lines) == 1
+        payload = json.loads(lines[0])
+        assert rc == 86 and len(reporting_signals) == 1
+        assert payload["processCleanupFailed"] is True
+        assert "reserved cleanup-failure exit 86" in payload["runnerError"] and "never an ordinary timeout or success" in payload["runnerError"] and payload["runnerError"].endswith(": ")
+        assert proc.returncode == 86
+        assert elapsed < 5.0
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid)
+    finally:
+        try:
+            _fixture_cleanup_unreaped_proc(proc)
+        finally:
+            _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+    # A structured rc86 from the producer's supervisor path is itself a
+    # cleanup-failure result even when the reported failure happened while
+    # formatting output after the owned group was verified drained/reaped.
+    root = tmp_path / "producer-reporting-sigterm"
+    producer_argv = ["archived-runner", "TEST", "IVR-001"]
+    def returned_reserved_report(*_args, **_kwargs):
+        return subprocess.CompletedProcess(producer_argv, 86, json.dumps({"processCleanupFailed": True, "runnerError": "cleanup-failure exit was being reported when SIGTERM arrived"}), "")
+    preserved = None
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(receipts, "_run_owned_process", returned_reserved_report)
+            with pytest.raises(receipts.ProcessCleanupError) as caught:
+                receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        text = str(caught.value)
+        assert "inner owned process group could not be cleaned up (exit 86)" in text and "scratch preserved at " in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+
+
+
 def test_anchored_supervisor_preserves_large_output_unicode_replacement_partial_timeout_and_pipe_holders(tmp_path):
     env = dict(os.environ)
     large = receipts._run_owned_process([sys.executable, "-I", "-c", "import sys; sys.stdout.write('x' * 1500000); sys.stderr.write('done-err'); sys.exit(7)"], cwd=tmp_path, env=env, timeout=20.0)
@@ -2458,7 +3133,7 @@ def _owned_supervisor_api(copy_name: str, namespace: dict):
 
 
 @contextmanager
-def _sigterm_supervisor_after_term_marker(marker_path: Path, interruption_factory, *, burst: int = 1, interval: float = 0.04, timeout: float = 20.0):
+def _sigterm_supervisor_after_term_marker(marker_path: Path, interruption_factory, *, burst: int = 1, interval: float = 0.04, timeout: float = 20.0, handler_override=None):
     """Deliver real SIGTERM to the supervising test process once cleanup signals the child.
 
     The stub writer writes marker_path from its own SIGTERM handler, then ignores
@@ -2476,7 +3151,7 @@ def _sigterm_supervisor_after_term_marker(marker_path: Path, interruption_factor
     def handler(signum, frame):
         raise interruption_factory()
 
-    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGTERM, handler if handler_override is None else handler_override)
 
     def watch():
         try:
@@ -2533,6 +3208,7 @@ def test_cleanup_sigterm_is_shielded_for_normal_and_timeout_exit_both_copies(tmp
         assert errors == [] and len(sent) == 1 and marker_path.exists()
         assert not isinstance(caught.value, timeout_type)
         assert isinstance(caught.value.__cause__, interruption_type)
+        assert caught.value.owned_group_verified is True
         text = str(caught.value)
         assert "was interrupted" in text and "cleanup is reported failed" in text and "verified drained" in text
         child_pid = int(pid_path.read_text(encoding="utf-8"))
@@ -2569,6 +3245,7 @@ def test_repeated_sigterm_during_cleanup_records_first_cause_and_still_reaps_bot
         assert elapsed < 6.0
         assert not isinstance(caught.value, timeout_type)
         assert isinstance(caught.value.__cause__, interruption_type)
+        assert caught.value.owned_group_verified is True
         assert "cleanup is reported failed" in str(caught.value)
         child_pid = int(pid_path.read_text(encoding="utf-8"))
         parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
@@ -2602,6 +3279,7 @@ def test_keyboardinterrupt_during_cleanup_runs_shielded_kill_and_reports_cleanup
         assert len(calls) == 1
         assert not isinstance(caught.value, timeout_type)
         assert isinstance(caught.value.__cause__, KeyboardInterrupt)
+        assert caught.value.owned_group_verified is True
         assert "cleanup is reported failed" in str(caught.value)
         child_pid = int(pid_path.read_text(encoding="utf-8"))
         parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))

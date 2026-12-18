@@ -549,10 +549,26 @@ class OwnedProcessTimeout(RuntimeError):
         self.argv, self.timeout, self.stdout, self.stderr = list(argv), timeout, stdout, stderr
 
 class ProcessCleanupError(RuntimeError):
-    pass
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.owned_group_verified = False
 
 class _OwnedTermination(BaseException):
     pass
+
+_OWNED_TERMINATION_PENDING = 0
+_OWNED_TERMINATION_DEFERRED = False
+
+def _on_owned_termination(signum, frame):
+    global _OWNED_TERMINATION_PENDING
+    _OWNED_TERMINATION_PENDING += 1
+
+def _checkpoint_owned_termination():
+    global _OWNED_TERMINATION_PENDING, _OWNED_TERMINATION_DEFERRED
+    if _OWNED_TERMINATION_PENDING > 0 and not _OWNED_TERMINATION_DEFERRED:
+        _OWNED_TERMINATION_PENDING = 0
+        _OWNED_TERMINATION_DEFERRED = True
+        raise _OwnedTermination()
 
 def _read_process_snapshot():
     """Return (rows, error) from C-locale ps; any uncertainty is fail-closed."""
@@ -668,42 +684,68 @@ def _signal_anchored_group(p, anchor, sig):
     return info
 
 
+def _new_owned_stop_state(grace: float, hard_timeout: float):
+    started = time.monotonic()
+    return {"grace": grace, "hard_timeout": hard_timeout, "started": started,
+            "term_deadline": started + max(0.0, grace),
+            "kill_deadline": started + max(0.0, grace) + max(0.0, hard_timeout),
+            "term_sent": False, "kill_sent": False, "stage": "before-term",
+            "stage_interruptions": 0, "interruption": None, "interruptions": 0,
+            "cleanup_interruption": None, "reap_deadline": None, "reap_interruptions": 0,
+            "drained_verified": False, "reaped_verified": False}
+
+
+def _ensure_owned_stop_state(p: subprocess.Popen, grace: float, hard_timeout: float):
+    existing = getattr(p, "_owned_stop_state", None)
+    if isinstance(existing, dict):
+        return existing
+    state = _new_owned_stop_state(grace, hard_timeout)
+    p._owned_stop_state = state
+    return state
+
+
 def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: dict):
     """Shield anchored TERM -> grace -> KILL -> verification with fixed deadlines.
 
-    The Popen child is never polled, waited, or reaped here.  Termination and
-    other BaseException interruptions during cleanup are recorded and retried
-    against the original absolute deadlines; cleanup remains fail-closed.
+    Deadlines are fixed when cleanup starts, independent of whether an
+    interruption prevented signal bookkeeping.  Each stage has a finite
+    interruption budget; exhausting it fails closed as unverified, never as a
+    later success merely because the interruption storm stopped.  The Popen
+    child is never polled, waited, or reaped here.
     """
     while True:
         try:
+            _checkpoint_owned_termination()
             info = _owned_group_snapshot(p, anchor)
             if info["leader_exited"] and not info["live_members"]:
+                state["drained_verified"] = True
                 return state.get("interruption")
             now = time.monotonic()
+            # Each stage is attempted once on the uninterrupted path even if a
+            # very small hard_timeout elapsed during snapshot/signal overhead;
+            # the fixed deadline bounds waiting/verification after delivery.
+            # The dead-before-TERM path above returns drained without signals.
             if not state["term_sent"]:
+                state["stage"] = "term-delivery"
                 _signal_anchored_group(p, anchor, signal.SIGTERM)
                 state["term_sent"] = True
-                state["term_deadline"] = time.monotonic() + max(0.0, state["grace"])
-                continue
-            term_deadline = state["term_deadline"]
-            if term_deadline is None:
-                term_deadline = time.monotonic() + max(0.0, state["grace"])
-                state["term_deadline"] = term_deadline
-            if now < term_deadline:
-                time.sleep(min(0.01, term_deadline - now))
+                state["stage"] = "term-grace"
+                state["stage_interruptions"] = 0
                 continue
             if not state["kill_sent"]:
+                if now < state["term_deadline"]:
+                    time.sleep(min(0.01, state["term_deadline"] - now))
+                    continue
+                state["stage"] = "kill-delivery"
                 _signal_anchored_group(p, anchor, signal.SIGKILL)
                 state["kill_sent"] = True
-                state["kill_deadline"] = time.monotonic() + max(0.0, state["hard_timeout"])
+                state["stage"] = "kill-verification"
+                state["stage_interruptions"] = 0
                 continue
-            kill_deadline = state["kill_deadline"]
-            if kill_deadline is None:
-                kill_deadline = time.monotonic() + max(0.0, state["hard_timeout"])
-                state["kill_deadline"] = kill_deadline
-            if now < kill_deadline:
-                time.sleep(min(0.01, kill_deadline - now))
+            if now >= state["kill_deadline"]:
+                raise ProcessCleanupError("anchored owned process group %d exceeded its fixed cleanup deadline before verification; cleanup unverified" % anchor["pgid"])
+            if now < state["kill_deadline"]:
+                time.sleep(min(0.01, state["kill_deadline"] - now))
                 continue
             raise ProcessCleanupError("anchored owned process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss); ownership was reverified but cleanup is unverified" % (anchor["pgid"], state["grace"], state["hard_timeout"]))
         except ProcessCleanupError as cleanup:
@@ -718,16 +760,14 @@ def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: di
             if state.get("interruption") is None:
                 state["interruption"] = exc
             state["interruptions"] = state.get("interruptions", 0) + 1
-            now = time.monotonic()
-            kill_deadline = state.get("kill_deadline")
-            if kill_deadline is not None and now >= kill_deadline:
-                pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
-                err = ProcessCleanupError("anchored owned process group %s cleanup was interrupted (%s) before death could be verified; cleanup unverified" % (pgid, type(exc).__name__))
+            state["stage_interruptions"] = state.get("stage_interruptions", 0) + 1
+            pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
+            if time.monotonic() >= state["kill_deadline"]:
+                err = ProcessCleanupError("anchored owned process group %s cleanup was interrupted (%s) before death could be verified within its fixed deadline; cleanup unverified" % (pgid, type(exc).__name__))
                 err.owned_group_verified = False
                 raise err from state["interruption"]
-            if state.get("term_deadline") is None and not state["term_sent"] and state.get("interruptions", 0) >= 8:
-                pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
-                err = ProcessCleanupError("anchored owned process group %s cleanup was repeatedly interrupted (%s) before a verified termination signal could be delivered; cleanup unverified" % (pgid, type(exc).__name__))
+            if state["stage_interruptions"] >= 8:
+                err = ProcessCleanupError("anchored owned process group %s cleanup was repeatedly interrupted (%s) during %s; cleanup unverified" % (pgid, type(exc).__name__, state.get("stage")))
                 err.owned_group_verified = False
                 raise err from state["interruption"]
             continue
@@ -736,24 +776,18 @@ def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: di
 def _stop_owned_process(p: subprocess.Popen, anchor: dict | None = None, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
     """Terminate an anchored owned group while its leader is still unreaped.
 
-    The Popen child is never polled or waited by this helper.  Its unreaped pid
-    (live or zombie) holds the numeric PGID allocation, and fresh C-locale ps
-    snapshots must match pid==pgid and the captured start token before any
-    numeric group signal.  Returning True is allowed only after a fresh
-    snapshot shows the leader exited/zombie and no live non-zombie group
-    members.  The caller alone may then Popen.wait.  Missing/mismatched
-    snapshots, an already-reaped/unanchored Popen, or survivors at the bound
-    raise ProcessCleanupError; numeric signalling is never authorized by an
-    unverified or revoked anchor.  An interruption during cleanup is recorded,
-    cleanup is retried to a verified drain without resetting its deadlines,
-    and the call still raises ProcessCleanupError (never an ordinary success).
+    Returning True requires a fresh snapshot showing the exited/zombie leader
+    and no live group members; only then may the caller reap.  Interruptions are
+    recorded and cleanup continues against fixed absolute deadlines, but is
+    still reported as ProcessCleanupError with owned_group_verified True only
+    when drain was actually verified.  Exhausted interruption budgets fail
+    closed with owned_group_verified False.
     """
     existing = getattr(p, "_owned_stop_state", None)
     if isinstance(existing, dict):
         state = existing
     else:
-        state = {"grace": grace, "hard_timeout": hard_timeout, "term_deadline": None, "kill_deadline": None,
-                 "term_sent": False, "kill_sent": False, "interruption": None, "interruptions": 0}
+        state = _new_owned_stop_state(grace, hard_timeout)
     interruption = _stop_owned_process_impl(p, anchor, state)
     if interruption is not None:
         pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
@@ -807,108 +841,138 @@ def _join_output_readers(threads, timeout: float) -> bool:
 
 
 def _cleanup_and_reap_owned_process(p: subprocess.Popen, anchor: dict | None, *, grace: float, hard_timeout: float):
-    """Stop and reap an anchored process while shielding cleanup interruptions.
+    """Stop and reap an anchored process with persistent, bounded shielding.
 
-    Returns (returncode, first_interruption_or_None).  Every interruption during
-    cleanup is recorded; the real anchored group is still driven through the
-    same fixed absolute TERM/grace/KILL/verify deadlines and its already verified
-    empty leader is reaped within one fixed bound.  Interruptions are surfaced
-    to the caller as ProcessCleanupError (never ordinary success or timeout).
+    State and fixed absolute deadlines persist across helper retries.  Drained
+    verification is required before Popen.wait; verified-drained/reaped paths
+    carry owned_group_verified True even when interruption makes them report a
+    cleanup failure.  Exhausted interruption budgets are unverified False.
     """
-    existing = getattr(p, "_owned_stop_state", None)
-    if isinstance(existing, dict):
-        state = existing
-    else:
-        state = {"grace": grace, "hard_timeout": hard_timeout, "term_deadline": None, "kill_deadline": None,
-                 "term_sent": False, "kill_sent": False, "interruption": None, "interruptions": 0}
-        p._owned_stop_state = state
-    try:
-        cleanup_interruption = state.get("cleanup_interruption")
-        while True:
+    state = _ensure_owned_stop_state(p, grace, hard_timeout)
+    cleanup_interruption = state.get("cleanup_interruption")
+    if state.get("drained_verified") and p.returncode is not None:
+        # A raw exception may land after the real Popen.wait completed but
+        # before this helper returned.  Retrying must not re-signal a reaped
+        # identity or misreport that proven drain/reap as unverified.
+        state["reaped_verified"] = True
+        return p.returncode, cleanup_interruption
+    while True:
+        try:
             try:
-                try:
-                    _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
-                except ProcessCleanupError as cleanup:
-                    if not getattr(cleanup, "owned_group_verified", False):
-                        raise
-                    interruption = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup
-                    if cleanup_interruption is None:
-                        cleanup_interruption = interruption
-                    if state.get("interruption") is None:
-                        state["interruption"] = interruption
-                    state["cleanup_interruption"] = cleanup_interruption
-                except BaseException as exc:
-                    # An interrupt landed in the public wrapper or a replaced stop
-                    # hook.  Resume the same state/deadlines through the shielded
-                    # implementation directly; never reset its deadline clocks.
-                    if cleanup_interruption is None:
-                        cleanup_interruption = exc
-                    if state.get("interruption") is None:
-                        state["interruption"] = exc
-                        state["interruptions"] = state.get("interruptions", 0) + 1
-                    state["cleanup_interruption"] = cleanup_interruption
-                    try:
-                        interruption = _stop_owned_process_impl(p, anchor, state)
-                    except ProcessCleanupError as cleanup:
-                        cause = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup_interruption
-                        err = ProcessCleanupError("anchored owned process-group cleanup failed after interruption: %s" % cleanup)
-                        err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
-                        raise err from cause
-                    if interruption is not None and cleanup_interruption is None:
-                        cleanup_interruption = interruption
-                        state["cleanup_interruption"] = cleanup_interruption
-                break
-            except ProcessCleanupError:
-                raise
+                _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+            except ProcessCleanupError as cleanup:
+                if not getattr(cleanup, "owned_group_verified", False):
+                    raise
+                interruption = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup
+                state["drained_verified"] = True
+                if cleanup_interruption is None:
+                    cleanup_interruption = interruption
+                if state.get("interruption") is None:
+                    state["interruption"] = interruption
+                state["cleanup_interruption"] = cleanup_interruption
             except BaseException as exc:
                 if cleanup_interruption is None:
                     cleanup_interruption = exc
                 if state.get("interruption") is None:
                     state["interruption"] = exc
+                    state["interruptions"] = state.get("interruptions", 0) + 1
                 state["cleanup_interruption"] = cleanup_interruption
-                state["interruptions"] = state.get("interruptions", 0) + 1
-                if state.get("interruptions", 0) >= 64:
-                    err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) before completion; cleanup unverified" % type(exc).__name__)
-                    err.owned_group_verified = False
-                    raise err from state["interruption"]
-                continue
-        reap_deadline = time.monotonic() + max(0.0, hard_timeout)
-        while p.returncode is None:
-            try:
-                remaining = reap_deadline - time.monotonic()
-                if remaining <= 0:
-                    err = ProcessCleanupError("anchored group verified empty but final leader reap timed out after %ss" % hard_timeout)
-                    err.owned_group_verified = True
-                    if cleanup_interruption is not None:
-                        raise err from cleanup_interruption
-                    raise err
-                p.wait(timeout=remaining)
-            except ProcessCleanupError:
-                raise
-            except subprocess.TimeoutExpired as wait_exc:
-                err = ProcessCleanupError("anchored group verified empty but final leader reap failed: %s" % wait_exc)
+                try:
+                    interruption = _stop_owned_process_impl(p, anchor, state)
+                except ProcessCleanupError as cleanup:
+                    cause = state.get("interruption") if state.get("interruption") is not None else cleanup_interruption
+                    err = ProcessCleanupError("anchored owned process-group cleanup failed after interruption: %s" % cleanup)
+                    err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+                    raise err from cause
+                if interruption is not None and cleanup_interruption is None:
+                    cleanup_interruption = interruption
+                    state["cleanup_interruption"] = cleanup_interruption
+            if state.get("drained_verified"):
+                state["reaped_verified"] = p.returncode is not None
+            break
+        except ProcessCleanupError:
+            raise
+        except BaseException as exc:
+            if cleanup_interruption is None:
+                cleanup_interruption = exc
+            if state.get("interruption") is None:
+                state["interruption"] = exc
+            state["cleanup_interruption"] = cleanup_interruption
+            state["interruptions"] = state.get("interruptions", 0) + 1
+            if state.get("interruptions", 0) >= 32:
+                err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) before completion; cleanup unverified" % type(exc).__name__)
+                err.owned_group_verified = False
+                raise err from state["interruption"]
+            continue
+    if state.get("reap_deadline") is None:
+        state["reap_deadline"] = time.monotonic() + max(0.0, hard_timeout)
+    reap_deadline = state["reap_deadline"]
+    while p.returncode is None:
+        try:
+            _checkpoint_owned_termination()
+            remaining = reap_deadline - time.monotonic()
+            if remaining <= 0:
+                err = ProcessCleanupError("anchored group verified empty but final leader reap timed out after %ss" % hard_timeout)
                 err.owned_group_verified = True
                 if cleanup_interruption is not None:
                     raise err from cleanup_interruption
-                raise err from wait_exc
-            except BaseException as exc:
-                if cleanup_interruption is None:
-                    cleanup_interruption = exc
+                raise err
+            p.wait(timeout=remaining)
+            state["reaped_verified"] = p.returncode is not None
+        except ProcessCleanupError:
+            raise
+        except subprocess.TimeoutExpired as wait_exc:
+            err = ProcessCleanupError("anchored group verified empty but final leader reap failed: %s" % wait_exc)
+            err.owned_group_verified = True
+            if cleanup_interruption is not None:
+                raise err from cleanup_interruption
+            raise err from wait_exc
+        except BaseException as exc:
+            if cleanup_interruption is None:
+                cleanup_interruption = exc
+            if state.get("interruption") is None:
+                state["interruption"] = exc
+            state["cleanup_interruption"] = cleanup_interruption
+            state["reap_interruptions"] = state.get("reap_interruptions", 0) + 1
+            if state["reap_interruptions"] >= 8 or time.monotonic() >= reap_deadline:
+                err = ProcessCleanupError("anchored group was verified drained but final leader reap was interrupted (%s); cleanup is reported failed" % type(exc).__name__)
+                err.owned_group_verified = True
+                raise err from cleanup_interruption
+            continue
+    return p.returncode, cleanup_interruption
+
+
+def _run_anchored_cleanup(p: subprocess.Popen, anchor: dict | None, *, grace: float, hard_timeout: float):
+    """Retry only raw entry/escape interruptions with the same persistent state."""
+    first_interruption = None
+    attempts = 0
+    while True:
+        try:
+            state = _ensure_owned_stop_state(p, grace, hard_timeout)
+            if first_interruption is not None and state.get("cleanup_interruption") is None:
                 if state.get("interruption") is None:
-                    state["interruption"] = exc
-                state["cleanup_interruption"] = cleanup_interruption
-                if time.monotonic() >= reap_deadline:
-                    err = ProcessCleanupError("anchored group verified empty but final leader reap was interrupted (%s); cleanup unverified" % type(exc).__name__)
-                    err.owned_group_verified = False
-                    raise err from cleanup_interruption
-                continue
-        return p.returncode, cleanup_interruption
-    finally:
-        if getattr(p, "_owned_stop_state", None) is state:
-            try:
-                del p._owned_stop_state
-            except AttributeError:
-                pass
+                    state["interruption"] = first_interruption
+                state["cleanup_interruption"] = first_interruption
+                state["entry_interruptions"] = state.get("entry_interruptions", 0) + 1
+                state["interruptions"] = state.get("interruptions", 0) + 1
+            return _cleanup_and_reap_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError:
+            raise
+        except BaseException as exc:
+            if first_interruption is None:
+                first_interruption = exc
+            attempts += 1
+            state = getattr(p, "_owned_stop_state", None)
+            if isinstance(state, dict):
+                if state.get("interruption") is None:
+                    state["interruption"] = first_interruption
+                if state.get("cleanup_interruption") is None:
+                    state["cleanup_interruption"] = first_interruption
+            if attempts >= 8:
+                err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) at entry before the cleanup helper could proceed; cleanup unverified" % type(first_interruption).__name__)
+                err.owned_group_verified = False
+                raise err from first_interruption
+            continue
 
 
 def _join_readers_after_cleanup(readers, timeout: float, argv, cleanup_interruption, phase: str):
@@ -937,16 +1001,23 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
     timeout_out = _output_text(out_sink) if timed_out else None
     timeout_err = _output_text(err_sink) if timed_out else None
     try:
-        returncode, cleanup_interruption = _cleanup_and_reap_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        returncode, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
         if timed_out:
-            raise ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
-        raise ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+            err = ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup))
+        else:
+            err = ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup))
+        err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+        raise err from cleanup
     except BaseException as exc:
-        raise ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__)) from exc
+        err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__))
+        err.owned_group_verified = False
+        raise err from exc
     try:
         if cleanup_interruption is not None:
-            raise ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained" % (list(argv), phase, type(cleanup_interruption).__name__)) from cleanup_interruption
+            err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained and reaped" % (list(argv), phase, type(cleanup_interruption).__name__))
+            err.owned_group_verified = True
+            raise err from cleanup_interruption
         if returncode == cleanup_failure_exit:
             details = _output_text(out_sink) or _output_text(err_sink)
             err = ProcessCleanupError("command %r %s and reaped child reported reserved cleanup-failure exit %s; this is a cleanup failure, never an ordinary timeout or success: %s" % (list(argv), phase, returncode, details[-2000:]))
@@ -981,41 +1052,80 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
 def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
     """Run one command under identity-anchored, non-reaping group supervision.
 
-    The fresh Popen leader is captured from ps while unreaped and observed via
-    waitid(WNOWAIT).  Its zombie remains the ownership anchor through cleanup;
-    only then may Popen.wait reap it.  There is no numeric killpg or
-    getpgid/killpg liveness probe after reaping or without a verified anchor.
-    Timeout/interruption/normal-exit cleanup failures raise ProcessCleanupError
-    so the producer preserves scratch.  Cleanup is interruption-shielded: a
-    SIGTERM or BaseException during cleanup still drives the same fixed-deadline
-    TERM/grace/KILL/verify/reap sequence and is reported as cleanup failure
-    (embedded runner exit 86), never an ordinary success, timeout, or rc1.
-    Reserved child cleanup-failure exit 86 is likewise never downgraded.
-    Portable limits remain: descendants that call setsid/start_new_session
-    leave the owned group unobserved; ps or waitid absence/failure is
-    fail-closed; lstart granularity is coarse and this is not pidfd/cgroup
-    containment.  A detached descendant keeping the stdout/stderr pipes open
-    can prevent EOF and surface as a timeout, never a false successful capture.
+    The embedded runner's SIGTERM handler only records a pending termination at
+    a safe checkpoint; it never raises asynchronously.  A first observed
+    interruption during setup, wait, or cleanup drives anchored cleanup against
+    fixed absolute deadlines and is reported as cleanup failure (exit 86),
+    never an ordinary success, timeout, or rc1.  Exhausted interruption
+    budgets fail closed with owned_group_verified False and preserve scratch.
+    Portable limits: detached setsid descendants are outside the group,
+    ps/waitid failure is fail-closed, and SIGKILL/native crashes are not
+    unwindable.
     """
+    try:
+        _checkpoint_owned_termination()
+    except BaseException as exc:
+        err = ProcessCleanupError("command %r termination observed before spawn (%s); no owned child was started" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
     p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     out_sink = {"chunks": [], "error": None}
     err_sink = {"chunks": [], "error": None}
-    readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+    readers = []
+    anchor = None
     started = time.monotonic()
     deadline = started + timeout
     try:
+        _checkpoint_owned_termination()
+        readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+        _checkpoint_owned_termination()
         anchor = _capture_leader_anchor(p)
     except ProcessCleanupError as exc:
-        raise ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc)) from exc
+        err = ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc))
+        err.owned_group_verified = False
+        raise err from exc
     except BaseException as exc:
-        raise ProcessCleanupError("command %r was interrupted during ownership capture (%s); refusing unanchored cleanup" % (list(argv), type(exc).__name__)) from exc
+        recapture_deadline = time.monotonic() + max(0.0, hard_timeout)
+        attempts = 0
+        while anchor is None and attempts < 8:
+            attempts += 1
+            try:
+                _checkpoint_owned_termination()
+                anchor = _capture_leader_anchor(p)
+            except ProcessCleanupError as capture_error:
+                err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture failed (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, capture_error))
+                err.owned_group_verified = False
+                raise err from exc
+            except BaseException as nested:
+                if attempts >= 8 or time.monotonic() >= recapture_deadline:
+                    err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture was repeatedly interrupted (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+                    err.owned_group_verified = False
+                    raise err from exc
+        if anchor is None:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership could not be re-established; no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        try:
+            _, setup_cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
+            err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            raise err from cleanup
+        except BaseException as nested:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        err = ProcessCleanupError("command %r was interrupted during setup (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
 
     timed_out = False
     waiting = True
     cleanup_grace = grace
     try:
         while True:
+            _checkpoint_owned_termination()
             if _leader_has_exited(p):
                 waiting = False
                 cleanup_grace = 0.5
@@ -1032,19 +1142,24 @@ def _run_owned_process(argv, *, cwd, env, timeout, grace=0.5, hard_timeout=3.0):
     except RuntimeError:
         raise
     except BaseException as exc:
-        # Any interruption that reaches this boundary is driven through the same
-        # shielded cleanup; only an interruption during the wait itself may
-        # re-raise the original signal after verified cleanup/reap.
         try:
-            _, cleanup_interruption = _cleanup_and_reap_owned_process(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
+            _, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            err = ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
+            err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            raise err from cleanup
         except BaseException as nested:
-            raise ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__)) from exc
-        if waiting and cleanup_interruption is None and getattr(p, "returncode", None) is not None:
-            raise
-        cause = cleanup_interruption if cleanup_interruption is not None else exc
-        raise ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup is reported failed" % (list(argv), type(exc).__name__)) from cause
+            err = ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        if cleanup_interruption is not None:
+            err = ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+            err.owned_group_verified = True
+            raise err from cleanup_interruption
+        err = ProcessCleanupError("command %r was interrupted (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
+
 
 def run(argv, timeout=90):
     started = time.monotonic()
@@ -1297,32 +1412,53 @@ def main():
                       "environment": env_now, "allCommandsExitZero": all_cmd_zero}, sort_keys=True))
     return 0 if passed else 1
 
+def _emit_runner_payload(payload):
+    for _attempt in range(8):
+        try:
+            print(json.dumps(payload))
+            return True
+        except BaseException:
+            continue
+    return False
+
 def _main_exit_code():
 # Normal probe outcomes stay exit 0; the JSON envelope carries pass/fail and
 # measured divergences.  A cleanup failure is different: report it with a
-# dedicated nonzero code so the producer preserves scratch instead of
-# deleting a directory beside a possibly live member of the inner owned group.
+# dedicated nonzero code so the producer preserves scratch.  SIGTERM is
+# record-only and never raises asynchronously during this reserved reporting.
     try:
         main()
+        if _OWNED_TERMINATION_DEFERRED or _OWNED_TERMINATION_PENDING > 0:
+            err = ProcessCleanupError("runner observed a deferred SIGTERM after command execution; reporting cleanup failure")
+            err.owned_group_verified = True
+            raise err
     except ProcessCleanupError as exc:
         import traceback
-        print(json.dumps({"runnerError": str(exc), "processCleanupFailed": True,
-                          "traceback": traceback.format_exc()[-2400:],
-                          "commands": COMMANDS, "results": RESULTS}))
+        payload = {"runnerError": str(exc), "processCleanupFailed": True,
+                   "traceback": traceback.format_exc()[-2400:],
+                   "commands": COMMANDS, "results": RESULTS}
+        _emit_runner_payload(payload)
+        return 86
+    except _OwnedTermination as exc:
+        import traceback
+        err = ProcessCleanupError("runner was interrupted by deferred SIGTERM (%s); cleanup is reported failed" % type(exc).__name__)
+        err.owned_group_verified = True
+        payload = {"runnerError": str(err), "processCleanupFailed": True,
+                   "traceback": traceback.format_exc()[-2400:],
+                   "commands": COMMANDS, "results": RESULTS}
+        _emit_runner_payload(payload)
         return 86
     except Exception as exc:
         import traceback
-        print(json.dumps({"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:],
-                          "commands": COMMANDS, "results": RESULTS}))
+        payload = {"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:],
+                   "commands": COMMANDS, "results": RESULTS}
+        _emit_runner_payload(payload)
         return 0
     return 0
 
 if __name__ == "__main__":
-    # The producer sends SIGTERM to this outer group first.  Turn it into a
-    # Python unwind so run() can terminate and reap its active command group
-    # B before this runner exits; the producer only then removes scratch.
-    def _on_owned_termination(signum, frame):
-        raise _OwnedTermination()
+    # SIGTERM is record-only: a pending interruption is observed explicitly at
+    # safe lifecycle checkpoints (never asynchronously during cleanup/reporting).
     signal.signal(signal.SIGTERM, _on_owned_termination)
     sys.exit(_main_exit_code())
 '''
@@ -1342,6 +1478,31 @@ class OwnedProcessTimeout(RuntimeError):
 
 class ProcessCleanupError(RuntimeError):
     """An owned process group could not be confirmed gone; scratch MUST NOT be removed."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.owned_group_verified = False
+
+
+class _OwnedTermination(BaseException):
+    pass
+
+
+_OWNED_TERMINATION_PENDING = 0
+_OWNED_TERMINATION_DEFERRED = False
+
+
+def _on_owned_termination(signum, frame):
+    global _OWNED_TERMINATION_PENDING
+    _OWNED_TERMINATION_PENDING += 1
+
+
+def _checkpoint_owned_termination():
+    global _OWNED_TERMINATION_PENDING, _OWNED_TERMINATION_DEFERRED
+    if _OWNED_TERMINATION_PENDING > 0 and not _OWNED_TERMINATION_DEFERRED:
+        _OWNED_TERMINATION_PENDING = 0
+        _OWNED_TERMINATION_DEFERRED = True
+        raise _OwnedTermination()
 
 
 def _read_process_snapshot():
@@ -1458,42 +1619,68 @@ def _signal_anchored_group(p, anchor, sig):
     return info
 
 
+def _new_owned_stop_state(grace: float, hard_timeout: float):
+    started = time.monotonic()
+    return {"grace": grace, "hard_timeout": hard_timeout, "started": started,
+            "term_deadline": started + max(0.0, grace),
+            "kill_deadline": started + max(0.0, grace) + max(0.0, hard_timeout),
+            "term_sent": False, "kill_sent": False, "stage": "before-term",
+            "stage_interruptions": 0, "interruption": None, "interruptions": 0,
+            "cleanup_interruption": None, "reap_deadline": None, "reap_interruptions": 0,
+            "drained_verified": False, "reaped_verified": False}
+
+
+def _ensure_owned_stop_state(p: subprocess.Popen, grace: float, hard_timeout: float):
+    existing = getattr(p, "_owned_stop_state", None)
+    if isinstance(existing, dict):
+        return existing
+    state = _new_owned_stop_state(grace, hard_timeout)
+    p._owned_stop_state = state
+    return state
+
+
 def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: dict):
     """Shield anchored TERM -> grace -> KILL -> verification with fixed deadlines.
 
-    The Popen child is never polled, waited, or reaped here.  Termination and
-    other BaseException interruptions during cleanup are recorded and retried
-    against the original absolute deadlines; cleanup remains fail-closed.
+    Deadlines are fixed when cleanup starts, independent of whether an
+    interruption prevented signal bookkeeping.  Each stage has a finite
+    interruption budget; exhausting it fails closed as unverified, never as a
+    later success merely because the interruption storm stopped.  The Popen
+    child is never polled, waited, or reaped here.
     """
     while True:
         try:
+            _checkpoint_owned_termination()
             info = _owned_group_snapshot(p, anchor)
             if info["leader_exited"] and not info["live_members"]:
+                state["drained_verified"] = True
                 return state.get("interruption")
             now = time.monotonic()
+            # Each stage is attempted once on the uninterrupted path even if a
+            # very small hard_timeout elapsed during snapshot/signal overhead;
+            # the fixed deadline bounds waiting/verification after delivery.
+            # The dead-before-TERM path above returns drained without signals.
             if not state["term_sent"]:
+                state["stage"] = "term-delivery"
                 _signal_anchored_group(p, anchor, signal.SIGTERM)
                 state["term_sent"] = True
-                state["term_deadline"] = time.monotonic() + max(0.0, state["grace"])
-                continue
-            term_deadline = state["term_deadline"]
-            if term_deadline is None:
-                term_deadline = time.monotonic() + max(0.0, state["grace"])
-                state["term_deadline"] = term_deadline
-            if now < term_deadline:
-                time.sleep(min(0.01, term_deadline - now))
+                state["stage"] = "term-grace"
+                state["stage_interruptions"] = 0
                 continue
             if not state["kill_sent"]:
+                if now < state["term_deadline"]:
+                    time.sleep(min(0.01, state["term_deadline"] - now))
+                    continue
+                state["stage"] = "kill-delivery"
                 _signal_anchored_group(p, anchor, signal.SIGKILL)
                 state["kill_sent"] = True
-                state["kill_deadline"] = time.monotonic() + max(0.0, state["hard_timeout"])
+                state["stage"] = "kill-verification"
+                state["stage_interruptions"] = 0
                 continue
-            kill_deadline = state["kill_deadline"]
-            if kill_deadline is None:
-                kill_deadline = time.monotonic() + max(0.0, state["hard_timeout"])
-                state["kill_deadline"] = kill_deadline
-            if now < kill_deadline:
-                time.sleep(min(0.01, kill_deadline - now))
+            if now >= state["kill_deadline"]:
+                raise ProcessCleanupError("anchored owned process group %d exceeded its fixed cleanup deadline before verification; cleanup unverified" % anchor["pgid"])
+            if now < state["kill_deadline"]:
+                time.sleep(min(0.01, state["kill_deadline"] - now))
                 continue
             raise ProcessCleanupError("anchored owned process group %d still has live members after SIGTERM (%ss) and SIGKILL (%ss); ownership was reverified but cleanup is unverified" % (anchor["pgid"], state["grace"], state["hard_timeout"]))
         except ProcessCleanupError as cleanup:
@@ -1508,16 +1695,14 @@ def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: di
             if state.get("interruption") is None:
                 state["interruption"] = exc
             state["interruptions"] = state.get("interruptions", 0) + 1
-            now = time.monotonic()
-            kill_deadline = state.get("kill_deadline")
-            if kill_deadline is not None and now >= kill_deadline:
-                pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
-                err = ProcessCleanupError("anchored owned process group %s cleanup was interrupted (%s) before death could be verified; cleanup unverified" % (pgid, type(exc).__name__))
+            state["stage_interruptions"] = state.get("stage_interruptions", 0) + 1
+            pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
+            if time.monotonic() >= state["kill_deadline"]:
+                err = ProcessCleanupError("anchored owned process group %s cleanup was interrupted (%s) before death could be verified within its fixed deadline; cleanup unverified" % (pgid, type(exc).__name__))
                 err.owned_group_verified = False
                 raise err from state["interruption"]
-            if state.get("term_deadline") is None and not state["term_sent"] and state.get("interruptions", 0) >= 8:
-                pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
-                err = ProcessCleanupError("anchored owned process group %s cleanup was repeatedly interrupted (%s) before a verified termination signal could be delivered; cleanup unverified" % (pgid, type(exc).__name__))
+            if state["stage_interruptions"] >= 8:
+                err = ProcessCleanupError("anchored owned process group %s cleanup was repeatedly interrupted (%s) during %s; cleanup unverified" % (pgid, type(exc).__name__, state.get("stage")))
                 err.owned_group_verified = False
                 raise err from state["interruption"]
             continue
@@ -1526,24 +1711,18 @@ def _stop_owned_process_impl(p: subprocess.Popen, anchor: dict | None, state: di
 def _stop_owned_process(p: subprocess.Popen, anchor: dict | None = None, *, grace: float = 0.5, hard_timeout: float = 3.0) -> bool:
     """Terminate an anchored owned group while its leader is still unreaped.
 
-    The Popen child is never polled or waited by this helper.  Its unreaped pid
-    (live or zombie) holds the numeric PGID allocation, and fresh C-locale ps
-    snapshots must match pid==pgid and the captured start token before any
-    numeric group signal.  Returning True is allowed only after a fresh
-    snapshot shows the leader exited/zombie and no live non-zombie group
-    members.  The caller alone may then Popen.wait.  Missing/mismatched
-    snapshots, an already-reaped/unanchored Popen, or survivors at the bound
-    raise ProcessCleanupError; numeric signalling is never authorized by an
-    unverified or revoked anchor.  An interruption during cleanup is recorded,
-    cleanup is retried to a verified drain without resetting its deadlines,
-    and the call still raises ProcessCleanupError (never an ordinary success).
+    Returning True requires a fresh snapshot showing the exited/zombie leader
+    and no live group members; only then may the caller reap.  Interruptions are
+    recorded and cleanup continues against fixed absolute deadlines, but is
+    still reported as ProcessCleanupError with owned_group_verified True only
+    when drain was actually verified.  Exhausted interruption budgets fail
+    closed with owned_group_verified False.
     """
     existing = getattr(p, "_owned_stop_state", None)
     if isinstance(existing, dict):
         state = existing
     else:
-        state = {"grace": grace, "hard_timeout": hard_timeout, "term_deadline": None, "kill_deadline": None,
-                 "term_sent": False, "kill_sent": False, "interruption": None, "interruptions": 0}
+        state = _new_owned_stop_state(grace, hard_timeout)
     interruption = _stop_owned_process_impl(p, anchor, state)
     if interruption is not None:
         pgid = anchor.get("pgid") if isinstance(anchor, dict) else None
@@ -1597,108 +1776,138 @@ def _join_output_readers(threads, timeout: float) -> bool:
 
 
 def _cleanup_and_reap_owned_process(p: subprocess.Popen, anchor: dict | None, *, grace: float, hard_timeout: float):
-    """Stop and reap an anchored process while shielding cleanup interruptions.
+    """Stop and reap an anchored process with persistent, bounded shielding.
 
-    Returns (returncode, first_interruption_or_None).  Every interruption during
-    cleanup is recorded; the real anchored group is still driven through the
-    same fixed absolute TERM/grace/KILL/verify deadlines and its already verified
-    empty leader is reaped within one fixed bound.  Interruptions are surfaced
-    to the caller as ProcessCleanupError (never ordinary success or timeout).
+    State and fixed absolute deadlines persist across helper retries.  Drained
+    verification is required before Popen.wait; verified-drained/reaped paths
+    carry owned_group_verified True even when interruption makes them report a
+    cleanup failure.  Exhausted interruption budgets are unverified False.
     """
-    existing = getattr(p, "_owned_stop_state", None)
-    if isinstance(existing, dict):
-        state = existing
-    else:
-        state = {"grace": grace, "hard_timeout": hard_timeout, "term_deadline": None, "kill_deadline": None,
-                 "term_sent": False, "kill_sent": False, "interruption": None, "interruptions": 0}
-        p._owned_stop_state = state
-    try:
-        cleanup_interruption = state.get("cleanup_interruption")
-        while True:
+    state = _ensure_owned_stop_state(p, grace, hard_timeout)
+    cleanup_interruption = state.get("cleanup_interruption")
+    if state.get("drained_verified") and p.returncode is not None:
+        # A raw exception may land after the real Popen.wait completed but
+        # before this helper returned.  Retrying must not re-signal a reaped
+        # identity or misreport that proven drain/reap as unverified.
+        state["reaped_verified"] = True
+        return p.returncode, cleanup_interruption
+    while True:
+        try:
             try:
-                try:
-                    _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
-                except ProcessCleanupError as cleanup:
-                    if not getattr(cleanup, "owned_group_verified", False):
-                        raise
-                    interruption = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup
-                    if cleanup_interruption is None:
-                        cleanup_interruption = interruption
-                    if state.get("interruption") is None:
-                        state["interruption"] = interruption
-                    state["cleanup_interruption"] = cleanup_interruption
-                except BaseException as exc:
-                    # An interrupt landed in the public wrapper or a replaced stop
-                    # hook.  Resume the same state/deadlines through the shielded
-                    # implementation directly; never reset its deadline clocks.
-                    if cleanup_interruption is None:
-                        cleanup_interruption = exc
-                    if state.get("interruption") is None:
-                        state["interruption"] = exc
-                        state["interruptions"] = state.get("interruptions", 0) + 1
-                    state["cleanup_interruption"] = cleanup_interruption
-                    try:
-                        interruption = _stop_owned_process_impl(p, anchor, state)
-                    except ProcessCleanupError as cleanup:
-                        cause = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup_interruption
-                        err = ProcessCleanupError("anchored owned process-group cleanup failed after interruption: %s" % cleanup)
-                        err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
-                        raise err from cause
-                    if interruption is not None and cleanup_interruption is None:
-                        cleanup_interruption = interruption
-                        state["cleanup_interruption"] = cleanup_interruption
-                break
-            except ProcessCleanupError:
-                raise
+                _stop_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+            except ProcessCleanupError as cleanup:
+                if not getattr(cleanup, "owned_group_verified", False):
+                    raise
+                interruption = cleanup.__cause__ if cleanup.__cause__ is not None else cleanup
+                state["drained_verified"] = True
+                if cleanup_interruption is None:
+                    cleanup_interruption = interruption
+                if state.get("interruption") is None:
+                    state["interruption"] = interruption
+                state["cleanup_interruption"] = cleanup_interruption
             except BaseException as exc:
                 if cleanup_interruption is None:
                     cleanup_interruption = exc
                 if state.get("interruption") is None:
                     state["interruption"] = exc
+                    state["interruptions"] = state.get("interruptions", 0) + 1
                 state["cleanup_interruption"] = cleanup_interruption
-                state["interruptions"] = state.get("interruptions", 0) + 1
-                if state.get("interruptions", 0) >= 64:
-                    err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) before completion; cleanup unverified" % type(exc).__name__)
-                    err.owned_group_verified = False
-                    raise err from state["interruption"]
-                continue
-        reap_deadline = time.monotonic() + max(0.0, hard_timeout)
-        while p.returncode is None:
-            try:
-                remaining = reap_deadline - time.monotonic()
-                if remaining <= 0:
-                    err = ProcessCleanupError("anchored group verified empty but final leader reap timed out after %ss" % hard_timeout)
-                    err.owned_group_verified = True
-                    if cleanup_interruption is not None:
-                        raise err from cleanup_interruption
-                    raise err
-                p.wait(timeout=remaining)
-            except ProcessCleanupError:
-                raise
-            except subprocess.TimeoutExpired as wait_exc:
-                err = ProcessCleanupError("anchored group verified empty but final leader reap failed: %s" % wait_exc)
+                try:
+                    interruption = _stop_owned_process_impl(p, anchor, state)
+                except ProcessCleanupError as cleanup:
+                    cause = state.get("interruption") if state.get("interruption") is not None else cleanup_interruption
+                    err = ProcessCleanupError("anchored owned process-group cleanup failed after interruption: %s" % cleanup)
+                    err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+                    raise err from cause
+                if interruption is not None and cleanup_interruption is None:
+                    cleanup_interruption = interruption
+                    state["cleanup_interruption"] = cleanup_interruption
+            if state.get("drained_verified"):
+                state["reaped_verified"] = p.returncode is not None
+            break
+        except ProcessCleanupError:
+            raise
+        except BaseException as exc:
+            if cleanup_interruption is None:
+                cleanup_interruption = exc
+            if state.get("interruption") is None:
+                state["interruption"] = exc
+            state["cleanup_interruption"] = cleanup_interruption
+            state["interruptions"] = state.get("interruptions", 0) + 1
+            if state.get("interruptions", 0) >= 32:
+                err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) before completion; cleanup unverified" % type(exc).__name__)
+                err.owned_group_verified = False
+                raise err from state["interruption"]
+            continue
+    if state.get("reap_deadline") is None:
+        state["reap_deadline"] = time.monotonic() + max(0.0, hard_timeout)
+    reap_deadline = state["reap_deadline"]
+    while p.returncode is None:
+        try:
+            _checkpoint_owned_termination()
+            remaining = reap_deadline - time.monotonic()
+            if remaining <= 0:
+                err = ProcessCleanupError("anchored group verified empty but final leader reap timed out after %ss" % hard_timeout)
                 err.owned_group_verified = True
                 if cleanup_interruption is not None:
                     raise err from cleanup_interruption
-                raise err from wait_exc
-            except BaseException as exc:
-                if cleanup_interruption is None:
-                    cleanup_interruption = exc
+                raise err
+            p.wait(timeout=remaining)
+            state["reaped_verified"] = p.returncode is not None
+        except ProcessCleanupError:
+            raise
+        except subprocess.TimeoutExpired as wait_exc:
+            err = ProcessCleanupError("anchored group verified empty but final leader reap failed: %s" % wait_exc)
+            err.owned_group_verified = True
+            if cleanup_interruption is not None:
+                raise err from cleanup_interruption
+            raise err from wait_exc
+        except BaseException as exc:
+            if cleanup_interruption is None:
+                cleanup_interruption = exc
+            if state.get("interruption") is None:
+                state["interruption"] = exc
+            state["cleanup_interruption"] = cleanup_interruption
+            state["reap_interruptions"] = state.get("reap_interruptions", 0) + 1
+            if state["reap_interruptions"] >= 8 or time.monotonic() >= reap_deadline:
+                err = ProcessCleanupError("anchored group was verified drained but final leader reap was interrupted (%s); cleanup is reported failed" % type(exc).__name__)
+                err.owned_group_verified = True
+                raise err from cleanup_interruption
+            continue
+    return p.returncode, cleanup_interruption
+
+
+def _run_anchored_cleanup(p: subprocess.Popen, anchor: dict | None, *, grace: float, hard_timeout: float):
+    """Retry only raw entry/escape interruptions with the same persistent state."""
+    first_interruption = None
+    attempts = 0
+    while True:
+        try:
+            state = _ensure_owned_stop_state(p, grace, hard_timeout)
+            if first_interruption is not None and state.get("cleanup_interruption") is None:
                 if state.get("interruption") is None:
-                    state["interruption"] = exc
-                state["cleanup_interruption"] = cleanup_interruption
-                if time.monotonic() >= reap_deadline:
-                    err = ProcessCleanupError("anchored group verified empty but final leader reap was interrupted (%s); cleanup unverified" % type(exc).__name__)
-                    err.owned_group_verified = False
-                    raise err from cleanup_interruption
-                continue
-        return p.returncode, cleanup_interruption
-    finally:
-        if getattr(p, "_owned_stop_state", None) is state:
-            try:
-                del p._owned_stop_state
-            except AttributeError:
-                pass
+                    state["interruption"] = first_interruption
+                state["cleanup_interruption"] = first_interruption
+                state["entry_interruptions"] = state.get("entry_interruptions", 0) + 1
+                state["interruptions"] = state.get("interruptions", 0) + 1
+            return _cleanup_and_reap_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError:
+            raise
+        except BaseException as exc:
+            if first_interruption is None:
+                first_interruption = exc
+            attempts += 1
+            state = getattr(p, "_owned_stop_state", None)
+            if isinstance(state, dict):
+                if state.get("interruption") is None:
+                    state["interruption"] = first_interruption
+                if state.get("cleanup_interruption") is None:
+                    state["cleanup_interruption"] = first_interruption
+            if attempts >= 8:
+                err = ProcessCleanupError("anchored owned process-group cleanup was repeatedly interrupted (%s) at entry before the cleanup helper could proceed; cleanup unverified" % type(first_interruption).__name__)
+                err.owned_group_verified = False
+                raise err from first_interruption
+            continue
 
 
 def _join_readers_after_cleanup(readers, timeout: float, argv, cleanup_interruption, phase: str):
@@ -1727,16 +1936,23 @@ def _finalize_owned_process(argv, p: subprocess.Popen, anchor: dict | None, read
     timeout_out = _output_text(out_sink) if timed_out else None
     timeout_err = _output_text(err_sink) if timed_out else None
     try:
-        returncode, cleanup_interruption = _cleanup_and_reap_owned_process(p, anchor, grace=grace, hard_timeout=hard_timeout)
+        returncode, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=grace, hard_timeout=hard_timeout)
     except ProcessCleanupError as cleanup:
         if timed_out:
-            raise ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup)) from cleanup
-        raise ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup)) from cleanup
+            err = ProcessCleanupError("command %r timed out after %ss and anchored owned process-group cleanup failed: %s" % (list(argv), timeout, cleanup))
+        else:
+            err = ProcessCleanupError("command %r exited but anchored owned process-group cleanup failed: %s" % (list(argv), cleanup))
+        err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+        raise err from cleanup
     except BaseException as exc:
-        raise ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__)) from exc
+        err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s) before completion; cleanup unverified" % (list(argv), phase, type(exc).__name__))
+        err.owned_group_verified = False
+        raise err from exc
     try:
         if cleanup_interruption is not None:
-            raise ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained" % (list(argv), phase, type(cleanup_interruption).__name__)) from cleanup_interruption
+            err = ProcessCleanupError("command %r %s; anchored owned process-group cleanup was interrupted (%s); cleanup is reported failed even if its owned group was verified drained and reaped" % (list(argv), phase, type(cleanup_interruption).__name__))
+            err.owned_group_verified = True
+            raise err from cleanup_interruption
         if returncode == cleanup_failure_exit:
             details = _output_text(out_sink) or _output_text(err_sink)
             err = ProcessCleanupError("command %r %s and reaped child reported reserved cleanup-failure exit %s; this is a cleanup failure, never an ordinary timeout or success: %s" % (list(argv), phase, returncode, details[-2000:]))
@@ -1772,42 +1988,80 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
                        timeout_grace: float = 4.0, hard_timeout: float = 3.0) -> subprocess.CompletedProcess:
     """Run one command under identity-anchored, non-reaping group supervision.
 
-    The fresh Popen leader is captured from ps while unreaped and observed via
-    waitid(WNOWAIT).  Its zombie remains the ownership anchor through cleanup;
-    only then may Popen.wait reap it.  There is no numeric killpg or
-    getpgid/killpg liveness probe after reaping or without a verified anchor.
-    Timeout/interruption/normal-exit cleanup failures raise ProcessCleanupError
-    so the producer preserves scratch.  Cleanup is interruption-shielded: a
-    SIGTERM, KeyboardInterrupt, or other BaseException during cleanup still
-    drives the same fixed-deadline TERM/grace/KILL/verify/reap sequence and is
-    reported as ProcessCleanupError, never ordinary success or timeout.  A
-    reaped child reporting reserved exit 86 (inner runner cleanup failure) is
-    never downgraded to an ordinary timeout or result at this layer either.
-    Portable limits remain: descendants that call setsid/start_new_session
-    leave the owned group unobserved; ps or waitid absence/failure is
-    fail-closed; lstart granularity is coarse and this is not pidfd/cgroup
-    containment.  A detached descendant keeping the stdout/stderr pipes open
-    can prevent EOF and surface as a timeout, never a false successful capture.
+    Catchable KeyboardInterrupt/BaseException during setup, wait, or cleanup
+    drives anchored cleanup against fixed absolute deadlines and is reported
+    as ProcessCleanupError with owned_group_verified accurate (True only when
+    drain/reap was verified).  Exhausted interruption budgets fail closed with
+    owned_group_verified False and preserve scratch.  Reserved child exit 86 is
+    always a cleanup failure, never an ordinary timeout or success.
+    Portable limits: detached setsid descendants are outside the group,
+    ps/waitid failure is fail-closed, and SIGKILL/native crashes are not
+    unwindable.
     """
+    try:
+        _checkpoint_owned_termination()
+    except BaseException as exc:
+        err = ProcessCleanupError("command %r termination observed before spawn (%s); no owned child was started" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
     p = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     out_sink = {"chunks": [], "error": None}
     err_sink = {"chunks": [], "error": None}
-    readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+    readers = []
+    anchor = None
     started = time.monotonic()
     deadline = started + timeout
     try:
+        _checkpoint_owned_termination()
+        readers = [_start_output_reader(p.stdout, out_sink), _start_output_reader(p.stderr, err_sink)]
+        _checkpoint_owned_termination()
         anchor = _capture_leader_anchor(p)
     except ProcessCleanupError as exc:
-        raise ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc)) from exc
+        err = ProcessCleanupError("command %r ownership capture failed before supervision (no numeric group signal sent): %s" % (list(argv), exc))
+        err.owned_group_verified = False
+        raise err from exc
     except BaseException as exc:
-        raise ProcessCleanupError("command %r was interrupted during ownership capture (%s); refusing unanchored cleanup" % (list(argv), type(exc).__name__)) from exc
+        recapture_deadline = time.monotonic() + max(0.0, hard_timeout)
+        attempts = 0
+        while anchor is None and attempts < 8:
+            attempts += 1
+            try:
+                _checkpoint_owned_termination()
+                anchor = _capture_leader_anchor(p)
+            except ProcessCleanupError as capture_error:
+                err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture failed (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, capture_error))
+                err.owned_group_verified = False
+                raise err from exc
+            except BaseException as nested:
+                if attempts >= 8 or time.monotonic() >= recapture_deadline:
+                    err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership recapture was repeatedly interrupted (%s); no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+                    err.owned_group_verified = False
+                    raise err from exc
+        if anchor is None:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and ownership could not be re-established; no numeric signal sent, cleanup unverified" % (list(argv), type(exc).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        try:
+            _, setup_cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=timeout_grace, hard_timeout=hard_timeout)
+        except ProcessCleanupError as cleanup:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
+            err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            raise err from cleanup
+        except BaseException as nested:
+            err = ProcessCleanupError("command %r was interrupted during setup (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        err = ProcessCleanupError("command %r was interrupted during setup (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
 
     timed_out = False
     waiting = True
     cleanup_grace = timeout_grace
     try:
         while True:
+            _checkpoint_owned_termination()
             if _leader_has_exited(p):
                 waiting = False
                 cleanup_grace = 0.5
@@ -1820,21 +2074,27 @@ def _run_owned_process(argv: list[str], *, cwd: Path | str, env: dict, timeout: 
             time.sleep(min(0.01, remaining))
         return _finalize_owned_process(argv, p, anchor, readers, out_sink, err_sink,
                                        grace=cleanup_grace, hard_timeout=hard_timeout, timeout=timeout,
-                                       timed_out=timed_out, reader_deadline=deadline,
-                                       cleanup_failure_exit=RUNNER_CLEANUP_FAILURE_EXIT)
+                                       timed_out=timed_out, reader_deadline=deadline, cleanup_failure_exit=RUNNER_CLEANUP_FAILURE_EXIT)
     except RuntimeError:
         raise
     except BaseException as exc:
         try:
-            _, cleanup_interruption = _cleanup_and_reap_owned_process(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
+            _, cleanup_interruption = _run_anchored_cleanup(p, anchor, grace=cleanup_grace, hard_timeout=hard_timeout)
         except ProcessCleanupError as cleanup:
-            raise ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup)) from cleanup
+            err = ProcessCleanupError("command %r was interrupted (%s) and anchored owned process-group cleanup failed: %s" % (list(argv), type(exc).__name__, cleanup))
+            err.owned_group_verified = getattr(cleanup, "owned_group_verified", False)
+            raise err from cleanup
         except BaseException as nested:
-            raise ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__)) from exc
-        if waiting and cleanup_interruption is None and getattr(p, "returncode", None) is not None:
-            raise
-        cause = cleanup_interruption if cleanup_interruption is not None else exc
-        raise ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup is reported failed" % (list(argv), type(exc).__name__)) from cause
+            err = ProcessCleanupError("command %r was interrupted (%s) and cleanup was repeatedly interrupted (%s); cleanup unverified" % (list(argv), type(exc).__name__, type(nested).__name__))
+            err.owned_group_verified = False
+            raise err from exc
+        if cleanup_interruption is not None:
+            err = ProcessCleanupError("command %r was interrupted (%s) during cleanup; anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+            err.owned_group_verified = True
+            raise err from cleanup_interruption
+        err = ProcessCleanupError("command %r was interrupted (%s); anchored owned process-group cleanup verified drained and reaped; cleanup is reported failed" % (list(argv), type(exc).__name__))
+        err.owned_group_verified = True
+        raise err from exc
 
 
 @contextmanager

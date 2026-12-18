@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ensurePrivateDir, writeStateFileAtomic } from './state_paths.js';
 
 export const FORGE_RECORD_SCHEMA_VERSION = 1;
 export const FORGE_RECORD_KIND = 'forge-readiness';
@@ -161,12 +162,15 @@ export function parseRemoteUrl(configText) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     if (line.startsWith('[')) {
-      const match = /^\[remote\s+"([^"]+)"\]$/.exec(line);
+      // Git section names and variable names are case-insensitive; the
+      // subsection (the remote name) is case-sensitive, so capture it as
+      // written and keep the exact 'origin' preference below.
+      const match = /^\[remote\s+"([^"]+)"\]$/i.exec(line);
       section = match ? match[1] : null;
       continue;
     }
     if (section === null) continue;
-    const match = /^url\s*=\s*(.*)$/.exec(line);
+    const match = /^url\s*=\s*(.*)$/i.exec(line);
     if (!match) continue;
     let url = match[1].trim();
     if (
@@ -334,6 +338,11 @@ export function buildForgeReadinessRecord({
 /** Remove temporaries left by a crashed writer; only old ones, best effort. */
 const STALE_TEMP_MS = 60 * 60 * 1000;
 
+// Both the unpredictable names published by the confined atomic writer and
+// the legacy predictable names old bridge versions could have left behind.
+const LEGACY_TEMP_PATTERN = /^\.forge-readiness\..+\.tmp$/;
+const ATOMIC_TEMP_PATTERN = /^forge-readiness\.json\.tmp-\d+-\d+-[0-9a-f]{8}$/;
+
 function cleanupStaleTemporaries(directory) {
   let names = [];
   try {
@@ -342,48 +351,40 @@ function cleanupStaleTemporaries(directory) {
     return;
   }
   for (const name of names) {
-    if (!name.startsWith('.forge-readiness.') || !name.endsWith('.tmp')) continue;
+    if (!LEGACY_TEMP_PATTERN.test(name) && !ATOMIC_TEMP_PATTERN.test(name)) continue;
     const candidate = path.join(directory, name);
     try {
-      if (Date.now() - fs.statSync(candidate).mtimeMs > STALE_TEMP_MS) {
-        fs.rmSync(candidate, { force: true });
-      }
+      // lstat never follows a symlink: a planted link (even an old one) is
+      // not a regular file and is left alone, as is a foreign-owned entry.
+      const stat = fs.lstatSync(candidate);
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) continue;
+      // A fresh temp may belong to another active writer; age is the only
+      // signal that its owner is gone, and unlinking never follows links.
+      if (Date.now() - stat.mtimeMs > STALE_TEMP_MS) fs.unlinkSync(candidate);
     } catch {
       // best effort
     }
   }
 }
 
-/** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
+/**
+ * Atomic temp+rename inside the confined private state directory, mode 0600.
+ * The shared writer creates an unpredictable O_EXCL|O_NOFOLLOW temp, checks
+ * and chmods the owned descriptor, fsyncs, and renames only a complete regular
+ * file; a refused write keeps the previous record and leaves no owned temp.
+ * The returned public path keeps the legacy shape and resolves to that file
+ * even when the operator's state root is itself a symlink alias.
+ */
 export function writeForgeReadinessRecord(stateRoot, record) {
-  const directory = path.join(String(stateRoot), 'pact-harness');
-  fs.mkdirSync(directory, { recursive: true });
+  const root = String(stateRoot ?? '');
+  const payload = JSON.stringify(record, null, 2) + '\n';
+  // Validate the root, then create or repair (same-uid) the private directory
+  // to 0700 before listing it for stale cleanup or opening anything inside.
+  const directory = ensurePrivateDir(root, ['pact-harness']);
   cleanupStaleTemporaries(directory);
-  const target = path.join(directory, RECORD_FILE);
-  const temporary = path.join(
-    directory,
-    '.forge-readiness.' + process.pid + '.' + Date.now() + '.tmp',
-  );
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-    fs.chmodSync(temporary, 0o600);
-    fs.renameSync(temporary, target);
-    return target;
-  } catch (error) {
-    try {
-      fs.rmSync(temporary, { force: true });
-    } catch {
-      // nothing to clean
-    }
-    throw error;
-  } finally {
-    // The record copy is the deliverable; a temp file must never survive.
-    try {
-      if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-    } catch {
-      // already gone
-    }
-  }
+  writeStateFileAtomic(root, ['pact-harness', RECORD_FILE], payload, { mode: 0o600 });
+  return path.join(root, 'pact-harness', RECORD_FILE);
 }
 
 /** Ask the provider once; classify what cannot answer as unknown, never ready. */
