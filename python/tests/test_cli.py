@@ -1325,9 +1325,9 @@ def test_cli_install_antigravity_sec_r8_b1_pre_venv_control_char_preflight(
             state_root=str(state_root),
             venv=False,
         )
-        norm_sr, err_sp = cli._preflight_antigravity_install_args(ns)
+        norm_args, err_sp = cli._preflight_antigravity_install_args(ns)
         assert err_sp is None, err_sp
-        assert norm_sr == state_root
+        assert norm_args is not None and norm_args.state_root == state_root
 
 
 def test_cli_antigravity_hook_r10_b1_verbatim_forwarding_preserves_sticky_blank_config_and_dangling_help(
@@ -1399,21 +1399,51 @@ def test_cli_antigravity_hook_r10_b1_verbatim_forwarding_preserves_sticky_blank_
             "help_after_double_dash",
             ["antigravity", "hook", "--event", "PreToolUse", "--", "--help"],
         ),
+        (
+            "eq_empty_config_before_help",
+            ["antigravity", "hook", "--config=", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "split_empty_config_before_help",
+            ["antigravity", "hook", "--config", "", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "split_spaces_config_before_short_help",
+            ["antigravity", "hook", "--config", "   ", "-h", "--event", "PreToolUse"],
+        ),
+        (
+            "bogus_flag_with_long_help",
+            ["antigravity", "hook", "--event", "PreToolUse", "--bogus", "--help"],
+        ),
+        (
+            "bogus_flag_with_short_help",
+            ["antigravity", "hook", "--event", "PreToolUse", "--bogus", "-h"],
+        ),
+        (
+            "abbreviated_config_flag",
+            ["antigravity", "hook", "--conf", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "abbreviated_help_flag",
+            ["antigravity", "hook", "--hel", "--event", "PreToolUse"],
+        ),
     )
     for label, argv in fail_closed_cases:
         monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pre_frame))
         code = cli.main(argv)
         captured = capsys.readouterr()
         assert code == cli.EXIT_OK, (label, captured)
+        assert "usage:" not in captured.out.lower(), (label, captured.out)
         assert "usage: pact antigravity hook" not in captured.err, (label, captured.err)
         payload = json.loads(captured.out)
         assert payload["decision"] == "deny", (label, payload)
         assert "PACT harness unavailable" in payload.get("reason", ""), (label, payload)
 
-    # Blank --config preceding --help is NOT intercepted as a genuine help request.
+    # Single-source help gate matches antigravity_bridge.is_clean_hook_help_request.
     assert cli._is_antigravity_hook_help_request(["--config=", "--help"]) is False
     assert cli._is_antigravity_hook_help_request(["--config", "", "--help"]) is False
-    assert cli._is_antigravity_hook_help_request(["--config", "   ", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "   ", "-h"]) is False
+    assert cli._is_antigravity_hook_help_request(["--event", "PreToolUse", "--bogus", "--help"]) is False
     assert cli._is_antigravity_hook_help_request(["--config", "-h"]) is False
     assert cli._is_antigravity_hook_help_request(["--", "--help"]) is False
     assert cli._is_antigravity_hook_help_request(["--help"]) is True
@@ -1657,8 +1687,430 @@ def test_cli_install_antigravity_r10_s1_global_reinstall_venv_preserves_state_ro
     assert not (corrupt_state / "venv").exists()
 
 
+def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_collision_pre_venv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-B3 + R11-S2: normalized install args close padded-symlink bypass, consume stripped paths everywhere, and preflight destination collisions before ensure_venv()."""
+    import shutil
+
+    import pact_harness.install.venv as venv_mod
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home"
+    work_cwd = tmp_path / "work-cwd"
+    outside = tmp_path / "outside"
+    default_state = tmp_path / "default-state"
+    preserved_state = tmp_path / "preserved-state"
+    clean_state = tmp_path / "clean-state"
+    real_agy = tmp_path / "real-agy"
+    env_agy = tmp_path / "env-agy"
+    for directory in (
+        home,
+        work_cwd,
+        outside,
+        default_state,
+        preserved_state,
+        clean_state,
+        real_agy,
+        env_agy,
+    ):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(default_state))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    monkeypatch.chdir(work_cwd)
+
+    # 1) R11-B3: leading-space symlink (" link-agy") in CWD is rejected BEFORE ensure_venv().
+    (work_cwd / " link-agy").symlink_to(outside, target_is_directory=True)
+    venv_calls: list[Path] = []
+    real_ensure_venv = venv_mod.ensure_venv
+
+    def _forbid_ensure_venv(root: Path, *args: object, **kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on invalid preflight: {root}")
+
+    with monkeypatch.context() as mp_sym:
+        mp_sym.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        rc_pad_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                " link-agy",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_sym = capsys.readouterr()
+        assert rc_pad_sym == cli.EXIT_PROBLEM, cap_sym
+        assert "symlink" in cap_sym.err.lower(), cap_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+        assert list(outside.iterdir()) == []
+
+        # Padded symlink via ANTIGRAVITY_CONFIG_DIR is also rejected pre-venv.
+        mp_sym.setenv("ANTIGRAVITY_CONFIG_DIR", " link-agy")
+        rc_env_pad_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_env_sym = capsys.readouterr()
+        assert rc_env_pad_sym == cli.EXIT_PROBLEM, cap_env_sym
+        assert "symlink" in cap_env_sym.err.lower(), cap_env_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+
+    # 2) R11-B3: padded valid absolute --antigravity-home and --plugin-root normalize cleanly
+    #    and never write under <cwd>/ /tmp/...
+    real_plugin = resolve_plugin_root()
+    assert real_plugin is not None
+    rc_padded_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            f" {real_agy} ",
+            "--plugin-root",
+            f" {real_plugin} ",
+            "--state-root",
+            str(preserved_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pi = capsys.readouterr()
+    assert rc_padded_init == cli.EXIT_OK, cap_pi
+    pi_payload = json.loads(cap_pi.out)
+    assert Path(pi_payload["plugin_dir"]) == real_agy / "plugins" / "pact"
+    assert not (work_cwd / " ").exists()
+
+    # Reinstall with padded --antigravity-home + --venv resolves preserved_state (not default_state).
+    assert venv_mod.ensure_venv is real_ensure_venv
+    rc_padded_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            f" {real_agy}",
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pv = capsys.readouterr()
+    assert rc_padded_venv == cli.EXIT_OK, cap_pv
+    assert (preserved_state / "venv").is_dir()
+    assert not (default_state / "venv").exists()
+    assert not (work_cwd / " ").exists()
+
+    # Padded ANTIGRAVITY_CONFIG_DIR env var installs cleanly into normalized env_agy.
+    with monkeypatch.context() as mp_env:
+        mp_env.setenv("ANTIGRAVITY_CONFIG_DIR", f" {env_agy} ")
+        rc_env_pad = cli.main(
+            ["install", "antigravity", "--no-mcp", "--no-skills", "--json"]
+        )
+        cap_ep = capsys.readouterr()
+    assert rc_env_pad == cli.EXIT_OK, cap_ep
+    assert Path(json.loads(cap_ep.out)["plugin_dir"]) == env_agy / "plugins" / "pact"
+
+    # 3) R11-S2: regular-file collision at generated subdir (plugins/pact/agents) fails
+    #    BEFORE ensure_venv() runs via preflight_install_destination(), leaving zero stray venv/.
+    agents_dir = env_agy / "plugins" / "pact" / "agents"
+    assert agents_dir.is_dir()
+    shutil.rmtree(agents_dir)
+    agents_dir.write_text("file colliding with agents dir\n", encoding="utf-8")
+    collision_state = tmp_path / "collision-state"
+    collision_state.mkdir()
+
+    with monkeypatch.context() as mp_col:
+        mp_col.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        rc_col = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(env_agy),
+                "--state-root",
+                str(collision_state),
+                "--venv",
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_col = capsys.readouterr()
+    assert rc_col == cli.EXIT_PROBLEM, cap_col
+    assert "not a directory" in cap_col.err.lower(), cap_col.err
+    assert venv_calls == []
+    assert not (collision_state / "venv").exists()
 
 
+def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_symlink_traversal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-B2: `pact uninstall antigravity` validates paths via _validate_antigravity_cli_path, refusing empty strings, direct symlinks, and '..' traversal with zero deletions."""
+    home = tmp_path / "home"
+    real_agy = tmp_path / "real-agy"
+    cwd_ws = tmp_path / "cwd-ws"
+    for directory in (home, real_agy, cwd_ws):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    monkeypatch.chdir(cwd_ws)
+
+    # Seed valid global and workspace plugins so any accidental fallback deletion is caught.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(real_agy),
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(cwd_ws),
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    global_manifest = real_agy / "plugins" / "pact" / ".pact-antigravity.json"
+    ws_manifest = cwd_ws / ".agents" / "plugins" / "pact" / ".pact-antigravity.json"
+    assert global_manifest.is_file()
+    assert ws_manifest.is_file()
+
+    sym_agy = tmp_path / "sym-agy"
+    sym_agy.symlink_to(real_agy, target_is_directory=True)
+    sym_ws = tmp_path / "sym-ws"
+    sym_ws.symlink_to(cwd_ws, target_is_directory=True)
+    (cwd_ws / " link-un").symlink_to(real_agy, target_is_directory=True)
+
+    refused_cases: tuple[tuple[str, dict[str, str], list[str]], ...] = (
+        ("empty_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", "", "--json"]),
+        (
+            "empty_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", "", "--json"],
+        ),
+        ("symlink_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", str(sym_agy), "--json"]),
+        ("padded_symlink_agy", {}, ["uninstall", "antigravity", "--antigravity-home", " link-un", "--json"]),
+        (
+            "symlink_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", str(sym_ws), "--json"],
+        ),
+        (
+            "traversal_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", "../escape", "--json"],
+        ),
+        ("traversal_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", "../escape", "--json"]),
+        ("env_symlink_agy", {"ANTIGRAVITY_CONFIG_DIR": str(sym_agy)}, ["uninstall", "antigravity", "--json"]),
+        ("env_traversal_agy", {"ANTIGRAVITY_CONFIG_DIR": "../escape"}, ["uninstall", "antigravity", "--json"]),
+    )
+    for label, env_over, argv in refused_cases:
+        with monkeypatch.context() as mp_ref:
+            for k, v in env_over.items():
+                mp_ref.setenv(k, v)
+            rc = cli.main(argv)
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, cap)
+        assert global_manifest.is_file(), f"{label} deleted global plugin!"
+        assert ws_manifest.is_file(), f"{label} deleted workspace plugin!"
+
+    # Positive controls: padded valid paths normalize cleanly and remove owned plugins.
+    rc_un_g = cli.main(
+        ["uninstall", "antigravity", "--antigravity-home", f" {real_agy} ", "--json"]
+    )
+    cap_ug = capsys.readouterr()
+    assert rc_un_g == cli.EXIT_OK, cap_ug
+    assert json.loads(cap_ug.out)["removed"] is True
+    assert not global_manifest.exists()
+
+    rc_un_w = cli.main(
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", f" {cwd_ws} ", "--json"]
+    )
+    cap_uw = capsys.readouterr()
+    assert rc_un_w == cli.EXIT_OK, cap_uw
+    assert json.loads(cap_uw.out)["removed"] is True
+    assert not ws_manifest.exists()
 
 
+def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-S1: `pact install antigravity --mode enforce` text summary lists `all matrix gates [except ...]` with zero contradiction."""
+    home = tmp_path / "home"
+    agy_fresh = tmp_path / "agy-fresh"
+    agy_trans = tmp_path / "agy-trans"
+    agy_all = tmp_path / "agy-all"
+    for directory in (home, agy_fresh, agy_trans, agy_all):
+        directory.mkdir(parents=True)
 
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    def _enforcing_line(stdout_text: str) -> str:
+        lines = [ln for ln in stdout_text.splitlines() if ln.startswith("enforcing   :")]
+        assert len(lines) == 1, stdout_text
+        return lines[0].split(":", 1)[1].strip()
+
+    # 1) Fresh --mode enforce -> all matrix gates except Tier T2 shadowed gates.
+    rc_fresh = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_fresh),
+            "--mode",
+            "enforce",
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_fresh = capsys.readouterr().out
+    assert rc_fresh == cli.EXIT_OK, out_fresh
+    assert (
+        _enforcing_line(out_fresh)
+        == "all matrix gates except acceptance_stall_launcher=shadow, dispatch_gate=shadow, merge_guard_pre=shadow"
+    )
+
+    # 2) shadow (--enforce-gate git_commit_check --enforce-gate merge_guard_pre) -> enforce transition.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_trans),
+                "--mode",
+                "shadow",
+                "--enforce-gate",
+                "git_commit_check",
+                "--enforce-gate",
+                "merge_guard_pre",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_shadow = capsys.readouterr().out
+    assert _enforcing_line(out_shadow) == "git_commit_check, merge_guard_pre"
+
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_trans),
+                "--mode",
+                "enforce",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_trans = capsys.readouterr().out
+    assert (
+        _enforcing_line(out_trans)
+        == "all matrix gates except acceptance_stall_launcher=shadow, dispatch_gate=shadow, merge_guard_pre=shadow"
+    )
+
+    # 3) Fresh --mode enforce opting into all 3 Tier T2-incompatible gates -> `all matrix gates` (no `except`).
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_all),
+                "--mode",
+                "enforce",
+                "--enforce-gate",
+                "acceptance_stall_launcher",
+                "--enforce-gate",
+                "dispatch_gate",
+                "--enforce-gate",
+                "merge_guard_pre",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_all = capsys.readouterr().out
+    assert _enforcing_line(out_all) == "all matrix gates"
+
+    # 4) --mode off -> `nothing`.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_all),
+                "--mode",
+                "off",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_off = capsys.readouterr().out
+    assert _enforcing_line(out_off) == "nothing"

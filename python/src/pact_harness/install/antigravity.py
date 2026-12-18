@@ -270,6 +270,8 @@ def resolve_antigravity_home(
     if raw_override:
         _assert_no_unsafe_path_control(raw_override, "ANTIGRAVITY_CONFIG_DIR")
     override = raw_override.strip()
+    if override:
+        _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
     if home is not None:
         _assert_no_unsafe_path_control(home, "home")
     resolved_home = Path.home() if home is None else Path(home)
@@ -297,15 +299,25 @@ def _resolve_base_and_destination(
         )
     if scope == "global":
         if antigravity_home is not None:
-            _assert_no_unsafe_path_control(antigravity_home, "antigravity_home")
-            base = Path(antigravity_home).expanduser()
+            raw_home = _assert_no_unsafe_path_control(antigravity_home, "antigravity_home")
+            stripped_home = raw_home.strip()
+            if not stripped_home:
+                raise AntigravityInstallError("antigravity_home must be a non-empty path")
+            _assert_no_parent_traversal(stripped_home, "antigravity_home")
+            base = Path(stripped_home).expanduser()
         else:
             base = resolve_antigravity_home(env=env, home=home)
         rel_parts = ("plugins", PLUGIN_NAME)
         return base, base / "plugins" / PLUGIN_NAME, rel_parts
     if target is not None:
-        _assert_no_unsafe_path_control(target, "target")
-    workspace = Path(target or ".").expanduser()
+        raw_target = _assert_no_unsafe_path_control(target, "target")
+        stripped_target = raw_target.strip()
+        if not stripped_target:
+            raise AntigravityInstallError("target must be a non-empty path")
+        _assert_no_parent_traversal(stripped_target, "target")
+        workspace = Path(stripped_target).expanduser()
+    else:
+        workspace = Path(".")
     rel_parts = (".agents", "plugins", PLUGIN_NAME)
     return workspace, workspace / ".agents" / "plugins" / PLUGIN_NAME, rel_parts
 
@@ -1447,6 +1459,27 @@ def _assert_no_dot_segments(
         )
 
 
+def _assert_no_parent_traversal(
+    raw_value: Path | str,
+    field_name: str,
+    *,
+    hint: str = "",
+) -> None:
+    """Refuse ``..`` parent-traversal segments while preserving single ``.`` (R11-B2)."""
+    raw_text = os.fspath(raw_value)
+    if not isinstance(raw_text, str):
+        raise AntigravityInstallError(f"{field_name} must be a path string{hint}")
+    normalized = raw_text.replace("\\", "/")
+    segments = [seg for seg in normalized.split("/") if seg]
+    if any(seg == ".." for seg in segments) or any(
+        part == ".." for part in Path(raw_text).parts
+    ):
+        raise AntigravityInstallError(
+            f"{field_name} path {raw_text!r} must not contain parent-traversal "
+            f"segments ('..'){hint}"
+        )
+
+
 def _assert_non_symlink_config_path(path: Path, field_name: str) -> None:
     """Refuse symlinks at ``path`` or any non-OS-root ancestor of ``path``."""
     for candidate in (path, *path.parents):
@@ -1511,7 +1544,15 @@ def _assert_contained_destination(
     *,
     action: str,
 ) -> Path:
-    """Refuse any symlinked ancestor between ``base`` and ``destination`` and enforce containment."""
+    """Refuse symlinked/non-directory ``base`` and symlinked ancestors down to ``destination``."""
+    if base.is_symlink():
+        raise AntigravityInstallError(
+            f"{base} is a symlink; refusing to {action} through a symlinked path"
+        )
+    if base.exists() and not base.is_dir():
+        raise AntigravityInstallError(
+            f"{base} exists and is not a directory; refusing to {action}"
+        )
     current = base
     for part in rel_parts:
         current = current / part
@@ -1566,6 +1607,172 @@ def _assert_absent_or_non_dir_file(path: Path, label: str) -> None:
         raise AntigravityInstallError(
             f"{path} is a directory; refusing to overwrite {label}"
         )
+
+
+def _preflight_destination_entries(
+    destination: Path,
+    *,
+    include_mcp: bool = True,
+    include_skills: bool = True,
+) -> None:
+    """Audit generated plugin root files and subdirs for symlinks or type collisions (R11-S2)."""
+    del include_mcp, include_skills
+    manifest_path = destination / MANIFEST_NAME
+    config_path = destination / CONFIG_NAME
+    plugin_json_path = destination / "plugin.json"
+    hooks_path = destination / "hooks.json"
+    mcp_target_path = destination / "mcp_config.json"
+    assets_dir = destination / "assets"
+    logo_path = assets_dir / "logo.svg"
+    scripts_dir = destination / "scripts"
+    hook_shim_path = scripts_dir / "pact-hook.py"
+    rules_dir = destination / "rules"
+    rules_path = rules_dir / "AGENTS.md"
+    protocols_dir = destination / "protocols"
+    reference_dir = destination / "reference"
+    agents_dir = destination / "agents"
+    skills_dir = destination / "skills"
+
+    for path, label in (
+        (manifest_path, "manifest"),
+        (config_path, "config"),
+        (plugin_json_path, "plugin manifest"),
+        (hooks_path, "hooks file"),
+        (mcp_target_path, "MCP config"),
+    ):
+        _assert_absent_or_non_dir_file(path, label)
+    for path, label in (
+        (assets_dir, "assets directory"),
+        (scripts_dir, "scripts directory"),
+        (rules_dir, "rules directory"),
+        (protocols_dir, "protocols directory"),
+        (reference_dir, "reference directory"),
+        (agents_dir, "agents directory"),
+        (skills_dir, "skills directory"),
+    ):
+        _assert_absent_or_real_dir(path, label)
+    if assets_dir.is_dir():
+        _assert_absent_or_non_dir_file(logo_path, "plugin logo")
+    if scripts_dir.is_dir():
+        _assert_absent_or_non_dir_file(hook_shim_path, "hook shim")
+    if rules_dir.is_dir():
+        _assert_absent_or_non_dir_file(rules_path, "rules file")
+
+
+def preflight_install_destination(
+    *,
+    scope: str = "global",
+    target: Path | str | None = None,
+    antigravity_home: Path | str | None = None,
+    reset: bool = False,
+    enforce_gates: Sequence[str] | None = None,
+    explicit_state_root: Path | None = None,
+    include_mcp: bool = True,
+    include_skills: bool = True,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path | None:
+    """Pure read-only destination and preserved-config preflight before external writes (R11-S2).
+
+    Performs zero filesystem writes. Validates ``enforce_gates``, destination
+    containment, manifest ownership / non-empty foreign destination refusal,
+    generated root-file and subdirectory collision safety, and preserved global
+    ``pact-config.json`` (``enforceGates``, ``gates``, ``stateRoot``,
+    ``warmSocket``). Returns the validated preserved ``stateRoot`` on global
+    reinstall when ``explicit_state_root`` is None and ``reset`` is False;
+    otherwise returns None.
+    """
+    normalized_enforce = (
+        _normalize_enforce_gates(enforce_gates) if enforce_gates is not None else None
+    )
+    known_gate_ids = _known_gate_ids()
+    if normalized_enforce is not None:
+        _validate_known_enforce_gates(
+            normalized_enforce, known_gate_ids=known_gate_ids
+        )
+
+    base, destination, rel_parts = _resolve_base_and_destination(
+        scope=scope,
+        target=target,
+        antigravity_home=antigravity_home,
+        env=env,
+        home=home,
+    )
+    destination = _assert_contained_destination(base, rel_parts, action="install")
+
+    manifest_path = destination / MANIFEST_NAME
+    _assert_not_symlink(manifest_path, "manifest")
+    if manifest_path.exists():
+        _read_and_validate_manifest(manifest_path, expected_scope=scope)
+    elif destination.exists() and any(destination.iterdir()):
+        raise AntigravityInstallError(
+            f"{destination} is not empty and has no {MANIFEST_NAME}; "
+            "refusing to overwrite a directory this installer does not own"
+        )
+
+    _preflight_destination_entries(
+        destination,
+        include_mcp=include_mcp,
+        include_skills=include_skills,
+    )
+
+    config_path = destination / CONFIG_NAME
+    if scope == "global" and not reset and config_path.exists():
+        existing_raw = _read_existing_config(config_path)
+        (
+            _existing_mode,
+            existing_enforce,
+            existing_gates,
+            _existing_role,
+            existing_state_root,
+            existing_warm_socket,
+            _existing_python,
+            _existing_warm_worker,
+        ) = _parse_preserved_config(
+            existing_raw,
+            config_path,
+            default_enforce_gates=tuple(DEFAULT_ENFORCE_GATES),
+        )
+        preserved_hint = (
+            "; run `pact install antigravity --reset` to restore the defaults"
+        )
+        if normalized_enforce is None and existing_enforce:
+            _validate_known_enforce_gates(
+                existing_enforce,
+                known_gate_ids=known_gate_ids,
+                hint=preserved_hint,
+            )
+        if existing_gates:
+            _validate_known_enforce_gates(
+                sorted(existing_gates),
+                known_gate_ids=known_gate_ids,
+                hint=preserved_hint,
+            )
+        preserved_state_root: Path | None = None
+        if explicit_state_root is None and existing_state_root is not None:
+            preserved_state_root = _normalize_config_path(
+                existing_state_root,
+                "stateRoot",
+                hint=preserved_hint,
+            )
+            if preserved_state_root.exists() and not preserved_state_root.is_dir():
+                raise AntigravityInstallError(
+                    f"preserved stateRoot {preserved_state_root} is not a directory; "
+                    "run `pact install antigravity --reset` to restore the defaults"
+                )
+        if existing_warm_socket is not None:
+            normalized_warm = _normalize_config_path(
+                existing_warm_socket,
+                "warmSocket",
+                hint=preserved_hint,
+            )
+            if normalized_warm.exists() and normalized_warm.is_dir():
+                raise AntigravityInstallError(
+                    f"preserved warmSocket {normalized_warm} is a directory; "
+                    "run `pact install antigravity --reset` to restore the defaults"
+                )
+        return preserved_state_root
+    return None
 
 
 def _ensure_real_dir(path: Path) -> None:
@@ -2787,6 +2994,23 @@ def install_antigravity(
                 "for acceptance_stall_launcher and dispatch_gate, and ask_question output "
                 "for merge_guard_pre; pass --enforce-gate <gate> to opt in explicitly)"
             )
+        # R11-S1: prune any gate from enforceGates whose effective gates entry is
+        # shadowed or off so pact-config.json and CLI summaries never contradict.
+        pruned_contradictory = [
+            gate
+            for gate in effective_enforce_gates
+            if effective_gates.get(gate) in ("shadow", "off")
+        ]
+        if pruned_contradictory:
+            effective_enforce_gates = tuple(
+                gate
+                for gate in effective_enforce_gates
+                if effective_gates.get(gate) not in ("shadow", "off")
+            )
+            notes.append(
+                "--mode enforce removed shadowed/disabled gate(s) from enforceGates: "
+                f"{', '.join(pruned_contradictory)}"
+            )
 
     pact_version = ""
     commit = ""
@@ -2851,30 +3075,11 @@ def install_antigravity(
     agents_dir = destination / "agents"
     skills_dir = destination / "skills"
 
-    for path, label in (
-        (manifest_path, "manifest"),
-        (config_path, "config"),
-        (plugin_json_path, "plugin manifest"),
-        (hooks_path, "hooks file"),
-        (mcp_target_path, "MCP config"),
-    ):
-        _assert_absent_or_non_dir_file(path, label)
-    for path, label in (
-        (assets_dir, "assets directory"),
-        (scripts_dir, "scripts directory"),
-        (rules_dir, "rules directory"),
-        (protocols_dir, "protocols directory"),
-        (reference_dir, "reference directory"),
-        (agents_dir, "agents directory"),
-        (skills_dir, "skills directory"),
-    ):
-        _assert_absent_or_real_dir(path, label)
-    if assets_dir.is_dir():
-        _assert_absent_or_non_dir_file(logo_path, "plugin logo")
-    if scripts_dir.is_dir():
-        _assert_absent_or_non_dir_file(hook_shim_path, "hook shim")
-    if rules_dir.is_dir():
-        _assert_absent_or_non_dir_file(rules_path, "rules file")
+    _preflight_destination_entries(
+        destination,
+        include_mcp=include_mcp,
+        include_skills=include_skills,
+    )
     source_protocols_dir = resolved_plugin_root / "protocols"
     if protocols_dir.is_dir() and source_protocols_dir.is_dir():
         for src_proto in sorted(source_protocols_dir.iterdir(), key=lambda p: p.name):

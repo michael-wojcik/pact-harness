@@ -2364,8 +2364,39 @@ def test_doctor_antigravity_r10_s2_invalid_config_preserves_valid_state_root_and
     assert doc_div["antigravity_plugin"]["mcp_probe"] is None
 
 
+def test_doctor_antigravity_r11_n1_rejects_empty_and_whitespace_state_root_without_default_fallback(
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-N1: `pact doctor --adapter antigravity --state-root ""` fails with valid JSON and an explicit error without silently inspecting default PACT_HOME."""
+    home, agy_config, default_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=default_state,
+        include_mcp=False,
+        home=home,
+        env=os.environ,
+    )
 
+    for label, bad_state in (("empty", ""), ("whitespace", "   ")):
+        rc_json = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", bad_state, "--json"]
+        )
+        cap_json = capsys.readouterr()
+        assert rc_json == cli.EXIT_PROBLEM, (label, cap_json)
+        doc = json.loads(cap_json.out)
+        assert any(
+            err.startswith("invalid_state_root:") for err in doc["errors"]
+        ), (label, doc["errors"])
+        assert doc["state_root"]["source"] == "--state-root", (label, doc["state_root"])
+        assert str(default_state) not in doc["state_root"]["path"], (label, doc["state_root"])
+        assert doc["antigravity_plugin"] is None, label
 
-
-
-
+        rc_text = cli.main(["doctor", "--adapter", "antigravity", "--state-root", bad_state])
+        cap_text = capsys.readouterr()
+        assert rc_text == cli.EXIT_PROBLEM, (label, cap_text)
+        assert "invalid_state_root:" in cap_text.err, (label, cap_text.err)
+        assert str(default_state) not in cap_text.out, (label, cap_text.out)

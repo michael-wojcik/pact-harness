@@ -761,4 +761,3 @@ def test_stale_findings_for_socket_guards_overflow_pid_reuse_and_detects_live_ow
     finally:
         proc.kill()
         proc.wait(timeout=10)
-

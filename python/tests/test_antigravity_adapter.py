@@ -82,6 +82,7 @@ from pact_harness.adapters.antigravity_bridge import (
     enqueue_pending_steps,
     ensure_team,
     handle_hook_payload,
+    is_clean_hook_help_request,
     load_bridge_config,
     mode_of,
     parse_bridge_config,
@@ -9872,10 +9873,165 @@ def test_cycle9_track1_regressions(
     assert roles_after["sessions"][child_real]["rootSessionId"] == real_root
 
 
+# ─── Cycle 11 imPACT Structural Remediation Track 1 (R11-B1, R11-N1) ─────────
 
 
+def test_cycle11_r11_b1_strict_argv_scan_and_help_gating(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R11-B1: SSOT strict argv scanner, allow_abbrev=False, and pre-parse_args fail-closed help gating."""
+    state_root = tmp_path / "state-r11"
+    off_cfg = tmp_path / "off.json"
+    off_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "off",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "lead",
+                "stateRoot": str(state_root),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    enf_cfg = tmp_path / "enf.json"
+    enf_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "lead",
+                "stateRoot": str(state_root),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r11", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+        )
+    )
+    stop_stdin = json.dumps(_base_frame("Stop"))
 
+    # 1. is_clean_hook_help_request() positive controls
+    clean_help_argvs = [
+        ["--help"],
+        ["-h"],
+        ["--event", "PreToolUse", "--help"],
+        ["--config", str(enf_cfg), "--help"],
+        ["--config", str(enf_cfg), "--config", str(off_cfg), "-h"],
+        ["--event=PreToolUse", f"--config={enf_cfg}", "--help"],
+        ["--event", "PreToolUse", "--help", "--"],
+    ]
+    for argv in clean_help_argvs:
+        assert is_clean_hook_help_request(argv) is True, argv
 
+    # 2. is_clean_hook_help_request() negative controls (all malformed/bypass/no-help vectors)
+    dirty_help_argvs = [
+        [],
+        ["--event", "PreToolUse"],
+        ["--config=", "--help"],
+        ["--config", "", "--help"],
+        ["--config", "   ", "--help"],
+        ["--config=   ", "-h"],
+        ["--config=", "--event", "PreToolUse", "--help"],
+        ["--config=", "--config", str(off_cfg), "--event", "PreToolUse", "--help"],
+        ["--config", str(off_cfg), "--config=", "--help"],
+        ["--event", "PreToolUse", "--config=", "-h"],
+        ["--config", "--help"],
+        ["--event", "PreToolUse", "--config", "-h"],
+        ["--event", "--help"],
+        ["--event", "PreToolUse", "--bogus", "--help"],
+        ["--event", "PreToolUse", "-x", "--help"],
+        ["--event", "PreToolUse", "stray", "--help"],
+        ["--event", "PreToolUse", "--", "--help"],
+        ["--", "-h"],
+        ["--help", "--", "stray"],
+        [f"--conf={off_cfg}", "--help"],
+        ["--ev", "PreToolUse", "--help"],
+    ]
+    for argv in dirty_help_argvs:
+        assert is_clean_hook_help_request(argv) is False, argv
 
+    # 3. run_cli_hook() MUST fail closed (deny JSON, never plain-text usage) on PreToolUse
+    deny_argvs = [
+        ["--config=", "--help"],
+        ["--config", "", "--help"],
+        ["--config", "   ", "--help"],
+        ["--config=", "--event", "PreToolUse", "--help"],
+        ["--config=", "--config", str(off_cfg), "--event", "PreToolUse", "--help"],
+        ["--event", "PreToolUse", "--config=", "-h"],
+        ["--event", "PreToolUse", "--config", "--help"],
+        ["--config", str(enf_cfg), "--event", "PreToolUse", "--bogus", "--help"],
+        ["--event", "PreToolUse", "--bogus", "--help"],
+        ["--event", "PreToolUse", "stray", "--help"],
+        ["--event", "PreToolUse", "--", "--help"],
+        [f"--conf={off_cfg}", "--event", "PreToolUse"],
+        [f"--conf={off_cfg}", "--event", "PreToolUse", "--help"],
+        ["--ev", "PreToolUse", "--help"],
+    ]
+    capsys.readouterr()
+    for argv in deny_argvs:
+        out = io.StringIO()
+        err = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(pre_stdin), stdout=out, stderr=err) == 0
+        raw_out = out.getvalue()
+        assert "usage:" not in raw_out.lower(), (argv, raw_out)
+        resp = json.loads(raw_out)
+        assert resp["decision"] == "deny", (argv, resp)
+        assert resp["reason"].startswith("PACT harness unavailable:"), (argv, resp)
+        assert err.getvalue().strip() != "", argv
+        cap = capsys.readouterr()
+        assert cap.out == "" and cap.err == "", (argv, cap)
 
+    # Non-dangling off_cfg + --bogus + --help emits strict JSON allow (never plain-text usage)
+    out_off_help = io.StringIO()
+    err_off_help = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(off_cfg), "--event", "PreToolUse", "--bogus", "--help"],
+            stdin=io.StringIO(pre_stdin),
+            stdout=out_off_help,
+            stderr=err_off_help,
+        )
+        == 0
+    )
+    assert "usage:" not in out_off_help.getvalue().lower()
+    assert json.loads(out_off_help.getvalue()) == {"decision": "allow"}
+    assert err_off_help.getvalue().strip() != ""
 
+    # 4. Stop stdin emits strict {"decision": "allow"} (never plain-text usage or {})
+    stop_error_argvs = [
+        ["--config=", "--help"],
+        ["--config", "", "-h"],
+        ["--bogus", "--help"],
+        ["stray", "--help"],
+        ["--", "--help"],
+        [f"--conf={off_cfg}", "--help"],
+    ]
+    for argv in stop_error_argvs:
+        out_stop = io.StringIO()
+        err_stop = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(stop_stdin), stdout=out_stop, stderr=err_stop) == 0
+        raw_stop = out_stop.getvalue()
+        assert "usage:" not in raw_stop.lower(), (argv, raw_stop)
+        assert json.loads(raw_stop) == {"decision": "allow"}, (argv, raw_stop)
+        cap = capsys.readouterr()
+        assert cap.out == "" and cap.err == "", (argv, cap)
+
+    # 5. Clean help requests STILL print usage to injected stdout and exit 0 cleanly
+    for argv in (
+        ["--help"],
+        ["-h"],
+        ["--event", "PreToolUse", "--help"],
+        ["--config", str(enf_cfg), "--help"],
+    ):
+        help_out = io.StringIO()
+        help_err = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(""), stdout=help_out, stderr=help_err) == 0
+        assert "usage:" in help_out.getvalue().lower(), (argv, help_out.getvalue())
+        assert help_err.getvalue() == "", (argv, help_err.getvalue())
+        cap = capsys.readouterr()
+        assert cap.out == "" and cap.err == "", (argv, cap)

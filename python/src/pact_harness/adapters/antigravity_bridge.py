@@ -4660,6 +4660,7 @@ def _build_cli_parser(
     parser = _BridgeArgumentParser(
         prog="pact-antigravity-hook",
         description="Run one Antigravity hooks.json event through the PACT harness.",
+        allow_abbrev=False,
         out_stream=out_stream if out_stream is not None else sys.stdout,
         err_stream=err_stream if err_stream is not None else sys.stderr,
     )
@@ -4703,86 +4704,135 @@ def _empty_response_for(event_name: str) -> dict[str, Any]:
     return {}
 
 
+_CLI_VALUE_OPTIONS: dict[str, str] = {
+    "--config": "config",
+    "--plugin-root": "plugin_root",
+    "--state-root": "state_root",
+    "--python": "python",
+    "--warm-socket": "warm_socket",
+    "--event": "event",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _CliArgvScan:
+    """Single-pass strict scan result for Antigravity hook CLI argv (R11-B1 SSOT)."""
+
+    found: dict[str, str | None]
+    config_dangling: bool
+    saw_help: bool
+    has_error: bool
+
+
 def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
     if token in option_map or token.startswith("-"):
         return True
     return any(token.startswith(flag + "=") for flag in option_map)
 
 
-def _extract_pre_parse_hints(
-    raw_argv: Sequence[str], *, event_hint: str | None = None
-) -> tuple[str, argparse.Namespace]:
-    """Scan ``raw_argv`` before argparse runs so SystemExit can still fail closed (F-25 / R9-B1).
+def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
+    """Single-pass strict scanner for Antigravity hook argv (F-25 / R9-B1 / R11-B1).
 
-    Never consumes another option flag (e.g. ``--config --event PreToolUse`` or
-    ``--config --unknown``) as the value of a preceding option. Any dangling or
-    empty/blank ``--config`` anywhere in ``raw_argv`` sets sticky
-    ``config_dangling = True`` and clears ``config`` so fail-closed PreToolUse
-    handling cannot silently fall back to an earlier or later permissive config.
-    Normal repeated valid ``--config <default> --config <override>`` preserves
-    last-wins semantics.
+    Never consumes another option-like token starting with ``"-"`` as the value
+    of a preceding option (e.g. ``--config --event PreToolUse``,
+    ``--config --unknown``, ``--config --help``). Any dangling or empty/blank
+    ``--config`` anywhere in ``raw_argv`` sets sticky ``config_dangling = True``,
+    clears ``config``, and marks ``has_error = True``. Unknown/abbreviated flags,
+    missing option values, stray positional tokens, or any token after ``"--"``
+    mark ``has_error = True`` so ``-h``/``--help`` cannot bypass fail-closed
+    PreToolUse handling. Normal repeated valid ``--config <default> --config <override>``
+    preserves last-wins semantics.
     """
-    option_map = {
-        "--config": "config",
-        "--plugin-root": "plugin_root",
-        "--state-root": "state_root",
-        "--python": "python",
-        "--warm-socket": "warm_socket",
-        "--event": "event",
-    }
-    found: dict[str, Any] = {dest: None for dest in option_map.values()}
+    found: dict[str, str | None] = {dest: None for dest in _CLI_VALUE_OPTIONS.values()}
     config_dangling = False
+    saw_help = False
+    has_error = False
     idx = 0
     total = len(raw_argv)
     while idx < total:
         token = raw_argv[idx]
         if token == "--":
+            if idx + 1 < total:
+                has_error = True
             break
-        if token in option_map:
-            dest = option_map[token]
+        if token in ("-h", "--help"):
+            saw_help = True
+            idx += 1
+            continue
+        if token in _CLI_VALUE_OPTIONS:
+            dest = _CLI_VALUE_OPTIONS[token]
             if idx + 1 < total and not _is_option_like_token(
-                raw_argv[idx + 1], option_map
+                raw_argv[idx + 1], _CLI_VALUE_OPTIONS
             ):
                 val = raw_argv[idx + 1]
                 if dest == "config":
                     if not val.strip():
                         config_dangling = True
                         found["config"] = None
+                        has_error = True
                     elif not config_dangling:
                         found["config"] = val
                 else:
                     found[dest] = val
                 idx += 2
                 continue
+            has_error = True
             if dest == "config":
                 config_dangling = True
                 found["config"] = None
             idx += 1
             continue
-        for flag, dest in option_map.items():
+        matched_eq = False
+        for flag, dest in _CLI_VALUE_OPTIONS.items():
             prefix = flag + "="
             if token.startswith(prefix):
+                matched_eq = True
                 val = token[len(prefix) :]
                 if dest == "config":
                     if not val.strip():
                         config_dangling = True
                         found["config"] = None
+                        has_error = True
                     elif not config_dangling:
                         found["config"] = val
                 else:
                     found[dest] = val
                 break
+        if not matched_eq:
+            has_error = True
         idx += 1
 
     if config_dangling:
         found["config"] = None
-    found["config_dangling"] = config_dangling
+    return _CliArgvScan(
+        found=found,
+        config_dangling=config_dangling,
+        saw_help=saw_help,
+        has_error=has_error,
+    )
 
-    raw_hint = event_hint if event_hint is not None else found["event"]
+
+def is_clean_hook_help_request(raw_argv: Sequence[str]) -> bool:
+    """Return True iff ``raw_argv`` requests ``-h``/``--help`` with zero CLI option errors (R11-B1)."""
+    scan = _scan_cli_argv(raw_argv)
+    return bool(scan.saw_help and not scan.has_error)
+
+
+def _extract_pre_parse_hints(
+    raw_argv: Sequence[str], *, event_hint: str | None = None
+) -> tuple[str, argparse.Namespace]:
+    """Scan ``raw_argv`` before argparse runs so errors and malformed help fail closed (F-25 / R9-B1 / R11-B1)."""
+    scan = _scan_cli_argv(raw_argv)
+    ns_dict: dict[str, Any] = dict(scan.found)
+    ns_dict["config_dangling"] = scan.config_dangling
+    ns_dict["saw_help"] = scan.saw_help
+    ns_dict["has_error"] = scan.has_error
+
+    raw_hint = event_hint if event_hint is not None else scan.found["event"]
     resolved_hint = (
         raw_hint.strip() if isinstance(raw_hint, str) and raw_hint.strip() else ""
     )
-    return resolved_hint, argparse.Namespace(**found)
+    return resolved_hint, argparse.Namespace(**ns_dict)
 
 
 def _peek_event_hint_from_stdin(
@@ -4876,12 +4926,18 @@ def _emit_pretooluse_stdin_failure(
         config = _load_effective_config(args)
     except Exception as exc:  # noqa: BLE001 -- fail closed on any config/recursion error
         _stderr_log(err_stream, f"pact-antigravity: configuration error: {exc}")
+        exc_text = str(exc)
+        reason_text = (
+            f"PACT harness unavailable: {reason_detail}"
+            if exc_text == reason_detail
+            else f"PACT harness unavailable: {reason_detail} ({exc_text})"
+        )
         _write_json_line(
             out_stream,
             {
                 "decision": "deny",
                 "reason": _sanitize_reason(
-                    f"PACT harness unavailable: {reason_detail} ({exc})",
+                    reason_text,
                     fallback="PACT harness unavailable.",
                 ),
             },
@@ -4928,6 +4984,30 @@ def run_cli_hook(
     pre_event_hint, pre_hint_ns = _extract_pre_parse_hints(
         raw_argv, event_hint=event_hint
     )
+
+    if pre_hint_ns.config_dangling or (pre_hint_ns.saw_help and pre_hint_ns.has_error):
+        detail = (
+            "missing or empty --config path"
+            if pre_hint_ns.config_dangling
+            else "invalid hook arguments"
+        )
+        _stderr_log(err_stream, f"pact-antigravity: {detail}")
+        effective_pre_event = pre_event_hint
+        if effective_pre_event not in _CLI_EVENT_HINTS:
+            peeked_event = _peek_event_hint_from_stdin(
+                in_stream, stdin_explicit=stdin is not None
+            )
+            if peeked_event:
+                effective_pre_event = peeked_event
+        if effective_pre_event == "PreToolUse":
+            return _emit_pretooluse_stdin_failure(
+                pre_hint_ns,
+                detail,
+                out_stream=out_stream,
+                err_stream=err_stream,
+            )
+        _write_json_line(out_stream, _empty_response_for(effective_pre_event))
+        return 0
 
     parser = _build_cli_parser(out_stream=out_stream, err_stream=err_stream)
     try:
@@ -5202,6 +5282,7 @@ __all__ = [
     "ensure_team",
     "handle_hook_payload",
     "harness_state_dir",
+    "is_clean_hook_help_request",
     "load_bridge_config",
     "mode_of",
     "parse_bridge_config",

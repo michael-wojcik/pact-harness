@@ -3284,12 +3284,46 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"Python {python.runtime.version_text} is above the certified 3.12; upstream CI does not cover it"
         )
 
+    raw_cli_state_root = getattr(args, "state_root", None)
+    cli_state_root: Path | None = None
+    if raw_cli_state_root is not None:
+        raw_sr_text = str(raw_cli_state_root)
+        invalid_state_root_err: str | None = None
+        if _has_unsafe_path_controls(raw_sr_text):
+            invalid_state_root_err = (
+                "invalid_state_root: --state-root must not contain NUL or control/bidi "
+                f"characters: {_forge_display_text(raw_sr_text)}"
+            )
+        elif not raw_sr_text.strip():
+            invalid_state_root_err = (
+                "invalid_state_root: --state-root must be a non-empty path"
+            )
+        if invalid_state_root_err is not None:
+            early_errors = [*errors, invalid_state_root_err]
+            if args.json:
+                early_payload = {
+                    "harness": __version__,
+                    "contract": CONTRACT_VERSION,
+                    "adapter": adapter,
+                    "adapter_implemented": implemented,
+                    "available_adapters": list(available_adapters()),
+                    "tier": tier.value,
+                    "state_root": {
+                        "path": _sanitize_path_display(raw_sr_text, bound=512),
+                        "source": "--state-root",
+                    },
+                    "antigravity_plugin": None,
+                    "errors": early_errors,
+                    "warnings": warnings,
+                    "notes": notes,
+                }
+                print(json.dumps(early_payload, indent=2, sort_keys=True))
+            else:
+                print(f"pact: {invalid_state_root_err}", file=sys.stderr)
+            return EXIT_PROBLEM
+        cli_state_root = Path(raw_sr_text.strip()).expanduser()
+
     state = resolve_state_root(adapter=adapter)
-    cli_state_root = (
-        Path(args.state_root).expanduser()
-        if getattr(args, "state_root", None)
-        else None
-    )
     effective_state = (
         StateRoot(path=cli_state_root, source="--state-root")
         if cli_state_root is not None
@@ -4420,6 +4454,13 @@ def _validate_antigravity_cli_path(
     text = raw_text.strip()
     if not text:
         return None, f"{field_name} must be a non-empty path"
+    if raw_text != text:
+        raw_expanded = Path(raw_text).expanduser()
+        if raw_expanded.is_symlink():
+            return (
+                None,
+                f"{field_name} must not be a symlink: {_forge_display_text(raw_text)}",
+            )
     raw_parts = re.split(r"[/\\]", text)
     if ".." in raw_parts:
         return (
@@ -4458,10 +4499,22 @@ def _validate_antigravity_cli_path(
     return norm_path, None
 
 
+@dataclass(frozen=True)
+class _NormalizedAntigravityInstallArgs:
+    """Validated and normalized CLI paths/options for Antigravity install (R11-B3)."""
+
+    scope: str
+    antigravity_home: Path | None
+    target: Path | None
+    plugin_root: Path | None
+    state_root: Path | None
+    python: str | None
+
+
 def _preflight_antigravity_install_args(
     args: argparse.Namespace,
-) -> tuple[Path | None, str | None]:
-    """Validate Antigravity install options and paths BEFORE ``ensure_venv`` runs (R4-C2/R4-C5/R5-S2)."""
+) -> tuple[_NormalizedAntigravityInstallArgs | None, str | None]:
+    """Validate and normalize Antigravity install options and paths BEFORE ``ensure_venv`` runs (R4-C2/R4-C5/R5-S2/R11-B3)."""
     from .install.antigravity import (
         _MODES,
         _VALID_ROLES,
@@ -4489,10 +4542,12 @@ def _preflight_antigravity_install_args(
             return None, str(exc)
 
     scope = getattr(args, "scope", "global")
+    normalized_agy_home: Path | None = None
+    normalized_target: Path | None = None
     if scope == "global":
         raw_agy_home = getattr(args, "antigravity_home", None)
         if raw_agy_home is not None:
-            _, home_err = _validate_antigravity_cli_path(
+            normalized_agy_home, home_err = _validate_antigravity_cli_path(
                 raw_agy_home,
                 "--antigravity-home",
                 leaf_parts=("plugins", PLUGIN_NAME),
@@ -4507,10 +4562,9 @@ def _preflight_antigravity_install_args(
                     "ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
                     f"{_forge_display_text(raw_env_agy_home)}",
                 )
-            env_agy_home = raw_env_agy_home.strip()
-            if env_agy_home:
-                _, env_err = _validate_antigravity_cli_path(
-                    env_agy_home,
+            if raw_env_agy_home.strip():
+                normalized_agy_home, env_err = _validate_antigravity_cli_path(
+                    raw_env_agy_home,
                     "ANTIGRAVITY_CONFIG_DIR",
                     leaf_parts=("plugins", PLUGIN_NAME),
                 )
@@ -4519,7 +4573,7 @@ def _preflight_antigravity_install_args(
     elif scope == "workspace":
         raw_target = getattr(args, "target", None)
         target_arg = "." if raw_target is None else raw_target
-        _, target_err = _validate_antigravity_cli_path(
+        normalized_target, target_err = _validate_antigravity_cli_path(
             target_arg,
             "--target",
             leaf_parts=(".agents", "plugins", PLUGIN_NAME),
@@ -4527,6 +4581,7 @@ def _preflight_antigravity_install_args(
         if target_err is not None:
             return None, target_err
 
+    normalized_python: str | None = None
     raw_python = getattr(args, "python", None)
     if raw_python is not None:
         raw_py_text = str(raw_python)
@@ -4536,9 +4591,12 @@ def _preflight_antigravity_install_args(
                 "--python must not contain NUL or control/bidi characters: "
                 f"{_forge_display_text(raw_py_text)}",
             )
-        if not raw_py_text.strip():
+        stripped_py = raw_py_text.strip()
+        if not stripped_py:
             return None, "--python must be a non-empty executable path"
+        normalized_python = stripped_py
 
+    normalized_plugin_root: Path | None = None
     raw_plugin_root = getattr(args, "plugin_root", None)
     if raw_plugin_root is not None:
         norm_plugin, plugin_err = _validate_antigravity_cli_path(
@@ -4554,6 +4612,7 @@ def _preflight_antigravity_install_args(
                 None,
                 f"--plugin-root {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
             )
+        normalized_plugin_root = resolved_plugin
 
     normalized_state_root: Path | None = None
     raw_state_root = getattr(args, "state_root", None)
@@ -4568,137 +4627,55 @@ def _preflight_antigravity_install_args(
                 f"stateRoot {normalized_state_root} exists and is not a directory",
             )
 
-    return normalized_state_root, None
+    return (
+        _NormalizedAntigravityInstallArgs(
+            scope=scope,
+            antigravity_home=normalized_agy_home,
+            target=normalized_target,
+            plugin_root=normalized_plugin_root,
+            state_root=normalized_state_root,
+            python=normalized_python,
+        ),
+        None,
+    )
 
 
 def _preflight_antigravity_venv_state(
     args: argparse.Namespace,
     *,
-    explicit_state_root: Path | None,
+    normalized: _NormalizedAntigravityInstallArgs,
 ) -> tuple[Path | None, str | None]:
-    """Validate destination/preserved config and resolve the venv state root BEFORE ``ensure_venv`` runs (R10-S1)."""
+    """Validate destination/preserved config via ``preflight_install_destination`` and resolve venv state root BEFORE ``ensure_venv`` runs (R10-S1/R11-S2)."""
     from .install.antigravity import (
-        CONFIG_NAME,
-        DEFAULT_ENFORCE_GATES,
-        MANIFEST_NAME,
         AntigravityInstallError,
-        _assert_contained_destination,
         _assert_non_symlink_config_path,
-        _assert_not_symlink,
-        _known_gate_ids,
-        _normalize_config_path,
-        _normalize_enforce_gates,
-        _parse_preserved_config,
-        _read_and_validate_manifest,
-        _read_existing_config,
-        _resolve_base_and_destination,
-        _validate_known_enforce_gates,
+        preflight_install_destination,
     )
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
+    plugin_root = (
+        normalized.plugin_root
+        if normalized.plugin_root is not None
+        else _plugin_root_from(None)
+    )
     if plugin_root is None:
         return None, "plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
 
-    scope = getattr(args, "scope", "global")
-    raw_target = getattr(args, "target", None)
-    effective_target = (raw_target or ".") if scope == "workspace" else None
-    antigravity_home = (
-        Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
-    )
-    reset = bool(getattr(args, "reset", False))
-    enforce_gates = getattr(args, "enforce_gate", None)
-
-    preserved_state_root: Path | None = None
     try:
-        known_gate_ids = _known_gate_ids()
-        if enforce_gates is not None:
-            normalized_gates = _normalize_enforce_gates(enforce_gates)
-            _validate_known_enforce_gates(
-                normalized_gates, known_gate_ids=known_gate_ids
-            )
-
-        base, destination, rel_parts = _resolve_base_and_destination(
-            scope=scope,
-            target=effective_target,
-            antigravity_home=antigravity_home,
+        preserved_state_root = preflight_install_destination(
+            scope=normalized.scope,
+            target=normalized.target,
+            antigravity_home=normalized.antigravity_home,
+            reset=bool(getattr(args, "reset", False)),
+            enforce_gates=getattr(args, "enforce_gate", None),
+            explicit_state_root=normalized.state_root,
+            include_mcp=not getattr(args, "no_mcp", False),
+            include_skills=not getattr(args, "no_skills", False),
         )
-        if base.exists() and not base.is_dir():
-            return None, f"{base} exists and is not a directory"
-        destination = _assert_contained_destination(base, rel_parts, action="install")
-
-        manifest_path = destination / MANIFEST_NAME
-        _assert_not_symlink(manifest_path, "manifest")
-        if manifest_path.exists():
-            _read_and_validate_manifest(manifest_path, expected_scope=scope)
-        elif destination.exists() and any(destination.iterdir()):
-            return (
-                None,
-                f"{destination} is not empty and has no {MANIFEST_NAME}; "
-                "refusing to overwrite a directory this installer does not own",
-            )
-
-        config_path = destination / CONFIG_NAME
-        _assert_not_symlink(config_path, "config")
-        if scope == "global" and not reset and config_path.exists():
-            preserved_hint = (
-                "; run `pact install antigravity --reset` to restore the defaults"
-            )
-            existing_raw = _read_existing_config(config_path)
-            (
-                _existing_mode,
-                existing_enforce,
-                existing_gates,
-                _existing_role,
-                existing_state_root,
-                existing_warm_socket,
-                _existing_python,
-                _existing_warm_worker,
-            ) = _parse_preserved_config(
-                existing_raw,
-                config_path,
-                default_enforce_gates=tuple(DEFAULT_ENFORCE_GATES),
-            )
-            if explicit_state_root is None and existing_state_root is not None:
-                preserved_state_root = _normalize_config_path(
-                    existing_state_root,
-                    "stateRoot",
-                    hint=preserved_hint,
-                )
-                if preserved_state_root.exists() and not preserved_state_root.is_dir():
-                    return (
-                        None,
-                        f"preserved stateRoot {preserved_state_root} is not a directory"
-                        f"{preserved_hint}",
-                    )
-            if existing_warm_socket is not None:
-                norm_warm = _normalize_config_path(
-                    existing_warm_socket,
-                    "warmSocket",
-                    hint=preserved_hint,
-                )
-                if norm_warm.exists() and norm_warm.is_dir():
-                    return (
-                        None,
-                        f"preserved warmSocket {norm_warm} is a directory"
-                        f"{preserved_hint}",
-                    )
-            if enforce_gates is None and existing_enforce:
-                _validate_known_enforce_gates(
-                    existing_enforce,
-                    known_gate_ids=known_gate_ids,
-                    hint=preserved_hint,
-                )
-            if existing_gates:
-                _validate_known_enforce_gates(
-                    sorted(existing_gates),
-                    known_gate_ids=known_gate_ids,
-                    hint=preserved_hint,
-                )
     except (AntigravityInstallError, OSError) as exc:
         return None, str(exc)
 
-    if explicit_state_root is not None:
-        return explicit_state_root, None
+    if normalized.state_root is not None:
+        return normalized.state_root, None
     if preserved_state_root is not None:
         return preserved_state_root, None
 
@@ -4719,48 +4696,47 @@ def _preflight_antigravity_venv_state(
 
 
 def _cmd_install_antigravity(
-    args: argparse.Namespace, *, state_root: Path | None = None
+    args: argparse.Namespace,
+    *,
+    normalized: _NormalizedAntigravityInstallArgs | None = None,
 ) -> int:
     """Install or update PACT as a native Antigravity plugin."""
     from .install.antigravity import AntigravityInstallError, install_antigravity
 
-    scope_error = _validate_antigravity_scope_args(args, verb="install")
-    if scope_error is not None:
-        return scope_error
+    if normalized is None:
+        scope_error = _validate_antigravity_scope_args(args, verb="install")
+        if scope_error is not None:
+            return scope_error
+        normalized, preflight_err = _preflight_antigravity_install_args(args)
+        if preflight_err is not None or normalized is None:
+            print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
+            return EXIT_PROBLEM
 
-    preflight_state_root, preflight_err = _preflight_antigravity_install_args(args)
-    if preflight_err is not None:
-        print(f"pact: {preflight_err}", file=sys.stderr)
-        return EXIT_PROBLEM
-
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
+    plugin_root = (
+        normalized.plugin_root
+        if normalized.plugin_root is not None
+        else _plugin_root_from(None)
+    )
     if plugin_root is None:
         print(
             "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
             file=sys.stderr,
         )
         return EXIT_PROBLEM
-    scope = getattr(args, "scope", "global")
-    raw_target = getattr(args, "target", None)
-    effective_target = (raw_target or ".") if scope == "workspace" else None
-    antigravity_home = (
-        Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
-    )
-    resolved_state_root = state_root if state_root is not None else preflight_state_root
     try:
         result = install_antigravity(
             plugin_root,
-            scope=scope,
-            target=effective_target,
-            antigravity_home=antigravity_home,
+            scope=normalized.scope,
+            target=normalized.target,
+            antigravity_home=normalized.antigravity_home,
             mode=getattr(args, "mode", None),
             enforce_gates=getattr(args, "enforce_gate", None),
             default_role=getattr(args, "role", None),
             reset=getattr(args, "reset", False),
             include_mcp=not getattr(args, "no_mcp", False),
             include_skills=not getattr(args, "no_skills", False),
-            python=getattr(args, "python", None),
-            state_root=resolved_state_root,
+            python=normalized.python,
+            state_root=normalized.state_root,
         )
     except (AntigravityInstallError, PactHarnessError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
@@ -4775,7 +4751,21 @@ def _cmd_install_antigravity(
     print(f"rules       : {result.rules_path}")
     print(f"mcp         : {result.mcp_config_path or 'disabled (--no-mcp)'}")
     print(f"mode        : {result.mode}")
-    print(f"enforcing   : {', '.join(result.enforce_gates) or 'nothing'}")
+    if result.mode == "enforce":
+        non_enforced = [
+            f"{gate}={gate_mode}"
+            for gate, gate_mode in sorted(result.gates.items())
+            if gate_mode in ("shadow", "off")
+        ]
+        if non_enforced:
+            enforcing_text = f"all matrix gates except {', '.join(non_enforced)}"
+        else:
+            enforcing_text = "all matrix gates"
+    elif result.mode == "off":
+        enforcing_text = "nothing"
+    else:
+        enforcing_text = ", ".join(result.enforce_gates) or "nothing"
+    print(f"enforcing   : {enforcing_text}")
     if result.gates:
         gates_text = ", ".join(
             f"{gate}={gate_mode}" for gate, gate_mode in sorted(result.gates.items())
@@ -4807,18 +4797,60 @@ def _cmd_install_antigravity(
 
 def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
     """Remove a native Antigravity plugin installed by this harness."""
-    from .install.antigravity import AntigravityInstallError, uninstall_antigravity
+    from .install.antigravity import (
+        PLUGIN_NAME,
+        AntigravityInstallError,
+        uninstall_antigravity,
+    )
 
     scope_error = _validate_antigravity_scope_args(args, verb="uninstall")
     if scope_error is not None:
         return scope_error
 
     scope = getattr(args, "scope", "global")
-    raw_target = getattr(args, "target", None)
-    effective_target = (raw_target or ".") if scope == "workspace" else None
-    antigravity_home = (
-        Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
-    )
+    effective_target: Path | None = None
+    antigravity_home: Path | None = None
+    if scope == "global":
+        raw_agy_home = getattr(args, "antigravity_home", None)
+        if raw_agy_home is not None:
+            antigravity_home, home_err = _validate_antigravity_cli_path(
+                raw_agy_home,
+                "--antigravity-home",
+                leaf_parts=("plugins", PLUGIN_NAME),
+            )
+            if home_err is not None:
+                print(f"pact: {home_err}", file=sys.stderr)
+                return EXIT_PROBLEM
+        else:
+            raw_env_agy_home = os.environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+            if _has_unsafe_path_controls(raw_env_agy_home):
+                print(
+                    "pact: ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
+                    f"{_forge_display_text(raw_env_agy_home)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            if raw_env_agy_home.strip():
+                antigravity_home, env_err = _validate_antigravity_cli_path(
+                    raw_env_agy_home,
+                    "ANTIGRAVITY_CONFIG_DIR",
+                    leaf_parts=("plugins", PLUGIN_NAME),
+                )
+                if env_err is not None:
+                    print(f"pact: {env_err}", file=sys.stderr)
+                    return EXIT_PROBLEM
+    elif scope == "workspace":
+        raw_target = getattr(args, "target", None)
+        target_arg = "." if raw_target is None else raw_target
+        effective_target, target_err = _validate_antigravity_cli_path(
+            target_arg,
+            "--target",
+            leaf_parts=(".agents", "plugins", PLUGIN_NAME),
+        )
+        if target_err is not None:
+            print(f"pact: {target_err}", file=sys.stderr)
+            return EXIT_PROBLEM
+
     try:
         result = uninstall_antigravity(
             scope=scope,
@@ -4843,19 +4875,19 @@ def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
     from .install.dsh import InstallError, install_dsh, is_gui_profile
 
-    normalized_ag_state_root: Path | None = None
+    normalized_ag_args: _NormalizedAntigravityInstallArgs | None = None
     ag_venv_state_root: Path | None = None
     if args.platform == "antigravity":
         scope_error = _validate_antigravity_scope_args(args, verb="install")
         if scope_error is not None:
             return scope_error
-        normalized_ag_state_root, preflight_err = _preflight_antigravity_install_args(args)
-        if preflight_err is not None:
-            print(f"pact: {preflight_err}", file=sys.stderr)
+        normalized_ag_args, preflight_err = _preflight_antigravity_install_args(args)
+        if preflight_err is not None or normalized_ag_args is None:
+            print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
             return EXIT_PROBLEM
         if getattr(args, "venv", False):
             ag_venv_state_root, venv_preflight_err = _preflight_antigravity_venv_state(
-                args, explicit_state_root=normalized_ag_state_root
+                args, normalized=normalized_ag_args
             )
             if venv_preflight_err is not None:
                 print(f"pact: {venv_preflight_err}", file=sys.stderr)
@@ -4880,7 +4912,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         print(line, file=sys.stderr if args.json else sys.stdout)
 
     if args.platform == "antigravity":
-        return _cmd_install_antigravity(args, state_root=normalized_ag_state_root)
+        return _cmd_install_antigravity(args, normalized=normalized_ag_args)
     if args.platform == "generic":
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
@@ -6598,7 +6630,9 @@ def build_parser() -> argparse.ArgumentParser:
     antigravity = subparsers.add_parser("antigravity", help="Antigravity platform hook bridge")
     antigravity_actions = antigravity.add_subparsers(dest="action", required=True)
     antigravity_hook = antigravity_actions.add_parser(
-        "hook", help="evaluate one Antigravity lifecycle hook payload from stdin"
+        "hook",
+        help="evaluate one Antigravity lifecycle hook payload from stdin",
+        allow_abbrev=False,
     )
     antigravity_hook.add_argument("--config", metavar="FILE", help="path to pact-config.json")
     antigravity_hook.add_argument("--plugin-root", metavar="DIR", help="vendored PACT tree")
@@ -6615,48 +6649,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_ANTIGRAVITY_HOOK_VALUE_FLAGS: frozenset[str] = frozenset(
-    {
-        "--config",
-        "--plugin-root",
-        "--state-root",
-        "--python",
-        "--warm-socket",
-        "--event",
-    }
-)
-
-
 def _is_antigravity_hook_help_request(hook_args: Sequence[str]) -> bool:
-    """Return True iff ``hook_args`` contains a genuine ``-h``/``--help`` before ``--`` (R10-B1).
+    """Return True iff ``hook_args`` requests ``-h``/``--help`` with zero CLI option errors (R11-B1)."""
+    from .adapters.antigravity_bridge import is_clean_hook_help_request
 
-    Dangling value-taking options (e.g. ``--config -h`` or ``--config --help``)
-    and blank ``--config`` tokens (``--config=``, ``--config ""``, ``--config "   "``)
-    preceding ``--help`` return False so ``cli.main()`` forwards ``hook_args``
-    verbatim to ``run_cli_hook()`` for sticky fail-closed handling.
-    """
-    idx = 0
-    total = len(hook_args)
-    while idx < total:
-        token = hook_args[idx]
-        if token == "--":
-            return False
-        if token in ("-h", "--help"):
-            return True
-        if token.startswith("--config="):
-            if not token[len("--config=") :].strip():
-                return False
-            idx += 1
-            continue
-        if token in _ANTIGRAVITY_HOOK_VALUE_FLAGS:
-            if idx + 1 >= total or hook_args[idx + 1].startswith("-"):
-                return False
-            if token == "--config" and not hook_args[idx + 1].strip():
-                return False
-            idx += 2
-            continue
-        idx += 1
-    return False
+    return is_clean_hook_help_request(hook_args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -6671,9 +6668,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         hook_args = arguments[2:]
         if not _is_antigravity_hook_help_request(hook_args):
-            # R10-B1: forward verbatim to run_cli_hook() without lossy
+            # R10-B1 / R11-B1: forward verbatim to run_cli_hook() without lossy
             # build_parser().parse_args() re-parsing so sticky blank/dangling
-            # --config and fail-closed PreToolUse handling cannot drift.
+            # --config, bogus flags with --help, and fail-closed PreToolUse
+            # handling share one single source of truth.
             from .adapters.antigravity_bridge import run_cli_hook
 
             return int(run_cli_hook(hook_args))

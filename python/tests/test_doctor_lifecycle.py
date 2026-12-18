@@ -778,4 +778,3 @@ def test_doctor_reports_stale_antigravity_warm_worker(
         item.startswith("stale_worker:") for item in payload["worker_identity"]["findings"]
     )
     assert any(item.startswith("stale_worker:") for item in payload["warnings"])
-

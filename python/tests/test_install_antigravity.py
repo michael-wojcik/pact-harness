@@ -35,6 +35,7 @@ from pact_harness.install.antigravity import (
     _tools_for_persona,
     _validate_known_enforce_gates,
     _validate_safe_entry_name,
+    preflight_install_destination,
 )
 from pact_harness.playbook.compile import split_frontmatter
 from pact_harness.playbook.model import Command, Persona
@@ -4309,6 +4310,21 @@ def test_r10_b2_sec_r10_b1_four_path_fail_closed_equivalence_matrix(
         ("mode_off_valid_allow", ["--event", "PreToolUse", "--config", str(off_cfg), "--unknown"], pretool_stdin, "allow"),
         ("stop_explicit_allow", ["--event", "Stop", "--config", str(enf_cfg), "--unknown"], stop_stdin, "allow"),
         ("stop_inferred_allow", ["--config", str(enf_cfg), "--unknown"], stop_stdin, "allow"),
+        # R11-B1: --help / -h with malformed flags, post-'--' --help, and abbreviated --conf= across ALL 4 paths
+        ("r11_b1_empty_config_eq_help", ["--config=", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_empty_config_space_help", ["--config", "", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_ws_config_space_help", ["--config", "   ", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_empty_config_eq_event_help", ["--config=", "--event", "PreToolUse", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_sticky_empty_before_off_event_help", ["--config=", "--config", str(off_cfg), "--event", "PreToolUse", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_event_empty_config_eq_short_h", ["--event", "PreToolUse", "--config=", "-h"], pretool_stdin, "deny"),
+        ("r11_b1_event_bogus_help", ["--event", "PreToolUse", "--bogus", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_event_post_double_dash_help", ["--event", "PreToolUse", "--", "--help"], pretool_stdin, "deny"),
+        ("r11_b1_abbreviated_conf_eq_off", [f"--conf={off_cfg}", "--event", "PreToolUse"], pretool_stdin, "deny"),
+        # R11-B1: Stop strict {"decision": "allow"} across all 4 paths on malformed/help invocations
+        ("r11_b1_stop_inferred_empty_config_help", ["--config=", "--help"], stop_stdin, "allow"),
+        ("r11_b1_stop_inferred_bogus_help", ["--bogus", "--help"], stop_stdin, "allow"),
+        ("r11_b1_stop_explicit_empty_config_help", ["--event", "Stop", "--config=", "--help"], stop_stdin, "allow"),
+        ("r11_b1_stop_explicit_bogus_help", ["--event", "Stop", "--bogus", "--help"], stop_stdin, "allow"),
     ]
 
     for label, case_argv, stdin_text, expected_decision in vectors:
@@ -4329,10 +4345,369 @@ def test_r10_b2_sec_r10_b1_four_path_fail_closed_equivalence_matrix(
                 assert payload == {"decision": "allow"}, (label, path_name, payload)
 
 
+def test_r11_b2_b3_rejects_empty_traversal_symlink_and_nondir_base_while_preserving_parent_mounts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R11-B2 & R11-B3: reject empty/whitespace/'..' paths and direct symlink/non-dir base across install/uninstall while preserving '.' and R5-S2 symlinked parent mounts."""
+    source = pin_plugin_root()
+
+    # 1) Reject empty/whitespace and '..' traversal on explicit antigravity_home and target
+    for bad_empty in ("", "   "):
+        with pytest.raises(AntigravityInstallError, match="non-empty"):
+            install_antigravity(source, scope="global", antigravity_home=bad_empty)
+        with pytest.raises(AntigravityInstallError, match="non-empty"):
+            uninstall_antigravity(scope="global", antigravity_home=bad_empty)
+        with pytest.raises(AntigravityInstallError, match="non-empty"):
+            install_antigravity(source, scope="workspace", target=bad_empty)
+        with pytest.raises(AntigravityInstallError, match="non-empty"):
+            uninstall_antigravity(scope="workspace", target=bad_empty)
+
+    for bad_trav in ("../escape", "/tmp/a/../b", Path("../escape")):
+        with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+            install_antigravity(source, scope="global", antigravity_home=bad_trav)
+        with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+            uninstall_antigravity(scope="global", antigravity_home=bad_trav)
+        with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+            install_antigravity(source, scope="workspace", target=bad_trav)
+        with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+            uninstall_antigravity(scope="workspace", target=bad_trav)
+
+    # ANTIGRAVITY_CONFIG_DIR rejects '..' while empty env still falls back to default home
+    with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+        resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "../escape"}, home=tmp_path)
+    assert resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": ""}, home=tmp_path) == (
+        tmp_path / ".gemini" / "config"
+    )
+
+    # Single '.' remains valid for workspace target (docs/platforms/antigravity.md --target .)
+    ws_dot = tmp_path / "ws-dot"
+    ws_dot.mkdir()
+    monkeypatch.chdir(ws_dot)
+    dot_res = install_antigravity(
+        source, scope="workspace", target=".", include_mcp=False, include_skills=False
+    )
+    assert dot_res.plugin_dir.resolve() == (ws_dot / ".agents" / "plugins" / PLUGIN_NAME).resolve()
+    assert uninstall_antigravity(scope="workspace", target=".").removed is True
+
+    # 2) Direct symlink or regular file at base is refused on BOTH install and uninstall
+    outside_global = tmp_path / "outside-global"
+    install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=outside_global,
+        include_mcp=False,
+        include_skills=False,
+    )
+    sym_home = tmp_path / "sym-agy-home"
+    sym_home.symlink_to(outside_global, target_is_directory=True)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        install_antigravity(source, scope="global", antigravity_home=sym_home)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        uninstall_antigravity(scope="global", antigravity_home=sym_home)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        install_antigravity(
+            source,
+            scope="global",
+            env={"ANTIGRAVITY_CONFIG_DIR": str(sym_home)},
+            home=tmp_path,
+        )
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        uninstall_antigravity(
+            scope="global",
+            env={"ANTIGRAVITY_CONFIG_DIR": str(sym_home)},
+            home=tmp_path,
+        )
+    # Victim install behind symlink remained completely untouched
+    assert (outside_global / "plugins" / PLUGIN_NAME / MANIFEST_NAME).is_file()
+
+    outside_ws = tmp_path / "outside-ws"
+    outside_ws.mkdir()
+    install_antigravity(
+        source,
+        scope="workspace",
+        target=outside_ws,
+        include_mcp=False,
+        include_skills=False,
+    )
+    sym_ws = tmp_path / "sym-ws"
+    sym_ws.symlink_to(outside_ws, target_is_directory=True)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        install_antigravity(source, scope="workspace", target=sym_ws)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        uninstall_antigravity(scope="workspace", target=sym_ws)
+    assert (outside_ws / ".agents" / "plugins" / PLUGIN_NAME / MANIFEST_NAME).is_file()
+
+    file_base = tmp_path / "file-base"
+    file_base.write_text("not a dir\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not a directory"):
+        install_antigravity(source, scope="global", antigravity_home=file_base)
+    with pytest.raises(AntigravityInstallError, match="not a directory"):
+        uninstall_antigravity(scope="global", antigravity_home=file_base)
+    with pytest.raises(AntigravityInstallError, match="not a directory"):
+        install_antigravity(source, scope="workspace", target=file_base)
+    with pytest.raises(AntigravityInstallError, match="not a directory"):
+        uninstall_antigravity(scope="workspace", target=file_base)
+
+    # 3) R5-S2 preservation: symlinked parent mount (/mount_link/repo where leaf is real) succeeds
+    real_mount = tmp_path / "real-mount-r11"
+    (real_mount / "repo").mkdir(parents=True)
+    (real_mount / "agy-cfg").mkdir(parents=True)
+    mount_link = tmp_path / "mount-link-r11"
+    mount_link.symlink_to(real_mount, target_is_directory=True)
+
+    ws_mount = install_antigravity(
+        source,
+        scope="workspace",
+        target=mount_link / "repo",
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert ws_mount.plugin_dir.is_dir()
+    assert uninstall_antigravity(scope="workspace", target=mount_link / "repo").removed is True
+
+    g_mount = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=mount_link / "agy-cfg",
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert g_mount.plugin_dir.is_dir()
+    assert uninstall_antigravity(scope="global", antigravity_home=mount_link / "agy-cfg").removed is True
 
 
+def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_collisions(
+    tmp_path: Path,
+) -> None:
+    """R11-S2: preflight_install_destination performs zero writes and catches manifest, subdir/file collision, and preserved config errors."""
+    import shutil
+
+    source = pin_plugin_root()
+
+    # 1) Fresh absent destination -> returns None with ZERO filesystem writes
+    fresh_home = tmp_path / "fresh-preflight"
+    assert preflight_install_destination(scope="global", antigravity_home=fresh_home) is None
+    assert not fresh_home.exists()
+
+    # 2) Unknown enforce_gates refused before anything else
+    with pytest.raises(AntigravityInstallError, match='unknown gate "bogus_gate"'):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=fresh_home,
+            enforce_gates=("bogus_gate",),
+        )
+    assert not fresh_home.exists()
+
+    # 3) Non-empty foreign destination without manifest refused
+    foreign_home = tmp_path / "foreign-home"
+    foreign_dest = foreign_home / "plugins" / PLUGIN_NAME
+    foreign_dest.mkdir(parents=True)
+    (foreign_dest / "stranger.txt").write_text("user data\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not empty"):
+        preflight_install_destination(scope="global", antigravity_home=foreign_home)
+
+    # 4) Planted regular-file collisions on EVERY generated subdir and dir/symlink collisions on generated files
+    base_home = tmp_path / "collision-home"
+    installed = install_antigravity(source, scope="global", antigravity_home=base_home)
+    plugin_dir = installed.plugin_dir
+
+    for subdir_name in ("assets", "scripts", "rules", "protocols", "reference", "agents", "skills"):
+        col_home = tmp_path / f"col-dir-{subdir_name}"
+        shutil.copytree(base_home, col_home)
+        target_sub = col_home / "plugins" / PLUGIN_NAME / subdir_name
+        if target_sub.exists():
+            shutil.rmtree(target_sub)
+        target_sub.write_text("blocking file\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match="not a directory"):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=col_home,
+                include_mcp=False,
+                include_skills=False,
+            )
+
+    for rel_file in (
+        "plugin.json",
+        "hooks.json",
+        CONFIG_NAME,
+        "mcp_config.json",
+        "assets/logo.svg",
+        "scripts/pact-hook.py",
+        "rules/AGENTS.md",
+    ):
+        col_home = tmp_path / f"col-file-{rel_file.replace('/', '_')}"
+        shutil.copytree(base_home, col_home)
+        target_file = col_home / "plugins" / PLUGIN_NAME / rel_file
+        if target_file.exists():
+            target_file.unlink()
+        target_file.mkdir(parents=True)
+        with pytest.raises(AntigravityInstallError, match="is a directory"):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=col_home,
+                include_mcp=False,
+                include_skills=False,
+            )
+
+    # 5) Preserved global config: returns validated stateRoot, rejects bad preserved stateRoot/warmSocket/gates/enforceGates until reset=True
+    pinned_state = tmp_path / "preflight-state"
+    pinned_state.mkdir()
+    state_home = tmp_path / "state-preflight-home"
+    st_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=state_home,
+        state_root=pinned_state,
+    )
+    assert (
+        preflight_install_destination(scope="global", antigravity_home=state_home)
+        == pinned_state
+    )
+    assert (
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=state_home,
+            explicit_state_root=tmp_path / "override",
+        )
+        is None
+    )
+    assert (
+        preflight_install_destination(
+            scope="global", antigravity_home=state_home, reset=True
+        )
+        is None
+    )
+
+    cfg = json.loads(st_res.config_path.read_text(encoding="utf-8"))
+    for mutation, pattern in (
+        ({"mode": "off", "enforceGates": ["bogus_gate"]}, r'unknown gate "bogus_gate".*--reset'),
+        ({"gates": {"bogus_gate": "enforce"}}, r'unknown gate "bogus_gate".*--reset'),
+        ({"stateRoot": "../bad-state"}, r"dot segments"),
+        ({"warmSocket": "../bad.sock"}, r"dot segments"),
+    ):
+        bad_cfg = dict(cfg)
+        bad_cfg.update(mutation)
+        st_res.config_path.write_text(json.dumps(bad_cfg, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match=pattern):
+            preflight_install_destination(scope="global", antigravity_home=state_home)
+        assert (
+            preflight_install_destination(
+                scope="global", antigravity_home=state_home, reset=True
+            )
+            is None
+        )
 
 
+def test_r11_s1_enforce_mode_prunes_shadowed_and_off_gates_from_enforce_gates(
+    tmp_path: Path,
+) -> None:
+    """R11-S1: transitioning to --mode enforce prunes shadowed/off gates from enforceGates so pact-config.json never contradicts itself."""
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r11-s1"
+
+    # Step 1: shadow mode with git_commit_check + merge_guard_pre in enforceGates
+    first = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        mode="shadow",
+        enforce_gates=("git_commit_check", "merge_guard_pre"),
+    )
+    assert first.enforce_gates == ("git_commit_check", "merge_guard_pre")
+
+    # Step 2: transition to --mode enforce WITHOUT --enforce-gate -> merge_guard_pre is pinned to shadow AND pruned from enforceGates
+    second = install_antigravity(source, antigravity_home=agy_home, mode="enforce")
+    assert second.mode == "enforce"
+    assert second.gates["merge_guard_pre"] == "shadow"
+    assert second.enforce_gates == ("git_commit_check",)
+    assert "merge_guard_pre" not in second.enforce_gates
+    assert any(
+        "removed shadowed/disabled gate(s) from enforceGates" in note
+        and "merge_guard_pre" in note
+        for note in second.notes
+    ), second.notes
+
+    cfg2 = json.loads(second.config_path.read_text(encoding="utf-8"))
+    assert cfg2["mode"] == "enforce"
+    assert cfg2["enforceGates"] == ["git_commit_check"]
+    assert cfg2["gates"]["merge_guard_pre"] == "shadow"
+
+    # Step 3: disabled gates[g] == "off" also prunes g from enforceGates on plain enforce reinstall,
+    #         while explicit --enforce-gate clears the off override and retains g
+    cfg2["enforceGates"] = ["git_commit_check", "worktree_guard"]
+    cfg2["gates"]["worktree_guard"] = "off"
+    second.config_path.write_text(json.dumps(cfg2, indent=2) + "\n", encoding="utf-8")
+
+    third = install_antigravity(source, antigravity_home=agy_home)
+    assert third.gates["worktree_guard"] == "off"
+    assert third.enforce_gates == ("git_commit_check",)
+
+    fourth = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        mode="enforce",
+        enforce_gates=("git_commit_check", "worktree_guard"),
+    )
+    assert "worktree_guard" not in fourth.gates
+    assert fourth.enforce_gates == ("git_commit_check", "worktree_guard")
 
 
+def test_r11_b1_broken_import_shim_handles_help_bogus_and_abbreviated_conf_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R11-B1: pure-stdlib broken-import shim fails closed on --help/-h with bad flags, post-'--' --help, and abbreviated --conf=."""
+    plugin_dir = tmp_path / "r11-b1-shim"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce"}), encoding="utf-8"
+    )
 
+    off_cfg = tmp_path / "off-r11-b1.json"
+    off_cfg.write_text(json.dumps({"mode": "off"}), encoding="utf-8")
+
+    broken_pkg_root = tmp_path / "broken-src-r11-b1"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+
+    for argv in (
+        ["--config=", "--help"],
+        ["--config", "", "--help"],
+        ["--config=   ", "--help"],
+        ["--event", "PreToolUse", "--config=", "-h"],
+        ["--event", "PreToolUse", "--bogus", "--help"],
+        ["--event", "PreToolUse", "--", "--help"],
+        [f"--conf={off_cfg}"],
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, (argv, proc.stderr)
+        line = proc.stdout.strip()
+        assert "\n" not in line, (argv, proc.stdout)
+        out = json.loads(line)
+        assert out["decision"] == "deny", (argv, out)
+        assert out["reason"].startswith("PACT harness unavailable:"), (argv, out)
