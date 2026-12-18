@@ -7,6 +7,7 @@ copies only; neither the generated archive nor frozen analysis is written.
 from __future__ import annotations
 import copy
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import pytest
 
@@ -1779,18 +1781,75 @@ while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
 print("parent-finished", flush=True)
 """
 
+# Round-15 fixtures: the writer records the instant it receives SIGTERM, then
+# keeps running (ignoring TERM) so a test watcher can deliver SIGTERM to the
+# supervising process while anchored cleanup is still inside its grace window.
+_TERM_MARKER_WRITER_SOURCE = """import os, signal, sys, time
+marker_path = os.environ["PACT_TEST_TERM_MARKER"]
+pid_path, tick_path = sys.argv[1:3]
+def _on_term(signum, frame):
+    tmp = marker_path + "." + str(os.getpid()) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(str(os.getpid()))
+    os.replace(tmp, marker_path)
+signal.signal(signal.SIGTERM, _on_term)
+with open(pid_path + ".tmp", "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+os.replace(pid_path + ".tmp", pid_path)
+i = 0
+while True:
+    i += 1
+    with open(tick_path + ".tmp", "w", encoding="utf-8") as handle:
+        handle.write(str(i))
+    os.replace(tick_path + ".tmp", tick_path)
+    time.sleep(0.01)
+"""
+
+_TERM_MARKER_PARENT_SOURCE = """import os, subprocess, sys, time
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path + ".tmp", "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+os.replace(parent_pid_path + ".tmp", parent_pid_path)
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(600)
+"""
+
+_TERM_MARKER_EXITING_PARENT_SOURCE = """import os, subprocess, sys, time
+child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
+with open(parent_pid_path + ".tmp", "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+os.replace(parent_pid_path + ".tmp", parent_pid_path)
+subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.monotonic() + 60.0
+while (not os.path.exists(child_pid_path) or not os.path.exists(tick_path)) and time.monotonic() < deadline:
+    time.sleep(0.005)
+print("parent-finished", flush=True)
+"""
+
+_TERM_EXIT86_SOURCE = """import os, signal, sys, time
+pid_path, tick_path, _writer_path, parent_pid_path = sys.argv[1:5]
+def _exit_on_term(signum, frame):
+    sys.exit(86)
+signal.signal(signal.SIGTERM, _exit_on_term)
+for path, value in ((parent_pid_path, str(os.getpid())), (pid_path, str(os.getpid())), (tick_path, "1")):
+    with open(path + ".tmp", "w", encoding="utf-8") as handle:
+        handle.write(value)
+    os.replace(path + ".tmp", path)
+time.sleep(600)
+"""
+
 def _owned_tree_scripts(base: Path) -> dict[str, Path]:
     base.mkdir(parents=True, exist_ok=True)
     scripts = {}
-    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE), ("detached_parent.py", _DETACHED_PARENT_SOURCE), ("pipe_holder_parent.py", _PIPE_HOLDER_PARENT_SOURCE)):
+    for name, source in (("stubborn_writer.py", _STUBBORN_WRITER_SOURCE), ("stubborn_parent.py", _STUBBORN_PARENT_SOURCE), ("lingering_parent.py", _LINGERING_PARENT_SOURCE), ("detached_parent.py", _DETACHED_PARENT_SOURCE), ("pipe_holder_parent.py", _PIPE_HOLDER_PARENT_SOURCE), ("term_marker_writer.py", _TERM_MARKER_WRITER_SOURCE), ("term_marker_parent.py", _TERM_MARKER_PARENT_SOURCE), ("term_marker_exiting_parent.py", _TERM_MARKER_EXITING_PARENT_SOURCE), ("term_exit86.py", _TERM_EXIT86_SOURCE)):
         script = base / name
         script.write_text(source, encoding="utf-8")
         scripts[name] = script
     return scripts
 
 
-def _owned_tree_args(scripts: dict[str, Path], parent_name: str, pid_path: Path, tick_path: Path, parent_pid_path: Path) -> list[str]:
-    return [sys.executable, str(scripts[parent_name]), str(pid_path), str(tick_path), str(scripts["stubborn_writer.py"]), str(parent_pid_path)]
+def _owned_tree_args(scripts: dict[str, Path], parent_name: str, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, writer_name: str = "stubborn_writer.py") -> list[str]:
+    return [sys.executable, str(scripts[parent_name]), str(pid_path), str(tick_path), str(scripts[writer_name]), str(parent_pid_path)]
 
 
 def _pid_alive(pid: int) -> bool:
@@ -1868,7 +1927,7 @@ def _archived_runner_ownership_namespace(scratch: Path) -> dict:
 
 
 @contextmanager
-def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, startup_timeout: float = 90.0, force_wait_for: Path | None = None):
+def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, startup_timeout: float = 90.0, force_wait_for: Path | None = None, parent_names: tuple[str, ...] = ("stubborn_parent.py",)):
     """Delay the production timeout window until both fresh stub interpreters are live.
 
     Test-only Popen interception wraps ONLY the stubborn_parent.py stub command,
@@ -1890,7 +1949,7 @@ def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_
 
     def ready_popen(*args, **kwargs):
         argv = args[0] if args else kwargs.get("args")
-        is_target = isinstance(argv, (list, tuple)) and any(str(part).endswith("stubborn_parent.py") for part in argv)
+        is_target = isinstance(argv, (list, tuple)) and any(str(part).endswith(parent_names) for part in argv)
         if not is_target:
             return real_popen(*args, **kwargs)
         proc = real_popen(*args, **kwargs)
@@ -2377,3 +2436,493 @@ def test_anchored_supervisor_preserves_large_output_unicode_replacement_partial_
         assert _wait_tick_changes(holder_tick, before, timeout=15.0), "detached pipe holder stopped ticking unexpectedly"
     finally:
         _cleanup_owned_pidfiles(holder_pid, holder_parent)
+
+
+# --- Round-15: interruption-safe anchored cleanup, truthful rc86, malformed ps bytes, zombie-only EPERM ---
+
+
+class _InjectedCleanupInterruption(BaseException):
+    """Disposable signal-handler interruption delivered only to this test process."""
+
+
+def _call_owned_supervisor(copy_name: str, namespace: dict, argv, *, cwd: Path, env: dict, timeout: float, grace: float, hard_timeout: float):
+    if copy_name == "module":
+        return receipts._run_owned_process(argv, cwd=cwd, env=env, timeout=timeout, timeout_grace=grace, hard_timeout=hard_timeout)
+    return namespace["_run_owned_process"](argv, cwd=cwd, env=env, timeout=timeout, grace=grace, hard_timeout=hard_timeout)
+
+
+def _owned_supervisor_api(copy_name: str, namespace: dict):
+    if copy_name == "module":
+        return receipts._run_owned_process, receipts._stop_owned_process, receipts.ProcessCleanupError, receipts.OwnedProcessTimeout
+    return namespace["_run_owned_process"], namespace["_stop_owned_process"], namespace["ProcessCleanupError"], namespace["OwnedProcessTimeout"]
+
+
+@contextmanager
+def _sigterm_supervisor_after_term_marker(marker_path: Path, interruption_factory, *, burst: int = 1, interval: float = 0.04, timeout: float = 20.0):
+    """Deliver real SIGTERM to the supervising test process once cleanup signals the child.
+
+    The stub writer writes marker_path from its own SIGTERM handler, then ignores
+    TERM and stays live until cleanup's SIGKILL.  The watcher therefore lands its
+    signal(s) during the anchored grace window, never before cleanup started.
+    The original test-process handler is restored only after the watcher thread
+    is joined.  A context failure before the marker appears stops the watcher
+    without sending any signal.
+    """
+    sent = []
+    errors = []
+    stop = threading.Event()
+    old_handler = signal.getsignal(signal.SIGTERM)
+
+    def handler(signum, frame):
+        raise interruption_factory()
+
+    signal.signal(signal.SIGTERM, handler)
+
+    def watch():
+        try:
+            deadline = time.monotonic() + timeout
+            while not marker_path.exists() and not stop.is_set() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            if stop.is_set() or not marker_path.exists():
+                return
+            for index in range(burst):
+                if index:
+                    until = time.monotonic() + interval
+                    while time.monotonic() < until and not stop.is_set():
+                        time.sleep(0.002)
+                    if stop.is_set():
+                        break
+                sent.append(time.monotonic())
+                os.kill(os.getpid(), signal.SIGTERM)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=watch, name="test-sigterm-during-cleanup", daemon=True)
+    thread.start()
+    try:
+        yield sent, errors
+    finally:
+        stop.set()
+        thread.join(timeout=5.0)
+        if thread.is_alive():
+            raise AssertionError("test SIGTERM watcher failed to stop before handler restoration")
+        signal.signal(signal.SIGTERM, old_handler)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+@pytest.mark.parametrize("mode,parent_name,timeout", [("timeout", "term_marker_parent.py", 0.35), ("normal", "term_marker_exiting_parent.py", 20.0)])
+def test_cleanup_sigterm_is_shielded_for_normal_and_timeout_exit_both_copies(tmp_path, monkeypatch, copy_name, mode, parent_name, timeout):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "child.pid", scratch / "ticks.txt", tmp_path / "parent.pid", tmp_path / "term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    interruption_type = namespace["_OwnedTermination"] if copy_name == "embedded" else _InjectedCleanupInterruption
+    argv = _owned_tree_args(scripts, parent_name, pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    try:
+        context = _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=(parent_name,)) if mode == "timeout" else monkeypatch.context()
+        with context:
+            with _sigterm_supervisor_after_term_marker(marker_path, lambda: interruption_type("real SIGTERM during cleanup")) as watcher:
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=timeout, grace=0.8, hard_timeout=2.0)
+        sent, errors = watcher
+        assert errors == [] and len(sent) == 1 and marker_path.exists()
+        assert not isinstance(caught.value, timeout_type)
+        assert isinstance(caught.value.__cause__, interruption_type)
+        text = str(caught.value)
+        assert "was interrupted" in text and "cleanup is reported failed" in text and "verified drained" in text
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert child_pid > 0 and parent_pid > 0
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_repeated_sigterm_during_cleanup_records_first_cause_and_still_reaps_both_copies(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "child.pid", scratch / "ticks.txt", tmp_path / "parent.pid", tmp_path / "term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    interruption_type = namespace["_OwnedTermination"] if copy_name == "embedded" else _InjectedCleanupInterruption
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)):
+            with _sigterm_supervisor_after_term_marker(marker_path, lambda: interruption_type("repeated real SIGTERM during cleanup"), burst=4, interval=0.05) as watcher:
+                started = time.monotonic()
+                with pytest.raises(error_type) as caught:
+                    _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=env, timeout=0.35, grace=0.8, hard_timeout=2.0)
+                elapsed = time.monotonic() - started
+        sent, errors = watcher
+        assert errors == [] and len(sent) == 4 and marker_path.exists()
+        assert sent[-1] - sent[0] < 0.75
+        assert elapsed < 6.0
+        assert not isinstance(caught.value, timeout_type)
+        assert isinstance(caught.value.__cause__, interruption_type)
+        assert "cleanup is reported failed" in str(caught.value)
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_keyboardinterrupt_during_cleanup_runs_shielded_kill_and_reports_cleanup_failure(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path = tmp_path / "child.pid", scratch / "ticks.txt", tmp_path / "parent.pid"
+    calls = []
+    def injected_stop(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise KeyboardInterrupt("injected KeyboardInterrupt during cleanup")
+    if copy_name == "module":
+        monkeypatch.setattr(receipts, "_stop_owned_process", injected_stop)
+    else:
+        namespace["_stop_owned_process"] = injected_stop
+    argv = _owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path)
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path):
+            with pytest.raises(error_type) as caught:
+                _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=0.35, grace=0.5, hard_timeout=2.0)
+        assert len(calls) == 1
+        assert not isinstance(caught.value, timeout_type)
+        assert isinstance(caught.value.__cause__, KeyboardInterrupt)
+        assert "cleanup is reported failed" in str(caught.value)
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_sigterm_cleanup_failure_emits_embedded_exit86_json_and_preserves_producer_scratch(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path, marker_path = tmp_path / "runner-child.pid", scratch / "runner-ticks.txt", tmp_path / "runner-parent.pid", tmp_path / "runner-term-marker.txt"
+    env = dict(os.environ)
+    env["PACT_TEST_TERM_MARKER"] = str(marker_path)
+    argv = _owned_tree_args(scripts, "term_marker_parent.py", pid_path, tick_path, parent_pid_path, writer_name="term_marker_writer.py")
+    namespace["main"] = lambda: namespace["_run_owned_process"](argv, cwd=tmp_path, env=env, timeout=0.35, grace=0.8, hard_timeout=2.0)
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_marker_parent.py",)):
+            with _sigterm_supervisor_after_term_marker(marker_path, lambda: namespace["_OwnedTermination"]()) as watcher:
+                rc = namespace["_main_exit_code"]()
+        sent, errors = watcher
+        assert errors == [] and len(sent) == 1 and marker_path.exists()
+        assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["processCleanupFailed"] is True
+        assert "was interrupted" in payload["runnerError"] and "cleanup is reported failed" in payload["runnerError"]
+        assert payload["commands"] == []
+        child_pid = int(pid_path.read_text(encoding="utf-8"))
+        parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+    # Producer side: a real embedded-style interruption in the supervisor must
+    # enter _run_non_l8's cleanup-failure path and preserve scratch even though
+    # the retry has already verified the owned group dead and reaped the leader.
+    producer_pid, producer_tick = tmp_path / "producer-child.pid", tmp_path / "producer-ticks.txt"
+    producer_parent, producer_marker = tmp_path / "producer-parent.pid", tmp_path / "producer-term-marker.txt"
+    producer_env = dict(os.environ)
+    producer_env["PACT_TEST_TERM_MARKER"] = str(producer_marker)
+    producer_argv = _owned_tree_args(scripts, "term_marker_parent.py", producer_pid, producer_tick, producer_parent, writer_name="term_marker_writer.py")
+    real_run = receipts._run_owned_process
+    def interrupted_inner(_argv, *, cwd, env, timeout, timeout_grace=4.0, hard_timeout=3.0):
+        return real_run(producer_argv, cwd=tmp_path, env=producer_env, timeout=0.35, timeout_grace=0.8, hard_timeout=2.0)
+    monkeypatch.setattr(receipts, "_run_owned_process", interrupted_inner)
+    root = tmp_path / "producer-interrupted-cleanup"
+    preserved = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, producer_pid, producer_tick, producer_parent, parent_names=("term_marker_parent.py",)):
+            with _sigterm_supervisor_after_term_marker(producer_marker, lambda: _InjectedCleanupInterruption("real SIGTERM during producer cleanup")) as watcher:
+                with pytest.raises(receipts.ProcessCleanupError) as caught:
+                    receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        sent, errors = watcher
+        assert errors == [] and len(sent) == 1 and producer_marker.exists()
+        text = str(caught.value)
+        assert "was interrupted" in text and "cleanup is reported failed" in text and "scratch preserved at " in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+        child_pid = int(producer_pid.read_text(encoding="utf-8"))
+        parent_pid = int(producer_parent.read_text(encoding="utf-8"))
+        assert _wait_dead(child_pid) and _wait_dead(parent_pid)
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+        _cleanup_owned_pidfiles(producer_pid, producer_parent)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_reserved_child_exit86_after_parent_timeout_is_cleanup_failure_not_timeout(tmp_path, monkeypatch, copy_name):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    pid_path, tick_path, parent_pid_path = tmp_path / "exit86.pid", tmp_path / "exit86-tick.txt", tmp_path / "exit86-parent.pid"
+    argv = _owned_tree_args(scripts, "term_exit86.py", pid_path, tick_path, parent_pid_path)
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_exit86.py",)):
+            with pytest.raises(error_type) as caught:
+                _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=0.35, grace=1.5, hard_timeout=2.0)
+        assert not isinstance(caught.value, timeout_type)
+        assert getattr(caught.value, "owned_group_verified", False) is True
+        text = str(caught.value)
+        assert "reserved cleanup-failure exit 86" in text and "never an ordinary timeout or success" in text
+        pid = int(pid_path.read_text(encoding="utf-8"))
+        assert not _pid_alive(pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_reserved_child_exit86_on_normal_exit_is_never_ordinary_success(tmp_path, monkeypatch, copy_name):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    _run, _stop, error_type, timeout_type = _owned_supervisor_api(copy_name, namespace)
+    argv = [sys.executable, "-I", "-c", "import sys; sys.stdout.write('cleanup-86-detail'); sys.stdout.flush(); sys.exit(86)"]
+    with pytest.raises(error_type) as caught:
+        _call_owned_supervisor(copy_name, namespace, argv, cwd=tmp_path, env=dict(os.environ), timeout=20.0, grace=0.2, hard_timeout=2.0)
+    assert not isinstance(caught.value, timeout_type)
+    assert getattr(caught.value, "owned_group_verified", False) is True
+    text = str(caught.value)
+    assert "exited" in text and "reserved cleanup-failure exit 86" in text and "never an ordinary timeout or success" in text
+
+
+def test_embedded_runner_structured_exit86_for_reserved_child_timeout_cleanup_failure(tmp_path, monkeypatch, capsys):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    namespace["PROJECT"] = scratch
+    pid_path, tick_path, parent_pid_path = tmp_path / "exit86.pid", tmp_path / "exit86-tick.txt", tmp_path / "exit86-parent.pid"
+    argv = _owned_tree_args(scripts, "term_exit86.py", pid_path, tick_path, parent_pid_path)
+    namespace["main"] = lambda: namespace["_run_owned_process"](argv, cwd=tmp_path, env=dict(os.environ), timeout=0.35, grace=1.5, hard_timeout=2.0)
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_exit86.py",)):
+            rc = namespace["_main_exit_code"]()
+        assert rc == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["processCleanupFailed"] is True
+        assert "reserved cleanup-failure exit 86" in payload["runnerError"]
+        assert "never an ordinary timeout or success" in payload["runnerError"]
+        pid = int(pid_path.read_text(encoding="utf-8"))
+        assert not _pid_alive(pid)
+    finally:
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def test_producer_preserves_scratch_when_timeout_cleanup_reports_reserved_exit86(tmp_path, monkeypatch):
+    scripts = _owned_tree_scripts(tmp_path / "scripts")
+    pid_path, tick_path, parent_pid_path = tmp_path / "exit86.pid", tmp_path / "exit86-tick.txt", tmp_path / "exit86-parent.pid"
+    argv = _owned_tree_args(scripts, "term_exit86.py", pid_path, tick_path, parent_pid_path)
+    real_run = receipts._run_owned_process
+    def inner_exit86_on_cleanup(_argv, *, cwd, env, timeout, timeout_grace=4.0, hard_timeout=3.0):
+        return real_run(argv, cwd=tmp_path, env=dict(os.environ), timeout=0.35, timeout_grace=1.5, hard_timeout=2.0)
+    monkeypatch.setattr(receipts, "_run_owned_process", inner_exit86_on_cleanup)
+    root = tmp_path / "producer-timeout-exit86"
+    preserved = None
+    try:
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path, parent_names=("term_exit86.py",)):
+            with pytest.raises(receipts.ProcessCleanupError) as caught:
+                receipts._run_non_l8(root, ROOT, _frozen_evidence(), {}, {})
+        text = str(caught.value)
+        assert "reserved cleanup-failure exit 86" in text and "never an ordinary timeout or success" in text and "scratch preserved at " in text
+        preserved = Path(text.split("scratch preserved at ", 1)[1].split(" because death of the owned process group", 1)[0])
+        assert preserved.is_dir() and (preserved / "project").is_dir()
+        assert not (root / "receipts").exists()
+        pid = int(pid_path.read_text(encoding="utf-8"))
+        assert not _pid_alive(pid)
+    finally:
+        if preserved is not None and preserved.exists():
+            shutil.rmtree(preserved)
+        _cleanup_owned_pidfiles(pid_path, parent_pid_path)
+
+
+def _malformed_ps_executable(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    fake = directory / "ps"
+    fake.write_text("#!" + sys.executable + "\nimport sys\nsys.stdout.buffer.write(bytes([255, 254, 128]) + b' malformed ps row\\n')\nsys.stdout.buffer.flush()\n", encoding="utf-8")
+    fake.chmod(0o755)
+    return fake
+
+
+def test_malformed_ps_utf8_fails_closed_both_copies_without_signal_and_maps_to_exit86(tmp_path, monkeypatch, capsys):
+    fake_ps = _malformed_ps_executable(tmp_path / "fake-bin")
+    proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    anchor = None
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    try:
+        anchor = receipts._capture_leader_anchor(proc)
+        with monkeypatch.context() as patch:
+            patch.setenv("PATH", str(fake_ps.parent) + os.pathsep + os.environ.get("PATH", ""))
+            for read_snapshot in (receipts._read_process_snapshot, namespace["_read_process_snapshot"]):
+                rows, error = read_snapshot()
+                assert rows is None and "not valid UTF-8" in error
+            calls = []
+            def forbidden_signal(pgid, sig):
+                calls.append((pgid, int(sig)))
+                raise AssertionError("must not signal when ps output contains malformed UTF-8 bytes")
+            patch.setattr(receipts.os, "killpg", forbidden_signal)
+            for stop, error_type in ((receipts._stop_owned_process, receipts.ProcessCleanupError), (namespace["_stop_owned_process"], namespace["ProcessCleanupError"])):
+                with pytest.raises(error_type) as caught:
+                    stop(proc, anchor, grace=0.1, hard_timeout=0.2)
+                text = str(caught.value)
+                assert "not valid UTF-8" in text and "cannot verify anchored owned group" in text and "no numeric signal sent" in text
+            assert calls == [] and proc.poll() is None and _pid_alive(proc.pid)
+            namespace["main"] = lambda: namespace["_stop_owned_process"](proc, anchor, grace=0.1, hard_timeout=0.2)
+            assert namespace["_main_exit_code"]() == 86 == receipts.RUNNER_CLEANUP_FAILURE_EXIT
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["processCleanupFailed"] is True
+            assert "not valid UTF-8" in payload["runnerError"] and "no numeric signal sent" in payload["runnerError"]
+            assert calls == [] and proc.poll() is None and _pid_alive(proc.pid)
+        # With real ps restored and no signal ever sent, the same anchored group
+        # still cleans up normally and is reaped by its unreaped leader.
+        assert receipts._stop_owned_process(proc, anchor, grace=0.2, hard_timeout=2.0) is True
+        assert proc.wait(timeout=15.0) < 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=15.0)
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_rt01_permission_error_on_racing_zombie_only_group_rechecks_fresh_snapshot_and_reaps(tmp_path, monkeypatch, copy_name):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    if copy_name == "module":
+        stop = receipts._stop_owned_process
+    else:
+        stop = namespace["_stop_owned_process"]
+    release = tmp_path / "release-child"
+    code = "import pathlib, time\np = pathlib.Path(" + repr(str(release)) + ")\nwhile not p.exists():\n    time.sleep(0.005)"
+    proc = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        anchor = receipts._capture_leader_anchor(proc)
+        observed = []
+        real_killpg = os.killpg
+        def racing_killpg(pgid, sig):
+            assert pgid == proc.pid and sig == signal.SIGTERM and proc.returncode is None
+            release.write_text("exit", encoding="utf-8")
+            _observe_zombie_without_reaping(proc, timeout=30.0)
+            observed.append("zombie")
+            try:
+                real_killpg(pgid, sig)
+            except OSError as exc:
+                observed.append(exc.errno)
+                raise
+            observed.append(0)
+        with monkeypatch.context() as patch:
+            patch.setattr(receipts.os, "killpg", racing_killpg)
+            assert stop(proc, anchor, grace=0.2, hard_timeout=1.0) is True
+        assert observed.count("zombie") == 1
+        if sys.platform == "darwin":
+            assert errno.EPERM in observed
+        assert proc.returncode is None
+        assert proc.wait(timeout=15.0) == 0
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        if proc.returncode is None:
+            try:
+                proc.wait(timeout=15.0)
+            except Exception:
+                pass
+
+
+@pytest.mark.parametrize("copy_name", ["embedded", "module"])
+def test_rt01_live_unavailable_recheck_and_unexpected_killpg_oserror_fail_closed(tmp_path, monkeypatch, copy_name):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    namespace = _archived_runner_ownership_namespace(scratch)
+    proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        anchor = receipts._capture_leader_anchor(proc)
+        if copy_name == "module":
+            owner = receipts
+            stop = receipts._stop_owned_process
+            error_type = receipts.ProcessCleanupError
+            real_snapshot = receipts._owned_group_snapshot
+        else:
+            owner = namespace
+            stop = namespace["_stop_owned_process"]
+            error_type = namespace["ProcessCleanupError"]
+            real_snapshot = namespace["_owned_group_snapshot"]
+        with monkeypatch.context() as patch:
+            def deny_signal(pgid, sig):
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            patch.setattr(receipts.os, "killpg", deny_signal)
+            with pytest.raises(error_type) as caught:
+                stop(proc, anchor, grace=0.1, hard_timeout=0.2)
+            text = str(caught.value)
+            assert "fresh snapshot still shows live members" in text and "cleanup unverified" in text
+            assert isinstance(caught.value.__cause__, PermissionError)
+            assert proc.poll() is None and _pid_alive(proc.pid)
+        with monkeypatch.context() as patch:
+            calls = {"snapshots": 0, "signals": 0}
+            def deny_unavailable(pgid, sig):
+                calls["signals"] += 1
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            def flaky_snapshot(p, a):
+                calls["snapshots"] += 1
+                if calls["snapshots"] >= 3:
+                    raise error_type("simulated snapshot unavailable after EPERM")
+                return real_snapshot(p, a)
+            patch.setattr(receipts.os, "killpg", deny_unavailable)
+            if copy_name == "module":
+                patch.setattr(receipts, "_owned_group_snapshot", flaky_snapshot)
+            else:
+                patch.setitem(namespace, "_owned_group_snapshot", flaky_snapshot)
+            with pytest.raises(error_type) as caught:
+                stop(proc, anchor, grace=0.1, hard_timeout=0.2)
+            text = str(caught.value)
+            assert "fresh ownership verification failed" in text and "simulated snapshot unavailable after EPERM" in text
+            assert isinstance(caught.value.__cause__, PermissionError)
+            assert calls == {"snapshots": 3, "signals": 1}
+            assert proc.poll() is None and _pid_alive(proc.pid)
+        with monkeypatch.context() as patch:
+            def invalid_signal(pgid, sig):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            patch.setattr(receipts.os, "killpg", invalid_signal)
+            with pytest.raises(error_type) as caught:
+                stop(proc, anchor, grace=0.1, hard_timeout=0.2)
+            text = str(caught.value)
+            assert "failed signalling anchored owned group" in text and "cleanup unverified" in text
+            cause = caught.value.__cause__
+            assert isinstance(cause, OSError) and cause.errno == errno.EINVAL
+            assert proc.poll() is None and _pid_alive(proc.pid)
+        assert receipts._stop_owned_process(proc, anchor, grace=0.2, hard_timeout=2.0) is True
+        assert proc.wait(timeout=15.0) < 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=15.0)

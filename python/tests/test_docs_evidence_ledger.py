@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1363  # current-tree pin: Round-14 hermetic collection measured 1363 tests (Round-13 measured 1358; Round-14 adds five collected Python tests)
+P8_COLLECTED = 1383  # current-tree pin: Round-15 hermetic collection measured 1383 tests (Round-14 measured 1363; Round-15 adds twenty collected Python tests)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
