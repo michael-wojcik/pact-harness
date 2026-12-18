@@ -2283,6 +2283,88 @@ def test_doctor_antigravity_r9_b2_unhashable_config_values_emit_valid_json(
         ), (label, doc["errors"])
 
 
+def test_doctor_antigravity_r10_s2_invalid_config_preserves_valid_state_root_and_mcp_probe(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R10-S2: unrelated invalid keys in pact-config.json still preserve a valid stateRoot so doctor avoids spurious mcp_state_root_mismatch and keeps live MCP probing."""
+    home, agy_config, _default_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    pinned_state = tmp_path / "pinned-r10-s2-state"
+    pinned_state.mkdir()
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=pinned_state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # Mutate unrelated keys while keeping stateRoot valid and matching mcp_config.json.
+    unrelated_mutations: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("bogus_mode", {**orig_cfg, "mode": "bogus"}),
+        ("bogus_role", {**orig_cfg, "defaultRole": "superuser"}),
+        ("bogus_gate_mode", {**orig_cfg, "gates": {"git_commit_check": "bogus"}}),
+    )
+    for label, mutated in unrelated_mutations:
+        cfg_path.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        captured = capsys.readouterr()
+        assert code == 1, (label, captured.out, captured.err)
+        doc = json.loads(captured.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc["errors"]
+        ), (label, doc["errors"])
+        assert not any(
+            err.startswith("antigravity_mcp_state_root_mismatch:")
+            for err in doc["errors"]
+        ), (label, doc["errors"])
+        assert not any(
+            warn.startswith("antigravity_mcp_state_root_mismatch:")
+            for warn in doc["warnings"]
+        ), (label, doc["warnings"])
+        plugin_payload = doc["antigravity_plugin"]
+        assert plugin_payload["profile_settings"] is None, label
+        assert plugin_payload["config_state_root"] == str(pinned_state), label
+        assert plugin_payload["effective_state_root"] == str(pinned_state), label
+        assert plugin_payload["mcp_probe"] is not None, (label, doc["errors"])
+        assert plugin_payload["mcp_probe"]["ok"] is True, (label, plugin_payload["mcp_probe"])
+        assert len(plugin_payload["mcp_probe"]["tools"]) == 19, label
+
+    # Safety control: when mcp_config.json --state-root genuinely diverges from
+    # pinned_state alongside bogus mode, doctor STILL reports BOTH errors and blocks the probe.
+    divergent_state = tmp_path / "divergent-r10-s2-state"
+    divergent_state.mkdir()
+    tampered_mcp = copy.deepcopy(orig_mcp)
+    mcp_args = list(tampered_mcp["mcpServers"]["pact"]["args"])
+    sr_idx = mcp_args.index("--state-root")
+    mcp_args[sr_idx + 1] = str(divergent_state)
+    tampered_mcp["mcpServers"]["pact"]["args"] = mcp_args
+    mcp_path.write_text(json.dumps(tampered_mcp, indent=2) + "\n", encoding="utf-8")
+    cfg_path.write_text(
+        json.dumps({**orig_cfg, "mode": "bogus"}, indent=2) + "\n", encoding="utf-8"
+    )
+    code_div = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_div = json.loads(capsys.readouterr().out)
+    assert code_div == 1
+    assert any(
+        err.startswith("antigravity_config_invalid:") for err in doc_div["errors"]
+    ), doc_div["errors"]
+    assert any(
+        err.startswith("antigravity_mcp_state_root_mismatch:") for err in doc_div["errors"]
+    ), doc_div["errors"]
+    assert doc_div["antigravity_plugin"]["mcp_probe"] is None
+
+
+
 
 
 

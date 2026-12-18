@@ -70,6 +70,10 @@ Installs a portable workspace plugin to `<target>/.agents/plugins/pact/` using
 | `--mode off\|shadow\|enforce` | preserved / `shadow` | Set the global bridge enforcement mode. Under `--mode enforce`, the three Tier T2-incompatible gates (`acceptance_stall_launcher`, `dispatch_gate`, `merge_guard_pre`) are auto-pinned to `shadow` unless explicitly opted in via `--enforce-gate`. |
 | `--enforce-gate GATE` | preserved / `git_commit_check` | Repeatable. Validated against known vendored gate IDs; clears any conflicting `gates[GATE]` `"off"`/`"shadow"` override so explicit CLI opt-ins always take effect. |
 | `--role lead\|unknown` | preserved / `unknown` | Set `defaultRole` when hook stdin omits agent identity and no pinned role exists in `antigravity-roles.json`. |
+| `--state-root DIR` | unset (follows runtime `PACT_HOME`) | Pin an explicit absolute, non-symlink PACT state root into `pact-config.json` (`stateRoot`) and `mcp_config.json` (`--state-root`, `PACT_HOME`, `CLAUDE_CONFIG_DIR`). Omit to let hooks and MCP follow runtime `PACT_HOME` dynamically. |
+| `--python PATH` | preserved / current Python (global), `python3` (workspace) | Pin the Python 3.12+ interpreter used in `hooks.json`, `pact-config.json`, and `mcp_config.json`. |
+| `--plugin-root DIR` | vendored PACT checkout | Override the upstream PACT plugin tree to install/compile from. |
+| `--venv` | off | Also create/update the PACT memory CLI virtual environment under the resolved state root (`<state-root>/venv`). |
 | `--no-mcp` | off | Do not write `mcp_config.json` (and remove any stale one on reinstall). |
 | `--no-skills` | off | Skip installing/wrapping the 34 skills (and clean up previously installed owned skills on reinstall while leaving user-owned skill directories intact). |
 | `--reset` | off | Discard preserved `pact-config.json` settings and restore fresh defaults. |

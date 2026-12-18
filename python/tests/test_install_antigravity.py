@@ -2302,24 +2302,23 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
 
     source = pin_plugin_root()
 
-    # N1 (part 1): workspace reinstall discarding ONLY config-only keys omits "CLI flags"
+    # N1 (part 1): workspace reinstall discarding ONLY truly config-only keys omits "CLI flags"
     ws_cfg_only = tmp_path / "ws-cfg-only"
     ws_cfg_only.mkdir()
     first = install_antigravity(source, scope="workspace", target=ws_cfg_only)
     tampered = json.loads(first.config_path.read_text(encoding="utf-8"))
     tampered["gates"] = {"git_commit_check": "off"}
-    tampered["stateRoot"] = str(tmp_path / "custom-state")
     tampered["warmSocket"] = str(tmp_path / "custom.sock")
-    tampered["python"] = "/usr/bin/false"
+    tampered["warmWorker"] = False
     first.config_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
 
     reinstalled_cfg_only = install_antigravity(source, scope="workspace", target=ws_cfg_only)
     cfg_notes = [n for n in reinstalled_cfg_only.notes if "workspace reinstall did not carry forward" in n]
     assert len(cfg_notes) == 1
-    assert "config-only; edit pact-config.json manually if needed" in cfg_notes[0]
+    assert "gates, warmSocket, warmWorker (config-only; edit pact-config.json manually if needed)" in cfg_notes[0]
     assert "CLI flags" not in cfg_notes[0]
 
-    # N1 (part 2): mixed discard separates CLI-configurable clause from config-only clause
+    # N1 (part 2): mixed discard separates CLI-reapplyable clause (incl. stateRoot, python) from config-only clause
     ws_mixed = tmp_path / "ws-mixed"
     ws_mixed.mkdir()
     first_m = install_antigravity(source, scope="workspace", target=ws_mixed)
@@ -2327,16 +2326,25 @@ def test_cold_r05_n1_n2_n3_workspace_discard_clauses_yaml_indent_and_rules_modes
     tampered_m["mode"] = "off"
     tampered_m["enforceGates"] = []
     tampered_m["defaultRole"] = "lead"
-    tampered_m["gates"] = {"git_commit_check": "off"}
     tampered_m["stateRoot"] = str(tmp_path / "mixed-state")
+    tampered_m["python"] = "/usr/bin/false"
+    tampered_m["gates"] = {"git_commit_check": "off"}
+    tampered_m["warmSocket"] = str(tmp_path / "mixed.sock")
+    tampered_m["warmWorker"] = False
     first_m.config_path.write_text(json.dumps(tampered_m, indent=2) + "\n", encoding="utf-8")
 
     reinstalled_mixed = install_antigravity(source, scope="workspace", target=ws_mixed)
     mixed_notes = [n for n in reinstalled_mixed.notes if "workspace reinstall did not carry forward" in n]
     assert len(mixed_notes) == 1
     note_m = mixed_notes[0]
-    assert "mode, enforceGates, defaultRole (pass explicit CLI flags to apply)" in note_m
-    assert "gates, stateRoot (config-only; edit pact-config.json manually if needed)" in note_m
+    assert (
+        "mode, enforceGates, defaultRole, stateRoot, python (pass explicit CLI flags to apply)"
+        in note_m
+    )
+    assert (
+        "gates, warmSocket, warmWorker (config-only; edit pact-config.json manually if needed)"
+        in note_m
+    )
 
     # N2: _yaml_field emits `|2` for multiline values with leading spaces and round-trips via yaml.safe_load
     rendered_yaml = _yaml_field("description", "  indented line 1\nline 2")
@@ -4133,6 +4141,193 @@ def test_r9_s3_r9_b1_healthy_import_shim_forwards_malformed_flags_and_fails_clos
     assert _run_healthy(["--config", str(enf_cfg), "--unknown"], stop_stdin) == {
         "decision": "allow"
     }
+
+
+def test_r10_b2_sec_r10_b1_four_path_fail_closed_equivalence_matrix(
+    tmp_path: Path,
+) -> None:
+    """R10-B2 & SEC-R10-B1: 4-path fail-closed equivalence across run_cli_hook, CLI antigravity hook, healthy shim, and broken-import shim."""
+    from pact_harness.adapters.antigravity_bridge import MATRIX_GATE_IDS, run_cli_hook
+
+    source = pin_plugin_root()
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None
+    src_root = str((harness_root / "python" / "src").resolve())
+
+    # 1) Installed plugin with default enforced pact-config.json (used for healthy shim + default_cfg)
+    agy_home = tmp_path / "agy-4path"
+    res = install_antigravity(source, antigravity_home=agy_home, mode="enforce")
+    plugin_dir = res.plugin_dir
+    default_cfg = plugin_dir / CONFIG_NAME
+
+    # 2) Separate broken-import plugin directory with identical default pact-config.json & generated shim
+    broken_plugin_dir = tmp_path / "broken-4path"
+    (broken_plugin_dir / "scripts").mkdir(parents=True)
+    broken_shim = broken_plugin_dir / "scripts" / "pact-hook.py"
+    broken_shim.write_text(_render_hook_shim(None), encoding="utf-8")
+    broken_shim.chmod(0o755)
+    (broken_plugin_dir / CONFIG_NAME).write_text(
+        default_cfg.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    broken_pkg_root = tmp_path / "broken-src-4path"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+
+    healthy_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    healthy_env["PYTHONPATH"] = src_root
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    off_cfg = tmp_path / "off-4path.json"
+    off_cfg.write_text(
+        json.dumps({"mode": "off", "pluginRoot": str(source.resolve())}),
+        encoding="utf-8",
+    )
+    enf_cfg = tmp_path / "enf-4path.json"
+    enf_cfg.write_text(
+        json.dumps({"mode": "enforce", "pluginRoot": str(source.resolve())}),
+        encoding="utf-8",
+    )
+    all_shadow_enf_cfg = tmp_path / "all-shadow-enforce-4path.json"
+    all_shadow_enf_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "enforce",
+                "enforceGates": [],
+                "gates": {gate: "shadow" for gate in MATRIX_GATE_IDS},
+                "pluginRoot": str(source.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-4path",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+    malformed_pretool_stdin = '{"hookEventName": "PreToolUse", "toolCall": '
+    stop_stdin = json.dumps({"hookEventName": "Stop", "conversationId": "conv-4path"})
+
+    def _eval_four_paths(
+        case_argv: list[str], stdin_text: str
+    ) -> dict[str, tuple[int, dict]]:
+        results: dict[str, tuple[int, dict]] = {}
+
+        # Path 1: direct run_cli_hook (prepends default_cfg identically to the shim)
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        rc1 = run_cli_hook(
+            ["--config", str(default_cfg), *case_argv],
+            stdin=io.StringIO(stdin_text),
+            stdout=out_buf,
+            stderr=err_buf,
+        )
+        line1 = out_buf.getvalue().strip()
+        assert "\n" not in line1, ("run_cli_hook", case_argv, out_buf.getvalue())
+        results["run_cli_hook"] = (rc1, json.loads(line1))
+
+        # Path 2: python -m pact_harness antigravity hook
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "pact_harness",
+                "antigravity",
+                "hook",
+                "--config",
+                str(default_cfg),
+                *case_argv,
+            ],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            env=healthy_env,
+            timeout=20,
+        )
+        line2 = proc2.stdout.strip()
+        assert "\n" not in line2, ("cli_hook", case_argv, proc2.stdout, proc2.stderr)
+        results["cli_antigravity_hook"] = (proc2.returncode, json.loads(line2))
+
+        # Path 3: healthy ./scripts/pact-hook.py
+        proc3 = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *case_argv],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=healthy_env,
+            timeout=20,
+        )
+        line3 = proc3.stdout.strip()
+        assert "\n" not in line3, ("healthy_shim", case_argv, proc3.stdout, proc3.stderr)
+        results["healthy_shim"] = (proc3.returncode, json.loads(line3))
+
+        # Path 4: broken-import ./scripts/pact-hook.py
+        proc4 = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *case_argv],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            cwd=str(broken_plugin_dir),
+            env=broken_env,
+            timeout=20,
+        )
+        line4 = proc4.stdout.strip()
+        assert "\n" not in line4, ("broken_shim", case_argv, proc4.stdout, proc4.stderr)
+        results["broken_shim"] = (proc4.returncode, json.loads(line4))
+
+        return results
+
+    vectors: list[tuple[str, list[str], str, str]] = [
+        ("empty_config_space", ["--event", "PreToolUse", "--config", ""], pretool_stdin, "deny"),
+        ("whitespace_config_space", ["--event", "PreToolUse", "--config", "   "], pretool_stdin, "deny"),
+        ("empty_config_eq", ["--event", "PreToolUse", "--config="], pretool_stdin, "deny"),
+        ("whitespace_config_eq", ["--event", "PreToolUse", "--config=   "], pretool_stdin, "deny"),
+        ("sticky_empty_eq_before_off", ["--event", "PreToolUse", "--config=", "--config", str(off_cfg)], pretool_stdin, "deny"),
+        ("sticky_empty_space_before_off", ["--event", "PreToolUse", "--config", "", "--config", str(off_cfg)], pretool_stdin, "deny"),
+        ("sticky_ws_eq_before_off", ["--event", "PreToolUse", "--config=   ", "--config", str(off_cfg)], pretool_stdin, "deny"),
+        ("sticky_ws_space_before_off", ["--event", "PreToolUse", "--config", "   ", "--config", str(off_cfg)], pretool_stdin, "deny"),
+        ("post_double_dash_config_off", ["--event", "PreToolUse", "--", "--config", str(off_cfg)], pretool_stdin, "deny"),
+        ("post_double_dash_event_stop", ["--event", "PreToolUse", "--", "--event", "Stop"], pretool_stdin, "deny"),
+        ("dangling_event_preserves_pretooluse", ["--event", "PreToolUse", "--event"], "{}", "deny"),
+        ("unrecognized_event_peeks_pretooluse_arg_err", ["--event", "NotARealEvent", "--unknown"], pretool_stdin, "deny"),
+        ("unrecognized_event_peeks_pretooluse_bad_stdin", ["--event", "NotARealEvent"], malformed_pretool_stdin, "deny"),
+        ("unrecognized_event_peeks_stop", ["--event", "NotARealEvent", "--unknown"], stop_stdin, "allow"),
+        ("enforce_all_13_gates_shadowed_arg_err", ["--event", "PreToolUse", "--config", str(all_shadow_enf_cfg), "--unknown"], pretool_stdin, "deny"),
+        ("enforce_all_13_gates_shadowed_bad_stdin", ["--event", "PreToolUse", "--config", str(all_shadow_enf_cfg)], malformed_pretool_stdin, "deny"),
+        ("mode_off_valid_allow", ["--event", "PreToolUse", "--config", str(off_cfg), "--unknown"], pretool_stdin, "allow"),
+        ("stop_explicit_allow", ["--event", "Stop", "--config", str(enf_cfg), "--unknown"], stop_stdin, "allow"),
+        ("stop_inferred_allow", ["--config", str(enf_cfg), "--unknown"], stop_stdin, "allow"),
+    ]
+
+    for label, case_argv, stdin_text, expected_decision in vectors:
+        outcomes = _eval_four_paths(case_argv, stdin_text)
+        for path_name, (rc, payload) in outcomes.items():
+            assert rc == 0, (label, path_name, rc, payload)
+            assert payload.get("decision") == expected_decision, (
+                label,
+                path_name,
+                expected_decision,
+                payload,
+            )
+            if expected_decision == "deny":
+                assert str(payload.get("reason", "")).startswith(
+                    "PACT harness unavailable:"
+                ), (label, path_name, payload)
+            else:
+                assert payload == {"decision": "allow"}, (label, path_name, payload)
+
 
 
 

@@ -1147,28 +1147,30 @@ def test_cli_antigravity_hook_r7_n1_consistent_help_and_cmd_handler_and_fail_clo
         help_outputs.append(captured.out)
     assert help_outputs[0] == help_outputs[1] == help_outputs[2]
 
-    # Valid flags route cleanly through build_parser() -> _cmd_antigravity_hook() and fail closed
-    # on a missing config file for PreToolUse.
+    # R10-B1: cli.main() forwards `antigravity hook` args verbatim to run_cli_hook()
+    # (bypassing lossy build_parser().parse_args() re-parsing) and fails closed on
+    # a missing config file for PreToolUse.
+    from pact_harness.adapters import antigravity_bridge
+
     missing_cfg = tmp_path / "does-not-exist-pact-config.json"
-    called_via_handler: list[bool] = []
-    orig_handler = cli._cmd_antigravity_hook
+    forwarded_argvs: list[list[str]] = []
+    orig_run_cli_hook = antigravity_bridge.run_cli_hook
 
-    def _spy_handler(args: cli.argparse.Namespace) -> int:
-        called_via_handler.append(True)
-        return orig_handler(args)
+    def _spy_run_cli_hook(argv: list[str] | None = None, **kwargs: object) -> int:
+        forwarded_argvs.append(list(argv) if argv is not None else [])
+        return orig_run_cli_hook(argv, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(cli, "_cmd_antigravity_hook", _spy_handler)
+    monkeypatch.setattr(antigravity_bridge, "run_cli_hook", _spy_run_cli_hook)
     monkeypatch.setattr(
         cli.sys,
         "stdin",
         io.StringIO(json.dumps({"hookEventName": "PreToolUse", "toolName": "run_command"})),
     )
-    code_missing = cli.main(
-        ["antigravity", "hook", "--config", str(missing_cfg), "--event", "PreToolUse"]
-    )
+    expected_hook_args = ["--config", str(missing_cfg), "--event", "PreToolUse"]
+    code_missing = cli.main(["antigravity", "hook", *expected_hook_args])
     out_missing = capsys.readouterr().out
     assert code_missing == cli.EXIT_OK
-    assert called_via_handler == [True]
+    assert forwarded_argvs == [expected_hook_args]
     payload_missing = json.loads(out_missing)
     assert payload_missing["decision"] == "deny"
 
@@ -1326,6 +1328,334 @@ def test_cli_install_antigravity_sec_r8_b1_pre_venv_control_char_preflight(
         norm_sr, err_sp = cli._preflight_antigravity_install_args(ns)
         assert err_sp is None, err_sp
         assert norm_sr == state_root
+
+
+def test_cli_antigravity_hook_r10_b1_verbatim_forwarding_preserves_sticky_blank_config_and_dangling_help(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R10-B1: `pact antigravity hook` forwards argv verbatim to run_cli_hook so sticky blank/dangling --config and `--config -h` fail closed."""
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    off_cfg = tmp_path / "off-config.json"
+    off_cfg.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+
+    pre_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r10-b1",
+            "rootConversationId": "conv-r10-b1",
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "id": "call-r10-b1",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi"},
+            },
+        }
+    )
+
+    # Positive control: valid --config pointing at mode=off allows cleanly.
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pre_frame))
+    code_ok = cli.main(
+        ["antigravity", "hook", "--config", str(off_cfg), "--event", "PreToolUse"]
+    )
+    out_ok = capsys.readouterr().out
+    assert code_ok == cli.EXIT_OK
+    assert json.loads(out_ok) == {"decision": "allow"}
+
+    # Every blank/dangling --config, option-value -h/--help, or post-'--' --help
+    # must fail closed (exit 0, decision == "deny") rather than being stripped by
+    # lossy argparse re-parsing or misclassified as a help request.
+    fail_closed_cases: tuple[tuple[str, list[str]], ...] = (
+        (
+            "eq_empty_then_off",
+            ["antigravity", "hook", "--config=", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "split_empty_then_off",
+            ["antigravity", "hook", "--config", "", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "eq_spaces_then_off",
+            ["antigravity", "hook", "--config=   ", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "split_spaces_then_off",
+            ["antigravity", "hook", "--config", "   ", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_short_help",
+            ["antigravity", "hook", "--config", "-h", "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_long_help",
+            ["antigravity", "hook", "--config", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_before_event_and_help",
+            ["antigravity", "hook", "--config", "--event", "PreToolUse", "--help"],
+        ),
+        (
+            "help_after_double_dash",
+            ["antigravity", "hook", "--event", "PreToolUse", "--", "--help"],
+        ),
+    )
+    for label, argv in fail_closed_cases:
+        monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pre_frame))
+        code = cli.main(argv)
+        captured = capsys.readouterr()
+        assert code == cli.EXIT_OK, (label, captured)
+        assert "usage: pact antigravity hook" not in captured.err, (label, captured.err)
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "deny", (label, payload)
+        assert "PACT harness unavailable" in payload.get("reason", ""), (label, payload)
+
+    # Blank --config preceding --help is NOT intercepted as a genuine help request.
+    assert cli._is_antigravity_hook_help_request(["--config=", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "   ", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "-h"]) is False
+    assert cli._is_antigravity_hook_help_request(["--", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--help"]) is True
+    assert cli._is_antigravity_hook_help_request(["-h"]) is True
+    assert cli._is_antigravity_hook_help_request(["--config", "x", "--help"]) is True
+
+
+def test_cli_install_antigravity_r10_s1_global_reinstall_venv_preserves_state_root_and_pre_venv_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R10-S1: global reinstall --venv uses preserved stateRoot (no split-brain venv under default PACT_HOME), and foreign dirs / invalid preserved configs fail BEFORE ensure_venv()."""
+    import pact_harness.install.venv as venv_mod
+
+    home = tmp_path / "home"
+    default_state = tmp_path / "default-state"
+    preserved_state = tmp_path / "preserved-state"
+    agy_home = tmp_path / "agy-home"
+    for directory in (home, default_state, preserved_state, agy_home):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(default_state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    # 1) Initial global install pins preserved_state without --venv.
+    rc_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(preserved_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_init == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+    assert not (preserved_state / "venv").exists()
+    assert not (default_state / "venv").exists()
+
+    # 2) Global reinstall with --venv and NO explicit --state-root must create/reuse
+    #    <preserved_state>/venv instead of creating a split-brain <default_state>/venv.
+    rc_reinstall = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_re = capsys.readouterr()
+    assert rc_reinstall == cli.EXIT_OK, captured_re
+    assert (preserved_state / "venv").is_dir()
+    assert not (default_state / "venv").exists()
+    re_res = json.loads(captured_re.out)
+    re_cfg = json.loads(Path(re_res["config_path"]).read_text(encoding="utf-8"))
+    assert re_cfg["stateRoot"] == str(preserved_state)
+
+    # Second reinstall with --venv reuses <preserved_state>/venv and still touches zero default_state/venv.
+    rc_reinstall_2 = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_re2 = capsys.readouterr()
+    assert rc_reinstall_2 == cli.EXIT_OK, captured_re2
+    assert "venv reused:" in captured_re2.err
+    assert str(preserved_state / "venv") in captured_re2.err
+    assert not (default_state / "venv").exists()
+
+    # 3) Foreign non-empty destination directory without .pact-antigravity.json must fail
+    #    BEFORE ensure_venv() runs (both global and workspace scopes).
+    foreign_agy = tmp_path / "foreign-agy"
+    (foreign_agy / "plugins" / "pact").mkdir(parents=True)
+    (foreign_agy / "plugins" / "pact" / "README.txt").write_text("foreign\n", encoding="utf-8")
+    foreign_ws = tmp_path / "foreign-ws"
+    (foreign_ws / ".agents" / "plugins" / "pact").mkdir(parents=True)
+    (foreign_ws / ".agents" / "plugins" / "pact" / "README.txt").write_text(
+        "foreign\n", encoding="utf-8"
+    )
+    clean_state = tmp_path / "clean-no-venv-state"
+    clean_state.mkdir()
+
+    venv_calls: list[Path] = []
+    real_ensure_venv = venv_mod.ensure_venv
+
+    def _forbid_ensure_venv(root: Path, *args: object, **kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on failing preflight: {root}")
+
+    with monkeypatch.context() as mp_forbid:
+        mp_forbid.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        for label, argv in (
+            (
+                "foreign_global",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(foreign_agy),
+                    "--state-root",
+                    str(clean_state),
+                    "--venv",
+                    "--json",
+                ],
+            ),
+            (
+                "foreign_workspace",
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    str(foreign_ws),
+                    "--state-root",
+                    str(clean_state),
+                    "--venv",
+                    "--json",
+                ],
+            ),
+            (
+                "explicit_unknown_gate",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(agy_home),
+                    "--enforce-gate",
+                    "bogus_r10_s1_gate",
+                    "--venv",
+                    "--json",
+                ],
+            ),
+        ):
+            rc_fail = cli.main(argv)
+            captured_fail = capsys.readouterr()
+            assert rc_fail == cli.EXIT_PROBLEM, (label, captured_fail)
+            assert venv_calls == [], (label, venv_calls)
+            assert not (clean_state / "venv").exists(), label
+
+    # 4) Invalid preserved pact-config.json (corrupt JSON, unknown enforceGates, unknown gates)
+    #    on global reinstall with --venv fails BEFORE ensure_venv() creates any stray venv/.
+    corrupt_agy = tmp_path / "corrupt-agy"
+    corrupt_agy.mkdir()
+    corrupt_state = tmp_path / "corrupt-state"
+    corrupt_state.mkdir()
+    rc_seed = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(corrupt_agy),
+            "--state-root",
+            str(corrupt_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_seed == cli.EXIT_OK, capsys.readouterr()
+    seed_res = json.loads(capsys.readouterr().out)
+    seed_cfg_path = Path(seed_res["config_path"])
+    orig_seed_cfg = json.loads(seed_cfg_path.read_text(encoding="utf-8"))
+
+    invalid_preserved_cases: tuple[tuple[str, str], ...] = (
+        ("corrupt_json", "{not-valid-json"),
+        (
+            "unknown_preserved_enforce_gate",
+            json.dumps({**orig_seed_cfg, "enforceGates": ["unknown_preserved_gate"]}) + "\n",
+        ),
+        (
+            "unknown_preserved_gates_key",
+            json.dumps({**orig_seed_cfg, "gates": {"unknown_override_gate": "enforce"}}) + "\n",
+        ),
+    )
+    with monkeypatch.context() as mp_corrupt:
+        mp_corrupt.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        for label, raw_text in invalid_preserved_cases:
+            seed_cfg_path.write_text(raw_text, encoding="utf-8")
+            rc_bad_cfg = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(corrupt_agy),
+                    "--venv",
+                    "--no-mcp",
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            captured_bad = capsys.readouterr()
+            assert rc_bad_cfg == cli.EXIT_PROBLEM, (label, captured_bad)
+            assert "--reset" in captured_bad.err, (label, captured_bad.err)
+            assert venv_calls == [], (label, venv_calls)
+            assert not (corrupt_state / "venv").exists(), label
+            assert not (default_state / "venv").exists(), label
+
+    # Positive control: --reset --venv recovers cleanly from corrupt pact-config.json and
+    # creates venv under default_state (since --reset clears preserved stateRoot).
+    assert venv_mod.ensure_venv is real_ensure_venv
+    rc_reset = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(corrupt_agy),
+            "--reset",
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_reset = capsys.readouterr()
+    assert rc_reset == cli.EXIT_OK, captured_reset
+    assert (default_state / "venv").is_dir()
+    assert not (corrupt_state / "venv").exists()
+
 
 
 

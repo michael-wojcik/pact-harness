@@ -44,6 +44,7 @@ from ..adapters.antigravity_bridge import (
     DEFAULT_MODE,
     DEFAULT_ROLE,
     DEFAULT_ROLES,
+    HARNESS_FAILURE_RULE,
     INCOMPATIBLE_ENFORCE_GATES,
     MATRIX_GATE_IDS,
 )
@@ -527,7 +528,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         f"_CHECKOUT_SRC = {src_literal}\n"
         f"_DEFAULT_ENFORCE_GATES = {default_enforce_literal}\n"
         f"_MATRIX_GATE_IDS = {matrix_gates_literal}\n"
+        f"_HARNESS_FAILURE_RULE = {HARNESS_FAILURE_RULE!r}\n"
         '_VALID_MODES = ("off", "shadow", "enforce")\n'
+        '_VALID_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop")\n'
         f"_VALID_ROLES = {valid_roles_literal}\n"
         "_MAX_CONFIG_BYTES = 262144\n"
         "_MAX_REASON_CHARS = 400\n"
@@ -571,13 +574,14 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    index = 0\n"
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
+        '        if arg == "--":\n'
+        "            break\n"
         '        if arg == "--event":\n'
         '            if index + 1 < len(argv) and not argv[index + 1].startswith("-"):\n'
         "                cleaned = argv[index + 1].strip()\n"
         "                event_hint = cleaned or None\n"
         "                index += 2\n"
         "                continue\n"
-        "            event_hint = None\n"
         "            index += 1\n"
         "            continue\n"
         '        if arg.startswith("--event="):\n'
@@ -590,17 +594,24 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "\n"
         "def _extract_config_path(argv: list[str], default_path: Path) -> Path | None:\n"
-        '    """Honor the last --config flag in argv, returning None on any dangling --config."""\n'
+        '    """Honor the last --config flag in argv, returning None on any dangling/blank --config."""\n'
         "    chosen: Path | None = None\n"
         "    seen_config = False\n"
         "    dangling = False\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
+        '        if arg == "--":\n'
+        "            break\n"
         '        if arg == "--config":\n'
         "            seen_config = True\n"
         '            if index + 1 < len(argv) and not argv[index + 1].startswith("-"):\n'
-        "                chosen = Path(argv[index + 1]).expanduser()\n"
+        "                raw_val = argv[index + 1]\n"
+        "                if not raw_val.strip():\n"
+        "                    dangling = True\n"
+        "                    chosen = None\n"
+        "                elif not dangling:\n"
+        "                    chosen = Path(raw_val).expanduser()\n"
         "                index += 2\n"
         "                continue\n"
         "            dangling = True\n"
@@ -610,11 +621,11 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '        if arg.startswith("--config="):\n'
         "            seen_config = True\n"
         '            raw_val = arg.split("=", 1)[1]\n'
-        "            if raw_val:\n"
-        "                chosen = Path(raw_val).expanduser()\n"
-        "            else:\n"
+        "            if not raw_val.strip():\n"
         "                dangling = True\n"
         "                chosen = None\n"
+        "            elif not dangling:\n"
+        "                chosen = Path(raw_val).expanduser()\n"
         "            index += 1\n"
         "            continue\n"
         "        index += 1\n"
@@ -783,7 +794,12 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         '    if raw_mode == "off":\n'
         "        return False\n"
-        "    candidates = set(_MATRIX_GATE_IDS) | set(normalized_gates) | set(normalized_enforced)\n"
+        "    candidates = (\n"
+        "        set(_MATRIX_GATE_IDS)\n"
+        "        | set(normalized_gates)\n"
+        "        | set(normalized_enforced)\n"
+        "        | {_HARNESS_FAILURE_RULE}\n"
+        "    )\n"
         "    for gate in candidates:\n"
         "        if gate in normalized_gates:\n"
         "            effective = normalized_gates[gate]\n"
@@ -846,7 +862,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            raise\n"
         "        safe_detail = _sanitize_error_detail(exc)\n"
         '        sys.stderr.write(f"pact-antigravity: shim startup failure: {safe_detail[:_MAX_REASON_CHARS]}\\n")\n'
-        "        resolved_event = event_hint if event_hint is not None else _peek_event_from_stdin()\n"
+        "        resolved_event = (\n"
+        "            event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()\n"
+        "        )\n"
         '        if resolved_event == "PreToolUse":\n'
         "            if effective_config_path is None or _stdlib_pretooluse_enforced(\n"
         "                effective_config_path\n"
@@ -2556,20 +2574,20 @@ def install_antigravity(
                 discarded_cli.append("enforceGates")
             if default_role is None and existing_role != default_role_value:
                 discarded_cli.append("defaultRole")
-            if existing_gates:
-                discarded_config_only.append("gates")
             if existing_state_root is not None and explicit_state_root is None:
-                discarded_config_only.append("stateRoot")
-            if existing_warm_socket is not None:
-                discarded_config_only.append("warmSocket")
-            if existing_warm_worker is not True:
-                discarded_config_only.append("warmWorker")
+                discarded_cli.append("stateRoot")
             if (
                 existing_python is not None
                 and python is None
                 and existing_python != _WORKSPACE_DEFAULT_PYTHON
             ):
-                discarded_config_only.append("python")
+                discarded_cli.append("python")
+            if existing_gates:
+                discarded_config_only.append("gates")
+            if existing_warm_socket is not None:
+                discarded_config_only.append("warmSocket")
+            if existing_warm_worker is not True:
+                discarded_config_only.append("warmWorker")
             if discarded_cli or discarded_config_only:
                 parts: list[str] = []
                 if discarded_cli:
