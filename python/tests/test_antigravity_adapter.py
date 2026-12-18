@@ -6576,28 +6576,24 @@ def _exercise_failed_spawn_cold_fallback(
     plugin_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    force_euid_zero: bool = False,
+    inject_spawn_error: bool = False,
 ) -> bool:
-    """Verify failed warm-worker spawn falls back to the real cold engine (NIT-R03-01).
+    """Verify failed warm-worker spawn falls back to the real cold engine (NIT-R03-01 / R12-N2).
 
-    On non-root hosts (euid != 0), uses an unmocked 0o500 socket directory so the
-    real child bind() fails with EACCES. Under root (euid == 0), CAP_DAC_OVERRIDE
-    bypasses 0o500 directory modes, so falls back to a non-root-bypassable
-    PermissionError from _spawn_warm_worker_detached (zero skips, zero stray workers).
-    Returns ``is_root`` so callers can assert which branch executed.
+    On non-root hosts (euid != 0) when ``inject_spawn_error`` is False, uses an
+    unmocked 0o500 socket directory so the real child bind() fails with EACCES.
+    Under root (euid == 0, where CAP_DAC_OVERRIDE bypasses 0o500 modes) or when
+    ``inject_spawn_error=True``, injects a non-bypassable ``PermissionError`` from
+    ``_spawn_warm_worker_detached`` (zero skips, zero stray workers).
+    Returns ``use_injected`` so callers can assert which branch executed.
     """
     import pact_harness.adapters.antigravity_bridge as bridge_mod
 
-    if force_euid_zero:
-        with monkeypatch.context() as mp_uid:
-            mp_uid.setattr(os, "geteuid", lambda: 0)
-            is_root = getattr(os, "geteuid", lambda: 1)() == 0
-    else:
-        is_root = getattr(os, "geteuid", lambda: 1)() == 0
+    use_injected = inject_spawn_error or getattr(os, "geteuid", lambda: 1)() == 0
 
     ro_sock_dir = short_root / "ro-sock-dir"
     ro_sock_dir.mkdir(mode=0o700, exist_ok=True)
-    if not is_root:
+    if not use_injected:
         os.chmod(ro_sock_dir, 0o500)
     ro_repo = short_root / "ro-repo"
     _init_git_repo(ro_repo)
@@ -6608,7 +6604,7 @@ def _exercise_failed_spawn_cold_fallback(
     sock_path = ro_sock_dir / "cannot-bind.sock"
     try:
         with monkeypatch.context() as mp_root:
-            if is_root:
+            if use_injected:
                 def _fail_spawn_under_root(*_args: Any, **_kwargs: Any) -> Any:
                     nonlocal spawn_intercepted
                     spawn_intercepted = True
@@ -6635,7 +6631,7 @@ def _exercise_failed_spawn_cold_fallback(
                 ro_cfg,
                 stderr=err_ro,
             )
-            if is_root:
+            if use_injected:
                 assert spawn_intercepted is True
             assert not sock_path.exists()
             assert ro_deny["decision"] == "deny"
@@ -6653,9 +6649,9 @@ def _exercise_failed_spawn_cold_fallback(
             )
             assert ro_allow == {"decision": "allow"}
     finally:
-        if not is_root:
+        if not use_injected:
             os.chmod(ro_sock_dir, 0o700)
-    return is_root
+    return use_injected
 
 
 def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retry(
@@ -8363,7 +8359,7 @@ def test_cycle3_track_b_regressions(
     assert ack_after is not None
     ack_after()
 
-    # 4. NIT-R03-01: forced os.geteuid == 0 fallback path passes cleanly without spawning a stray worker
+    # 4. NIT-R03-01 / R12-N2: injected spawn PermissionError fallback path passes cleanly without spawning a stray worker
     monkeypatch.setenv(WARM_ENV_VAR, "1")
     with tempfile.TemporaryDirectory(prefix="pact-c3root-", dir=short_base) as root_short_dir:
         assert (
@@ -8371,7 +8367,7 @@ def test_cycle3_track_b_regressions(
                 Path(root_short_dir),
                 plugin_c3,
                 monkeypatch,
-                force_euid_zero=True,
+                inject_spawn_error=True,
             )
             is True
         )
@@ -10035,3 +10031,165 @@ def test_cycle11_r11_b1_strict_argv_scan_and_help_gating(
         assert help_err.getvalue() == "", (argv, help_err.getvalue())
         cap = capsys.readouterr()
         assert cap.out == "" and cap.err == "", (argv, cap)
+
+
+# ─── Cycle 12 Track 1 Regressions (R12-S2, R12-S3, R12-N1) ──────────────────
+
+
+def test_cycle12_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R12-S2 (PID reuse recovery via _pid_owns_record), R12-S3 (invalid StartLine/EndLine rejected), R12-N1 (unreachable explicit warm_socket stderr log when warm_worker=False)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    from pact_harness.adapters.antigravity import _simulate_cumulative_edit
+
+    # ── 1. R12-S2: Dead warm socket with recycled live PID (os.getpid()) recovers; live worker is preserved ──
+    with tempfile.TemporaryDirectory(prefix="pact-c12-s2-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "plugin-copy"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+        repo_s2 = short_root / "repo-s2"
+        _init_git_repo(repo_s2)
+        (repo_s2 / ".env").write_text("SECRET=value\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-f", ".env"], cwd=repo_s2, check=True, capture_output=True)
+
+        commit_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo_s2),
+            workspacePaths=[str(repo_s2)],
+            toolCall={
+                "id": "t_c12_s2",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m 'leak'"},
+            },
+        )
+
+        # Dead socket + .identity.json carrying os.getpid() (live unrelated PID simulating PID reuse!)
+        # Test BOTH with "socket" present and with "socket" omitted from the identity record.
+        for label, include_socket in (("with_socket", True), ("without_socket", False)):
+            recycled_sock = short_root / f"recycled-{label}.sock"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(recycled_sock))
+            os.chmod(recycled_sock, 0o600)
+            srv.close()
+
+            ident_doc: dict[str, Any] = {
+                "pid": os.getpid(),
+                "plugin_root": str(plugin_copy.resolve()),
+            }
+            if include_socket:
+                ident_doc["socket"] = str(recycled_sock)
+            ident_file = identity_record_path(recycled_sock)
+            ident_file.write_text(json.dumps(ident_doc), encoding="utf-8")
+            os.chmod(ident_file, 0o600)
+
+            rec_pid, owns = bridge_mod._identity_pid_state(recycled_sock)
+            assert rec_pid == os.getpid()
+            assert owns is False, f"unrelated live PID must not block dead socket cleanup ({label})"
+
+            st_rec = short_root / f"st-{label}"
+            cfg_rec = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_copy,
+                state_root=st_rec,
+                python=sys.executable,
+                warm_socket=recycled_sock,
+                warm_worker=True,
+            )
+            new_pid: int | None = None
+            monkeypatch.setenv(WARM_ENV_VAR, "1")
+            try:
+                out = handle_hook_payload(commit_frame, cfg_rec)
+                assert out["decision"] == "deny"
+                new_ident = json.loads(ident_file.read_text(encoding="utf-8"))
+                new_pid = new_ident["pid"]
+                assert isinstance(new_pid, int) and new_pid != os.getpid()
+                # Genuine live worker reports (new_pid, True)!
+                live_pid, live_owns = bridge_mod._identity_pid_state(recycled_sock)
+                assert live_pid == new_pid and live_owns is True
+            finally:
+                _stop_worker_from_identity(recycled_sock)
+                _reap_pid(new_pid)
+                monkeypatch.setenv(WARM_ENV_VAR, "0")
+
+        # ── 2. R12-N1: Explicit unreachable warm_socket with warm_worker=False logs fallback diagnostic ──
+        dead_explicit_sock = short_root / "explicit-dead.sock"
+        srv_exp = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv_exp.bind(str(dead_explicit_sock))
+        os.chmod(dead_explicit_sock, 0o600)
+        srv_exp.close()
+
+        err_explicit = io.StringIO()
+        cfg_explicit_cold = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-explicit",
+            python=sys.executable,
+            warm_socket=dead_explicit_sock,
+            warm_worker=False,
+        )
+        res_explicit = handle_hook_payload(commit_frame, cfg_explicit_cold, stderr=err_explicit)
+        assert res_explicit["decision"] == "deny"
+        assert (
+            "pact-antigravity: warm worker unreachable; falling back to cold engine"
+            in err_explicit.getvalue()
+        )
+
+    # ── 3. R12-S3: Invalid StartLine / EndLine (0, negative, bool, non-int) return None rather than widening ──
+    claude_dir = tmp_path / "sim-r12-s3"
+    claude_dir.mkdir()
+    claude_md = claude_dir / "CLAUDE.md"
+    claude_md.write_text("LINE_1\nLINE_2\nLINE_3\nLINE_4\n", encoding="utf-8")
+
+    invalid_ranges: list[dict[str, Any]] = [
+        {"StartLine": 2, "EndLine": 0, "TargetContent": "LINE_4", "ReplacementContent": "NEW"},
+        {"StartLine": 0, "EndLine": 3, "TargetContent": "LINE_1", "ReplacementContent": "NEW"},
+        {"StartLine": -1, "EndLine": 3, "TargetContent": "LINE_2", "ReplacementContent": "NEW"},
+        {"StartLine": 2, "EndLine": -2, "TargetContent": "LINE_3", "ReplacementContent": "NEW"},
+        {"StartLine": True, "EndLine": 3, "TargetContent": "LINE_1", "ReplacementContent": "NEW"},
+        {"StartLine": 2, "EndLine": False, "TargetContent": "LINE_3", "ReplacementContent": "NEW"},
+        {"StartLine": "2", "EndLine": 3, "TargetContent": "LINE_2", "ReplacementContent": "NEW"},
+        {"StartLine": 2, "EndLine": "3", "TargetContent": "LINE_2", "ReplacementContent": "NEW"},
+        {"StartLine": 3, "EndLine": 2, "TargetContent": "LINE_2", "ReplacementContent": "NEW"},
+    ]
+    for tool_name in ("replace_file_content", "multi_replace_file_content"):
+        for hunk in invalid_ranges:
+            assert (
+                _simulate_cumulative_edit(tool_name, str(claude_md), [hunk]) is None
+            ), (tool_name, hunk)
+
+    # Valid positive ranges and omitted bounds still simulate cleanly
+    ok_bounded = _simulate_cumulative_edit(
+        "replace_file_content",
+        str(claude_md),
+        [{"StartLine": 2, "EndLine": 3, "TargetContent": "LINE_2", "ReplacementContent": "EDITED_2"}],
+    )
+    assert ok_bounded is not None and ok_bounded[1] == "LINE_1\nEDITED_2\nLINE_3\nLINE_4\n"
+
+    ok_open_end = _simulate_cumulative_edit(
+        "replace_file_content",
+        str(claude_md),
+        [{"StartLine": 3, "TargetContent": "LINE_4", "ReplacementContent": "EDITED_4"}],
+    )
+    assert ok_open_end is not None and ok_open_end[1] == "LINE_1\nLINE_2\nLINE_3\nEDITED_4\n"
+
+    ok_open_start = _simulate_cumulative_edit(
+        "replace_file_content",
+        str(claude_md),
+        [{"EndLine": 2, "TargetContent": "LINE_1", "ReplacementContent": "EDITED_1"}],
+    )
+    assert ok_open_start is not None and ok_open_start[1] == "EDITED_1\nLINE_2\nLINE_3\nLINE_4\n"
+
+    ok_unranged = _simulate_cumulative_edit(
+        "multi_replace_file_content",
+        str(claude_md),
+        [
+            {"TargetContent": "LINE_1", "ReplacementContent": "A"},
+            {"TargetContent": "LINE_4", "ReplacementContent": "D"},
+        ],
+    )
+    assert ok_unranged is not None and ok_unranged[1] == "A\nLINE_2\nLINE_3\nD\n"

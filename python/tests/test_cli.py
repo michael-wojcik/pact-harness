@@ -2114,3 +2114,107 @@ def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
     )
     out_off = capsys.readouterr().out
     assert _enforcing_line(out_off) == "nothing"
+
+
+def test_cli_install_antigravity_r12_s1_shadow_summary_reflects_per_gate_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R12-S1: shadow-mode `enforcing   :` text summary accounts for per-gate `off`/`shadow`/`enforce` overrides."""
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-shadow-summary"
+    for directory in (home, agy_home):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    def _enforcing_line(stdout_text: str) -> str:
+        lines = [ln for ln in stdout_text.splitlines() if ln.startswith("enforcing   :")]
+        assert len(lines) == 1, stdout_text
+        return lines[0].split(":", 1)[1].strip()
+
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--mode",
+                "shadow",
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    cfg_path = Path(json.loads(capsys.readouterr().out)["config_path"])
+    base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # 1) Shadow mode with gates={"git_commit_check": "off"} prints `enforcing   : nothing`.
+    cfg_off = {**base_cfg, "enforceGates": ["git_commit_check"], "gates": {"git_commit_check": "off"}}
+    cfg_path.write_text(json.dumps(cfg_off, indent=2) + "\n", encoding="utf-8")
+    rc_off = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_off = capsys.readouterr().out
+    assert rc_off == cli.EXIT_OK, out_off
+    assert _enforcing_line(out_off) == "nothing"
+
+    # 2) Shadow mode with gates={"worktree_guard": "enforce"} includes worktree_guard in `enforcing   :`.
+    cfg_en = {
+        **base_cfg,
+        "enforceGates": ["git_commit_check"],
+        "gates": {"worktree_guard": "enforce"},
+    }
+    cfg_path.write_text(json.dumps(cfg_en, indent=2) + "\n", encoding="utf-8")
+    rc_en = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_en = capsys.readouterr().out
+    assert rc_en == cli.EXIT_OK, out_en
+    assert _enforcing_line(out_en) == "git_commit_check, worktree_guard"
+
+    # 3) Shadow mode with gates={"git_commit_check": "shadow", "worktree_guard": "enforce"} -> only worktree_guard.
+    cfg_mix = {
+        **base_cfg,
+        "enforceGates": ["git_commit_check"],
+        "gates": {"git_commit_check": "shadow", "worktree_guard": "enforce"},
+    }
+    cfg_path.write_text(json.dumps(cfg_mix, indent=2) + "\n", encoding="utf-8")
+    rc_mix = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_mix = capsys.readouterr().out
+    assert rc_mix == cli.EXIT_OK, out_mix
+    assert _enforcing_line(out_mix) == "worktree_guard"

@@ -1010,13 +1010,21 @@ def _render_rules_md(
         total_regs,
     ) = coverage_counts
     total_skill_count = command_count + vendored_skill_count
-    enforced_label = ", ".join(enforce_gates) if enforce_gates else "(none)"
+    gate_overrides = gates or {}
     overrides = (
-        ", ".join(f"{name}={value}" for name, value in sorted(gates.items()))
-        if gates
+        ", ".join(f"{name}={value}" for name, value in sorted(gate_overrides.items()))
+        if gate_overrides
         else ""
     )
     if mode == "shadow":
+        effective_enforced = sorted(
+            (
+                set(enforce_gates)
+                - {g for g, m in gate_overrides.items() if m in ("shadow", "off")}
+            )
+            | {g for g, m in gate_overrides.items() if m == "enforce"}
+        )
+        enforced_label = ", ".join(effective_enforced) if effective_enforced else "(none)"
         gate_lines = f"- **Enforced gates in shadow mode**: `{enforced_label}`\n"
         if overrides:
             gate_lines += f"- **Per-gate overrides**: `{overrides}`\n"
@@ -2907,6 +2915,29 @@ def install_antigravity(
     if effective_mode == "off":
         effective_enforce_gates = ()
 
+    # R12-S1: in shadow mode (without explicit --enforce-gate), prune any gate
+    # from enforceGates whose preserved gates entry explicitly sets "shadow" or
+    # "off" so plain reinstalls and `--mode shadow` never contradict or silently
+    # promote a demoted gate back to enforce.
+    demoted_from_enforce = False
+    if effective_mode == "shadow" and normalized_enforce is None and effective_gates:
+        pruned_shadow_or_off = [
+            gate
+            for gate in effective_enforce_gates
+            if effective_gates.get(gate) in ("shadow", "off")
+        ]
+        if pruned_shadow_or_off:
+            effective_enforce_gates = tuple(
+                gate
+                for gate in effective_enforce_gates
+                if effective_gates.get(gate) not in ("shadow", "off")
+            )
+            demoted_from_enforce = True
+            notes.append(
+                "shadow mode removed shadowed/disabled gate(s) from enforceGates: "
+                f"{', '.join(pruned_shadow_or_off)}"
+            )
+
     # R03-BLK-03 & R04-BLK-01: reconcile stale per-gate overrides and enforceGates
     # on explicit mode transitions.
     if mode == "off" and effective_gates:
@@ -2924,7 +2955,9 @@ def install_antigravity(
                 if (
                     gate in INCOMPATIBLE_ENFORCE_GATES
                     and gate_mode in ("shadow", "enforce")
-                ) or gate_mode == "shadow":
+                ) or (
+                    gate_mode == "shadow" and gate not in effective_enforce_gates
+                ):
                     effective_gates.pop(gate, None)
                     cleared_shadow.append(gate)
             if cleared_shadow:
@@ -2948,12 +2981,21 @@ def install_antigravity(
                     "--mode shadow removed Tier T2-incompatible gate(s) from enforceGates: "
                     f"{', '.join(removed_incompatible)}"
                 )
-            if prior_mode == "off" or not effective_enforce_gates:
-                if effective_enforce_gates != default_enforce_gates:
-                    effective_enforce_gates = default_enforce_gates
+            should_restore_defaults = (
+                prior_mode == "off"
+                or (bool(removed_incompatible) and not effective_enforce_gates)
+            )
+            if should_restore_defaults and not demoted_from_enforce:
+                restorable = tuple(
+                    gate
+                    for gate in default_enforce_gates
+                    if effective_gates.get(gate) not in ("shadow", "off")
+                )
+                if restorable and effective_enforce_gates != restorable:
+                    effective_enforce_gates = restorable
                     notes.append(
                         "--mode shadow restored default enforceGates: "
-                        f"{', '.join(default_enforce_gates)}"
+                        f"{', '.join(restorable)}"
                     )
 
     # MIN-07: validate preserved enforce_gates against known vendored gate IDs.

@@ -4711,3 +4711,99 @@ def test_r11_b1_broken_import_shim_handles_help_bogus_and_abbreviated_conf_fail_
         out = json.loads(line)
         assert out["decision"] == "deny", (argv, out)
         assert out["reason"].startswith("PACT harness unavailable:"), (argv, out)
+
+
+def test_r12_s1_shadow_mode_never_promotes_shadowed_gate_and_rules_match_runtime(
+    tmp_path: Path,
+) -> None:
+    """R12-S1: shadow reinstall/transition never promotes explicitly shadowed/off gates to enforce and rules/AGENTS.md reflects runtime mode_of()."""
+    from pact_harness.adapters.antigravity_bridge import load_bridge_config, mode_of
+    from pact_harness.install.antigravity import _render_rules_md
+
+    source = pin_plugin_root()
+
+    # (a) {"mode": "shadow", "enforceGates": ["git_commit_check"], "gates": {"git_commit_check": "shadow"}}
+    #     + --mode shadow MUST keep runtime mode_of("git_commit_check") == "shadow" (never promote!)
+    agy_a = tmp_path / "agy-r12-a"
+    first_a = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
+    cfg_a = json.loads(first_a.config_path.read_text(encoding="utf-8"))
+    cfg_a["enforceGates"] = ["git_commit_check"]
+    cfg_a["gates"] = {"git_commit_check": "shadow"}
+    first_a.config_path.write_text(json.dumps(cfg_a, indent=2) + "\n", encoding="utf-8")
+
+    re_a = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
+    assert re_a.mode == "shadow"
+    assert re_a.enforce_gates == ()
+    assert re_a.gates == {}
+    bridge_a = load_bridge_config(re_a.config_path)
+    assert mode_of("git_commit_check", bridge_a) == "shadow"
+    rules_a = re_a.rules_path.read_text(encoding="utf-8")
+    assert "- **Enforced gates in shadow mode**: `(none)`" in rules_a
+
+    # Repeated --mode shadow remains idempotent (does NOT silently re-promote git_commit_check)
+    re_a2 = install_antigravity(source, antigravity_home=agy_a, mode="shadow")
+    assert re_a2.enforce_gates == ()
+    assert mode_of("git_commit_check", load_bridge_config(re_a2.config_path)) == "shadow"
+
+    # Explicit --reset still restores defaults cleanly
+    reset_a = install_antigravity(source, antigravity_home=agy_a, reset=True)
+    assert reset_a.enforce_gates == ("git_commit_check",)
+
+    # (b) Plain reinstall over shadow + enforceGates=["git_commit_check"] + gates={"git_commit_check": "off"}
+    #     prunes enforceGates and renders non-contradictory rules/AGENTS.md matching runtime mode_of == "off"
+    agy_b = tmp_path / "agy-r12-b"
+    first_b = install_antigravity(source, antigravity_home=agy_b, mode="shadow")
+    cfg_b = json.loads(first_b.config_path.read_text(encoding="utf-8"))
+    cfg_b["enforceGates"] = ["git_commit_check"]
+    cfg_b["gates"] = {"git_commit_check": "off"}
+    first_b.config_path.write_text(json.dumps(cfg_b, indent=2) + "\n", encoding="utf-8")
+
+    re_b = install_antigravity(source, antigravity_home=agy_b)
+    assert re_b.mode == "shadow"
+    assert re_b.enforce_gates == ()
+    assert re_b.gates == {"git_commit_check": "off"}
+    assert mode_of("git_commit_check", load_bridge_config(re_b.config_path)) == "off"
+    rules_b = re_b.rules_path.read_text(encoding="utf-8")
+    assert "- **Enforced gates in shadow mode**: `(none)`" in rules_b
+    assert "- **Per-gate overrides**: `git_commit_check=off`" in rules_b
+
+    # (c) Reinstall over shadow + enforceGates=["git_commit_check"] + gates={"worktree_guard": "enforce"}
+    #     lists BOTH git_commit_check and worktree_guard in rules/AGENTS.md enforced bullet
+    agy_c = tmp_path / "agy-r12-c"
+    first_c = install_antigravity(source, antigravity_home=agy_c, mode="shadow")
+    cfg_c = json.loads(first_c.config_path.read_text(encoding="utf-8"))
+    cfg_c["enforceGates"] = ["git_commit_check"]
+    cfg_c["gates"] = {"worktree_guard": "enforce"}
+    first_c.config_path.write_text(json.dumps(cfg_c, indent=2) + "\n", encoding="utf-8")
+
+    re_c = install_antigravity(source, antigravity_home=agy_c)
+    bridge_c = load_bridge_config(re_c.config_path)
+    assert mode_of("git_commit_check", bridge_c) == "enforce"
+    assert mode_of("worktree_guard", bridge_c) == "enforce"
+    rules_c = re_c.rules_path.read_text(encoding="utf-8")
+    assert "- **Enforced gates in shadow mode**: `git_commit_check, worktree_guard`" in rules_c
+
+    # Direct _render_rules_md computes effective enforced set even on contradictory inputs
+    direct_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"git_commit_check": "off", "worktree_guard": "enforce"},
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+    )
+    assert "- **Enforced gates in shadow mode**: `worktree_guard`" in direct_rules
+
+    # (d) enforce -> shadow still clears installer-pinned T2-incompatible entries cleanly
+    agy_d = tmp_path / "agy-r12-d"
+    enf_d = install_antigravity(source, antigravity_home=agy_d, mode="enforce")
+    assert enf_d.gates == {
+        "acceptance_stall_launcher": "shadow",
+        "dispatch_gate": "shadow",
+        "merge_guard_pre": "shadow",
+    }
+    sh_d = install_antigravity(source, antigravity_home=agy_d, mode="shadow")
+    assert sh_d.mode == "shadow"
+    assert sh_d.gates == {}
+    assert sh_d.enforce_gates == ("git_commit_check",)
+    assert mode_of("git_commit_check", load_bridge_config(sh_d.config_path)) == "enforce"

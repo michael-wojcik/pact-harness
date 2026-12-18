@@ -1606,7 +1606,7 @@ def test_cross_project_sibling_bridge_mirror_coexists_while_same_name_adoption_s
             },
             options,
         ),
-        "malformed_state",
+        "legacy_root_unowned",
     )
     assert repo_a_cfg.read_bytes() == repo_a_before
 
@@ -1714,7 +1714,7 @@ def test_historical_dot_cwd_sibling_coexists_while_adopting_dot_cwd_same_team_st
             },
             options,
         ),
-        "malformed_state",
+        "legacy_root_unowned",
     )
     assert sibling_cfg.read_bytes() == sibling_before
 
@@ -1817,3 +1817,165 @@ def test_same_session_bridge_mirror_with_specialist_subdir_and_worktree_cwd_adop
         ),
         "legacy_root_unowned",
     )
+
+
+def test_r12_b1_session2_bridge_adoption_enforces_full_bridge_team_invariants(
+    tmp_path: Path,
+) -> None:
+    """R12-B1: Session 2+ bridge adoption (marker already bound) enforces full _assert_antigravity_bridge_team invariants."""
+    project = tmp_path / "project-s2"
+    project.mkdir()
+    outside = tmp_path / "outside-lock"
+    outside.write_text("", encoding="utf-8")
+
+    state_root = tmp_path / "state-s2"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    # Session 1 binds antigravity/legacy-project.json (self.marker is now present).
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-s1", "team": "session-s1"},
+            options,
+        )
+    )
+    assert (state_root / "antigravity" / "legacy-project.json").is_file()
+
+    # (a) Session 2+ with 0o644 config.json -> rejected with unsafe_state.
+    cfg_mode = _write_bridge_team(
+        state_root,
+        "session-s2-mode",
+        session_id="sid-s2-mode",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    cfg_mode.chmod(0o644)
+    mode_before = cfg_mode.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-s2-mode", "team": "session-s2-mode"},
+            options,
+        ),
+        "unsafe_state",
+    )
+    assert cfg_mode.read_bytes() == mode_before
+
+    # (b) Session 2+ with non-empty inboxes/team-lead.json -> rejected with legacy_root_unowned.
+    cfg_inbox = _write_bridge_team(
+        state_root,
+        "session-s2-inbox",
+        session_id="sid-s2-inbox",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    inbox_dir = cfg_inbox.parent / "inboxes"
+    inbox_dir.mkdir(mode=0o700, exist_ok=True)
+    inbox_dir.chmod(0o700)
+    inbox_file = inbox_dir / "team-lead.json"
+    inbox_file.write_text(
+        json.dumps({"messages": [{"from": "peer", "text": "do not drop"}]}) + "\n",
+        encoding="utf-8",
+    )
+    inbox_file.chmod(0o600)
+    inbox_before = cfg_inbox.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-s2-inbox",
+                "team": "session-s2-inbox",
+            },
+            options,
+        ),
+        "legacy_root_unowned",
+    )
+    assert cfg_inbox.read_bytes() == inbox_before
+
+    # (c) Session 2+ with foreign rogue.json -> rejected with legacy_root_unowned.
+    cfg_rogue = _write_bridge_team(
+        state_root,
+        "session-s2-rogue",
+        session_id="sid-s2-rogue",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    rogue_file = cfg_rogue.parent / "rogue.json"
+    rogue_file.write_text('{"rogue": true}\n', encoding="utf-8")
+    rogue_file.chmod(0o600)
+    rogue_before = cfg_rogue.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-s2-rogue",
+                "team": "session-s2-rogue",
+            },
+            options,
+        ),
+        "legacy_root_unowned",
+    )
+    assert cfg_rogue.read_bytes() == rogue_before
+
+    # (d) Session 2+ with symlinked .config.lock -> rejected with unsafe_state.
+    cfg_lock = _write_bridge_team(
+        state_root,
+        "session-s2-lock",
+        session_id="sid-s2-lock",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    lock_path = cfg_lock.parent / ".config.lock"
+    lock_path.unlink(missing_ok=True)
+    lock_path.symlink_to(outside)
+    lock_before = cfg_lock.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-s2-lock",
+                "team": "session-s2-lock",
+            },
+            options,
+        ),
+        "unsafe_state",
+    )
+    assert cfg_lock.read_bytes() == lock_before
+
+    # Positive control: clean Session 2+ bridge-mirrored team (0o700 dir, 0o600 config.json,
+    # 0o700 inboxes/ with 0o600 empty witness, 0o600 .config.lock) adopts cleanly!
+    cfg_clean = _write_bridge_team(
+        state_root,
+        "session-s2-clean",
+        session_id="sid-s2-clean",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    clean_lock = cfg_clean.parent / ".config.lock"
+    clean_lock.write_text("", encoding="utf-8")
+    clean_lock.chmod(0o600)
+    clean_inboxes = cfg_clean.parent / "inboxes"
+    clean_inboxes.mkdir(mode=0o700, exist_ok=True)
+    clean_inboxes.chmod(0o700)
+    clean_witness = clean_inboxes / "team-lead.json"
+    clean_witness.write_text('{"messages": []}\n', encoding="utf-8")
+    clean_witness.chmod(0o600)
+
+    adopted_res = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-s2-clean",
+                "team": "session-s2-clean",
+            },
+            options,
+        )
+    )
+    assert adopted_res["team"]["name"] == "session-s2-clean"
+    adopted_doc = json.loads(cfg_clean.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in adopted_doc
+    assert adopted_doc["leadSessionId"] == "sid-s2-clean"

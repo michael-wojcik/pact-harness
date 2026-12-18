@@ -694,9 +694,16 @@ class LegacyTransaction:
             and parts[0] == "teams"
             and parts[2] == "config.json"
             and value.get("mirroredBy") == ANTIGRAVITY_BRIDGE_MARKER
-            and not self._is_valid_antigravity_bridge_config(value, parts[1])
         ):
-            raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")
+            teams_fd = self._open_directory(("teams",), create=False)
+            try:
+                self._assert_antigravity_bridge_team(
+                    teams_fd,
+                    parts[1],
+                    require_same_project=True,
+                )
+            finally:
+                os.close(teams_fd)
 
     def _validate_task_population(self, team_name: str, tasks: Mapping[str, Any]) -> None:
         descriptor = self._open_directory(("tasks", team_name), create=True)

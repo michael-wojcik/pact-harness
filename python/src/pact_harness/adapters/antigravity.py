@@ -629,10 +629,7 @@ def _positive_line_number(value: Any) -> int | None:
 
 
 def _hunk_has_line_range(hunk: Mapping[str, Any]) -> bool:
-    return (
-        _positive_line_number(hunk.get("StartLine")) is not None
-        or _positive_line_number(hunk.get("EndLine")) is not None
-    )
+    return hunk.get("StartLine") is not None or hunk.get("EndLine") is not None
 
 
 def _find_non_overlapping_occurrences(
@@ -730,13 +727,16 @@ def _simulate_cumulative_edit(
             replacement = _normalize_newlines(raw_replacement)
             if not target:
                 return None
-            start_line = _positive_line_number(hunk.get("StartLine"))
-            end_line = _positive_line_number(hunk.get("EndLine"))
+            raw_start, raw_end = hunk.get("StartLine"), hunk.get("EndLine")
+            start_line = _positive_line_number(raw_start)
+            end_line = _positive_line_number(raw_end)
+            if (raw_start is not None and start_line is None) or (raw_end is not None and end_line is None):
+                return None
             allow_multiple = hunk.get("AllowMultiple") is True
             if start_line is not None or end_line is not None:
                 start_idx = (start_line - 1) if start_line is not None else 0
                 end_idx = end_line if end_line is not None else len(lines)
-                if start_idx < 0 or end_idx < start_idx or start_idx >= len(lines):
+                if start_idx < 0 or end_idx <= start_idx or start_idx >= len(lines):
                     return None
                 window_start = line_offsets[start_idx]
                 window_end = line_offsets[min(end_idx, len(lines))]

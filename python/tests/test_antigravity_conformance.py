@@ -2400,3 +2400,83 @@ def test_doctor_antigravity_r11_n1_rejects_empty_and_whitespace_state_root_witho
         assert rc_text == cli.EXIT_PROBLEM, (label, cap_text)
         assert "invalid_state_root:" in cap_text.err, (label, cap_text.err)
         assert str(default_state) not in cap_text.out, (label, cap_text.out)
+
+
+def test_doctor_antigravity_r12_b2_refuses_symlinked_and_invalid_config_dir_without_mcp_spawn_or_json_crash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R12-B2: doctor refuses symlinked ANTIGRAVITY_CONFIG_DIR without spawning MCP, and emits valid JSON on invalid ANTIGRAVITY_CONFIG_DIR."""
+    home, _default_agy, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+
+    # Install a real global plugin with MCP enabled into outside_agy.
+    outside_agy = tmp_path / "outside-agy"
+    outside_agy.mkdir()
+    install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=outside_agy,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+
+    sym_agy = tmp_path / "sym-agy"
+    sym_agy.symlink_to(outside_agy, target_is_directory=True)
+    padded_cwd = tmp_path / "padded-cwd"
+    padded_cwd.mkdir()
+    (padded_cwd / " link-agy").symlink_to(outside_agy, target_is_directory=True)
+    file_agy = tmp_path / "file-agy"
+    file_agy.write_text("not a dir\n", encoding="utf-8")
+
+    probe_calls: list[tuple[object, ...]] = []
+
+    def _forbid_mcp_probe(*args: object, **kwargs: object) -> dict[str, object]:
+        probe_calls.append(args)
+        raise AssertionError("MCP probe must not spawn for symlinked/invalid ANTIGRAVITY_CONFIG_DIR")
+
+    monkeypatch.setattr(cli, "_probe_antigravity_mcp_server", _forbid_mcp_probe)
+    monkeypatch.chdir(padded_cwd)
+
+    # (a) Direct symlink and padded symlink on ANTIGRAVITY_CONFIG_DIR fail closed without spawning MCP.
+    for label, env_val, expected_prefix in (
+        ("direct_symlink", str(sym_agy), "antigravity_home_symlink:"),
+        ("padded_symlink", " link-agy", "antigravity_home_symlink:"),
+        ("not_a_dir", str(file_agy), "antigravity_home_not_dir:"),
+    ):
+        with monkeypatch.context() as mp_env:
+            mp_env.setenv("ANTIGRAVITY_CONFIG_DIR", env_val)
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        captured = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, captured)
+        doc = json.loads(captured.out)
+        assert doc["antigravity_plugin"]["installed"] is False, label
+        assert doc["antigravity_plugin"]["mcp_probe"] is None, label
+        assert any(
+            err.startswith(expected_prefix) for err in doc["errors"]
+        ), (label, doc["errors"])
+        assert probe_calls == [], label
+
+    # (b) Invalid ANTIGRAVITY_CONFIG_DIR ('..' traversal, newline control char) must emit
+    #     valid non-empty JSON on stdout at exit 1 (never crash out of --json mode).
+    for label, bad_env in (
+        ("parent_traversal", "/tmp/a/../b"),
+        ("newline_control", "/tmp/a\nb"),
+    ):
+        with monkeypatch.context() as mp_bad:
+            mp_bad.setenv("ANTIGRAVITY_CONFIG_DIR", bad_env)
+            rc_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_bad = capsys.readouterr()
+        assert rc_bad == cli.EXIT_PROBLEM, (label, cap_bad)
+        assert cap_bad.out.strip(), (label, cap_bad.err)
+        doc_bad = json.loads(cap_bad.out)
+        assert doc_bad["antigravity_plugin"]["installed"] is False, label
+        assert doc_bad["antigravity_plugin"]["mcp_probe"] is None, label
+        assert any(
+            err.startswith("antigravity_home_invalid:") for err in doc_bad["errors"]
+        ), (label, doc_bad["errors"])
+        assert probe_calls == [], label

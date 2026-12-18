@@ -1593,18 +1593,19 @@ def _doctor_antigravity_plugin_with_paths(
     explicit_state_root: bool = False,
 ) -> tuple[dict[str, Any], _AntigravityPluginPaths]:
     """Inspect an installed global Antigravity native plugin without mutating it (F-01/F-11/R4-C4/R4-C8)."""
-    from .install.antigravity import PLUGIN_NAME, resolve_antigravity_home
+    from .install.antigravity import (
+        PLUGIN_NAME,
+        AntigravityInstallError,
+        resolve_antigravity_home,
+    )
 
     environ = os.environ if env is None else env
-    agy_home = resolve_antigravity_home(env=environ)
-    plugins_dir = agy_home / "plugins"
-    plugin_dir = plugins_dir / PLUGIN_NAME
     errors: list[str] = []
     warnings: list[str] = []
     notes: list[str] = []
     payload: dict[str, Any] = {
         "installed": False,
-        "plugin_dir": _sanitize_path_display(str(plugin_dir), bound=512),
+        "plugin_dir": "",
         "hooks_events": [],
         "mcp_enabled": False,
         "mcp_probe": None,
@@ -1623,9 +1624,47 @@ def _doctor_antigravity_plugin_with_paths(
     raw_config_plugin_root: Path | None = None
     raw_config_warm_socket: Path | None = None
 
-    if "\x00" in str(plugin_dir) or "\x00" in str(plugins_dir):
+    raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+    try:
+        agy_home = resolve_antigravity_home(env=environ)
+    except AntigravityInstallError as exc:
+        payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
         errors.append(
-            f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} contains NUL byte"
+            f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+
+    plugins_dir = agy_home / "plugins"
+    plugin_dir = plugins_dir / PLUGIN_NAME
+    payload["plugin_dir"] = _sanitize_path_display(str(plugin_dir), bound=512)
+
+    if "\x00" in str(agy_home) or "\x00" in str(plugin_dir) or "\x00" in str(plugins_dir):
+        errors.append(
+            f"antigravity_home_invalid: {_forge_display_text(str(plugin_dir))} contains NUL byte"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+
+    # R12-B2: refuse direct or leading/trailing-space symlink on ANTIGRAVITY_CONFIG_DIR /
+    # agy_home BEFORE inspecting plugins/, pact-config.json, or spawning mcp_config.json.
+    if raw_env_agy and raw_env_agy != raw_env_agy.strip():
+        try:
+            raw_env_is_symlink = Path(raw_env_agy).expanduser().is_symlink()
+        except OSError:
+            raw_env_is_symlink = False
+        if raw_env_is_symlink:
+            errors.append(
+                f"antigravity_home_symlink: {_forge_display_text(raw_env_agy)} is a symlink"
+            )
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+
+    if agy_home.is_symlink():
+        errors.append(
+            f"antigravity_home_symlink: {_forge_display_text(str(agy_home))} is a symlink"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    if agy_home.exists() and not agy_home.is_dir():
+        errors.append(
+            f"antigravity_home_not_dir: {_forge_display_text(str(agy_home))} is not a directory"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugins_dir.is_symlink():
@@ -1645,24 +1684,50 @@ def _doctor_antigravity_plugin_with_paths(
         | getattr(os, "O_NOFOLLOW", 0)
     )
     try:
-        plugins_fd = os.open(str(plugins_dir), dir_flags)
+        home_fd = os.open(str(agy_home), dir_flags)
     except FileNotFoundError:
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     except (OSError, ValueError) as exc:
         if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             errors.append(
-                f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+                f"antigravity_home_symlink: {_forge_display_text(str(agy_home))} is a symlink"
             )
         elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             errors.append(
-                f"antigravity_plugin_invalid: {_forge_display_text(str(plugins_dir))} is not a directory"
+                f"antigravity_home_not_dir: {_forge_display_text(str(agy_home))} is not a directory"
             )
         else:
             errors.append(
-                f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
+                f"antigravity_home_unreadable: {_forge_display_text(str(agy_home))}: "
                 f"{_forge_display_text(str(exc))}"
             )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+
+    try:
+        try:
+            plugins_fd = os.open("plugins", dir_flags, dir_fd=home_fd)
+        except FileNotFoundError:
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+                errors.append(
+                    f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+                )
+            elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
+                errors.append(
+                    f"antigravity_plugin_invalid: {_forge_display_text(str(plugins_dir))} is not a directory"
+                )
+            else:
+                errors.append(
+                    f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
+                    f"{_forge_display_text(str(exc))}"
+                )
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    finally:
+        try:
+            os.close(home_fd)
+        except OSError:
+            pass
 
     try:
         try:
@@ -3891,18 +3956,42 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     from .state_contract import contract_payload, contract_problems
 
-    contract = contract_payload(
-        state_root=effective_state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
-    )
-    errors.extend(
-        _sanitize_path_display(item, bound=512)
-        for item in contract_problems(
+    try:
+        contract = contract_payload(
             state_root=effective_state.path,
             env=os.environ,
             home=Path.home(),
             cwd=Path.cwd(),
         )
-    )
+        contract_issues = contract_problems(
+            state_root=effective_state.path,
+            env=os.environ,
+            home=Path.home(),
+            cwd=Path.cwd(),
+        )
+    except PactHarnessError as exc:
+        if not any(err.startswith("antigravity_home_invalid:") for err in errors):
+            errors.append(
+                f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
+            )
+        safe_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key != "ANTIGRAVITY_CONFIG_DIR"
+        }
+        contract = contract_payload(
+            state_root=effective_state.path,
+            env=safe_env,
+            home=Path.home(),
+            cwd=Path.cwd(),
+        )
+        contract_issues = contract_problems(
+            state_root=effective_state.path,
+            env=safe_env,
+            home=Path.home(),
+            cwd=Path.cwd(),
+        )
+    errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
     # describe DSH's platform reality); other adapters report null there.
@@ -4764,7 +4853,14 @@ def _cmd_install_antigravity(
     elif result.mode == "off":
         enforcing_text = "nothing"
     else:
-        enforcing_text = ", ".join(result.enforce_gates) or "nothing"
+        effective_shadow_enforced = sorted(
+            (
+                set(result.enforce_gates)
+                - {g for g, m in result.gates.items() if m in ("shadow", "off")}
+            )
+            | {g for g, m in result.gates.items() if m == "enforce"}
+        )
+        enforcing_text = ", ".join(effective_shadow_enforced) or "nothing"
     print(f"enforcing   : {enforcing_text}")
     if result.gates:
         gates_text = ", ".join(

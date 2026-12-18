@@ -66,7 +66,7 @@ from ..runtime.decode import (
 )
 from ..runtime.transport import warm_supported
 from ..runtime.warm import WARM_PER_REQUEST_ENV_KEYS, WarmTransport
-from ..runtime.worker_identity import identity_record_path
+from ..runtime.worker_identity import _pid_owns_record, identity_record_path
 from .antigravity import (
     LEAD_AGENT_TYPE,
     LEAD_AGENT_TYPES,
@@ -3102,15 +3102,14 @@ def _identity_pid_state(
         or raw_pid > 2**31 - 1
     ):
         return None, False
-    try:
-        os.kill(raw_pid, 0)
-    except ProcessLookupError:
-        return raw_pid, False
-    except PermissionError:
-        return raw_pid, True
-    except OSError:
-        return raw_pid, False
-    return raw_pid, True
+    # Verify actual worker process ownership (socket path + cmdline) via
+    # worker_identity._pid_owns_record so a recycled unrelated PID never wedges
+    # dead-socket cleanup (R12-S2). Backfill "socket" when absent in record.
+    ownership_record: Mapping[str, Any] = record
+    raw_socket = record.get("socket")
+    if not isinstance(raw_socket, str) or not raw_socket:
+        ownership_record = {**record, "socket": str(socket_path)}
+    return raw_pid, _pid_owns_record(ownership_record)
 
 
 def _ping_warm_socket(
@@ -3466,10 +3465,10 @@ def _evaluate_event(
                             retry_err
                         ) and not _is_stale_tree_error(retry_err):
                             raise AntigravityBridgeError(retry_err)
-                    _stderr_log(
-                        stderr,
-                        "pact-antigravity: warm worker unreachable; falling back to cold engine",
-                    )
+                _stderr_log(
+                    stderr,
+                    "pact-antigravity: warm worker unreachable; falling back to cold engine",
+                )
             elif response.get("status") == "stale-tree" or _is_stale_tree_error(error_msg):
                 _wait_for_socket_release(socket_path, max_wait_s=WARM_STALE_WAIT_S)
                 if auto_spawn and resolved_plugin is not None:
