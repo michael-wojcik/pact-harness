@@ -16,9 +16,10 @@ from pathlib import Path
 import pytest
 
 from pact_harness import paths
-from pact_harness.runtime import warm
+from pact_harness.runtime import warm, worker_identity
 from pact_harness.runtime.worker_identity import (
     PrivateDirError,
+    ensure_adapter_socket_parent,
     ensure_private_dir,
     identity_record_path,
     write_identity_record,
@@ -578,3 +579,427 @@ def test_strict_missing_parents_created_0700_under_both_umasks() -> None:
             assert mode(socket.parent) == 0o700
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _adapter_socket(state: Path, pid: int = 4242, counter: int = 1) -> Path:
+    return state / "pact-harness" / f"dsh-{pid}-{counter}.sock"
+
+
+def _snapshot_directory(root: Path) -> tuple:
+    """Record root metadata and child metadata/content without following links."""
+    info = os.lstat(root)
+    entries: list[tuple] = []
+    for entry in sorted(os.scandir(root), key=lambda item: item.name):
+        child = Path(entry.path)
+        st = entry.stat(follow_symlinks=False)
+        if stat.S_ISLNK(st.st_mode):
+            value = "link->" + os.readlink(child)
+        elif stat.S_ISREG(st.st_mode):
+            value = "file:" + child.read_bytes().hex()
+        elif stat.S_ISDIR(st.st_mode):
+            value = "dir"
+        else:
+            value = f"other:{stat.S_IFMT(st.st_mode)}"
+        entries.append((entry.name, stat.S_IMODE(st.st_mode), st.st_ino, st.st_ctime_ns, value))
+    return (
+        info.st_ino,
+        stat.S_IMODE(info.st_mode),
+        info.st_ctime_ns,
+        info.st_mtime_ns,
+        tuple(entries),
+    )
+
+
+def test_r22_adapter_socket_parent_accepts_private_root_alias_and_creates_missing_0700(tmp_path: Path) -> None:
+    missing_root = tmp_path / "new-adapter-state"
+    socket = _adapter_socket(missing_root, pid=7001, counter=2)
+    parent = ensure_adapter_socket_parent(socket, missing_root)
+    assert parent == (missing_root / "pact-harness").resolve(strict=True)
+    assert mode(missing_root) == 0o700 and mode(parent) == 0o700
+    assert os.lstat(missing_root).st_uid == os.geteuid()
+    assert os.lstat(parent).st_uid == os.geteuid()
+    assert list(parent.iterdir()) == [] and not socket.exists()
+
+    physical = tmp_path / "physical-private-state"
+    physical.mkdir()
+    os.chmod(physical, 0o700)
+    alias = tmp_path / "short-alias-state"
+    alias.symlink_to(physical, target_is_directory=True)
+    alias_socket = _adapter_socket(alias, pid=7002, counter=3)
+    alias_parent = ensure_adapter_socket_parent(alias_socket, alias)
+    assert alias_parent == (physical / "pact-harness").resolve(strict=True)
+    assert mode(alias_parent) == 0o700
+    assert alias.is_symlink() and os.readlink(alias) == str(physical)
+    assert list(alias_parent.iterdir()) == []
+
+
+def test_r22_missing_root_under_root_owned_platform_prefix_is_created_0700() -> None:
+    platform_root = None
+    for candidate in (Path("/private/tmp"), Path("/tmp")):
+        try:
+            info = os.lstat(candidate)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == 0:
+            platform_root = candidate
+            break
+    if platform_root is None:
+        pytest.skip("no root-owned platform temporary prefix available")
+    unique = platform_root / f"pact-r22-{os.getpid()}-{os.urandom(8).hex()}.state"
+    assert not os.path.lexists(unique)
+    try:
+        socket = _adapter_socket(unique, pid=7003, counter=4)
+        parent = ensure_adapter_socket_parent(socket, unique)
+        assert parent == (unique / "pact-harness").resolve(strict=True)
+        assert mode(unique) == 0o700 and mode(parent) == 0o700
+        assert os.lstat(unique).st_uid == os.geteuid()
+        assert os.lstat(parent).st_uid == os.geteuid()
+        assert list(parent.iterdir()) == []
+    finally:
+        if os.path.lexists(unique):
+            shutil.rmtree(unique, ignore_errors=True)
+
+
+def test_r22_existing_root_owned_foreign_root_and_foreign_missing_ancestor_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform_root = None
+    for candidate in (Path("/private/tmp"), Path("/tmp")):
+        try:
+            info = os.lstat(candidate)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == 0:
+            platform_root = candidate
+            break
+    if platform_root is None:
+        pytest.skip("no root-owned platform temporary prefix available")
+    platform_leaf = platform_root / "pact-harness"
+    before_leaf = os.lstat(platform_leaf) if os.path.lexists(platform_leaf) else None
+    real_uid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real_uid + 4242)
+    with pytest.raises(PrivateDirError, match="existing adapter state root is not owned by the current user"):
+        ensure_adapter_socket_parent(_adapter_socket(platform_root, pid=7004), platform_root)
+    after_leaf = os.lstat(platform_leaf) if os.path.lexists(platform_leaf) else None
+    if before_leaf is None:
+        assert after_leaf is None, "root-owned adapter root refusal must not create pact-harness"
+    else:
+        assert after_leaf is not None and (after_leaf.st_ino, after_leaf.st_ctime_ns, after_leaf.st_mode) == (
+            before_leaf.st_ino, before_leaf.st_ctime_ns, before_leaf.st_mode
+        )
+
+    existing = tmp_path / "existing-owned-state"
+    existing.mkdir()
+    os.chmod(existing, 0o755)
+    before_existing = os.lstat(existing)
+    with pytest.raises(PrivateDirError, match="existing adapter state root is not owned by the current user"):
+        ensure_adapter_socket_parent(_adapter_socket(existing, pid=7005), existing)
+    after_existing = os.lstat(existing)
+    assert (after_existing.st_ino, after_existing.st_ctime_ns, mode(existing)) == (
+        before_existing.st_ino, before_existing.st_ctime_ns, 0o755
+    )
+    assert list(existing.iterdir()) == []
+
+    missing = tmp_path / "missing-under-foreign-simulated-ancestor"
+    before_parent = os.lstat(tmp_path)
+    with pytest.raises(PrivateDirError, match="state-root ancestor is not owned by the current user or root"):
+        ensure_adapter_socket_parent(_adapter_socket(missing, pid=7006), missing)
+    assert not missing.exists()
+    after_parent = os.lstat(tmp_path)
+    assert (after_parent.st_ino, after_parent.st_ctime_ns) == (before_parent.st_ino, before_parent.st_ctime_ns)
+
+
+def test_r22_adapter_socket_parent_refuses_root_non_dir_dangling_and_loop_aliases(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "own-private-state"
+    state.mkdir()
+    os.chmod(state, 0o700)
+    for bad_socket in (
+        state / "pact-harness" / "worker.sock",
+        state / "elsewhere" / "dsh-1-1.sock",
+        state / "pact-harness" / "dsh-1-1.sock.extra",
+        state / "pact-harness" / "dsh-x-1.sock",
+    ):
+        with pytest.raises(PrivateDirError, match="refusing a socket outside the derived adapter-owned pact-harness path"):
+            ensure_adapter_socket_parent(bad_socket, state)
+    assert list(state.iterdir()) == []
+
+    good_socket = _adapter_socket(state, pid=7010)
+    for bad in (None, 17, b"/tmp/not-text", "", [], object()):
+        with pytest.raises(PrivateDirError):
+            ensure_adapter_socket_parent(bad, state)
+        with pytest.raises(PrivateDirError):
+            ensure_adapter_socket_parent(good_socket, bad)
+    assert list(state.iterdir()) == []
+
+    with pytest.raises(PrivateDirError, match="refusing the filesystem root as an adapter state root"):
+        ensure_adapter_socket_parent(Path("/pact-harness/dsh-1-1.sock"), "/")
+    slash_alias = tmp_path / "slash-alias"
+    slash_alias.symlink_to("/", target_is_directory=True)
+    with pytest.raises(PrivateDirError, match="refusing the filesystem root as an adapter state root"):
+        ensure_adapter_socket_parent(_adapter_socket(slash_alias, pid=7011), slash_alias)
+    assert slash_alias.is_symlink() and os.readlink(slash_alias) == "/"
+
+    file_root = tmp_path / "file-root"
+    file_root.write_text("not a directory", encoding="utf-8")
+    os.chmod(file_root, 0o640)
+    before_file = os.lstat(file_root)
+    with pytest.raises(PrivateDirError, match="state-root alias does not resolve to a directory"):
+        ensure_adapter_socket_parent(_adapter_socket(file_root, pid=7012), file_root)
+    assert file_root.read_text(encoding="utf-8") == "not a directory"
+    assert mode(file_root) == 0o640 and os.lstat(file_root).st_ino == before_file.st_ino
+
+    dangling = tmp_path / "dangling-root-alias"
+    dangling_target = tmp_path / "missing-alias-target"
+    dangling.symlink_to(dangling_target, target_is_directory=True)
+    with pytest.raises(PrivateDirError, match="state-root alias cannot be resolved to an existing directory"):
+        ensure_adapter_socket_parent(_adapter_socket(dangling, pid=7013), dangling)
+    assert dangling.is_symlink() and os.readlink(dangling) == str(dangling_target)
+    assert not dangling_target.exists()
+
+    loop_a = tmp_path / "loop-root-a"
+    loop_b = tmp_path / "loop-root-b"
+    loop_a.symlink_to(loop_b.name, target_is_directory=True)
+    loop_b.symlink_to(loop_a.name, target_is_directory=True)
+    with pytest.raises(PrivateDirError, match="state-root alias cannot be resolved to an existing directory"):
+        ensure_adapter_socket_parent(_adapter_socket(loop_a, pid=7014), loop_a)
+    assert loop_a.is_symlink() and loop_b.is_symlink()
+    assert os.readlink(loop_a) == loop_b.name and os.readlink(loop_b) == loop_a.name
+    assert list(state.iterdir()) == []
+
+
+def test_r22_adapter_socket_parent_rejects_mismatched_raw_parent_without_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    physical = tmp_path / "physical-adapter-state"
+    physical.mkdir()
+    os.chmod(physical, 0o700)
+    parent = physical / "pact-harness"
+    parent.mkdir()
+    os.chmod(parent, 0o700)
+    alias = tmp_path / "alias-adapter-state"
+    alias.symlink_to(physical, target_is_directory=True)
+    raw_socket = _adapter_socket(alias, pid=7020)
+    raw_parent = alias / "pact-harness"
+    other = tmp_path / "diverted-parent"
+    other.mkdir()
+    os.chmod(other, 0o700)
+    real_realpath = os.path.realpath
+
+    def diverted(candidate, *args, **kwargs):
+        if os.fspath(candidate) == str(raw_parent) and kwargs.get("strict") is True:
+            return str(other)
+        return real_realpath(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(worker_identity.os.path, "realpath", diverted)
+    with pytest.raises(PrivateDirError, match="raw socket parent does not resolve to the validated private directory"):
+        ensure_adapter_socket_parent(raw_socket, alias)
+    assert alias.is_symlink() and list(parent.iterdir()) == []
+
+
+def _identity_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    state = tmp_path / "adapter-state"
+    state.mkdir()
+    os.chmod(state, 0o700)
+    parent = state / "pact-harness"
+    parent.mkdir()
+    os.chmod(parent, 0o700)
+    socket = _adapter_socket(state, pid=31337, counter=7)
+    dead = parent / "dsh-999999-1.sock.identity.json"
+    dead.write_text(
+        json.dumps({"pid": 99999999, "socket": "/dead/adapter/socket", "started_at": "2020-01-01T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    os.chmod(dead, 0o640)
+    return state, parent, socket, dead
+
+
+def test_r22_write_identity_record_refuses_mismatched_expected_parent_before_prune_or_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, parent, socket, dead = _identity_fixture(tmp_path)
+    other = tmp_path / "other-private"
+    other.mkdir()
+    os.chmod(other, 0o700)
+    root = plugin_root()
+    before = _snapshot_directory(parent)
+
+    def prune_forbidden(*args, **kwargs):
+        raise AssertionError("dead-record pruning must not run before revalidation")
+
+    def token_forbidden(*args, **kwargs):
+        raise AssertionError("identity temp allocation must not run before revalidation")
+
+    monkeypatch.setattr(worker_identity, "_prune_dead_identity_records", prune_forbidden)
+    monkeypatch.setattr(worker_identity.secrets, "token_hex", token_forbidden)
+    with pytest.raises(PrivateDirError, match="adapter socket parent changed after validation"):
+        write_identity_record(socket, root, identity={"fixture": "r22"}, adapter_state_root=state, expected_parent=other)
+    assert _snapshot_directory(parent) == before
+    assert not identity_record_path(socket).exists()
+    assert sorted(os.listdir(parent)) == [dead.name]
+
+
+@pytest.mark.parametrize("change_kind", ["real_chmod", "different_parent"])
+def test_r22_write_identity_record_revalidates_parent_before_prune_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_kind: str
+) -> None:
+    state, parent, socket, dead = _identity_fixture(tmp_path)
+    other = tmp_path / "other-private"
+    other.mkdir()
+    os.chmod(other, 0o700)
+    other_before = os.lstat(other)
+    root = plugin_root()
+    before_dead = os.lstat(dead)
+    dead_bytes = dead.read_bytes()
+    real_validate = worker_identity.ensure_adapter_socket_parent
+    calls = 0
+
+    def changing(socket_arg, root_arg):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            result = real_validate(socket_arg, root_arg)
+            if change_kind == "real_chmod":
+                os.chmod(parent, 0o755)
+            return result
+        if change_kind == "real_chmod":
+            return real_validate(socket_arg, root_arg)
+        return other
+
+    def prune_forbidden(*args, **kwargs):
+        raise AssertionError("dead-record pruning must not run before revalidation")
+
+    def token_forbidden(*args, **kwargs):
+        raise AssertionError("identity temp allocation must not run before revalidation")
+
+    monkeypatch.setattr(worker_identity, "ensure_adapter_socket_parent", changing)
+    monkeypatch.setattr(worker_identity, "_prune_dead_identity_records", prune_forbidden)
+    monkeypatch.setattr(worker_identity.secrets, "token_hex", token_forbidden)
+    with pytest.raises(PrivateDirError) as raised:
+        write_identity_record(socket, root, identity={"fixture": "r22"}, adapter_state_root=state)
+    assert calls == 2
+    if change_kind == "real_chmod":
+        assert "existing directory is not private" in str(raised.value)
+        assert "refusing to chmod it" in str(raised.value)
+        assert mode(parent) == 0o755, "refusal must not repair a broadened parent"
+        os.chmod(parent, 0o700)
+    else:
+        assert "adapter socket parent changed before writing the identity record" in str(raised.value)
+    after_dead = os.lstat(dead)
+    assert dead.read_bytes() == dead_bytes
+    assert (after_dead.st_ino, after_dead.st_ctime_ns, stat.S_IMODE(after_dead.st_mode)) == (
+        before_dead.st_ino, before_dead.st_ctime_ns, 0o640
+    )
+    assert sorted(os.listdir(parent)) == [dead.name]
+    assert not identity_record_path(socket).exists()
+    assert not any(".tmp-" in name for name in os.listdir(parent))
+    other_after = os.lstat(other)
+    assert (other_after.st_ino, other_after.st_ctime_ns, mode(other)) == (
+        other_before.st_ino, other_before.st_ctime_ns, 0o700
+    )
+
+
+def test_r22_warm_serve_initial_adapter_validation_refuses_before_import_or_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not warm.warm_supported():
+        pytest.skip("warm worker transport unavailable on this platform")
+    state, parent, socket, _dead = _identity_fixture(tmp_path)
+    sentinel = b"existing path sentinel that must survive validation refusal\n"
+    socket.write_bytes(sentinel)
+    os.chmod(socket, 0o640)
+    before_socket = os.lstat(socket)
+    before_parent = _snapshot_directory(parent)
+    root = plugin_root()
+    imported: list[Path] = []
+
+    def forbidden_import(hooks_dir):
+        imported.append(Path(hooks_dir))
+        raise AssertionError("hooks must not be imported before initial adapter validation")
+
+    def refusing(socket_arg, root_arg):
+        raise PrivateDirError("pact-harness: unsafe private directory injected adapter validation refusal")
+
+    monkeypatch.setattr(warm, "ensure_adapter_socket_parent", refusing)
+    monkeypatch.setattr(warm, "warm_import", forbidden_import)
+    with pytest.raises(PrivateDirError, match="injected adapter validation refusal"):
+        warm.serve(socket, root, adapter_state_root=state)
+    assert imported == []
+    assert socket.read_bytes() == sentinel and mode(socket) == 0o640
+    after_socket = os.lstat(socket)
+    assert (after_socket.st_ino, after_socket.st_ctime_ns) == (before_socket.st_ino, before_socket.st_ctime_ns)
+    assert _snapshot_directory(parent) == before_parent
+    assert not identity_record_path(socket).exists()
+
+
+@pytest.mark.parametrize("change_kind", ["real_chmod", "different_parent"])
+def test_r22_warm_serve_revalidation_blocks_unlink_bind_and_identity_after_parent_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_kind: str
+) -> None:
+    if not warm.warm_supported():
+        pytest.skip("warm worker transport unavailable on this platform")
+    state, parent, socket, dead = _identity_fixture(tmp_path)
+    sentinel = b"existing socket path sentinel; unlink or bind must not happen\n"
+    socket.write_bytes(sentinel)
+    os.chmod(socket, 0o640)
+    other = tmp_path / "other-private"
+    other.mkdir()
+    os.chmod(other, 0o700)
+    other_before = os.lstat(other)
+    root = plugin_root()
+    before_socket = os.lstat(socket)
+    before_parent = _snapshot_directory(parent)
+    real_validate = warm.ensure_adapter_socket_parent
+    calls = 0
+    imported: list[Path] = []
+    forbidden_writes: list[str] = []
+
+    def changing(socket_arg, root_arg):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            result = real_validate(socket_arg, root_arg)
+            if change_kind == "real_chmod":
+                os.chmod(parent, 0o755)
+            return result
+        if change_kind == "real_chmod":
+            return real_validate(socket_arg, root_arg)
+        return other
+
+    def spy_import(hooks_dir):
+        imported.append(Path(hooks_dir))
+        return 1
+
+    def forbidden_write(*args, **kwargs):
+        forbidden_writes.append("write_identity_record")
+        raise AssertionError("identity write must not happen after pre-bind revalidation failure")
+
+    monkeypatch.setattr(warm, "ensure_adapter_socket_parent", changing)
+    monkeypatch.setattr(warm, "warm_import", spy_import)
+    monkeypatch.setattr(warm, "tree_stamp", lambda plugin_root: "r22-stable-stamp")
+    monkeypatch.setattr(warm, "identity_payload", lambda plugin_root: {"fixture": "r22-started"})
+    monkeypatch.setattr(warm, "write_identity_record", forbidden_write)
+    with pytest.raises(PrivateDirError) as raised:
+        warm.serve(socket, root, adapter_state_root=state)
+    assert calls == 2
+    assert len(imported) == 1, "initial validation passed; changed-parent refusal is before unlink/bind"
+    assert forbidden_writes == []
+    if change_kind == "real_chmod":
+        assert "existing directory is not private" in str(raised.value)
+        assert "refusing to chmod it" in str(raised.value)
+        assert mode(parent) == 0o755, "refusal must not repair a broadened parent"
+    else:
+        assert "adapter socket parent changed before bind" in str(raised.value)
+    assert socket.read_bytes() == sentinel and mode(socket) == 0o640
+    after_socket = os.lstat(socket)
+    assert (after_socket.st_ino, after_socket.st_ctime_ns) == (before_socket.st_ino, before_socket.st_ctime_ns)
+    assert sorted(os.listdir(parent)) == sorted(item[0] for item in before_parent[4])
+    assert dead.exists() and not identity_record_path(socket).exists()
+    assert not any(".tmp-" in name for name in os.listdir(parent))
+    other_after = os.lstat(other)
+    assert (other_after.st_ino, other_after.st_ctime_ns, mode(other)) == (
+        other_before.st_ino, other_before.st_ctime_ns, 0o700
+    )
+    if change_kind == "real_chmod":
+        os.chmod(parent, 0o700)

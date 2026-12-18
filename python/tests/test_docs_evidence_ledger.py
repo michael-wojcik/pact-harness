@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1527  # current-tree pin: Round-21 hermetic collection re-measured 1527 tests (Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
+P8_COLLECTED = 1543  # current-tree pin: Round-22 hermetic collection re-measured 1543 tests (Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -333,6 +333,10 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_worker_identity.py::test_a_huge_pid_record_does_not_crash_the_doctor[skip_call#1]",
     "python/tests/test_worker_private_state.py::plugin_root[skip_call#0]",
     "python/tests/test_worker_private_state.py::plugin_root[skip_call#1]",
+    "python/tests/test_worker_private_state.py::test_r22_existing_root_owned_foreign_root_and_foreign_missing_ancestor_refused[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_missing_root_under_root_owned_platform_prefix_is_created_0700[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_warm_serve_initial_adapter_validation_refuses_before_import_or_unlink[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_warm_serve_revalidation_blocks_unlink_bind_and_identity_after_parent_changes[skip_call#0]",
 )
 
 #: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.
@@ -1338,9 +1342,9 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 112, (
-        "the frozen inventory must hold the tree census: 110 skip calls + 2 "
-        "module-level pytestmarks = 112 (architecture section 3.1 erratum)"
+    assert len(inventory) == 116, (
+        "the frozen inventory must hold the tree census: 114 skip calls + 2 "
+        "module-level pytestmarks = 116 (Round-22 measured inventory; architecture section 3.1 erratum baseline 112)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

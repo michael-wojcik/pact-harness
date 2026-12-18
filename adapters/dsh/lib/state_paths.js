@@ -150,6 +150,13 @@ function sameUid(stat) {
   return typeof process.getuid === 'function' ? stat.uid === process.getuid() : true;
 }
 
+// Existing platform ancestors may be owned by this user or by root (for
+// example /private/tmp). Other owners are never accepted as ancestors:
+// callers must not create or repair directories through a foreign tree.
+function sameUidOrRoot(stat) {
+  return typeof process.getuid === 'function' ? stat.uid === 0 || sameUid(stat) : true;
+}
+
 function lstatOrNull(targetPath) {
   try {
     return lstatSync(targetPath);
@@ -207,6 +214,7 @@ export function resolveStateRoot(stateRoot) {
           const target = realpathSync(cursor);
           const targetStat = lstatSync(target);
           if (!targetStat.isDirectory()) throw unsafePath(cursor, 'state root alias does not point to a directory');
+          if (!sameUidOrRoot(targetStat)) throw unsafePath(target, 'state root ancestor is not owned by this user or root');
           resolved = target;
         } catch (aliasError) {
           if (aliasError instanceof StatePathError) throw aliasError;
@@ -222,6 +230,7 @@ export function resolveStateRoot(stateRoot) {
           const target = realpathSync(cursor);
           const targetStat = lstatSync(target);
           if (!targetStat.isDirectory()) throw unsafePath(cursor, 'state root ancestor resolves to a non-directory');
+          if (!sameUidOrRoot(targetStat)) throw unsafePath(target, 'state root ancestor is not owned by this user or root');
           resolved = target;
         } catch (realError) {
           if (realError instanceof StatePathError) throw realError;
@@ -382,6 +391,7 @@ export function ensurePrivateDir(stateRoot, segments = [], { mode = DIR_MODE, st
     }
     if (stat.isSymbolicLink()) throw symlinkRefusal(current, 'directory');
     if (!stat.isDirectory()) throw unsafePath(current, 'directory is not a directory');
+    if (!sameUidOrRoot(stat)) throw unsafePath(current, 'existing state path ancestor is not owned by this user or root');
   }
   // The canonical root itself must now be a real, owned directory.
   let rootStat;

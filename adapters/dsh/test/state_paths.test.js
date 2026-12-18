@@ -8,6 +8,7 @@ import path from 'node:path';
 import {
   ensurePrivateDir,
   MIRROR_SYMLINKED_COMPONENT,
+  resolveStateRoot,
   STATE_PATH_UNSAFE,
   StatePathError,
 } from '../lib/state_paths.js';
@@ -159,4 +160,98 @@ test('adapter-owned legacy repair remains the default for ensurePrivateDir', (t)
   fs.chmodSync(nested, 0o777);
   assert.equal(ensurePrivateDir(state, ['pact-harness'], { mode: 0o700 }), fs.realpathSync(nested));
   assert.equal(mode(nested), 0o700);
+});
+
+test('r22_foreign_existing_ancestors_are_refused_before_creating_state_or_private_dirs', (t) => {
+  if (typeof process.getuid !== 'function') return;
+  const base = scratch(t);
+  fs.chmodSync(base, 0o755);
+  const before = fs.lstatSync(base);
+  const realGetuid = process.getuid;
+  const realUid = realGetuid.call(process);
+  const missing = path.join(base, 'missing-state');
+  const refuses = (predicate) => (error) => {
+    assert.ok(error instanceof StatePathError);
+    assert.equal(error.code, STATE_PATH_UNSAFE);
+    assert.match(error.message, predicate);
+    return true;
+  };
+  try {
+    process.getuid = () => realUid + 1000;
+    assert.throws(
+      () => resolveStateRoot(missing),
+      refuses(/state root ancestor is not owned by this user or root/),
+      'missing-root walk must reject a foreign existing ancestor before any mkdir',
+    );
+    assert.throws(
+      () => ensurePrivateDir(base, ['missing-state', 'pact-harness'], { mode: 0o700, strictExisting: false }),
+      refuses(/state root is not owned by this user/),
+      'an existing foreign state root is refused before creation or repair',
+    );
+    assert.throws(
+      () => ensurePrivateDir(base, [], { mode: 0o700, strictExisting: true }),
+      refuses(/state root is not owned by this user/),
+    );
+  } finally {
+    process.getuid = realGetuid;
+  }
+  // Keep resolveStateRoot's final-root ownership check passing, then present the
+  // canonical root as foreign exactly when ensurePrivateDir walks its components.
+  const canonicalBase = fs.realpathSync(base);
+  const realLstat = fs.lstatSync;
+  let baseLstatCalls = 0;
+  let foreignPresented = false;
+  fs.lstatSync = (target, ...args) => {
+    const stat = realLstat.call(fs, target, ...args);
+    if (target === canonicalBase) {
+      baseLstatCalls += 1;
+      if (baseLstatCalls >= 2) {
+        foreignPresented = true;
+        return new Proxy(stat, {
+          get(object, property) {
+            if (property === 'uid') return realUid + 1000;
+            const value = Reflect.get(object, property, object);
+            return typeof value === 'function' ? value.bind(object) : value;
+          },
+        });
+      }
+    }
+    return stat;
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(
+      () => ensurePrivateDir(base, ['missing-state', 'pact-harness'], { mode: 0o700, strictExisting: false }),
+      refuses(/existing state path ancestor is not owned by this user or root/),
+      'existing-component walk must reject a foreign ancestor before mkdir or repair',
+    );
+    assert.equal(foreignPresented, true, 'the existing-component ownership branch was exercised');
+  } finally {
+    fs.lstatSync = realLstat;
+    syncBuiltinESMExports();
+  }
+  assert.equal(fs.existsSync(missing), false);
+  assert.deepEqual(fs.readdirSync(base), []);
+  const after = fs.lstatSync(base);
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.ctimeMs, before.ctimeMs, 'foreign ancestor was not chmodded or replaced');
+  assert.equal(after.mode & 0o777, 0o755);
+  // Restore only for fixture cleanup; all assertions above observed the refusal.
+  fs.chmodSync(base, 0o700);
+});
+
+test('r22_current_uid_creation_beneath_root_owned_platform_prefix_stays_supported', (t) => {
+  const suffix = `pact-dsh-r22-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const missingRoot = path.join('/tmp', suffix);
+  assert.equal(fs.existsSync(missingRoot), false, 'fixture must be a fresh missing root');
+  let created = false;
+  t.after(() => { if (created) fs.rmSync(missingRoot, { recursive: true, force: true }); });
+  const result = ensurePrivateDir(missingRoot, ['pact-harness'], { mode: 0o700, strictExisting: true });
+  created = true;
+  const physicalRoot = path.join(fs.realpathSync('/tmp'), suffix);
+  assert.equal(result, path.join(physicalRoot, 'pact-harness'));
+  assert.equal(mode(physicalRoot), 0o700);
+  assert.equal(mode(result), 0o700);
+  assert.equal(fs.lstatSync(result).uid, process.getuid());
+  assert.deepEqual(fs.readdirSync(result), []);
 });

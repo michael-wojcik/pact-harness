@@ -439,6 +439,100 @@ def test_real_pinned_session_leaf_cycles_are_typed_mismatch_without_mutation(
     assert project_memory._confined_baseline_path(baseline, state) == baseline.resolve(strict=False)
 
 
+@pytest.mark.parametrize("loop_kind", ["reserved_baseline_self_loop", "reserved_baseline_multistep_cycle"])
+def test_r22_reserved_looking_session_id_is_sanitized_away_from_baseline_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / f"{loop_kind}-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_parent = state / "pact-sessions" / project.name
+    session_parent.mkdir(parents=True)
+    # Pinned sanitisation replaces the dot with an underscore: the public
+    # session id maps to the distinct `claude-md-baseline_json` leaf. A cycle
+    # planted at the dotted baseline filename is therefore a genuine baseline loop.
+    baseline = session_parent / "claude-md-baseline.json"
+    if loop_kind == "reserved_baseline_self_loop":
+        os.symlink(baseline.name, baseline)
+    else:
+        os.symlink("reserved-baseline-next", baseline)
+        os.symlink("reserved-baseline-tail", session_parent / "reserved-baseline-next")
+        os.symlink(baseline.name, session_parent / "reserved-baseline-tail")
+    sanitized_leaf = session_parent / "claude-md-baseline_json"
+    assert not os.path.lexists(sanitized_leaf)
+    before = tree(tmp_path)
+    assert any(kind == "l" for kind, _ in before), before
+    request = request_for(project, project, state, session_id="claude-md-baseline.json")
+    result = project_memory.resolve_project_memory(plugin_root(), request)
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert result["error"] == project_memory._BASELINE_LOOP_MESSAGE
+    assert result["message"] == project_memory._BASELINE_LOOP_MESSAGE
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("loop_kind", ["sanitized_session_self_loop", "sanitized_session_multistep_cycle"])
+def test_r22_sanitized_session_leaf_cycles_report_session_directory_for_reserved_looking_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / f"{loop_kind}-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_parent = state / "pact-sessions" / project.name
+    session_parent.mkdir(parents=True)
+    leaf = session_parent / "claude-md-baseline_json"
+    if loop_kind == "sanitized_session_self_loop":
+        os.symlink(leaf.name, leaf)
+    else:
+        os.symlink("sanitized-session-next", leaf)
+        os.symlink("sanitized-session-tail", session_parent / "sanitized-session-next")
+        os.symlink("sanitized-session-next", session_parent / "sanitized-session-tail")
+    before = tree(tmp_path)
+    assert any(kind == "l" for kind, _ in before), before
+    request = request_for(project, project, state, session_id="claude-md-baseline.json")
+    result = project_memory.resolve_project_memory(plugin_root(), request)
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert result["error"] == project_memory._SESSION_LOOP_MESSAGE
+    assert result["message"] == project_memory._SESSION_LOOP_MESSAGE
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+
+
+def test_r22_reserved_looking_session_id_resolves_as_distinct_sanitized_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "reserved-looking-valid-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_parent = state / "pact-sessions" / project.name
+    session_parent.mkdir(parents=True)
+    baseline = session_parent / "claude-md-baseline.json"
+    baseline.write_text('{"phase": "ready"}\n', encoding="utf-8")
+    sanitized_leaf = session_parent / "claude-md-baseline_json"
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(
+        plugin_root(), request_for(project, project, state, session_id="claude-md-baseline.json")
+    )
+    assert result["status"] == "ok" and result["ok"] is True
+    assert result["baselinePath"] == str(baseline.resolve(strict=False))
+    assert result["sessionDir"] == str(sanitized_leaf)
+    assert result["sessionDir"] != result["baselinePath"]
+    assert not os.path.lexists(sanitized_leaf)
+    assert tree(tmp_path) == before
+
+
 def test_non_loop_session_derivation_runtime_error_keeps_truthful_generic_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

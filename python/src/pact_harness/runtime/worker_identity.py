@@ -465,7 +465,12 @@ def _canonical_adapter_root(raw_root: Path) -> Path:
     physical path) is allowed because it is the operator's explicit adapter
     state root. Missing suffixes beneath an existing alias retain their
     canonical prefix; dangling aliases, loops and non-directory ancestors are
-    refused without creating or changing anything.
+    refused without creating or changing anything. An existing canonical
+    root must be a real directory owned by this process's effective uid
+    (root-owned or foreign existing roots are refused). When the root itself
+    is missing, its nearest existing physical ancestor must be owned by this
+    effective uid or by root, matching JS resolveStateRoot's platform-prefix
+    policy; foreign ancestors are refused before any directory is created.
     """
     cursor = raw_root
     missing: list[str] = []
@@ -488,6 +493,14 @@ def _canonical_adapter_root(raw_root: Path) -> Path:
         raise _private_dir_error(raw_root, "state-root alias cannot be resolved to an existing directory", exc) from exc
     if stat.S_ISLNK(resolved_info.st_mode) or not stat.S_ISDIR(resolved_info.st_mode):
         raise _private_dir_error(raw_root, "state-root alias does not resolve to a directory")
+    if physical == Path(physical.anchor):
+        raise _private_dir_error(raw_root, "refusing the filesystem root as an adapter state root")
+    euid = os.geteuid()
+    if missing:
+        if resolved_info.st_uid not in (euid, 0):
+            raise _private_dir_error(physical, "state-root ancestor is not owned by the current user or root")
+    elif resolved_info.st_uid != euid:
+        raise _private_dir_error(physical, "existing adapter state root is not owned by the current user")
     resolved = physical.joinpath(*missing) if missing else physical
     return resolved
 
@@ -574,8 +587,9 @@ def write_identity_record(
     )
     path = identity_record_path(socket_path)
     # Validate the private parent before creating any temp in it. Adapter-owned
-    # callers keep the legacy repair default; operator-configured paths opt in
-    # to strict validation that never chmods an existing directory.
+    # callers revalidate the canonical socket parent explicitly above; ordinary
+    # callers keep the legacy repair default, while operator-configured paths
+    # opt in to strict validation that never chmods an existing directory.
     if adapter_state_root is not None:
         revalidated_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
         if validated_parent is not None and revalidated_parent != validated_parent:
