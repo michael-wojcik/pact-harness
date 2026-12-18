@@ -1634,3 +1634,186 @@ def test_foreign_non_slug_directory_in_teams_raises_legacy_root_unowned(tmp_path
     )
     assert sentinel.read_text(encoding="utf-8") == '{"name":"My_Foreign_Team"}\n'
     assert not (state_root / "antigravity" / "legacy-project.json").exists()
+
+
+def test_deleted_worktree_sibling_bridge_mirror_does_not_block_team_create(
+    tmp_path: Path,
+) -> None:
+    """R6-B2(a): sibling bridge mirror pointing to a deleted git worktree coexists cleanly."""
+    project = tmp_path / "active-repo"
+    project.mkdir()
+    state_root = tmp_path / "state-deleted-wt"
+    deleted_wt = tmp_path / "prior-repo" / ".worktrees" / "cleaned-up-branch"
+    assert not deleted_wt.exists()
+
+    sibling_cfg = _write_bridge_team(
+        state_root,
+        "session-deleted-wt",
+        session_id="sid-deleted-wt",
+        mirrored_by="antigravity-bridge",
+        cwd=deleted_wt,
+    )
+    sibling_before = sibling_cfg.read_bytes()
+
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-current",
+                "team": "session-current",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=state_root),
+        )
+    )
+    assert created["team"]["name"] == "session-current"
+    assert (state_root / "teams" / "session-current" / "config.json").is_file()
+    assert sibling_cfg.read_bytes() == sibling_before
+
+
+def test_historical_dot_cwd_sibling_coexists_while_adopting_dot_cwd_same_team_stays_refused(
+    tmp_path: Path,
+) -> None:
+    """R6-B2(b): historical '.' sibling mirror coexists, but adopting that '.' team is still refused."""
+    project = tmp_path / "active-repo-dot"
+    project.mkdir()
+    state_root = tmp_path / "state-dot-sibling"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    sibling_cfg = _write_bridge_team(
+        state_root,
+        "session-dot-sibling",
+        session_id="sid-dot",
+        mirrored_by="antigravity-bridge",
+        cwd=".",
+    )
+    sibling_before = sibling_cfg.read_bytes()
+
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-fresh",
+                "team": "session-fresh",
+            },
+            options,
+        )
+    )
+    assert created["team"]["name"] == "session-fresh"
+    assert sibling_cfg.read_bytes() == sibling_before
+
+    # Adopting that same historical '.' mirror MUST remain refused.
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-dot",
+                "team": "session-dot-sibling",
+            },
+            options,
+        ),
+        "malformed_state",
+    )
+    assert sibling_cfg.read_bytes() == sibling_before
+
+
+def test_same_session_bridge_mirror_with_specialist_subdir_and_worktree_cwd_adopts_cleanly(
+    tmp_path: Path,
+) -> None:
+    """R6-B2(c): same-session bridge mirror with specialist subdir/worktree cwds adopts cleanly."""
+    project = tmp_path / "mono-repo"
+    subdir = project / "packages" / "api"
+    worktree_dir = project / ".worktrees" / "feat-sub"
+    sibling_prefix_repo = tmp_path / "mono-repo-sibling"
+    for directory in (subdir, worktree_dir, sibling_prefix_repo):
+        directory.mkdir(parents=True)
+
+    state_root = tmp_path / "state-subdir-adopt"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    cfg_path = _write_bridge_team(
+        state_root,
+        "session-multi-cwd",
+        session_id="sid-multi",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    payload["members"].extend(
+        [
+            {
+                "agentId": "api-coder@session-multi-cwd",
+                "name": "api-coder",
+                "agentType": "pact-backend-coder",
+                "cwd": str(subdir),
+                "joinedAt": 1734500001000,
+                "backendType": "in-process",
+            },
+            {
+                "agentId": "wt-tester@session-multi-cwd",
+                "name": "wt-tester",
+                "agentType": "pact-test-engineer",
+                "cwd": str(worktree_dir),
+                "joinedAt": 1734500002000,
+                "backendType": "in-process",
+            },
+        ]
+    )
+    cfg_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    cfg_path.chmod(0o600)
+
+    created = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-multi",
+                "team": "session-multi-cwd",
+            },
+            options,
+        )
+    )
+    assert created["team"]["name"] == "session-multi-cwd"
+    adopted = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in adopted
+    assert adopted["leadSessionId"] == "sid-multi"
+
+    # Follow-up pact_member_add succeeds on the adopted team.
+    lead = {
+        "project_dir": str(project),
+        "session_id": "sid-multi",
+        "team": "session-multi-cwd",
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    added = _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead, "name": "api-coder", "agent_type": "pact-backend-coder"},
+            options,
+        )
+    )
+    assert added["actor"]["name"] == "api-coder"
+
+    # Sibling-prefix directory (/mono-repo-sibling vs /mono-repo) MUST still be refused!
+    state_prefix = tmp_path / "state-prefix-trap"
+    _write_bridge_team(
+        state_prefix,
+        "session-prefix",
+        session_id="sid-prefix",
+        mirrored_by="antigravity-bridge",
+        cwd=sibling_prefix_repo,
+    )
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "sid-prefix",
+                "team": "session-prefix",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=state_prefix),
+        ),
+        "legacy_root_unowned",
+    )

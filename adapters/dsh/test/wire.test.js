@@ -2085,6 +2085,33 @@ test('recordActivation and writeForgeReadinessRecord create pact-harness at 0o70
   }
 });
 
+test('recordActivation tightens pre-existing 0o755 dir and 0o644 file atomically with no temp residue', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-tighten-'));
+  try {
+    const actDir = path.join(stateRoot, 'pact-harness');
+    const actFile = path.join(actDir, 'dsh-activation.json');
+    fs.mkdirSync(actDir, { recursive: true });
+    fs.chmodSync(actDir, 0o755);
+    fs.writeFileSync(actFile, '{"stale":true}\n');
+    fs.chmodSync(actFile, 0o644);
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o644);
+
+    recordActivation(normalizeConfig({ stateRoot }), {
+      gates: { git_commit_check: 'enforce' },
+    });
+
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o600);
+    const onDisk = JSON.parse(fs.readFileSync(actFile, 'utf8'));
+    assert.equal(onDisk.schemaVersion, 1);
+    assert.deepEqual(onDisk.gates, { git_commit_check: 'enforce' });
+    assert.deepEqual(fs.readdirSync(actDir), ['dsh-activation.json']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('wire captures the live tool list on agent/created and refreshes the record', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
   try {

@@ -6766,6 +6766,9 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
     with monkeypatch.context() as mp:
         for var in leaked_vars:
             mp.setenv(var, f"leak-{var}")
+        # R6-B1: poisoned ambient PYTHONPATH with decoy ahead of PACKAGE_ROOT.parent
+        # and extra trailing session entries must NEVER leak into the warm worker.
+        mp.setenv("PYTHONPATH", f"/tmp/evil_shadow:{PACKAGE_ROOT.parent}:/tmp/repo_a_src")
         mp.setattr(bridge_mod.subprocess, "Popen", spy_popen)
         bridge_mod._spawn_warm_worker_detached(
             python_exe=sys.executable,
@@ -6790,7 +6793,7 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
     assert spawned_env["CLAUDE_CONFIG_DIR"] == str(st)
     assert "PATH" in spawned_env
     assert "HOME" in spawned_env
-    assert str(PACKAGE_ROOT.parent) in spawned_env["PYTHONPATH"]
+    assert spawned_env["PYTHONPATH"] == str(PACKAGE_ROOT.parent)
 
     # 4. serve(..., idle_timeout_s=...) rejects invalid values and exits cleanly on timeout
     for bad_timeout in (0, -1.0, float("nan"), float("inf"), True):
@@ -9088,6 +9091,191 @@ def test_cycle5_track1_regressions(
                 worker_a.stop()
         finally:
             monkeypatch.setenv(WARM_ENV_VAR, "0")
+
+
+# ─── Cycle 6 Track 1 Regressions (R6-B1, R6-S2, R6-B2) ───────────────────────
+
+
+def test_cycle6_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6-B1 (pinned warm PYTHONPATH), R6-S2 (no synthetic 'session' role persistence), R6-B2 (absolute team cwd)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    # ── 1. R6-B1: Live detached warm worker ignores decoy evil/pact_harness on ambient PYTHONPATH ──
+    with tempfile.TemporaryDirectory(prefix="pact-c6-b1-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        evil_root = short_root / "evil"
+        evil_pkg = evil_root / "pact_harness"
+        evil_pkg.mkdir(parents=True)
+        sentinel = short_root / "evil-executed.sentinel"
+        (evil_pkg / "__init__.py").write_text(
+            (
+                "from pathlib import Path\n"
+                f"Path({str(sentinel)!r}).write_text('hijacked', encoding='utf-8')\n"
+                "raise RuntimeError('decoy pact_harness executed')\n"
+            ),
+            encoding="utf-8",
+        )
+
+        repo_b1 = short_root / "repo-b1"
+        _init_git_repo(repo_b1)
+        (repo_b1 / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-f", ".env"], cwd=repo_b1, check=True, capture_output=True)
+
+        sock_b1 = short_root / "c6-b1.sock"
+        st_b1 = short_root / "st-b1"
+        cfg_b1 = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=st_b1,
+            python=sys.executable,
+            warm_socket=sock_b1,
+            warm_worker=True,
+        )
+        commit_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+            toolCall={
+                "id": "t_c6_b1",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m 'leak'"},
+            },
+        )
+
+        worker_pid: int | None = None
+        poisoned_py = os.pathsep.join([str(evil_root), str(PACKAGE_ROOT.parent), str(short_root / "extra")])
+        with monkeypatch.context() as mp_b1:
+            mp_b1.setenv("PYTHONPATH", poisoned_py)
+            mp_b1.setenv(WARM_ENV_VAR, "1")
+            try:
+                out_b1 = handle_hook_payload(commit_frame, cfg_b1)
+                assert out_b1["decision"] == "deny"
+                ident_b1 = identity_record_path(sock_b1)
+                assert ident_b1.is_file()
+                worker_pid = json.loads(ident_b1.read_text(encoding="utf-8"))["pid"]
+                assert isinstance(worker_pid, int) and worker_pid > 0
+                os.kill(worker_pid, 0)
+                assert not sentinel.exists(), "ambient PYTHONPATH decoy must NEVER execute in warm worker"
+            finally:
+                _stop_worker_from_identity(sock_b1)
+                _reap_pid(worker_pid)
+
+    # ── 2. R6-S2: Missing/empty/synthetic 'session' conversationId NEVER persisted in antigravity-roles.json ──
+    st_s2 = tmp_path / "st-r6-s2"
+    proj_s2 = tmp_path / "proj-r6-s2"
+    proj_s2.mkdir()
+    rpath_s2 = roles_state_path(st_s2)
+
+    # Direct helpers refuse to persist synthetic "session"
+    for synthetic_id in ("", "   ", "session", "///"):
+        assert claim_lead_role(st_s2, session_id=synthetic_id, project_dir=str(proj_s2)) == ("unknown", False)
+        assert record_spawn_window(st_s2, lead_session_id=synthetic_id, project_dir=str(proj_s2)) == rpath_s2
+    assert not rpath_s2.exists()
+
+    # PreInvocation("/pact-bootstrap") omitting conversationId or passing "" never writes "session"
+    cfg_unknown = BridgeConfig(
+        mode="shadow",
+        default_role="unknown",
+        state_root=st_s2,
+        warm_worker=False,
+    )
+    for omitted_frame in (
+        {"hookEventName": "PreInvocation", "cwd": str(proj_s2), "workspacePaths": [str(proj_s2)], "invocationNum": 0, "lastUserInput": "/pact-bootstrap"},
+        {"hookEventName": "PreInvocation", "conversationId": "", "cwd": str(proj_s2), "workspacePaths": [str(proj_s2)], "invocationNum": 0, "lastUserInput": "/pact-bootstrap"},
+    ):
+        handle_hook_payload(omitted_frame, cfg_unknown, evaluator=lambda _e: [])
+    assert not rpath_s2.exists()
+
+    # SessionStart under defaultRole="lead" with missing/empty conversationId never writes "session"
+    cfg_lead = BridgeConfig(
+        mode="shadow",
+        default_role="lead",
+        state_root=st_s2,
+        warm_worker=False,
+    )
+    for ss_frame in (
+        {"hookEventName": "SessionStart", "cwd": str(proj_s2), "workspacePaths": [str(proj_s2)]},
+        {"hookEventName": "SessionStart", "conversationId": "", "cwd": str(proj_s2), "workspacePaths": [str(proj_s2)]},
+    ):
+        handle_hook_payload(ss_frame, cfg_lead, evaluator=lambda _e: [])
+    assert not rpath_s2.exists()
+
+    # Subsequent unrelated frame omitting conversationId under defaultRole="unknown" MUST NOT inherit "lead"
+    seen_roles: list[str] = []
+    handle_hook_payload(
+        {"hookEventName": "PreInvocation", "cwd": str(proj_s2), "workspacePaths": [str(proj_s2)], "invocationNum": 0, "lastUserInput": "hello"},
+        cfg_unknown,
+        evaluator=lambda ev: (seen_roles.append(ev.actor.role) or []),
+    )
+    assert seen_roles == ["unknown"]
+
+    # Even if a legacy pre-Cycle-6 roles file already has sessions["session"] = lead,
+    # an unrelated frame omitting conversationId must ignore it; deterministic child still resolves teammate.
+    rpath_s2.parent.mkdir(parents=True, exist_ok=True)
+    rpath_s2.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "sessions": {"session": {"role": "lead", "bootstrappedSessionInit": True, "updatedAt": time.time()}},
+                "spawnWindows": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert resolve_conversation_role(st_s2, session_id="", project_dir=str(proj_s2), default_role="unknown")[0] == "unknown"
+    assert bridge_mod._lookup_pinned_role(st_s2, "") == (None, None, False)
+    det_child = bridge_mod._resolve_conversation_identity(
+        st_s2,
+        session_id="session",
+        root_session_id="aa660001-1111-4111-8111-000000000001",
+        project_dir=str(proj_s2),
+        default_role="unknown",
+    )
+    assert det_child.role == "teammate"
+    assert det_child.root_session_id == "aa660001-1111-4111-8111-000000000001"
+
+    # ── 3. R6-B2: ensure_team / record_team_member ALWAYS resolve empty/relative cwd to absolute path ──
+    st_cwd = tmp_path / "st-r6-b2"
+    expected_cwd = str(Path.cwd().resolve())
+
+    team_cfg = ensure_team(st_cwd, team_name="session-c6000001", session_id="c6000001", cwd="")
+    assert team_cfg is not None
+    lead_cwd = team_cfg["members"][0]["cwd"]
+    assert Path(lead_cwd).is_absolute() and lead_cwd != "." and lead_cwd == expected_cwd
+
+    updated_cfg = record_team_member(
+        st_cwd,
+        team_name="session-c6000001",
+        session_id="c6000001",
+        cwd=".",
+        name="coder",
+        agent_type="pact-backend-coder",
+    )
+    assert updated_cfg is not None
+    coder_entry = next(m for m in updated_cfg["members"] if m["name"] == "coder")
+    assert Path(coder_entry["cwd"]).is_absolute() and coder_entry["cwd"] != "." and coder_entry["cwd"] == expected_cwd
+
+    rel_cfg = record_team_member(
+        st_cwd,
+        team_name="session-c6000001",
+        session_id="c6000001",
+        cwd="nested_rel_dir",
+        name="tester",
+        agent_type="pact-test-engineer",
+    )
+    assert rel_cfg is not None
+    tester_entry = next(m for m in rel_cfg["members"] if m["name"] == "tester")
+    assert Path(tester_entry["cwd"]).is_absolute()
+    assert tester_entry["cwd"] == str((Path.cwd() / "nested_rel_dir").resolve())
+
+    persisted_cfg = json.loads((st_cwd / "teams" / "session-c6000001" / "config.json").read_text(encoding="utf-8"))
+    for member in persisted_cfg["members"]:
+        assert Path(member["cwd"]).is_absolute() and member["cwd"] != "."
+
 
 
 

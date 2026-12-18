@@ -1125,6 +1125,17 @@ def _validate_antigravity_mcp_command(
     )
 
 
+def _extract_mcp_arg_option(expanded_args: Sequence[str], flag: str) -> str | None:
+    """Extract the value of ``flag`` (``--flag val`` or ``--flag=val``) from validated MCP args."""
+    prefix = f"{flag}="
+    for idx, token in enumerate(expanded_args):
+        if token == flag and idx + 1 < len(expanded_args):
+            return expanded_args[idx + 1]
+        if token.startswith(prefix):
+            return token[len(prefix) :]
+    return None
+
+
 def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
     """Validate that MCP args strictly match the ``_render_mcp_config()`` grammar (R3-B1/R5-N2)."""
     args = list(expanded_args)
@@ -1720,7 +1731,22 @@ def _doctor_antigravity_plugin_with_paths(
                     )
                     config_valid = False
                 elif raw_cfg_plugin.strip():
-                    normalized_cfg_plugin = Path(raw_cfg_plugin.strip()).expanduser()
+                    try:
+                        normalized_cfg_plugin = _normalize_config_path(
+                            raw_cfg_plugin, "pluginRoot"
+                        )
+                    except AntigravityInstallError as exc:
+                        errors.append(
+                            f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                        )
+                        config_valid = False
+                    else:
+                        if not (normalized_cfg_plugin / "hooks" / "hooks.json").is_file():
+                            errors.append(
+                                "antigravity_plugin_root_missing: pact-config.json pluginRoot "
+                                "is missing hooks/hooks.json: "
+                                f"{_forge_display_text(str(normalized_cfg_plugin))}"
+                            )
 
             if config_valid and bridge_cfg is not None:
                 profile: dict[str, Any] = {
@@ -1813,6 +1839,39 @@ def _doctor_antigravity_plugin_with_paths(
                             if args_err is not None:
                                 errors.append(f"antigravity_mcp_args_invalid: {args_err}")
                                 mcp_shape_ok = False
+                            else:
+                                # R6-S1: verify any explicit --plugin-root in mcp_config.json args
+                                # is a non-symlink existing directory containing hooks/hooks.json.
+                                mcp_plugin_root_raw = _extract_mcp_arg_option(
+                                    expanded_args, "--plugin-root"
+                                )
+                                if mcp_plugin_root_raw is not None:
+                                    from .install.antigravity import (
+                                        AntigravityInstallError as _AgInstallErr,
+                                        _normalize_config_path as _norm_cfg_path,
+                                    )
+
+                                    try:
+                                        mcp_plugin_root = _norm_cfg_path(
+                                            mcp_plugin_root_raw, "--plugin-root"
+                                        )
+                                    except _AgInstallErr as exc:
+                                        errors.append(
+                                            "antigravity_mcp_plugin_root_missing: "
+                                            f"{_forge_display_text(str(exc))}"
+                                        )
+                                        mcp_shape_ok = False
+                                    else:
+                                        if not mcp_plugin_root.is_dir() or not (
+                                            mcp_plugin_root / "hooks" / "hooks.json"
+                                        ).is_file():
+                                            errors.append(
+                                                "antigravity_mcp_plugin_root_missing: "
+                                                "mcp_config.json --plugin-root is missing "
+                                                "hooks/hooks.json: "
+                                                f"{_forge_display_text(str(mcp_plugin_root))}"
+                                            )
+                                            mcp_shape_ok = False
 
                         raw_env = pact_server.get("env")
                         expanded_env: dict[str, str] = {}

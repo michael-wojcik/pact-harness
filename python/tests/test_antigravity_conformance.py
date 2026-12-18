@@ -1643,3 +1643,69 @@ def test_doctor_antigravity_r5_b2_s3_n2_unpinned_mcp_env_plugin_root_order_and_a
     )
 
 
+def test_doctor_antigravity_r6_s1_detects_missing_deleted_dot_and_symlink_plugin_root(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R6-S1: doctor exits 1 on deleted/missing pluginRoot and mcp --plugin-root, and rejects dot-segment/symlink pluginRoot."""
+    home, agy_config, state = _isolate_antigravity_env
+    real_plugin = _plugin_root()
+
+    # Install globally pinning pluginRoot to a temporary copy of the vendored plugin tree.
+    temp_worktree_plugin = tmp_path / "ephemeral-worktree-plugin"
+    shutil.copytree(real_plugin, temp_worktree_plugin)
+    res = install_antigravity(
+        temp_worktree_plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert orig_cfg["pluginRoot"] == str(temp_worktree_plugin.resolve())
+    assert mcp_path.is_file()
+
+    # Positive control: while temporary plugin tree exists, doctor exits 0 cleanly.
+    code_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_ok = json.loads(capsys.readouterr().out)
+    assert code_ok == 0, doc_ok["errors"]
+
+    # 1) Delete the pinned plugin tree (simulating a removed git worktree) while running
+    #    doctor from inside the valid harness checkout -> MUST exit 1 with BOTH errors!
+    shutil.rmtree(temp_worktree_plugin)
+    code_deleted = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_deleted = json.loads(capsys.readouterr().out)
+    assert code_deleted == 1, doc_deleted
+    assert any(
+        err.startswith("antigravity_plugin_root_missing:") for err in doc_deleted["errors"]
+    ), doc_deleted["errors"]
+    assert any(
+        err.startswith("antigravity_mcp_plugin_root_missing:") for err in doc_deleted["errors"]
+    ), doc_deleted["errors"]
+
+    # 2) Dot-segment and symlink pluginRoot in pact-config.json -> exit 1 with antigravity_config_invalid:
+    mcp_path.unlink()
+    sym_plugin = tmp_path / "symlink-plugin"
+    sym_plugin.symlink_to(real_plugin, target_is_directory=True)
+    for label, bad_plugin in (
+        ("dot_segment", f"{real_plugin}/../{real_plugin.name}"),
+        ("symlink", str(sym_plugin)),
+    ):
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "pluginRoot": bad_plugin}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_bad = json.loads(capsys.readouterr().out)
+        assert code_bad == 1, (label, doc_bad["errors"])
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc_bad["errors"]
+        ), (label, doc_bad["errors"])
+
+
+

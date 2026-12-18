@@ -445,21 +445,29 @@ class LegacyTransaction:
         members = value.get("members")
         if not isinstance(members, list) or not members:
             return False
-        canonical_project = self.state["project"]["canonical_path"]
+        canonical_project_path = Path(self.state["project"]["canonical_path"])
         for member in members:
             if not isinstance(member, dict):
                 return False
             cwd = member.get("cwd")
-            if not isinstance(cwd, str) or not cwd:
+            if not isinstance(cwd, str) or not cwd.strip():
                 return False
             cwd_path = Path(cwd)
+            if not require_same_project:
+                # Untouched sibling mirrors may reference deleted git worktrees or
+                # historical "." fallback cwds; skip strict existence checks.
+                if cwd != "." and not cwd_path.is_absolute():
+                    return False
+                continue
             if not cwd_path.is_absolute():
                 return False
             try:
-                resolved_cwd = str(cwd_path.resolve(strict=True))
+                resolved_cwd = cwd_path.resolve(strict=True)
             except OSError:
                 return False
-            if require_same_project and resolved_cwd != canonical_project:
+            if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
+                canonical_project_path
+            ):
                 return False
         return True
 

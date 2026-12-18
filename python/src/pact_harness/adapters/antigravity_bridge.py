@@ -1380,6 +1380,16 @@ def _role_session_key(raw_session_id: str) -> str:
     return clean
 
 
+def _is_synthetic_session_key(raw_session_id: str | None, session_key: str) -> bool:
+    """True when ``raw_session_id`` is missing/blank or collapses to synthetic ``"session"`` (R6-S2)."""
+    return (
+        not isinstance(raw_session_id, str)
+        or not raw_session_id.strip()
+        or not session_key
+        or session_key == "session"
+    )
+
+
 def _normalize_project_key(project_dir: str | None) -> str | None:
     if not isinstance(project_dir, str) or not project_dir.strip():
         return None
@@ -1681,10 +1691,12 @@ def record_spawn_window(
     """Record an active lead spawn window so newly starting subagents pin as teammates."""
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
+    lead_key = _role_session_key(lead_session_id)
+    if _is_synthetic_session_key(lead_session_id, lead_key):
+        return path
     lock_path = _roles_lock_path(state_root)
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
-    lead_key = _role_session_key(lead_session_id)
     lead_clean = sanitize_session_id(lead_session_id)
 
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
@@ -1738,6 +1750,24 @@ def _resolve_conversation_identity(
     session_key = _role_session_key(session_id)
     root_key = _role_session_key(root_session_id) if root_session_id else None
     root_clean = sanitize_session_id(root_session_id) if root_session_id else None
+    if _is_synthetic_session_key(session_id, session_key):
+        # Never read or persist the synthetic "session" fallback key in
+        # antigravity-roles.json (R6-S2); still honor deterministic child check.
+        if conversation_ids_differ(session_id, root_session_id):
+            return _ResolvedIdentity(
+                role="teammate",
+                agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
+                agent_name=None,
+                root_session_id=root_clean,
+                root_role_key=root_key,
+                bootstrapped=False,
+                resolved=False,
+            )
+        return _ResolvedIdentity(
+            role=default_role,
+            root_session_id=root_clean,
+            root_role_key=root_key,
+        )
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
     state_dir = harness_state_dir(state_root)
@@ -1959,6 +1989,8 @@ def _lookup_pinned_role(
 ) -> tuple[str | None, str | None, bool]:
     """Read an already-persisted role without consulting or consuming spawn windows."""
     session_key = _role_session_key(session_id)
+    if _is_synthetic_session_key(session_id, session_key):
+        return None, None, False
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
@@ -2011,6 +2043,8 @@ def claim_lead_role(
     session_clean = sanitize_session_id(session_id)
     if conversation_ids_differ(session_id, root_session_id):
         return "teammate", False
+    if _is_synthetic_session_key(session_id, session_key):
+        return "unknown", False
 
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
@@ -2450,6 +2484,17 @@ def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
             yield
 
 
+def _normalize_team_cwd(cwd: str | None) -> str:
+    """Resolve empty or relative team member ``cwd`` to an absolute path (R6-B2)."""
+    raw = str(cwd or "").strip()
+    try:
+        if raw:
+            return str(Path(raw).expanduser().resolve())
+        return str(Path.cwd().resolve())
+    except OSError:
+        return os.path.abspath(raw or ".")
+
+
 def _ensure_team_locked(
     team_dir: Path,
     *,
@@ -2503,7 +2548,7 @@ def _ensure_team_locked(
                 "agentType": "team-lead",
                 "joinedAt": now_ms,
                 "tmuxPaneId": "leader",
-                "cwd": str(cwd or "."),
+                "cwd": _normalize_team_cwd(cwd),
                 "subscriptions": [],
                 "backendType": "in-process",
                 "leadSessionId": str(session_id or ""),
@@ -2616,7 +2661,7 @@ def record_team_member(
                                 "name": member_name,
                                 "agentType": str(agent_type or member_name),
                                 "joinedAt": int(time.time() * 1000),
-                                "cwd": str(cwd or "."),
+                                "cwd": _normalize_team_cwd(cwd),
                                 "subscriptions": [],
                                 "backendType": "in-process",
                             }
@@ -3117,10 +3162,12 @@ def _spawn_warm_worker_detached(
     """Spawn a detached ``pact serve`` worker with strict env allowlist and idle timeout.
 
     Attaching stdin/stdout/stderr to ``subprocess.DEVNULL``, closing inherited
-    FDs, starting a new session, and constructing the child environment strictly
-    from ``_WARM_WORKER_ALLOWED_ENV_KEYS`` guarantees Antigravity's hook stdout
+    FDs, starting a new session, constructing the child environment strictly
+    from ``_WARM_WORKER_ALLOWED_ENV_KEYS``, and pinning ``PYTHONPATH`` strictly
+    to ``pact_harness``'s own package root guarantees Antigravity's hook stdout
     pipe never hangs (F-06) and per-session secrets or ambient host variables
-    never leak into the shared long-lived worker (SEC-B2-RES).
+    (including ambient ``PYTHONPATH`` shadowing entries) never leak into the
+    shared long-lived worker (SEC-B2-RES / R6-B1).
     """
     cmd = [
         python_exe,
@@ -3144,13 +3191,7 @@ def _spawn_warm_worker_detached(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PACT_HOME"] = str(state_root)
     env["CLAUDE_CONFIG_DIR"] = str(state_root)
-    package_src = str(Path(__file__).resolve().parents[2])
-    existing_py = os.environ.get("PYTHONPATH", "")
-    parts = [p for p in existing_py.split(os.pathsep) if p]
-    if package_src not in parts:
-        env["PYTHONPATH"] = os.pathsep.join([package_src, *parts])
-    else:
-        env["PYTHONPATH"] = os.pathsep.join(parts)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
 
     return subprocess.Popen(
         cmd,

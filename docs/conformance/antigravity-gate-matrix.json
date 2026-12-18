@@ -224,7 +224,7 @@
         "eligible": false,
         "blockedBy": [
           "upstream sibling-prefix and resolution-failure holes are disarmed claims",
-          "PACT_WORKTREE_PATH delivery and P3 direct verdict parity witness absent",
+          "P3 direct verdict parity witness absent and upstream worktree_guard sibling-prefix boundary edge cases remain unverified",
           "Bash/out-of-tree mutation is outside this gate"
         ]
       }

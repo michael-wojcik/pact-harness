@@ -12,7 +12,7 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -686,6 +686,11 @@ export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
   const directory = path.join(String(root), 'pact-harness');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(directory, 0o700);
+  } catch {
+    // best effort if directory cannot be chmodded
+  }
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -694,11 +699,26 @@ export function recordActivation(settings, extra = {}) {
     enforceGates: [...settings.enforceGates],
     ...extra,
   };
-  writeFileSync(
-    path.join(directory, 'dsh-activation.json'),
-    JSON.stringify(record, null, 2),
-    { mode: 0o600 },
+  const activationPath = path.join(directory, 'dsh-activation.json');
+  const tmpPath = path.join(
+    directory,
+    `.dsh-activation.${process.pid}.${randomUUID()}.tmp`,
   );
+  try {
+    writeFileSync(tmpPath, JSON.stringify(record, null, 2), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    chmodSync(tmpPath, 0o600);
+    renameSync(tmpPath, activationPath);
+  } catch (error) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // nothing to clean
+    }
+    throw error;
+  }
   return record;
 }
 
