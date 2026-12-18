@@ -70,6 +70,9 @@ _VALID_ROLES: frozenset[str] = DEFAULT_ROLES
 _MODES = MODES
 
 _SAFE_ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
 _IGNORED_VENDORED_METADATA_FILES: frozenset[str] = frozenset({".DS_Store", "__pycache__"})
 _IGNORED_VENDORED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo"})
 _WORKSPACE_DEFAULT_PYTHON = "python3"
@@ -144,7 +147,7 @@ _ANTIGRAVITY_ORCHESTRATOR_INVOKE = "agy --agent pact-orchestrator"
 _DEFAULT_ORCHESTRATOR_NOTES = (
     "Platform notes (Antigravity — Tier T2):\n"
     "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
-    'Action="send_input"), TaskStop->manage_task(Action="kill") / swarm(action="kill"), '
+    'Action="send_input"), TaskStop->manage_task(Action="kill"), '
     "Edit->edit_file, Write->write_file, Read->read_file, "
     "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
     'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
@@ -262,7 +265,12 @@ def resolve_antigravity_home(
     ``~/.gemini/config/plugins.json``). Defaults to ``<home>/.gemini/config``.
     """
     environ = os.environ if env is None else env
-    override = (environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
+    raw_override = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+    if raw_override:
+        _assert_no_unsafe_path_control(raw_override, "ANTIGRAVITY_CONFIG_DIR")
+    override = raw_override.strip()
+    if home is not None:
+        _assert_no_unsafe_path_control(home, "home")
     resolved_home = Path.home() if home is None else Path(home)
     if override == "~":
         return resolved_home
@@ -288,11 +296,14 @@ def _resolve_base_and_destination(
         )
     if scope == "global":
         if antigravity_home is not None:
+            _assert_no_unsafe_path_control(antigravity_home, "antigravity_home")
             base = Path(antigravity_home).expanduser()
         else:
             base = resolve_antigravity_home(env=env, home=home)
         rel_parts = ("plugins", PLUGIN_NAME)
         return base, base / "plugins" / PLUGIN_NAME, rel_parts
+    if target is not None:
+        _assert_no_unsafe_path_control(target, "target")
     workspace = Path(target or ".").expanduser()
     rel_parts = (".agents", "plugins", PLUGIN_NAME)
     return workspace, workspace / ".agents" / "plugins" / PLUGIN_NAME, rel_parts
@@ -530,6 +541,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '    r"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f"\n'
         '    r"\\u061c\\u200b\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]"\n'
         ")\n"
+        "_UNSAFE_PATH_CONTROL_RE = re.compile(\n"
+        '    r"[\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]"\n'
+        ")\n"
         "_PRETOOLUSE_HINT_RE = re.compile(r'\"hookEventName\"\\s*:\\s*\"\\s*PreToolUse\\s*\"')\n"
         "_STOP_HINT_RE = re.compile(r'\"hookEventName\"\\s*:\\s*\"\\s*Stop\\s*\"')\n"
         "_SECRET_REDACTION_PATTERNS = (\n"
@@ -617,8 +631,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        parsed = None\n"
         "    if isinstance(parsed, dict):\n"
         '        hook_name = parsed.get("hookEventName")\n'
-        "        if isinstance(hook_name, str) and hook_name:\n"
-        "            return hook_name\n"
+        "        if isinstance(hook_name, str) and hook_name.strip():\n"
+        "            return hook_name.strip()\n"
         "    if _PRETOOLUSE_HINT_RE.search(text):\n"
         '        return "PreToolUse"\n'
         "    if _STOP_HINT_RE.search(text):\n"
@@ -631,6 +645,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if value is None:\n"
         "        return True\n"
         "    if not isinstance(value, str):\n"
+        "        return False\n"
+        "    if _UNSAFE_PATH_CONTROL_RE.search(value):\n"
         "        return False\n"
         "    stripped = value.strip()\n"
         "    if not stripped:\n"
@@ -734,7 +750,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if not _valid_optional_path(raw_warm_socket, reject_dot_segments=True):\n"
         "        return True\n"
         '    raw_python = raw.get("python")\n'
-        "    if raw_python is not None and not isinstance(raw_python, str):\n"
+        "    if raw_python is not None and (\n"
+        "        not isinstance(raw_python, str)\n"
+        "        or bool(_UNSAFE_PATH_CONTROL_RE.search(raw_python))\n"
+        "    ):\n"
         "        return True\n"
         '    if "warmWorker" in raw:\n'
         '        raw_warm_worker = raw["warmWorker"]\n'
@@ -1035,7 +1054,7 @@ def _render_rules_md(
         "| PACT Canonical | Antigravity Active Tool |\n"
         "| :--- | :--- |\n"
         '| `Bash` | `run_command` (and `manage_task` with `Action="send_input"` for running tasks) |\n'
-        '| `TaskStop` | `manage_task` with `Action="kill"` (or `swarm` with `action="kill"`) |\n'
+        '| `TaskStop` | `manage_task` with `Action="kill"` |\n'
         "| `Edit` | `edit_file` |\n"
         "| `Write` | `write_file` |\n"
         "| `Read` | `read_file` |\n"
@@ -1357,24 +1376,46 @@ def _assert_non_symlink_config_path(path: Path, field_name: str) -> None:
             )
 
 
+def _has_unsafe_path_control(value: str) -> bool:
+    """Return True if ``value`` contains NUL, C0/DEL/C1, line-separator, or bidi controls."""
+    return bool(_UNSAFE_PATH_CONTROL_RE.search(value))
+
+
+def _assert_no_unsafe_path_control(
+    raw_value: Path | str,
+    field_name: str,
+    *,
+    hint: str = "",
+) -> str:
+    """Refuse NUL or control/bidi characters in a path/executable string (R7-B2/R7-B3)."""
+    raw_text = os.fspath(raw_value)
+    if not isinstance(raw_text, str):
+        raise AntigravityInstallError(f"{field_name} must be a path string{hint}")
+    if _has_unsafe_path_control(raw_text):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain NUL or control/bidi characters{hint}"
+        )
+    return raw_text
+
+
 def _normalize_config_path(
     raw_value: Path | str,
     field_name: str,
     *,
     hint: str = "",
 ) -> Path:
-    """Validate and absolutize a configured path (reject dot segments and symlinks)."""
-    raw_text = os.fspath(raw_value)
-    if not isinstance(raw_text, str):
-        raise AntigravityInstallError(f"{field_name} must be a path string{hint}")
+    """Validate and absolutize a configured path (reject controls, dot segments, symlinks)."""
+    raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
     stripped = raw_text.strip()
     if not stripped:
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
     _assert_no_dot_segments(stripped, field_name, hint=hint)
     expanded = Path(stripped).expanduser()
+    _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
         cwd = Path.cwd()
+        _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
         _assert_no_dot_segments(str(cwd), field_name, hint=hint)
         expanded = cwd / expanded
     _assert_non_symlink_config_path(expanded, field_name)
@@ -1894,6 +1935,11 @@ def _parse_optional_path_field(
                     f"preserved {key} in {config_path.name} must be a path string or null; "
                     "run `pact install antigravity --reset` to restore the defaults"
                 )
+            _assert_no_unsafe_path_control(
+                value,
+                key,
+                hint="; run `pact install antigravity --reset` to restore the defaults",
+            )
             stripped = value.strip()
             if not stripped:
                 return None
@@ -1985,6 +2031,11 @@ def _parse_preserved_config(
     if raw_python is None:
         preserved_python = None
     elif isinstance(raw_python, str):
+        _assert_no_unsafe_path_control(
+            raw_python,
+            "python",
+            hint="; run `pact install antigravity --reset` to restore the defaults",
+        )
         preserved_python = raw_python.strip() or None
     else:
         raise AntigravityInstallError(
@@ -2294,12 +2345,17 @@ def install_antigravity(
     from an existing workspace ``pact-config.json``; they always compute fresh
     safe defaults plus explicit CLI arguments.
     """
+    _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
     source = Path(plugin_root).expanduser()
     if not (source / "hooks" / "hooks.json").is_file():
         raise AntigravityInstallError(
             f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     resolved_plugin_root = source.resolve()
+    _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+
+    if python is not None:
+        _assert_no_unsafe_path_control(python, "python")
 
     if mode is not None and mode not in _MODES:
         raise AntigravityInstallError(

@@ -2112,6 +2112,44 @@ test('recordActivation tightens pre-existing 0o755 dir and 0o644 file atomically
   }
 });
 
+test('writeForgeReadinessRecord tightens pre-existing 0o755 pact-harness dir to 0o700', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tighten-'));
+  try {
+    const harnessDir = path.join(stateRoot, 'pact-harness');
+    fs.mkdirSync(harnessDir, { recursive: true });
+    fs.chmodSync(harnessDir, 0o755);
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o755);
+
+    const written = writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(written).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(written, 'utf8')), { schemaVersion: 1, ok: true });
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('HarnessWorker start tightens pre-existing 0o755 pact-harness dir to 0o700', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-worker-tighten-'));
+  const harnessDir = path.join(stateRoot, 'pact-harness');
+  const worker = new HarnessWorker({
+    stateRoot,
+    python: process.execPath,
+    startTimeoutMs: 500,
+  });
+  try {
+    fs.mkdirSync(harnessDir, { recursive: true });
+    fs.chmodSync(harnessDir, 0o755);
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o755);
+
+    await assert.rejects(() => worker.start());
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o700);
+  } finally {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('wire captures the live tool list on agent/created and refreshes the record', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
   try {

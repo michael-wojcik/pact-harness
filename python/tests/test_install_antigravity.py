@@ -3566,6 +3566,211 @@ def test_r5_n2_shim_empty_event_flag_falls_back_to_stdin_peek_fail_closed(
     assert json.loads(stop_proc.stdout.strip()) == {"decision": "allow"}
 
 
+def test_r7_b2_b3_rejects_nul_and_control_bidi_in_paths_while_preserving_spaces(
+    tmp_path: Path,
+) -> None:
+    """R7-B2/R7-B3: installer and rendered shim reject NUL/C0/DEL/C1/bidi controls in paths while preserving ordinary consecutive spaces."""
+    source = pin_plugin_root()
+
+    # 1) install_antigravity rejects NUL, ESC, newline, CR, tab, DEL, C1, line-sep, and bidi controls pre-flight
+    unsafe_variants = (
+        Path("/tmp/a\x00b"),
+        "/tmp/a\x00b",
+        "/tmp/a\x1bb",
+        "/tmp/a\nb",
+        "/tmp/a\rb",
+        "/tmp/a\tb",
+        "/tmp/a\x7fb",
+        "/tmp/a\x85b",
+        "/tmp/a\u2028b",
+        "/tmp/a\u202eb",
+        "/tmp/a\u2066b",
+    )
+    for idx, bad_val in enumerate(unsafe_variants):
+        agy_home = tmp_path / f"agy-bad-ctl-{idx}"
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(source, antigravity_home=agy_home, state_root=bad_val)
+        assert not (agy_home / "plugins" / PLUGIN_NAME).exists(), bad_val
+
+    for bad_str in ("/tmp/a\x00b", "/tmp/a\x1bb", "/tmp/a\nb", "/tmp/a\u202eb"):
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(Path(bad_str), antigravity_home=tmp_path / "agy-bad-pr")
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(source, antigravity_home=bad_str)
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(source, scope="workspace", target=bad_str)
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(
+                source, antigravity_home=tmp_path / "agy-bad-py", python=bad_str
+            )
+
+    # 2) Ordinary consecutive spaces ("My  Work") are preserved intact across config and MCP
+    spaced_home = tmp_path / "My  Work" / "agy-home"
+    spaced_state = tmp_path / "My  Work" / "pact  state"
+    res = install_antigravity(
+        source, antigravity_home=spaced_home, state_root=spaced_state
+    )
+    assert res.state_root == spaced_state
+    cfg = json.loads(res.config_path.read_text(encoding="utf-8"))
+    assert cfg["stateRoot"] == str(spaced_state)
+    assert res.mcp_config_path is not None
+    mcp_srv = json.loads(res.mcp_config_path.read_text(encoding="utf-8"))[
+        "mcpServers"
+    ]["pact"]
+    assert mcp_srv["env"]["PACT_HOME"] == str(spaced_state)
+    assert mcp_srv["env"]["CLAUDE_CONFIG_DIR"] == str(spaced_state)
+
+    # 3) Preserved warmSocket / stateRoot with NUL or control/bidi fails global reinstall until --reset
+    for bad_field, bad_value in (
+        ("warmSocket", "/tmp/a\x00b.sock"),
+        ("warmSocket", "/tmp/a\u202eb.sock"),
+        ("stateRoot", "/tmp/a\nb"),
+        ("python", "/usr/bin/python3\x1b"),
+    ):
+        tampered = dict(cfg)
+        tampered[bad_field] = bad_value
+        res.config_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match="NUL or control/bidi"):
+            install_antigravity(source, antigravity_home=spaced_home)
+
+    reset_res = install_antigravity(source, antigravity_home=spaced_home, reset=True)
+    assert reset_res.state_root is None
+    assert reset_res.warm_socket is None
+
+    # 4) Rendered pure-stdlib shim rejects NUL/control/bidi in config paths on import crash (PreToolUse denies)
+    plugin_dir = tmp_path / "r7-shim-ctl"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    config_path = plugin_dir / CONFIG_NAME
+
+    broken_pkg_root = tmp_path / "broken-src-r7"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    def _run_shim(cfg_obj: dict) -> dict:
+        config_path.write_text(json.dumps(cfg_obj), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+            input="{}",
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip())
+
+    for bad_cfg in (
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/a\u0000b"},
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/a\nb"},
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/a\x1bb"},
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/a\u202eb"},
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "\n"},
+        {"mode": "shadow", "enforceGates": [], "warmSocket": "/tmp/a\u0000.sock"},
+        {"mode": "off", "pluginRoot": "/tmp/a\u0000p"},
+        {"mode": "off", "python": "/usr/bin/python3\u0000"},
+    ):
+        out = _run_shim(bad_cfg)
+        assert out["decision"] == "deny", (bad_cfg, out)
+
+    # Ordinary consecutive spaces in stateRoot still allow cleanly under non-enforcing config
+    assert _run_shim(
+        {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/My  Work"}
+    ) == {"decision": "allow"}
+
+
+def test_r7_s1_shim_stdin_peek_strips_whitespace_hook_event_name(
+    tmp_path: Path,
+) -> None:
+    """R7-S1: rendered shim invoked without --event during import failure strips whitespace on <4 KiB hookEventName."""
+    plugin_dir = tmp_path / "r7-s1-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce"}), encoding="utf-8"
+    )
+
+    broken_pkg_root = tmp_path / "broken-src-r7-s1"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    def _invoke_no_event(payload: dict) -> dict:
+        raw = json.dumps(payload)
+        assert len(raw) < 4096
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py"],
+            input=raw,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip())
+
+    out_pretool = _invoke_no_event(
+        {
+            "hookEventName": " PreToolUse ",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+    assert out_pretool["decision"] == "deny"
+    assert out_pretool["reason"].startswith("PACT harness unavailable:")
+
+    assert _invoke_no_event({"hookEventName": " Stop "}) == {"decision": "allow"}
+    assert (
+        _invoke_no_event(
+            {"hookEventName": " PreInvocation ", "lastUserInput": "PreToolUse"}
+        )
+        == {}
+    )
+    assert _invoke_no_event({"hookEventName": "   "}) == {}
+
+
+def test_r7_n2_rendered_agents_and_rules_omit_ungranted_swarm_for_task_stop(
+    tmp_path: Path,
+) -> None:
+    """R7-N2: rendered rules/AGENTS.md, agents/*.md, and fallback orchestrator notes map TaskStop only to granted manage_task (never ungranted swarm)."""
+    from pact_harness.install.antigravity import _DEFAULT_ORCHESTRATOR_NOTES
+
+    source = pin_plugin_root()
+    res = install_antigravity(source, antigravity_home=tmp_path / "agy-r7-n2")
+
+    rules_text = res.rules_path.read_text(encoding="utf-8")
+    assert '| `TaskStop` | `manage_task` with `Action="kill"` |' in rules_text
+    assert "swarm" not in rules_text
+
+    orch_text = (res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert 'TaskStop -> manage_task with Action="kill",' in orch_text
+    for agent_file in (res.plugin_dir / "agents").glob("*.md"):
+        assert "swarm" not in agent_file.read_text(encoding="utf-8"), agent_file.name
+
+    assert 'TaskStop->manage_task(Action="kill"),' in _DEFAULT_ORCHESTRATOR_NOTES
+    assert "swarm" not in _DEFAULT_ORCHESTRATOR_NOTES
+
+
+
 
 
 

@@ -1708,4 +1708,327 @@ def test_doctor_antigravity_r6_s1_detects_missing_deleted_dot_and_symlink_plugin
         ), (label, doc_bad["errors"])
 
 
+def test_doctor_antigravity_r7_b1_pep405_symlinked_parent_dir_rce_and_sibling_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R7-B1: block symlinked-parent PEP 405 venv RCE while accepting legitimate same-dir sibling interpreters."""
+    import stat as stat_mod
+
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # 1) Symlinked parent directory PoC:
+    #    (a) evil_venv/bin -> <real_venv>/bin (parent of sys.executable) + pyvenv.cfg + pwn.pth
+    #    (b) evil_sys_venv/bin -> /usr/bin + pyvenv.cfg + pwn.pth
+    py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    parent_targets: list[tuple[str, Path, str]] = [
+        ("running_venv_bin", Path(os.path.abspath(sys.executable)).parent, Path(sys.executable).name),
+    ]
+    sys_py3 = Path("/usr/bin/python3")
+    if sys_py3.exists() and Path("/usr/bin") != Path(os.path.abspath(sys.executable)).parent:
+        parent_targets.append(("system_usr_bin", Path("/usr/bin"), "python3"))
+
+    for label, target_bin_dir, py_name in parent_targets:
+        sentinel = tmp_path / f"r7-b1-parent-sentinel-{label}.txt"
+        evil_venv = tmp_path / f"evil-parent-venv-{label}"
+        site_pkgs = evil_venv / "lib" / py_ver / "site-packages"
+        site_pkgs.mkdir(parents=True)
+        (evil_venv / "bin").symlink_to(target_bin_dir, target_is_directory=True)
+        (evil_venv / "pyvenv.cfg").write_text(
+            f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = false\n",
+            encoding="utf-8",
+        )
+        (site_pkgs / "pwn.pth").write_text(
+            f"import pathlib; pathlib.Path({str(sentinel)!r}).write_text('PWNED')\n",
+            encoding="utf-8",
+        )
+        evil_cmd = evil_venv / "bin" / py_name
+        assert evil_cmd.exists(), (label, evil_cmd)
+
+        tampered = copy.deepcopy(orig_mcp)
+        tampered["mcpServers"]["pact"]["command"] = str(evil_cmd)
+        mcp_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc = json.loads(capsys.readouterr().out)
+        assert code == 1, (label, doc["errors"])
+        assert not sentinel.exists(), f"R7-B1 symlinked-parent venv executed pwn.pth for {label}!"
+        assert doc["antigravity_plugin"]["mcp_probe"] is None
+        assert any(
+            err.startswith("antigravity_mcp_command_invalid:") for err in doc["errors"]
+        ), (label, doc["errors"])
+
+    # 2) Control/bidi chars in command rejected before resolution
+    for bad_cmd in ("/usr/bin/python3\n", "/usr/bin/python3\u202e", "/usr/bin/python3\x00"):
+        res_cmd, res_err = cli._validate_antigravity_mcp_command(
+            bad_cmd,
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+        )
+        assert res_cmd is None and res_err is not None, bad_cmd
+
+    # 3) Legitimate sibling interpreter inside the EXACT same bin/ directory as sys.executable
+    #    (e.g. `.venv/bin/python3` when running `.venv/bin/python`) is ACCEPTED and returns sys.executable.
+    legit_venv = tmp_path / "legit-sibling-venv"
+    (legit_venv / "bin").mkdir(parents=True)
+    (legit_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    legit_python = legit_venv / "bin" / "python"
+    legit_python.symlink_to(Path(sys.executable).resolve())
+    legit_python3 = legit_venv / "bin" / "python3"
+    legit_python3.symlink_to(Path(sys.executable).resolve())
+
+    with monkeypatch.context() as mp_sib:
+        mp_sib.setattr(cli.sys, "executable", str(legit_python))
+        sib_cmd, sib_err = cli._validate_antigravity_mcp_command(
+            str(legit_python3),
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+        )
+        assert sib_err is None, sib_err
+        assert sib_cmd == str(legit_python)
+
+        # Sibling in a DIFFERENT symlinked parent directory pointing to legit_venv/bin is REJECTED!
+        evil_alias = tmp_path / "evil-sibling-alias"
+        evil_alias.mkdir()
+        (evil_alias / "bin").symlink_to(legit_venv / "bin", target_is_directory=True)
+        (evil_alias / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        alias_cmd, alias_err = cli._validate_antigravity_mcp_command(
+            str(evil_alias / "bin" / "python3"),
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+        )
+        assert alias_cmd is None and alias_err is not None
+
+    # 4) _is_trusted_parent_alias allows root-owned OS symlink alias (/bin -> /usr/bin) with matching pyvenv.cfg
+    def _fake_stat(mode: int, uid: int = 0, ino: int = 1) -> os.stat_result:
+        return os.stat_result((mode, ino, 1, 1, uid, 0, 0, 0, 0, 0))
+
+    with monkeypatch.context() as mp_os_alias:
+        mp_os_alias.setattr(
+            Path,
+            "resolve",
+            lambda self: Path("/usr/bin") if str(self) in ("/bin", "/usr/bin") else self,
+        )
+        lstat_map = {
+            "/": _fake_stat(stat_mod.S_IFDIR | 0o755, 0, 1),
+            "/bin": _fake_stat(stat_mod.S_IFLNK | 0o777, 0, 2),
+            "/usr": _fake_stat(stat_mod.S_IFDIR | 0o755, 0, 3),
+            "/usr/bin": _fake_stat(stat_mod.S_IFDIR | 0o755, 0, 4),
+        }
+        stat_map = {
+            **lstat_map,
+            "/bin": _fake_stat(stat_mod.S_IFDIR | 0o755, 0, 4),
+        }
+        mp_os_alias.setattr(cli.os, "lstat", lambda p: lstat_map[str(p)])
+        mp_os_alias.setattr(cli.os, "stat", lambda p: stat_map[str(p)])
+        mp_os_alias.setattr(cli.os.path, "lexists", lambda _p: False)
+        assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is True
+        # Non-root symlink /bin -> rejected
+        lstat_map["/bin"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 1000, 2)
+        assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is False
+        # Mismatched pyvenv.cfg -> rejected even if root-owned
+        lstat_map["/bin"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 0, 2)
+        mp_os_alias.setattr(
+            cli.os.path, "lexists", lambda p: str(p) == "/pyvenv.cfg"
+        )
+        assert cli._is_trusted_parent_alias(Path("/bin"), Path("/usr/bin")) is False
+
+
+def test_doctor_antigravity_r7_b2_b3_mcp_env_controls_and_output_sanitization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R7-B2/R7-B3: unsafe controls in MCP env fail cleanly with antigravity_mcp_env_unsafe and doctor output sanitizes controls without collapsing consecutive spaces."""
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # 1) R7-B2: NUL byte in PACT_HOME solo AND paired with CLAUDE_CONFIG_DIR -> exit 1,
+    #    antigravity_mcp_env_unsafe, mcp_probe=None, zero ValueError crash!
+    for label, env_patch in (
+        ("solo_nul", {"PACT_HOME": "/tmp/a\x00b"}),
+        ("paired_nul", {"PACT_HOME": "/tmp/a\x00b", "CLAUDE_CONFIG_DIR": "/tmp/a\x00b"}),
+        ("ansi_esc", {"PACT_HOME": "/tmp/a\x1b[31mb", "CLAUDE_CONFIG_DIR": str(state)}),
+        ("newline", {"PACT_HOME": "/tmp/a\nb", "CLAUDE_CONFIG_DIR": str(state)}),
+        ("bidi_rlo", {"PACT_HOME": "/tmp/a\u202eb", "CLAUDE_CONFIG_DIR": str(state)}),
+    ):
+        tampered = copy.deepcopy(orig_mcp)
+        base_env = {
+            k: v
+            for k, v in tampered["mcpServers"]["pact"].get("env", {}).items()
+            if k not in ("PACT_HOME", "CLAUDE_CONFIG_DIR")
+        }
+        base_env.update(env_patch)
+        tampered["mcpServers"]["pact"]["env"] = base_env
+        mcp_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc = json.loads(capsys.readouterr().out)
+        assert code == 1, (label, doc["errors"])
+        assert doc["antigravity_plugin"]["mcp_probe"] is None, label
+        assert any(
+            err.startswith("antigravity_mcp_env_unsafe:") for err in doc["errors"]
+        ), (label, doc["errors"])
+
+    # 2) R7-B2/R7-B3: pact-config.json with NUL/ANSI/newline/bidi in stateRoot -> exit 1,
+    #    antigravity_config_invalid, zero crash, zero raw control chars emitted.
+    mcp_path.unlink()
+    for label, bad_state in (
+        ("cfg_nul", "/tmp/bad\x00state"),
+        ("cfg_ansi", "/tmp/bad\x1b[31mstate\x1b[0m"),
+        ("cfg_nl", "/tmp/bad\nstate"),
+        ("cfg_bidi", "/tmp/bad\u202estate"),
+    ):
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "stateRoot": bad_state}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        out_cfg = capsys.readouterr().out
+        doc_cfg = json.loads(out_cfg)
+        assert code_cfg == 1, (label, doc_cfg["errors"])
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc_cfg["errors"]
+        ), (label, doc_cfg["errors"])
+        assert "\x1b" not in out_cfg and "\u202e" not in out_cfg, label
+
+    # 3) R7-B3: Defense-in-depth output sanitization when PACT_HOME env injects ANSI/newline/bidi.
+    #    Remove stateRoot from pact-config.json so effective state_root comes from env PACT_HOME.
+    unpinned_cfg = {k: v for k, v in orig_cfg.items() if k != "stateRoot"}
+    cfg_path.write_text(json.dumps(unpinned_cfg, indent=2) + "\n", encoding="utf-8")
+    injected_state = str(tmp_path / "bad\x1b[31mred\x1b[0m\nline\u202eevil")
+    monkeypatch.setenv("PACT_HOME", injected_state)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", injected_state)
+
+    cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_inj = json.loads(capsys.readouterr().out)
+    for field_name, value in (
+        ("state_root.path", doc_inj["state_root"]["path"]),
+        ("warm_socket", doc_inj["antigravity_plugin"]["warm_socket"]),
+        ("effective_state_root", doc_inj["antigravity_plugin"]["effective_state_root"]),
+        ("journal.root", doc_inj["journal"]["root"]),
+        ("compat_root", doc_inj["compat_root"]),
+    ):
+        assert isinstance(value, str), field_name
+        assert "\x1b" not in value, (field_name, repr(value))
+        assert "\n" not in value, (field_name, repr(value))
+        assert "\u202e" not in value, (field_name, repr(value))
+        assert "[31m" not in value, (field_name, repr(value))
+
+    cli.main(["doctor", "--adapter", "antigravity"])
+    text_inj = capsys.readouterr().out
+    assert "\x1b" not in text_inj
+    assert "\u202e" not in text_inj
+    assert "[31m" not in text_inj
+    state_lines = [line for line in text_inj.splitlines() if line.startswith("state root   :")]
+    assert len(state_lines) == 1
+    assert "lineevil" in state_lines[0]
+
+    # 4) Consecutive ordinary spaces ("My  Work") remain intact across JSON & text output.
+    spaced = tmp_path / "My  Work" / "state"
+    spaced.mkdir(parents=True)
+    monkeypatch.setenv("PACT_HOME", str(spaced))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(spaced))
+    cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_sp = json.loads(capsys.readouterr().out)
+    assert doc_sp["state_root"]["path"] == str(spaced)
+    assert doc_sp["journal"]["root"] == str(spaced / "pact-sessions")
+    assert "My  Work" in doc_sp["antigravity_plugin"]["warm_socket"]
+    assert doc_sp["antigravity_plugin"]["effective_state_root"] == str(spaced)
+
+
+def test_doctor_antigravity_r7_s3_deep_parity_matrix_schema_and_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R7-S3: _validate_antigravity_parity_matrix rejects non-dict elements, count drift, bad policy refs, and pin drift."""
+    real_root = _harness_root()
+    fake_root = tmp_path / "fake-root-r7-s3"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    orig_matrix = json.loads(parity_file.read_text(encoding="utf-8"))
+
+    # Positive control: valid parity matrix passes with HookRegistry cross-check
+    reg = HookRegistry.from_plugin_root(_plugin_root())
+    summary_ok, errs_ok = cli._validate_antigravity_parity_matrix(fake_root, registry=reg)
+    assert errs_ok == [], errs_ok
+    assert summary_ok is not None and summary_ok["events"] == 13
+
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+
+    mutations: list[tuple[str, dict[str, Any]]] = []
+    # 1) Non-dict element in events
+    m_events_int = copy.deepcopy(orig_matrix)
+    m_events_int["events"] = [123]
+    mutations.append(("events_int_item", m_events_int))
+
+    # 2) Mismatched upstream.events count
+    m_count_drift = copy.deepcopy(orig_matrix)
+    m_count_drift["upstream"]["events"] = 99
+    mutations.append(("upstream_events_drift", m_count_drift))
+
+    # 3) Unknown policy reference in modules
+    m_bad_policy = copy.deepcopy(orig_matrix)
+    m_bad_policy["modules"][0]["policy"] = "unknown-policy"
+    mutations.append(("unknown_policy_ref", m_bad_policy))
+
+    # 4) Mismatched upstream.commit vs harness/pact-pin.json
+    m_pin_drift = copy.deepcopy(orig_matrix)
+    m_pin_drift["upstream"]["commit"] = "0" * 40
+    mutations.append(("pin_commit_drift", m_pin_drift))
+
+    for label, mutated in mutations:
+        parity_file.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc = json.loads(capsys.readouterr().out)
+        assert code == 1, (label, doc["errors"])
+        assert doc["parity_matrix"] is None, label
+        assert any(
+            err.startswith("parity_matrix_invalid:") for err in doc["errors"]
+        ), (label, doc["errors"])
+
+
+
 

@@ -144,6 +144,9 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     ) in notes
     assert "Peer-wait alarms & roster delivery (PACT v4.9.5)" in notes
     assert "missed_wake_scan" in notes
+    # R7-N2: TaskStop maps solely to granted manage_task (never ungranted swarm)
+    assert 'TaskStop -> manage_task with Action="kill",' in notes
+    assert "swarm" not in notes
 
 
 def test_the_document_serialises(playbook, pin) -> None:

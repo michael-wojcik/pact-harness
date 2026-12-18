@@ -10,7 +10,7 @@
   },
   "capabilities": {
     "event.session.start": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1211",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1204",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -32,7 +32,7 @@
       "status": "declared-unsupported"
     },
     "event.prompt.submit": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1212",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1205",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -43,7 +43,7 @@
       "status": "claimed"
     },
     "event.tool.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1213",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1206",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -54,7 +54,7 @@
       "status": "claimed"
     },
     "event.tool.post": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1214",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1207",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -64,7 +64,7 @@
       "status": "claimed"
     },
     "event.tool.fail": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1215",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1208",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -74,7 +74,7 @@
       "status": "claimed"
     },
     "event.agent.spawn.pre": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1216",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1209",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -150,7 +150,7 @@
       "status": "declared-unsupported"
     },
     "event.turn.stop": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1217",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1210",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -160,7 +160,7 @@
       "status": "claimed"
     },
     "control.tool.veto": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1219",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1212",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -172,7 +172,7 @@
       "status": "claimed"
     },
     "control.tool.ask": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1220",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1213",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -193,7 +193,7 @@
       "status": "declared-unsupported"
     },
     "control.turn.block": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1221",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1214",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -225,7 +225,7 @@
       "status": "declared-unsupported"
     },
     "ui.context.inject": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1223",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1216",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -236,7 +236,7 @@
       "status": "claimed"
     },
     "ui.notify": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1224",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1217",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -269,7 +269,7 @@
       "status": "declared-unsupported"
     },
     "native.messaging": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1229",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1222",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -280,7 +280,7 @@
       "status": "claimed"
     },
     "native.skills": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1230",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1223",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -290,7 +290,7 @@
       "status": "claimed"
     },
     "native.commands": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1231",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1224",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [
@@ -301,7 +301,7 @@
       "status": "claimed"
     },
     "native.subagents.named": {
-      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1232",
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1225",
       "rung": "CP3",
       "evidenceClass": "A",
       "witnesses": [

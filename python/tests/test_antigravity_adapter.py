@@ -9277,6 +9277,267 @@ def test_cycle6_track1_regressions(
         assert Path(member["cwd"]).is_absolute() and member["cwd"] != "."
 
 
+# ─── Cycle 7 Track 1 Regressions (R7-S2, R7-B2 / R7-B3) ──────────────────────
+
+
+def test_cycle7_track1_regressions(tmp_path: Path) -> None:
+    """R7-S2 (touching-boundary & mixed-ranged multi_replace cumulative sim), R7-B2/R7-B3 (config path controls)."""
+    from pact_harness.adapters.antigravity import _simulate_cumulative_edit
+
+    # ── 1. R7-S2: Touching-boundary and mixed unranged+ranged multi_replace_file_content ──
+    repo = tmp_path / "repo-r7-s2"
+    state_root = tmp_path / "state-r7-s2"
+    _init_git_repo(repo)
+    conv_id = "c7000001-1111-4111-8111-000000000001"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=state_root,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    handle_hook_payload(
+        _base_frame("SessionStart", conversationId=conv_id, cwd=str(repo), workspacePaths=[str(repo)]),
+        cfg,
+    )
+    claude_md = repo / ".claude" / "CLAUDE.md"
+    base_doc = claude_md.read_text(encoding="utf-8")
+
+    eleven_pins = "\n\n".join(
+        f"<!-- pinned: 2026-12-01 -->\n### Existing Pin {i}\nBody {i}."
+        for i in range(1, 12)
+    )
+    doc_11 = base_doc.replace(
+        "## Pinned Context\n",
+        f"## Pinned Context\n\n{eleven_pins}\n\nSLOT_A\nBOUNDARY_LINE\nSLOT_B\n",
+        1,
+    )
+    claude_md.write_text(doc_11, encoding="utf-8")
+    doc_lines = doc_11.splitlines()
+    ln_slot_a = doc_lines.index("SLOT_A") + 1
+    ln_boundary = doc_lines.index("BOUNDARY_LINE") + 1
+    ln_slot_b = doc_lines.index("SLOT_B") + 1
+    assert ln_boundary == ln_slot_a + 1 and ln_slot_b == ln_boundary + 1
+
+    pin12 = "<!-- pinned: 2026-12-01 -->\n### Pin Twelve\nExtra line 1\nExtra line 2\nBody 12."
+    pin13 = "<!-- pinned: 2026-12-01 -->\n### Pin Thirteen\nBody 13."
+
+    # (a) Touching-boundary StartLine/EndLine windows (both share untouched ln_boundary) adding Pin 12 + Pin 13
+    touching_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_r7_touching",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "StartLine": ln_slot_a - 1,
+                        "EndLine": ln_boundary,
+                        "TargetContent": "SLOT_A",
+                        "ReplacementContent": pin12,
+                        "AllowMultiple": False,
+                    },
+                    {
+                        "StartLine": ln_boundary,
+                        "EndLine": ln_slot_b,
+                        "TargetContent": "SLOT_B",
+                        "ReplacementContent": pin13,
+                        "AllowMultiple": False,
+                    },
+                ],
+            },
+        },
+    )
+    touching_evs = normalize_events(touching_frame, default_role="lead")
+    assert len(touching_evs) == 1
+    assert touching_evs[0].tool is not None
+    touching_after = touching_evs[0].tool.input["new_string"]
+    assert "### Pin Twelve" in touching_after and "### Pin Thirteen" in touching_after
+    assert "BOUNDARY_LINE" in touching_after
+    deny_touching = handle_hook_payload(touching_frame, cfg)
+    assert deny_touching["decision"] == "deny"
+    assert "12" in deny_touching["reason"] or "cap" in deny_touching["reason"].lower()
+
+    # (b) Mixed unranged chunk 1 (multi-line Pin 12) + ranged chunk 2 (ln_slot_b..ln_slot_b Pin 13) -> DENIED
+    mixed_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_r7_mixed",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "TargetContent": "SLOT_A",
+                        "ReplacementContent": pin12,
+                        "AllowMultiple": False,
+                    },
+                    {
+                        "StartLine": ln_slot_b,
+                        "EndLine": ln_slot_b,
+                        "TargetContent": "SLOT_B",
+                        "ReplacementContent": pin13,
+                        "AllowMultiple": False,
+                    },
+                ],
+            },
+        },
+    )
+    mixed_evs = normalize_events(mixed_frame, default_role="lead")
+    assert len(mixed_evs) == 1
+    assert mixed_evs[0].tool is not None
+    mixed_after = mixed_evs[0].tool.input["new_string"]
+    assert "### Pin Twelve" in mixed_after and "### Pin Thirteen" in mixed_after
+    deny_mixed = handle_hook_payload(mixed_frame, cfg)
+    assert deny_mixed["decision"] == "deny"
+    assert "12" in deny_mixed["reason"] or "cap" in deny_mixed["reason"].lower()
+
+    # (c) Positive sanity: touching-boundary 1-pin addition (11 -> 12) + plain non-pin edit -> ALLOWED
+    allow_touching_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_id,
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_r7_touching_ok",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "StartLine": ln_slot_a - 1,
+                        "EndLine": ln_boundary,
+                        "TargetContent": "SLOT_A",
+                        "ReplacementContent": pin12,
+                        "AllowMultiple": False,
+                    },
+                    {
+                        "StartLine": ln_boundary,
+                        "EndLine": ln_slot_b,
+                        "TargetContent": "SLOT_B",
+                        "ReplacementContent": "plain non-pin note",
+                        "AllowMultiple": False,
+                    },
+                ],
+            },
+        },
+    )
+    allow_evs = normalize_events(allow_touching_frame, default_role="lead")
+    assert len(allow_evs) == 1
+    assert handle_hook_payload(allow_touching_frame, cfg) == {"decision": "allow"}
+
+    # (d) Genuinely overlapping matched spans & ambiguous AllowMultiple=False fail safely (return None)
+    sim_md = tmp_path / "sim-r7" / "CLAUDE.md"
+    sim_md.parent.mkdir()
+    sim_md.write_text("line1 abcd\nDUP and DUP\n", encoding="utf-8")
+
+    # Partial span overlap ("abc" vs "bcd")
+    assert (
+        _simulate_cumulative_edit(
+            "multi_replace_file_content",
+            str(sim_md),
+            [
+                {"StartLine": 1, "EndLine": 1, "TargetContent": "abc", "ReplacementContent": "X"},
+                {"StartLine": 1, "EndLine": 1, "TargetContent": "bcd", "ReplacementContent": "Y"},
+            ],
+        )
+        is None
+    )
+    # Identical span overlap
+    assert (
+        _simulate_cumulative_edit(
+            "multi_replace_file_content",
+            str(sim_md),
+            [
+                {"StartLine": 1, "EndLine": 1, "TargetContent": "abcd", "ReplacementContent": "X"},
+                {"StartLine": 1, "EndLine": 1, "TargetContent": "abcd", "ReplacementContent": "Y"},
+            ],
+        )
+        is None
+    )
+    # Ambiguous AllowMultiple=False vs AllowMultiple=True
+    assert (
+        _simulate_cumulative_edit(
+            "multi_replace_file_content",
+            str(sim_md),
+            [
+                {"StartLine": 2, "EndLine": 2, "TargetContent": "DUP", "ReplacementContent": "ONE", "AllowMultiple": False},
+            ],
+        )
+        is None
+    )
+    multi_ok = _simulate_cumulative_edit(
+        "multi_replace_file_content",
+        str(sim_md),
+        [
+            {"StartLine": 2, "EndLine": 2, "TargetContent": "DUP", "ReplacementContent": "ONE", "AllowMultiple": True},
+        ],
+    )
+    assert multi_ok is not None and multi_ok[1] == "line1 abcd\nONE and ONE\n"
+
+    # ── 2. R7-B2 / R7-B3: parse_bridge_config rejects control/NUL/bidi chars while preserving spaces ──
+    bad_chars = (
+        "\x00",
+        "\x1b[31m",
+        "\n",
+        "\r",
+        "\t",
+        "\x7f",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "\u061c",
+        "\u200e",
+        "\u200f",
+        "\u202e",
+        "\u2066",
+    )
+    for field in ("stateRoot", "warmSocket", "pluginRoot", "python"):
+        for bad in bad_chars:
+            with pytest.raises(ValueError) as exc_info:
+                parse_bridge_config({field: f"/tmp/dir{bad}tail"})
+            msg = str(exc_info.value)
+            assert "must not contain" in msg
+            assert bad[0] not in msg, f"raw control char {bad[0]!r} leaked into ValueError message"
+        # Control-only values must be rejected BEFORE .strip() rather than treated as unset None
+        for control_only in ("\n", "\r", "\t", "  \n  ", "\x00"):
+            with pytest.raises(ValueError, match="must not contain"):
+                parse_bridge_config({field: control_only})
+
+    # Ordinary spaces (including consecutive spaces) are preserved; blank space-only remains None
+    spaced = parse_bridge_config(
+        {
+            "stateRoot": "/tmp/My  Work/state",
+            "warmSocket": "/tmp/My  Work/ag.sock",
+            "pluginRoot": "/tmp/My  Work/plugin",
+            "python": "/tmp/My  Work/bin/python",
+        }
+    )
+    assert str(spaced.state_root) == "/tmp/My  Work/state"
+    assert str(spaced.warm_socket) == "/tmp/My  Work/ag.sock"
+    assert str(spaced.plugin_root) == "/tmp/My  Work/plugin"
+    assert spaced.python == "/tmp/My  Work/bin/python"
+
+    unset = parse_bridge_config(
+        {"stateRoot": "   ", "warmSocket": "", "pluginRoot": "  ", "python": "   "}
+    )
+    assert unset.state_root is None
+    assert unset.warm_socket is None
+    assert unset.plugin_root is None
+    assert unset.python is None
+
+
+
 
 
 

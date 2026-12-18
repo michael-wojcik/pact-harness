@@ -1127,5 +1127,79 @@ def test_cli_install_antigravity_r5_s2_relative_dots_mount_symlinks_and_no_reset
     capsys.readouterr()
 
 
+def test_cli_antigravity_hook_r7_n1_consistent_help_and_cmd_handler_and_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R7-N1: `pact antigravity hook --help`, `-h`, and `--config x --help` emit identical help, `_cmd_antigravity_hook` is live for valid args, and invalid flags/configs fail closed."""
+    help_outputs: list[str] = []
+    for argv in (
+        ["antigravity", "hook", "--help"],
+        ["antigravity", "hook", "-h"],
+        ["antigravity", "hook", "--config", "x", "--help"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(argv)
+        assert exc_info.value.code == 0, argv
+        captured = capsys.readouterr()
+        assert "--config" in captured.out and "--event" in captured.out, argv
+        help_outputs.append(captured.out)
+    assert help_outputs[0] == help_outputs[1] == help_outputs[2]
+
+    # Valid flags route cleanly through build_parser() -> _cmd_antigravity_hook() and fail closed
+    # on a missing config file for PreToolUse.
+    missing_cfg = tmp_path / "does-not-exist-pact-config.json"
+    called_via_handler: list[bool] = []
+    orig_handler = cli._cmd_antigravity_hook
+
+    def _spy_handler(args: cli.argparse.Namespace) -> int:
+        called_via_handler.append(True)
+        return orig_handler(args)
+
+    monkeypatch.setattr(cli, "_cmd_antigravity_hook", _spy_handler)
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.StringIO(json.dumps({"hookEventName": "PreToolUse", "toolName": "run_command"})),
+    )
+    code_missing = cli.main(
+        ["antigravity", "hook", "--config", str(missing_cfg), "--event", "PreToolUse"]
+    )
+    out_missing = capsys.readouterr().out
+    assert code_missing == cli.EXIT_OK
+    assert called_via_handler == [True]
+    payload_missing = json.loads(out_missing)
+    assert payload_missing["decision"] == "deny"
+
+    # Direct parser dispatch into _cmd_antigravity_hook also preserves flags and fails closed.
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        ["antigravity", "hook", "--config", str(missing_cfg), "--event", "PreToolUse"]
+    )
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.StringIO(json.dumps({"hookEventName": "PreToolUse", "toolName": "run_command"})),
+    )
+    code_direct = parsed.func(parsed)
+    out_direct = capsys.readouterr().out
+    assert code_direct == cli.EXIT_OK
+    assert json.loads(out_direct)["decision"] == "deny"
+
+    # Invalid / dangling flags fall through to run_cli_hook's fail-closed PreToolUse denial
+    # without emitting duplicate `build_parser()` usage noise on stderr.
+    for bad_argv in (
+        ["antigravity", "hook", "--event", "PreToolUse", "--unknown-flag"],
+        ["antigravity", "hook", "--event", "PreToolUse", "--config"],
+    ):
+        code_bad = cli.main(bad_argv)
+        captured_bad = capsys.readouterr()
+        assert code_bad == cli.EXIT_OK, bad_argv
+        assert "usage: pact antigravity hook" not in captured_bad.err, (bad_argv, captured_bad.err)
+        assert json.loads(captured_bad.out)["decision"] == "deny", bad_argv
+
+
+
 
 

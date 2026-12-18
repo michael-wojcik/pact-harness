@@ -150,7 +150,7 @@ _PLATFORM_NOTES = {
         "- {arguments} is the placeholder for the user's text in a command body.\n"
         "- PACT prose uses Claude Code tool names. On live Antigravity (agy 1.6.0) use: "
         "Bash -> run_command (and manage_task with Action=\"send_input\" for running tasks), "
-        "TaskStop -> manage_task with Action=\"kill\" (or swarm with action=\"kill\"), "
+        "TaskStop -> manage_task with Action=\"kill\", "
         "Read -> read_file, "
         "Write -> write_file, "
         "Edit -> edit_file, "

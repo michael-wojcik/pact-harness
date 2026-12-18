@@ -635,24 +635,6 @@ def _hunk_has_line_range(hunk: Mapping[str, Any]) -> bool:
     )
 
 
-def _order_multi_replace_hunks(
-    hunks: Sequence[Mapping[str, Any]],
-) -> list[Mapping[str, Any]]:
-    """Order strictly non-overlapping ranged chunks bottom-to-top so original line numbers hold."""
-    ranged: list[tuple[int, int, Mapping[str, Any]]] = []
-    for hunk in hunks:
-        start = _positive_line_number(hunk.get("StartLine"))
-        end = _positive_line_number(hunk.get("EndLine"))
-        if start is None or end is None or end < start:
-            return list(hunks)
-        ranged.append((start, end, hunk))
-    ranged.sort(key=lambda item: (item[0], item[1]))
-    for idx in range(1, len(ranged)):
-        if ranged[idx][0] <= ranged[idx - 1][1]:
-            return list(hunks)
-    return [item[2] for item in reversed(ranged)]
-
-
 def _find_non_overlapping_occurrences(
     haystack: str, needle: str
 ) -> list[tuple[int, int]]:
@@ -682,9 +664,14 @@ def _simulate_cumulative_edit(
       against the pre-call file ``before`` (all non-overlapping occurrences),
       rejecting overlapping or unmatched edits just as Antigravity's ``edit_file``
       does.
-    * ``multi_replace_file_content`` / ``replace_file_content`` honor 1-based
-      inclusive ``StartLine``/``EndLine`` slices (applying strictly non-overlapping
-      ranged chunks bottom-to-top so original line numbers hold).
+    * ``multi_replace_file_content`` / ``replace_file_content`` resolve each
+      chunk's exact pre-edit character span against the original ``before``
+      content (scoped to 1-based inclusive ``StartLine``/``EndLine`` windows
+      when provided, or the full file when unranged), reject unmatched,
+      ambiguous (``AllowMultiple`` not ``True`` with >1 match), or genuinely
+      overlapping matched spans (``a_start < b_end and b_start < a_end``), and
+      apply all non-overlapping spans bottom-to-top so touching window
+      boundaries and mixed unranged/ranged chunks simulate cumulatively (R7-S2).
 
     Scoped strictly to ``CLAUDE.md`` targets (matching ``pin_caps_gate`` /
     ``pin_staleness_gate``) so non-CLAUDE.md source files are never read from
@@ -728,13 +715,13 @@ def _simulate_cumulative_edit(
         for start, end, replacement in reversed(spans):
             current = current[:start] + replacement + current[end:]
     elif native_name in ("multi_replace_file_content", "replace_file_content"):
-        ordered_hunks = (
-            _order_multi_replace_hunks(hunks)
-            if native_name == "multi_replace_file_content"
-            else list(hunks)
-        )
-        current = before
-        for hunk in ordered_hunks:
+        lines = before.splitlines(keepends=True)
+        line_offsets = [0]
+        for line in lines:
+            line_offsets.append(line_offsets[-1] + len(line))
+
+        spans = []
+        for hunk in hunks:
             raw_target = hunk.get("TargetContent")
             raw_replacement = hunk.get("ReplacementContent")
             if not isinstance(raw_target, str) or not isinstance(raw_replacement, str):
@@ -747,30 +734,36 @@ def _simulate_cumulative_edit(
             end_line = _positive_line_number(hunk.get("EndLine"))
             allow_multiple = hunk.get("AllowMultiple") is True
             if start_line is not None or end_line is not None:
-                lines = current.splitlines(keepends=True)
                 start_idx = (start_line - 1) if start_line is not None else 0
                 end_idx = end_line if end_line is not None else len(lines)
                 if start_idx < 0 or end_idx < start_idx or start_idx >= len(lines):
                     return None
-                prefix = "".join(lines[:start_idx])
-                window = "".join(lines[start_idx:end_idx])
-                suffix = "".join(lines[end_idx:])
-                if target not in window:
-                    return None
-                replaced_window = (
-                    window.replace(target, replacement)
-                    if allow_multiple
-                    else window.replace(target, replacement, 1)
-                )
-                current = prefix + replaced_window + suffix
+                window_start = line_offsets[start_idx]
+                window_end = line_offsets[min(end_idx, len(lines))]
             else:
-                if target not in current:
-                    return None
-                current = (
-                    current.replace(target, replacement)
-                    if allow_multiple
-                    else current.replace(target, replacement, 1)
+                window_start = 0
+                window_end = len(before)
+
+            window = before[window_start:window_end]
+            matches = _find_non_overlapping_occurrences(window, target)
+            if not matches:
+                return None
+            if not allow_multiple and len(matches) > 1:
+                return None
+            for match_start, match_end in matches:
+                spans.append(
+                    (window_start + match_start, window_start + match_end, replacement)
                 )
+
+        spans.sort(key=lambda item: (item[0], item[1]))
+        for idx in range(1, len(spans)):
+            prev_start, prev_end, _ = spans[idx - 1]
+            cur_start, cur_end, _ = spans[idx]
+            if cur_start < prev_end and prev_start < cur_end:
+                return None
+        current = before
+        for start, end, replacement in reversed(spans):
+            current = current[:start] + replacement + current[end:]
     else:
         return None
 

@@ -13,7 +13,9 @@ intended, and exits non-zero when a claim cannot be backed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import io
 import json
 import math
 import os
@@ -529,10 +531,10 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         # A wholesale scan failure is a REPORTED condition, never a silent zero:
         # the summary entry and the strict flag both key on scanned=False, and the
         # bounded, single-line error text is carried so the failure is diagnosable.
-        detail = " ".join(str(exc).split())[:240]
+        detail = _forge_display_text(str(exc), bound=240)
         error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
         return {
-            "root": str(root),
+            "root": _sanitize_path_display(str(root), bound=512),
             "journals": 0,
             "anchored": 0,
             "unanchored": [],
@@ -554,7 +556,7 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         ]
         findings_total += len(items)
     return {
-        "root": str(root),
+        "root": _sanitize_path_display(str(root), bound=512),
         "journals": scan.journals,
         "anchored": scan.anchored,
         "unanchored": list(scan.unanchored),
@@ -649,6 +651,13 @@ def _read_antigravity_activation(
     """
     errors: list[str] = []
     state_path = Path(state_root)
+    if "\x00" in str(state_path):
+        msg = (
+            "antigravity_activation_unreadable: state root contains NUL byte: "
+            f"{_forge_display_text(str(state_path))}"
+        )
+        errors.append(msg)
+        return None, msg, errors
     if state_path.is_symlink():
         msg = (
             "antigravity_activation_symlink_state_root: state root is a symlink: "
@@ -673,15 +682,15 @@ def _read_antigravity_activation(
         dir_fd = os.open(str(harness_dir), dir_flags)
     except FileNotFoundError:
         return None, None, errors
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             msg = (
                 "antigravity activation directory is a symlink, not a directory: "
                 f"{_forge_display_text(str(harness_dir))}"
             )
             errors.append(msg)
             return None, msg, errors
-        if exc.errno == errno.ENOTDIR:
+        if isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             if harness_dir.is_symlink():
                 msg = (
                     "antigravity activation directory is a symlink, not a directory: "
@@ -992,6 +1001,70 @@ def _ancestors_root_owned_and_unwritable(path: Path) -> bool:
     return True
 
 
+def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
+    """Verify PEP 405 parent directory identity between candidate and ``sys.executable`` (R7-B1).
+
+    Accepts either:
+    - Exact lexical equality (``cand_parent == sys_parent``), guaranteeing bit-for-bit
+      identical ``dirname(argv[0])`` and ``dirname(dirname(argv[0]))``; OR
+    - An OS-managed root-owned symlink alias ONLY (e.g. ``/bin -> /usr/bin`` or
+      ``/var -> /private/var``): both resolve to the same real directory, EVERY symlink
+      component along either chain is root-owned with root-owned unwritable ancestors and
+      a root-owned unwritable target directory, AND both PEP 405 ``pyvenv.cfg`` positions
+      (``parent/pyvenv.cfg`` and ``parent.parent/pyvenv.cfg``) match identically (neither
+      exists, or both exist as non-symlinks sharing the exact same inode).
+    """
+    if cand_parent == sys_parent:
+        return True
+    try:
+        if cand_parent.resolve() != sys_parent.resolve():
+            return False
+    except (OSError, ValueError):
+        return False
+
+    for base in (cand_parent, sys_parent):
+        for comp in (base, *base.parents):
+            try:
+                lst = os.lstat(comp)
+            except OSError:
+                return False
+            if stat.S_ISLNK(lst.st_mode):
+                if lst.st_uid != 0 or not _ancestors_root_owned_and_unwritable(comp):
+                    return False
+                try:
+                    target_st = os.stat(comp)
+                except OSError:
+                    return False
+                if (
+                    not stat.S_ISDIR(target_st.st_mode)
+                    or target_st.st_uid != 0
+                    or (target_st.st_mode & 0o022) != 0
+                ):
+                    return False
+
+    for cand_cfg, sys_cfg in (
+        (cand_parent / "pyvenv.cfg", sys_parent / "pyvenv.cfg"),
+        (cand_parent.parent / "pyvenv.cfg", sys_parent.parent / "pyvenv.cfg"),
+    ):
+        c_exists = os.path.lexists(str(cand_cfg))
+        s_exists = os.path.lexists(str(sys_cfg))
+        if c_exists != s_exists:
+            return False
+        if c_exists:
+            try:
+                c_st = os.lstat(cand_cfg)
+                s_st = os.lstat(sys_cfg)
+            except OSError:
+                return False
+            if (
+                stat.S_ISLNK(c_st.st_mode)
+                or stat.S_ISLNK(s_st.st_mode)
+                or not os.path.samestat(c_st, s_st)
+            ):
+                return False
+    return True
+
+
 def _validate_antigravity_mcp_command(
     command: str,
     *,
@@ -999,12 +1072,20 @@ def _validate_antigravity_mcp_command(
     plugin_dir: Path | None = None,
     state_root: Path | None = None,
 ) -> tuple[str | None, str | None]:
-    """Validate that an MCP command is a trusted executable Python interpreter (R4-C1/R4-C6)."""
-    if not isinstance(command, str) or not command.strip() or "\x00" in command:
+    """Validate that an MCP command is a trusted executable Python interpreter (R4-C1/R4-C6/R7-B1)."""
+    if not isinstance(command, str) or not command.strip():
         return None, "mcp_config.json pact server missing command"
+    if _has_unsafe_path_controls(command):
+        return (
+            None,
+            "mcp_config.json pact server command contains unsafe control characters: "
+            f"{_forge_display_text(command)}",
+        )
     cleaned = command.strip()
     raw_segments = re.split(r"[/\\]", cleaned)
-    if "." in raw_segments or ".." in raw_segments:
+    if "." in raw_segments or ".." in raw_segments or any(
+        part in {".", ".."} for part in Path(cleaned).parts
+    ):
         return (
             None,
             f"{_forge_display_text(cleaned)} must not contain '.' or '..' segments",
@@ -1031,6 +1112,18 @@ def _validate_antigravity_mcp_command(
         located = shutil.which(cleaned, path=host_path)
         if located is None:
             return None, f"{_forge_display_text(cleaned)} not found on PATH"
+        if _has_unsafe_path_controls(located):
+            return (
+                None,
+                "PATH-resolved MCP command contains unsafe control characters: "
+                f"{_forge_display_text(located)}",
+            )
+        located_segments = re.split(r"[/\\]", located)
+        if "." in located_segments or ".." in located_segments:
+            return (
+                None,
+                f"{_forge_display_text(located)} must not contain '.' or '..' segments",
+            )
         if not os.path.isfile(located) or not os.access(located, os.X_OK):
             return (
                 None,
@@ -1044,7 +1137,7 @@ def _validate_antigravity_mcp_command(
         resolved = Path(candidate_exec).resolve()
         cand_lstat = os.lstat(candidate_abs)
         resolved_st = os.lstat(resolved)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return (
             None,
             f"cannot resolve {_forge_display_text(candidate_exec)}: {_forge_display_text(str(exc))}",
@@ -1057,22 +1150,24 @@ def _validate_antigravity_mcp_command(
             f"{_forge_display_text(cleaned)} does not resolve to a Python interpreter",
         )
 
-    # Trust invariant (R4-C1):
-    # (a) Exact running interpreter (`sys.executable`) in the exact same directory
-    #     with the exact same entry name (defeating both PEP 405 symlink-venvs and
-    #     hardlink-venvs pointing at `sys.executable`), returning `sys.executable`.
+    # Trust invariant (R4-C1 / R7-B1):
+    # (a) Same Python installation as `sys.executable`: allowed Python basename,
+    #     same resolved interpreter inode, and PEP 405 parent directory identity
+    #     (exact lexical parent match OR OS root-owned symlink alias with matching
+    #     pyvenv.cfg positions). Defeats symlink-venv, hardlink-venv, AND
+    #     symlinked-parent-dir (`evil_venv/bin -> real_venv/bin`) attacks while
+    #     accepting legitimate siblings (e.g. `.venv/bin/python3` when running
+    #     `.venv/bin/python`). Always returns `sys.executable`.
     try:
         sys_resolved = Path(sys.executable).resolve()
         sys_st = os.stat(sys_resolved)
-        sys_lstat = os.lstat(sys_abs)
         same_running_entry = (
-            candidate_abs.parent.resolve() == sys_abs.parent.resolve()
-            and candidate_abs.name == sys_abs.name
+            bool(_ANTIGRAVITY_PYTHON_BASENAME_RE.match(candidate_abs.name))
             and resolved == sys_resolved
             and os.path.samestat(resolved_st, sys_st)
-            and (candidate_abs == sys_abs or os.path.samestat(cand_lstat, sys_lstat))
+            and _is_trusted_parent_alias(candidate_abs.parent, sys_abs.parent)
         )
-    except OSError:
+    except (OSError, ValueError):
         same_running_entry = False
     if same_running_entry:
         return sys.executable, None
@@ -1175,8 +1270,8 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
         if flag in seen_flags:
             return f"mcp_config.json pact server duplicate option {flag}"
         seen_flags.add(flag)
-        if not value.strip() or "\x00" in value:
-            return f"mcp_config.json pact server option {flag} requires a non-empty value"
+        if not value.strip() or _has_unsafe_path_controls(value):
+            return f"mcp_config.json pact server option {flag} requires a safe non-empty value"
         if flag == "--adapter":
             if value != "antigravity":
                 return (
@@ -1196,20 +1291,24 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
 
 
 def _validate_antigravity_mcp_env(expanded_env: Mapping[str, str]) -> str | None:
-    """Validate that MCP env keys stay within the strict allowlist and trusted PYTHONPATH (R3-B1)."""
+    """Validate that MCP env keys stay within the strict allowlist and trusted PYTHONPATH (R3-B1/R7-B2)."""
     for key in sorted(expanded_env):
         if key not in _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS:
             return (
                 "mcp_config.json pact server disallowed env key "
                 f"{_forge_display_text(key, bound=60)}"
             )
+        if _has_unsafe_path_controls(expanded_env[key]):
+            return (
+                f"mcp_config.json pact server {key} contains unsafe control characters"
+            )
     if "PYTHONPATH" in expanded_env:
         raw_pp = expanded_env["PYTHONPATH"]
-        if not raw_pp.strip() or "\x00" in raw_pp:
+        if not raw_pp.strip() or _has_unsafe_path_controls(raw_pp):
             return "mcp_config.json pact server PYTHONPATH must be non-empty"
         trusted_src = _trusted_pact_harness_src()
         for entry in raw_pp.split(os.pathsep):
-            if not entry.strip() or "\x00" in entry:
+            if not entry.strip() or _has_unsafe_path_controls(entry):
                 return "mcp_config.json pact server PYTHONPATH contains an empty entry"
             raw_parts = re.split(r"[/\\]", entry)
             if "." in raw_parts or ".." in raw_parts:
@@ -1230,7 +1329,7 @@ def _validate_antigravity_mcp_env(expanded_env: Mapping[str, str]) -> str | None
                 )
             try:
                 resolved_entry = entry_path.resolve()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry cannot be resolved: "
                     f"{_forge_display_text(str(exc))}"
@@ -1249,13 +1348,13 @@ def _validate_antigravity_mcp_cwd(
     """Validate that optional MCP cwd resolves strictly to ``plugin_dir`` (SEC-NEW-B1)."""
     if raw_cwd is None:
         return str(plugin_dir), None
-    if not isinstance(raw_cwd, str) or not raw_cwd.strip() or "\x00" in raw_cwd:
-        return None, "mcp_config.json pact server cwd must be a non-empty string"
+    if not isinstance(raw_cwd, str) or not raw_cwd.strip() or _has_unsafe_path_controls(raw_cwd):
+        return None, "mcp_config.json pact server cwd must be a safe non-empty string"
     expanded = _expand_antigravity_tokens(raw_cwd.strip(), plugin_dir)
     try:
         resolved_cwd = Path(expanded).resolve()
         resolved_plugin = plugin_dir.resolve()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return (
             None,
             f"mcp_config.json pact server cwd cannot be resolved: {_forge_display_text(str(exc))}",
@@ -1350,7 +1449,7 @@ def _probe_antigravity_mcp_server(
             cwd=effective_cwd,
             env=child_env,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {
             "ok": False,
             "initialized": False,
@@ -1496,7 +1595,7 @@ def _doctor_antigravity_plugin_with_paths(
     notes: list[str] = []
     payload: dict[str, Any] = {
         "installed": False,
-        "plugin_dir": _forge_display_text(str(plugin_dir), bound=512),
+        "plugin_dir": _sanitize_path_display(str(plugin_dir), bound=512),
         "hooks_events": [],
         "mcp_enabled": False,
         "mcp_probe": None,
@@ -1506,7 +1605,7 @@ def _doctor_antigravity_plugin_with_paths(
         "config_state_root": None,
         "config_plugin_root": None,
         "config_warm_socket": None,
-        "effective_state_root": _forge_display_text(str(state_root), bound=512),
+        "effective_state_root": _sanitize_path_display(str(state_root), bound=512),
         "errors": errors,
         "warnings": warnings,
         "notes": notes,
@@ -1515,6 +1614,11 @@ def _doctor_antigravity_plugin_with_paths(
     raw_config_plugin_root: Path | None = None
     raw_config_warm_socket: Path | None = None
 
+    if "\x00" in str(plugin_dir) or "\x00" in str(plugins_dir):
+        errors.append(
+            f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} contains NUL byte"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugins_dir.is_symlink():
         errors.append(
             f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
@@ -1535,12 +1639,12 @@ def _doctor_antigravity_plugin_with_paths(
         plugins_fd = os.open(str(plugins_dir), dir_flags)
     except FileNotFoundError:
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             errors.append(
                 f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
             )
-        elif exc.errno == errno.ENOTDIR:
+        elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             errors.append(
                 f"antigravity_plugin_invalid: {_forge_display_text(str(plugins_dir))} is not a directory"
             )
@@ -1763,22 +1867,22 @@ def _doctor_antigravity_plugin_with_paths(
                 payload["profile_settings"] = profile
                 if normalized_cfg_state is not None:
                     raw_config_state_root = normalized_cfg_state
-                    payload["config_state_root"] = _forge_display_text(
+                    payload["config_state_root"] = _sanitize_path_display(
                         str(normalized_cfg_state), bound=512
                     )
                     if not explicit_state_root:
                         effective_state_root = normalized_cfg_state
-                        payload["effective_state_root"] = _forge_display_text(
+                        payload["effective_state_root"] = _sanitize_path_display(
                             str(effective_state_root), bound=512
                         )
                 if normalized_cfg_warm_socket is not None:
                     raw_config_warm_socket = normalized_cfg_warm_socket
-                    payload["config_warm_socket"] = _forge_display_text(
+                    payload["config_warm_socket"] = _sanitize_path_display(
                         str(normalized_cfg_warm_socket), bound=512
                     )
                 if normalized_cfg_plugin is not None:
                     raw_config_plugin_root = normalized_cfg_plugin
-                    payload["config_plugin_root"] = _forge_display_text(
+                    payload["config_plugin_root"] = _sanitize_path_display(
                         str(normalized_cfg_plugin), bound=512
                     )
 
@@ -1896,34 +2000,38 @@ def _doctor_antigravity_plugin_with_paths(
 
                         mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
                         mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
-                        if mcp_pact_home and mcp_claude_cfg:
-                            try:
-                                resolved_pact = Path(mcp_pact_home).expanduser().resolve()
-                                resolved_claude = Path(mcp_claude_cfg).expanduser().resolve()
-                                resolved_eff = effective_state_root.expanduser().resolve()
-                            except OSError:
-                                resolved_pact = Path(mcp_pact_home).expanduser()
-                                resolved_claude = Path(mcp_claude_cfg).expanduser()
-                                resolved_eff = effective_state_root.expanduser()
-                            if resolved_pact != resolved_claude:
+                        mcp_env_paths_unsafe = _has_unsafe_path_controls(
+                            mcp_pact_home
+                        ) or _has_unsafe_path_controls(mcp_claude_cfg)
+                        if not mcp_env_paths_unsafe:
+                            if mcp_pact_home and mcp_claude_cfg:
+                                try:
+                                    resolved_pact = Path(mcp_pact_home).expanduser().resolve()
+                                    resolved_claude = Path(mcp_claude_cfg).expanduser().resolve()
+                                    resolved_eff = effective_state_root.expanduser().resolve()
+                                except (OSError, ValueError):
+                                    resolved_pact = Path(mcp_pact_home).expanduser()
+                                    resolved_claude = Path(mcp_claude_cfg).expanduser()
+                                    resolved_eff = effective_state_root.expanduser()
+                                if resolved_pact != resolved_claude:
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "PACT_HOME differs from CLAUDE_CONFIG_DIR"
+                                    )
+                                elif resolved_pact != resolved_eff:
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "state root disagrees with effective state root "
+                                        f"{_forge_display_text(str(effective_state_root))}"
+                                    )
+                            elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
+                                # R5-B2: when pact-config.json pins stateRoot, mcp_config.json MUST pin
+                                # both PACT_HOME and CLAUDE_CONFIG_DIR; when unpinned, both omitted is
+                                # valid (dynamic runtime PACT_HOME) while partial pinning warns incomplete.
                                 warnings.append(
-                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                    "PACT_HOME differs from CLAUDE_CONFIG_DIR"
+                                    "antigravity_mcp_env_incomplete: mcp_config.json pact server "
+                                    "missing PACT_HOME or CLAUDE_CONFIG_DIR"
                                 )
-                            elif resolved_pact != resolved_eff:
-                                warnings.append(
-                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                    "state root disagrees with effective state root "
-                                    f"{_forge_display_text(str(effective_state_root))}"
-                                )
-                        elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
-                            # R5-B2: when pact-config.json pins stateRoot, mcp_config.json MUST pin
-                            # both PACT_HOME and CLAUDE_CONFIG_DIR; when unpinned, both omitted is
-                            # valid (dynamic runtime PACT_HOME) while partial pinning warns incomplete.
-                            warnings.append(
-                                "antigravity_mcp_env_incomplete: mcp_config.json pact server "
-                                "missing PACT_HOME or CLAUDE_CONFIG_DIR"
-                            )
 
                         raw_cwd = pact_server.get("cwd")
                         probe_cwd, cwd_err = _validate_antigravity_mcp_cwd(
@@ -2000,8 +2108,10 @@ def _doctor_antigravity_plugin(
 
 def _validate_antigravity_parity_matrix(
     root: Path,
+    *,
+    registry: HookRegistry | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Validate ``docs/conformance/antigravity-parity-matrix.json`` (R3-S6)."""
+    """Deep-validate ``docs/conformance/antigravity-parity-matrix.json`` (R3-S6/R7-S3)."""
     parity_path = root / "docs" / "conformance" / "antigravity-parity-matrix.json"
     if not parity_path.is_file():
         return None, [f"parity_matrix_load_failed: missing {parity_path}"]
@@ -2015,13 +2125,15 @@ def _validate_antigravity_parity_matrix(
     if not isinstance(loaded, dict):
         return None, [f"parity_matrix_invalid: {parity_path} must be a JSON object"]
 
+    def _is_nonempty_str(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    def _is_pos_int(value: Any) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
     problems: list[str] = []
     schema_version = loaded.get("schemaVersion")
-    if (
-        not isinstance(schema_version, int)
-        or isinstance(schema_version, bool)
-        or schema_version < 1
-    ):
+    if not _is_pos_int(schema_version):
         problems.append("parity_matrix_invalid: schemaVersion must be a positive integer")
     if loaded.get("adapter") != "antigravity":
         problems.append(
@@ -2029,31 +2141,330 @@ def _validate_antigravity_parity_matrix(
             f"got {_forge_display_text(repr(loaded.get('adapter')), bound=60)}"
         )
     tier_val = loaded.get("tier")
-    if not isinstance(tier_val, str) or not tier_val.strip():
+    if not _is_nonempty_str(tier_val):
         problems.append("parity_matrix_invalid: tier must be a non-empty string")
-    for dict_key in ("upstream", "host", "policies"):
-        val = loaded.get(dict_key)
-        if not isinstance(val, dict) or not val:
-            problems.append(
-                f"parity_matrix_invalid: {dict_key} must be a non-empty object"
+
+    upstream = loaded.get("upstream")
+    upstream_ok = isinstance(upstream, dict) and bool(upstream)
+    if not upstream_ok:
+        problems.append("parity_matrix_invalid: upstream must be a non-empty object")
+    else:
+        for str_field in ("version", "commit"):
+            if not _is_nonempty_str(upstream.get(str_field)):
+                problems.append(
+                    f"parity_matrix_invalid: upstream.{str_field} must be a non-empty string"
+                )
+        for int_field in (
+            "events",
+            "registrations",
+            "registeredModules",
+            "asyncRegistrations",
+            "agents",
+            "commands",
+            "compiledCommands",
+            "skills",
+            "packagedSkills",
+            "protocols",
+        ):
+            if not _is_pos_int(upstream.get(int_field)):
+                problems.append(
+                    f"parity_matrix_invalid: upstream.{int_field} must be a positive integer"
+                )
+        pin_file = root / "harness" / "pact-pin.json"
+        if pin_file.is_file():
+            try:
+                pin_info = load_pin(root)
+            except VendorError:
+                pin_info = None
+            if pin_info is not None:
+                up_ver = upstream.get("version")
+                if (
+                    _is_nonempty_str(up_ver)
+                    and up_ver.strip().lstrip("v")
+                    != pin_info.pact_version.strip().lstrip("v")
+                ):
+                    problems.append(
+                        "parity_matrix_invalid: upstream.version "
+                        f"{_forge_display_text(up_ver, bound=40)} disagrees with "
+                        f"pact-pin.json {pin_info.pact_version}"
+                    )
+                up_commit = upstream.get("commit")
+                if (
+                    _is_nonempty_str(up_commit)
+                    and up_commit.strip() != pin_info.commit.strip()
+                ):
+                    problems.append(
+                        "parity_matrix_invalid: upstream.commit "
+                        f"{_forge_display_text(up_commit, bound=48)} disagrees with "
+                        f"pact-pin.json {pin_info.commit}"
+                    )
+        if registry is not None:
+            reg_checks = (
+                ("events", len(registry.events)),
+                ("registrations", len(registry)),
+                ("registeredModules", len(registry.modules())),
+                (
+                    "asyncRegistrations",
+                    sum(1 for item in registry.registrations if item.async_),
+                ),
             )
-    for list_key in ("events", "registrations", "modules"):
-        val = loaded.get(list_key)
-        if not isinstance(val, list) or not val:
+            for field_name, actual_count in reg_checks:
+                declared_count = upstream.get(field_name)
+                if _is_pos_int(declared_count) and declared_count != actual_count:
+                    problems.append(
+                        f"parity_matrix_invalid: upstream.{field_name}={declared_count} "
+                        f"disagrees with hook registry count {actual_count}"
+                    )
+
+    host = loaded.get("host")
+    if not isinstance(host, dict) or not host:
+        problems.append("parity_matrix_invalid: host must be a non-empty object")
+    else:
+        for str_field in ("cliVersion", "warmSocket", "boardRoot", "pluginValidation"):
+            if not _is_nonempty_str(host.get(str_field)):
+                problems.append(
+                    f"parity_matrix_invalid: host.{str_field} must be a non-empty string"
+                )
+        wired_hooks = host.get("wiredHooks")
+        if (
+            not isinstance(wired_hooks, list)
+            or not wired_hooks
+            or not all(_is_nonempty_str(item) for item in wired_hooks)
+        ):
             problems.append(
-                f"parity_matrix_invalid: {list_key} must be a non-empty list"
+                "parity_matrix_invalid: host.wiredHooks must be a non-empty list of strings"
             )
-    for optional_list_key in ("mcpBoardReplacements", "openActionableGaps"):
-        val = loaded.get(optional_list_key)
-        if not isinstance(val, list):
+        if not _is_pos_int(host.get("liveNativeTools")):
             problems.append(
-                f"parity_matrix_invalid: {optional_list_key} must be a list"
+                "parity_matrix_invalid: host.liveNativeTools must be a positive integer"
             )
+
+    policies = loaded.get("policies")
+    policy_names: set[str] = set()
+    if not isinstance(policies, dict) or not policies:
+        problems.append("parity_matrix_invalid: policies must be a non-empty object")
+    else:
+        for policy_key, policy_entry in policies.items():
+            if not _is_nonempty_str(policy_key):
+                problems.append(
+                    "parity_matrix_invalid: policies keys must be non-empty strings"
+                )
+                continue
+            policy_names.add(policy_key)
+            if not isinstance(policy_entry, dict):
+                problems.append(
+                    f"parity_matrix_invalid: policies.{policy_key} must be an object"
+                )
+                continue
+            for str_field in ("disposition", "mitigation"):
+                if not _is_nonempty_str(policy_entry.get(str_field)):
+                    problems.append(
+                        f"parity_matrix_invalid: policies.{policy_key}.{str_field} "
+                        "must be a non-empty string"
+                    )
+            witnesses = policy_entry.get("witnesses")
+            if (
+                not isinstance(witnesses, list)
+                or not witnesses
+                or not all(_is_nonempty_str(item) for item in witnesses)
+            ):
+                problems.append(
+                    f"parity_matrix_invalid: policies.{policy_key}.witnesses "
+                    "must be a non-empty list of strings"
+                )
+
+    events_list = loaded.get("events")
+    if not isinstance(events_list, list) or not events_list:
+        problems.append("parity_matrix_invalid: events must be a non-empty list")
+    else:
+        event_reg_total = 0
+        all_events_valid = True
+        for idx, item in enumerate(events_list):
+            if not isinstance(item, dict):
+                problems.append(
+                    f"parity_matrix_invalid: events[{idx}] must be an object"
+                )
+                all_events_valid = False
+                continue
+            for str_field in ("event", "route", "policy"):
+                if not _is_nonempty_str(item.get(str_field)):
+                    problems.append(
+                        f"parity_matrix_invalid: events[{idx}].{str_field} "
+                        "must be a non-empty string"
+                    )
+                    all_events_valid = False
+            if (
+                policy_names
+                and _is_nonempty_str(item.get("policy"))
+                and item["policy"] not in policy_names
+            ):
+                problems.append(
+                    f"parity_matrix_invalid: events[{idx}].policy references unknown "
+                    f"policy {_forge_display_text(item['policy'], bound=40)}"
+                )
+            if not _is_pos_int(item.get("registrations")):
+                problems.append(
+                    f"parity_matrix_invalid: events[{idx}].registrations "
+                    "must be a positive integer"
+                )
+                all_events_valid = False
+            else:
+                event_reg_total += int(item["registrations"])
+            if not isinstance(item.get("supported"), bool):
+                problems.append(
+                    f"parity_matrix_invalid: events[{idx}].supported must be a boolean"
+                )
+        if upstream_ok and _is_pos_int(upstream.get("events")):
+            if len(events_list) != upstream["events"]:
+                problems.append(
+                    f"parity_matrix_invalid: len(events)={len(events_list)} "
+                    f"disagrees with upstream.events={upstream['events']}"
+                )
+        if (
+            all_events_valid
+            and upstream_ok
+            and _is_pos_int(upstream.get("registrations"))
+            and event_reg_total != upstream["registrations"]
+        ):
+            problems.append(
+                f"parity_matrix_invalid: sum(events[*].registrations)={event_reg_total} "
+                f"disagrees with upstream.registrations={upstream['registrations']}"
+            )
+
+    registrations_list = loaded.get("registrations")
+    if not isinstance(registrations_list, list) or not registrations_list:
+        problems.append("parity_matrix_invalid: registrations must be a non-empty list")
+    else:
+        for idx, item in enumerate(registrations_list):
+            if not isinstance(item, dict):
+                problems.append(
+                    f"parity_matrix_invalid: registrations[{idx}] must be an object"
+                )
+                continue
+            for str_field in ("event", "hook", "status", "policy"):
+                if not _is_nonempty_str(item.get(str_field)):
+                    problems.append(
+                        f"parity_matrix_invalid: registrations[{idx}].{str_field} "
+                        "must be a non-empty string"
+                    )
+            if (
+                policy_names
+                and _is_nonempty_str(item.get("policy"))
+                and item["policy"] not in policy_names
+            ):
+                problems.append(
+                    f"parity_matrix_invalid: registrations[{idx}].policy references unknown "
+                    f"policy {_forge_display_text(item['policy'], bound=40)}"
+                )
+            matcher_val = item.get("matcher")
+            if matcher_val is not None and not _is_nonempty_str(matcher_val):
+                problems.append(
+                    f"parity_matrix_invalid: registrations[{idx}].matcher "
+                    "must be null or a non-empty string"
+                )
+            if not isinstance(item.get("async"), bool):
+                problems.append(
+                    f"parity_matrix_invalid: registrations[{idx}].async must be a boolean"
+                )
+        if upstream_ok and _is_pos_int(upstream.get("registrations")):
+            if len(registrations_list) != upstream["registrations"]:
+                problems.append(
+                    f"parity_matrix_invalid: len(registrations)={len(registrations_list)} "
+                    f"disagrees with upstream.registrations={upstream['registrations']}"
+                )
+
+    modules_list = loaded.get("modules")
+    if not isinstance(modules_list, list) or not modules_list:
+        problems.append("parity_matrix_invalid: modules must be a non-empty list")
+    else:
+        for idx, item in enumerate(modules_list):
+            if not isinstance(item, dict):
+                problems.append(
+                    f"parity_matrix_invalid: modules[{idx}] must be an object"
+                )
+                continue
+            for str_field in ("module", "applicability", "behavior", "policy"):
+                if not _is_nonempty_str(item.get(str_field)):
+                    problems.append(
+                        f"parity_matrix_invalid: modules[{idx}].{str_field} "
+                        "must be a non-empty string"
+                    )
+            if (
+                policy_names
+                and _is_nonempty_str(item.get("policy"))
+                and item["policy"] not in policy_names
+            ):
+                problems.append(
+                    f"parity_matrix_invalid: modules[{idx}].policy references unknown "
+                    f"policy {_forge_display_text(item['policy'], bound=40)}"
+                )
+        if upstream_ok and _is_pos_int(upstream.get("registeredModules")):
+            if len(modules_list) != upstream["registeredModules"]:
+                problems.append(
+                    f"parity_matrix_invalid: len(modules)={len(modules_list)} "
+                    f"disagrees with upstream.registeredModules={upstream['registeredModules']}"
+                )
+
+    unregistered_list = loaded.get("unregisteredModules")
+    if unregistered_list is not None:
+        if not isinstance(unregistered_list, list):
+            problems.append(
+                "parity_matrix_invalid: unregisteredModules must be a list"
+            )
+        else:
+            for idx, item in enumerate(unregistered_list):
+                if not isinstance(item, dict):
+                    problems.append(
+                        f"parity_matrix_invalid: unregisteredModules[{idx}] must be an object"
+                    )
+                    continue
+                for str_field in ("module", "disposition"):
+                    if not _is_nonempty_str(item.get(str_field)):
+                        problems.append(
+                            f"parity_matrix_invalid: unregisteredModules[{idx}].{str_field} "
+                            "must be a non-empty string"
+                        )
+
+    replacements_list = loaded.get("mcpBoardReplacements")
+    if not isinstance(replacements_list, list):
+        problems.append("parity_matrix_invalid: mcpBoardReplacements must be a list")
+    else:
+        for idx, item in enumerate(replacements_list):
+            if not isinstance(item, dict):
+                problems.append(
+                    f"parity_matrix_invalid: mcpBoardReplacements[{idx}] must be an object"
+                )
+                continue
+            for str_field in ("vendoredHook", "replacement", "witness"):
+                if not _is_nonempty_str(item.get(str_field)):
+                    problems.append(
+                        f"parity_matrix_invalid: mcpBoardReplacements[{idx}].{str_field} "
+                        "must be a non-empty string"
+                    )
+
+    gaps_list = loaded.get("openActionableGaps")
+    if not isinstance(gaps_list, list):
+        problems.append("parity_matrix_invalid: openActionableGaps must be a list")
+    else:
+        for idx, item in enumerate(gaps_list):
+            if (
+                not isinstance(item, dict)
+                or not item
+                or not all(
+                    _is_nonempty_str(k) and _is_nonempty_str(v)
+                    for k, v in item.items()
+                )
+            ):
+                problems.append(
+                    f"parity_matrix_invalid: openActionableGaps[{idx}] must be an object "
+                    "with non-empty string fields"
+                )
+
     if problems:
         return None, problems
     return (
         {
-            "path": str(parity_path),
+            "path": _sanitize_path_display(str(parity_path), bound=512),
             "schema_version": schema_version,
             "adapter": loaded["adapter"],
             "tier": tier_val,
@@ -2071,14 +2482,21 @@ def _explicit_warm_socket_stale_findings(
     socket_path: Path, plugin_root: Path, state_root: Path
 ) -> list[str]:
     """Check an explicit ``warmSocket`` outside ``<state_root>/pact-harness`` via SSOT worker_identity (R4-C3)."""
+    if (
+        "\x00" in str(socket_path)
+        or "\x00" in str(plugin_root)
+        or "\x00" in str(state_root)
+    ):
+        return []
     from .runtime.worker_identity import stale_findings_for_socket
 
-    return [
-        _forge_display_text(finding, bound=512)
-        for finding in stale_findings_for_socket(
+    try:
+        raw_findings = stale_findings_for_socket(
             socket_path, plugin_root, state_root=state_root
         )
-    ]
+    except ValueError:
+        return []
+    return [_forge_display_text(finding, bound=512) for finding in raw_findings]
 
 
 # --- GitHub readiness -------------------------------------------------------
@@ -2377,11 +2795,44 @@ FORGE_FUTURE_SKEW_SECONDS = 300
 FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
 
 
+_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+_PATH_ANSI_ESCAPE_RE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+)
+
+
+def _has_unsafe_path_controls(value: str) -> bool:
+    """Return True when ``value`` contains NUL, C0/DEL/C1, line-separator, or bidi controls.
+
+    Ordinary ASCII space (0x20, including consecutive spaces) is permitted.
+    """
+    return bool(_UNSAFE_PATH_CONTROL_RE.search(value))
+
+
 def _forge_scrub_surrogates(text: str) -> str:
     """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
     return "".join(
         "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
     )
+
+
+def _sanitize_path_display(raw: object, *, bound: int = 512) -> str:
+    """Sanitize a path for JSON/text output without collapsing consecutive spaces (R7-B3)."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = _forge_scrub_surrogates(raw)
+    cleaned = _PATH_ANSI_ESCAPE_RE.sub("", cleaned)
+    cleaned = _UNSAFE_PATH_CONTROL_RE.sub("", cleaned)
+    if len(cleaned) <= bound:
+        return cleaned
+    suffix = " [truncated]"
+    if bound <= len(suffix):
+        return cleaned[:bound]
+    return cleaned[: bound - len(suffix)] + suffix
 
 
 def _forge_display_text(raw: object, *, bound: int = 240) -> str:
@@ -2768,12 +3219,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 source = "pact-config.json"
         if ag_paths.config_warm_socket is not None:
             configured_warm_socket = ag_paths.config_warm_socket
-            antigravity_plugin_payload["warm_socket"] = str(configured_warm_socket)
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(configured_warm_socket), bound=512
+            )
         else:
-            antigravity_plugin_payload["warm_socket"] = str(
-                _resolve_antigravity_default_socket(
-                    effective_state_root, effective_plugin_root
-                )
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(
+                    _resolve_antigravity_default_socket(
+                        effective_state_root, effective_plugin_root
+                    )
+                ),
+                bound=512,
             )
         errors.extend(antigravity_plugin_payload["errors"])
         warnings.extend(antigravity_plugin_payload["warnings"])
@@ -2784,6 +3240,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         notes.append("plugin root is a development link; remove it with: pact dev unlink")
     if plugin_dirty:
         warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
+    registry: HookRegistry | None = None
     registry_payload: dict[str, Any] | None = None
     if effective_plugin_root is None:
         errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
@@ -2832,11 +3289,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for item in extra_findings:
                     if item not in worker_findings:
                         worker_findings.append(item)
-        except (OSError, TreeUnstableError) as exc:
+        except (OSError, ValueError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
-            worker_identity_payload["unreadable"] = str(exc)
-            warnings.append(f"worker_identity_unreadable: {exc}")
+            safe_exc = _forge_display_text(str(exc), bound=240)
+            worker_identity_payload["unreadable"] = safe_exc
+            warnings.append(f"worker_identity_unreadable: {safe_exc}")
         else:
             worker_identity_payload["findings"] = worker_findings
             warnings.extend(worker_findings)
@@ -3214,7 +3672,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     parity_matrix_payload: dict[str, object] | None = None
     if adapter == "antigravity" and conformance_enabled and root is not None:
-        parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(root)
+        parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(
+            root, registry=registry
+        )
         errors.extend(parity_errors)
 
     bundles_payload: dict[str, object] | None = None
@@ -3254,9 +3714,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             )
 
     memory = resolve_memory_dir()
-    if not memory.is_dir():
+    memory_display = _sanitize_path_display(str(memory), bound=512)
+    try:
+        memory_exists = memory.is_dir()
+    except (OSError, ValueError):
+        memory_exists = False
+    if not memory_exists:
         notes.append(
-            f"memory directory not created yet: {memory} (upstream creates it on first memory use)"
+            f"memory directory not created yet: {memory_display} "
+            "(upstream creates it on first memory use)"
         )
 
     from .state_contract import contract_payload, contract_problems
@@ -3265,8 +3731,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         state_root=effective_state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
     )
     errors.extend(
-        contract_problems(
-            state_root=effective_state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+        _sanitize_path_display(item, bound=512)
+        for item in contract_problems(
+            state_root=effective_state.path,
+            env=os.environ,
+            home=Path.home(),
+            cwd=Path.cwd(),
         )
     )
 
@@ -3320,6 +3790,41 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"adapter {adapter!r} is {tier.value}, below the required {required.value}"
                 )
 
+    state_root_payload = effective_state.to_dict()
+    if isinstance(state_root_payload.get("path"), str):
+        state_root_payload["path"] = _sanitize_path_display(
+            state_root_payload["path"], bound=512
+        )
+    compat_root_display = _sanitize_path_display(
+        str(contract["compat_root"]), bound=512
+    )
+    compat_writes_display: dict[str, dict[str, Any]] = {}
+    for class_id, entry in contract["compat_writes"].items():
+        if isinstance(entry, dict):
+            clean_entry = dict(entry)
+            if isinstance(clean_entry.get("path"), str):
+                clean_entry["path"] = _sanitize_path_display(
+                    clean_entry["path"], bound=512
+                )
+            if isinstance(clean_entry.get("target"), str):
+                clean_entry["target"] = _sanitize_path_display(
+                    clean_entry["target"], bound=512
+                )
+            compat_writes_display[class_id] = clean_entry
+        else:
+            compat_writes_display[class_id] = entry
+    backlog_display = _sanitize_path_display(str(resolve_backlog_dir()), bound=512)
+    plugin_root_display = (
+        _sanitize_path_display(str(effective_plugin_root), bound=512)
+        if effective_plugin_root is not None
+        else None
+    )
+    agent_memory_root_display = (
+        _sanitize_path_display(str(agent_memory_root), bound=512)
+        if agent_memory_root is not None
+        else None
+    )
+
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -3329,11 +3834,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "tier": tier.value,
         "capabilities": list(declared.sorted_names()),
         "python": python.runtime.to_dict() if python.runtime else None,
-        "state_root": effective_state.to_dict(),
-        "memory_dir": str(memory),
-        "backlog_dir": str(resolve_backlog_dir()),
-        "compat_root": contract["compat_root"],
-        "compat_writes": contract["compat_writes"],
+        "state_root": state_root_payload,
+        "memory_dir": memory_display,
+        "backlog_dir": backlog_display,
+        "compat_root": compat_root_display,
+        "compat_writes": compat_writes_display,
         "state_contract": contract["state_contract"],
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
@@ -3342,9 +3847,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "github_readiness": github,
         "task_mirror": mirror_payload,
         "worker_identity": worker_identity_payload,
-        "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
+        "agent_memory_root": agent_memory_root_display,
         "agent_memory": agent_memory,
-        "plugin_root": str(effective_plugin_root) if effective_plugin_root else None,
+        "plugin_root": plugin_root_display,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
         "pin": pin_payload,
@@ -3388,25 +3893,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"python       : {runtime.version_text} at {runtime.executable} via {runtime.source}{note}")
         else:
             print("python       : none resolved")
-        print(f"state root   : {effective_state.path} ({effective_state.source})")
-        print(f"memory       : {memory} (upstream-pinned)")
-        print(f"compat root  : {contract['compat_root']}")
+        print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
+        print(f"memory       : {memory_display} (upstream-pinned)")
+        print(f"compat root  : {compat_root_display}")
         print(
             f"state contract: {contract['contract_artifact']} "
             f"({len(contract['state_contract'])} rows, "
-            f"{len(contract['compat_writes'])} compat writes)"
+            f"{len(compat_writes_display)} compat writes)"
         )
         owners: dict[str, int] = {}
         for row in contract["state_contract"]:
             owner_name = str(row["owner"])
             owners[owner_name] = owners.get(owner_name, 0) + 1
         print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
-        for class_id, entry in contract["compat_writes"].items():
+        for class_id, entry in compat_writes_display.items():
             target = f" -> {entry['target']}" if entry.get("target") else ""
             print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
-        print(f"plugin root  : {effective_plugin_root}{source_suffix}{dirty_suffix}")
+        print(f"plugin root  : {plugin_root_display}{source_suffix}{dirty_suffix}")
         if registry_payload:
             print(
                 "hook registry: "
@@ -3502,7 +4007,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
             unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
-            scan_error = str(journal_text.get("scan_error") or "").strip()
+            scan_error = _forge_display_text(
+                str(journal_text.get("scan_error") or "").strip(), bound=240
+            )
             if journal_text["scanned"]:
                 scan_suffix = ""
             elif scan_error:
@@ -3511,7 +4018,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 scan_suffix = "; scan failed"
             print(
                 "journal      : "
-                f"{journal_text['root']} ({journal_text['journals']} journal(s), "
+                f"{_sanitize_path_display(str(journal_text['root']), bound=512)} "
+                f"({journal_text['journals']} journal(s), "
                 f"{journal_text['anchored']} anchored, "
                 f"{journal_text['findings_total']} finding(s), "
                 f"{journal_text['malformed_lines']} malformed line(s), "
@@ -3679,7 +4187,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
         for label_kind, items in (("error", errors), ("warning", warnings), ("note", notes)):
             for item in items:
-                print(f"  {label_kind}: {item}")
+                print(f"  {label_kind}: {_sanitize_path_display(str(item), bound=2048)}")
 
     return EXIT_PROBLEM if errors else EXIT_OK
 
@@ -3773,8 +4281,14 @@ def _validate_antigravity_cli_path(
     emitting misleading ``--reset`` hints.
     """
     text = str(raw_value).strip()
-    if not text or "\x00" in text:
+    if not text:
         return None, f"{field_name} must be a non-empty path"
+    if _has_unsafe_path_controls(text):
+        return (
+            None,
+            f"{field_name} must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(text)}",
+        )
     raw_parts = re.split(r"[/\\]", text)
     if ".." in raw_parts:
         return (
@@ -5345,17 +5859,21 @@ def _cmd_antigravity_hook(args: argparse.Namespace) -> int:
     from .adapters.antigravity_bridge import run_cli_hook
 
     argv: list[str] = []
-    if args.config:
+    if args.config is not None:
         argv.extend(["--config", args.config])
-    if args.plugin_root:
+    if args.plugin_root is not None:
         argv.extend(["--plugin-root", args.plugin_root])
-    if args.state_root:
+    if args.state_root is not None:
         argv.extend(["--state-root", args.state_root])
-    if args.python:
+    if args.python is not None:
         argv.extend(["--python", args.python])
-    if getattr(args, "warm_socket", None):
-        argv.extend(["--warm-socket", args.warm_socket])
-    return int(run_cli_hook(argv, event_hint=getattr(args, "event", None)))
+    warm_socket = getattr(args, "warm_socket", None)
+    if warm_socket is not None:
+        argv.extend(["--warm-socket", warm_socket])
+    event = getattr(args, "event", None)
+    if event is not None:
+        argv.extend(["--event", event])
+    return int(run_cli_hook(argv, event_hint=event))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -5802,11 +6320,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(arguments) >= 2
         and arguments[0] == "antigravity"
         and arguments[1] == "hook"
-        and not (len(arguments) == 3 and arguments[2] in ("-h", "--help"))
     ):
-        from .adapters.antigravity_bridge import run_cli_hook
+        hook_args = arguments[2:]
+        before_dd = (
+            hook_args[: hook_args.index("--")] if "--" in hook_args else hook_args
+        )
+        if not any(token in ("-h", "--help") for token in before_dd):
+            parser = build_parser()
+            # Route valid invocations through build_parser() -> _cmd_antigravity_hook
+            # while falling back silently to run_cli_hook() on parse errors so
+            # malformed/unknown flags fail closed on PreToolUse instead of exit(2).
+            parsed_args: argparse.Namespace | None = None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    parsed_args = parser.parse_args(arguments)
+            except SystemExit:
+                parsed_args = None
+            if (
+                parsed_args is not None
+                and getattr(parsed_args, "func", None) is _cmd_antigravity_hook
+            ):
+                return int(_cmd_antigravity_hook(parsed_args))
+            from .adapters.antigravity_bridge import run_cli_hook
 
-        return int(run_cli_hook(arguments[2:]))
+            return int(run_cli_hook(hook_args))
     parser = build_parser()
     args = parser.parse_args(arguments)
     try:

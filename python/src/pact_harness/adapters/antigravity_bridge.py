@@ -326,14 +326,51 @@ def _assert_no_dot_segments(
         raise error_cls(f"refusing relative dot segment in {label}: {raw!r}")
 
 
+_FORBIDDEN_PATH_UNICODE_CONTROLS: frozenset[str] = frozenset(
+    {
+        "\u061c",
+        "\u200e",
+        "\u200f",
+        "\u2028",
+        "\u2029",
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+    }
+)
+
+
+def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
+    """Reject NUL, C0/DEL/C1, line-separator, and bidi control chars in paths (R7-B2/R7-B3)."""
+    for ch in raw:
+        code = ord(ch)
+        if (
+            code < 0x20
+            or code == 0x7F
+            or 0x80 <= code <= 0x9F
+            or ch in _FORBIDDEN_PATH_UNICODE_CONTROLS
+        ):
+            raise ValueError(
+                f"{name} must not contain NUL, control, line-separator, or bidi characters (found U+{code:04X})"
+            )
+
+
 def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) -> Path | None:
     if value is None:
         return None
     if isinstance(value, Path):
+        _assert_no_control_chars_in_path(str(value), name)
         if reject_dot_segments:
             _assert_no_dot_segments(value, error_cls=ValueError, label=name)
         return value.expanduser()
     if isinstance(value, str):
+        _assert_no_control_chars_in_path(value, name)
         stripped = value.strip()
         if not stripped:
             return None
@@ -452,6 +489,7 @@ class BridgeConfig:
         if self.python is not None:
             if not isinstance(self.python, str):
                 raise ValueError("python must be a string or None")
+            _assert_no_control_chars_in_path(self.python, "python")
             cleaned = self.python.strip()
             object.__setattr__(self, "python", cleaned or None)
         if not isinstance(self.warm_worker, bool):

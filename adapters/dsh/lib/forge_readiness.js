@@ -358,6 +358,11 @@ function cleanupStaleTemporaries(directory) {
 export function writeForgeReadinessRecord(stateRoot, record) {
   const directory = path.join(String(stateRoot), 'pact-harness');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(directory, 0o700);
+  } catch {
+    // best effort if directory cannot be chmodded
+  }
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
   const temporary = path.join(

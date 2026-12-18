@@ -18,7 +18,7 @@
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -183,7 +183,15 @@ export class HarnessWorker {
     this.generation += 1;
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
-    mkdirSync(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
+    const socketDir = path.dirname(this.socketPath);
+    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+    if (path.basename(socketDir) === 'pact-harness') {
+      try {
+        chmodSync(socketDir, 0o700);
+      } catch {
+        // best effort if directory cannot be chmodded
+      }
+    }
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {
