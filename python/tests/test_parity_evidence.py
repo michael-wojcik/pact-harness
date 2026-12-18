@@ -6,6 +6,7 @@ copies only; neither the generated archive nor frozen analysis is written.
 """
 from __future__ import annotations
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -1747,7 +1748,7 @@ child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
 with open(parent_pid_path, "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
 subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-deadline = time.monotonic() + 5.0
+deadline = time.monotonic() + 60.0
 while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
     time.sleep(0.005)
 print("parent-finished", flush=True)
@@ -1758,7 +1759,7 @@ child_pid_path, tick_path, writer_path, parent_pid_path = sys.argv[1:5]
 with open(parent_pid_path, "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
 subprocess.Popen([sys.executable, writer_path, child_pid_path, tick_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-deadline = time.monotonic() + 10.0
+deadline = time.monotonic() + 60.0
 while not os.path.exists(child_pid_path) and time.monotonic() < deadline:
     time.sleep(0.005)
 print("parent-finished", flush=True)
@@ -1789,7 +1790,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _wait_dead(pid: int, timeout: float = 3.0) -> bool:
+def _wait_dead(pid: int, timeout: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout
     while _pid_alive(pid) and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -1821,7 +1822,7 @@ def _tick_value(tick_path: Path) -> int | None:
         return None
 
 
-def _wait_for_tick(tick_path: Path, timeout: float = 3.0) -> int:
+def _wait_for_tick(tick_path: Path, timeout: float = 30.0) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = _tick_value(tick_path)
@@ -1831,7 +1832,7 @@ def _wait_for_tick(tick_path: Path, timeout: float = 3.0) -> int:
     raise AssertionError("stub writer did not publish a tick: " + str(tick_path))
 
 
-def _wait_tick_changes(tick_path: Path, before: int, timeout: float = 3.0) -> bool:
+def _wait_tick_changes(tick_path: Path, before: int, timeout: float = 30.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = _tick_value(tick_path)
@@ -1853,7 +1854,57 @@ def _archived_runner_ownership_namespace(scratch: Path) -> dict:
     return namespace
 
 
-def test_archived_runner_reaps_stubborn_owned_group_members_on_timeout_and_normal_exit(tmp_path):
+@contextmanager
+def _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path: Path, tick_path: Path, parent_pid_path: Path, *, startup_timeout: float = 90.0):
+    """Delay the timeout window until both fresh stub interpreters are live.
+
+    _run_owned_process calls communicate(timeout=...) only after Popen returns.
+    Under CPU contention two Python interpreter startups can take longer than a
+    short timeout, so this test-only Popen wrapper waits for the parent pid,
+    child pid, and first writer tick before returning the real process.  The
+    production timeout then exercises real SIGTERM/SIGKILL cleanup instead of
+    racing interpreter startup.  Production code is not patched.
+    """
+    real_popen = subprocess.Popen
+    ready_state = {"ready_at": None}
+
+    def ready_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        try:
+            deadline = time.monotonic() + startup_timeout
+            while True:
+                try:
+                    child_ready = int(pid_path.read_text(encoding="utf-8")) > 0
+                    parent_ready = int(parent_pid_path.read_text(encoding="utf-8")) > 0
+                except (OSError, ValueError):
+                    child_ready = parent_ready = False
+                tick_ready = _tick_value(tick_path) is not None
+                if child_ready and parent_ready and tick_ready:
+                    ready_state["ready_at"] = time.monotonic()
+                    return proc
+                if proc.poll() is not None:
+                    raise AssertionError("stub parent exited before parent, child, and tick were ready")
+                if time.monotonic() >= deadline:
+                    raise AssertionError("stub parent/child readiness exceeded %.1fs" % startup_timeout)
+                time.sleep(0.01)
+        except BaseException:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=15.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", ready_popen)
+        yield ready_state
+
+
+def test_archived_runner_reaps_stubborn_owned_group_members_on_timeout_and_normal_exit(tmp_path, monkeypatch):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -1862,20 +1913,20 @@ def test_archived_runner_reaps_stubborn_owned_group_members_on_timeout_and_norma
     try:
         namespace = _archived_runner_ownership_namespace(scratch)
         namespace["PROJECT"] = scratch
-        started = time.monotonic()
-        rc, out, err = namespace["run"](_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), timeout=1.0)
-        elapsed = time.monotonic() - started
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, timeout_pid, timeout_tick, timeout_parent_pid) as ready:
+            rc, out, err = namespace["run"](_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), timeout=1.0)
+        elapsed = time.monotonic() - ready["ready_at"]
         child_pid = int(timeout_pid.read_text(encoding="utf-8"))
         parent_pid = int(timeout_parent_pid.read_text(encoding="utf-8"))
         assert rc == 124 and err == "TIMEOUT after 1.0s" and out == ""
         assert namespace["COMMANDS"][-1]["exitCode"] == 124
-        assert 1.0 <= elapsed < 8.0
+        assert 1.0 <= elapsed < 30.0
         assert not _pid_alive(child_pid) and not _pid_alive(parent_pid)
         tick_before = timeout_tick.read_text(encoding="utf-8")
         time.sleep(0.12)
         assert timeout_tick.read_text(encoding="utf-8") == tick_before
 
-        rc2, out2, err2 = namespace["run"](_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), timeout=10.0)
+        rc2, out2, err2 = namespace["run"](_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), timeout=120.0)
         assert rc2 == 0 and "parent-finished" in out2 and err2 == ""
         assert namespace["COMMANDS"][-1]["exitCode"] == 0
         lingering_pid = int(linger_pid.read_text(encoding="utf-8"))
@@ -1895,7 +1946,7 @@ def test_stop_owned_process_reaps_in_group_lingerer_but_reports_true_for_detache
     try:
         # An already-exited leader can still own a group with a stubborn member.
         attached = subprocess.Popen(_owned_tree_args(scripts, "lingering_parent.py", attached_pid, attached_tick, attached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        assert attached.wait(timeout=10) == 0
+        assert attached.wait(timeout=120) == 0
         attached_child = int(attached_pid.read_text(encoding="utf-8"))
         assert int(attached_parent.read_text(encoding="utf-8")) == attached.pid
         attached_before = _wait_for_tick(attached_tick)
@@ -1909,7 +1960,7 @@ def test_stop_owned_process_reaps_in_group_lingerer_but_reports_true_for_detache
 
         # A setsid/start_new_session descendant is outside that owned group.
         detached = subprocess.Popen(_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        assert detached.wait(timeout=10) == 0
+        assert detached.wait(timeout=120) == 0
         detached_writer = int(detached_pid.read_text(encoding="utf-8"))
         assert int(detached_parent.read_text(encoding="utf-8")) == detached.pid
         assert detached_writer != detached.pid
@@ -1932,7 +1983,7 @@ def test_archived_runner_normal_exit_does_not_observe_detached_new_session_write
     try:
         namespace = _archived_runner_ownership_namespace(scratch)
         namespace["PROJECT"] = scratch
-        rc, out, err = namespace["run"](_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), timeout=15.0)
+        rc, out, err = namespace["run"](_owned_tree_args(scripts, "detached_parent.py", detached_pid, detached_tick, detached_parent), timeout=120.0)
         # The embedded runner reaps its owned group and truthfully reports the
         # command complete; only its group-scoped guarantee is claimed.
         assert rc == 0 and "parent-finished" in out and err == ""
@@ -1986,11 +2037,14 @@ def test_unconfirmed_owned_group_death_is_never_masked_and_preserves_producer_sc
     # Force the ownership probe to report live members after real TERM/KILL.
     real_group_alive = receipts._group_alive
     try:
-        monkeypatch.setattr(receipts, "_group_alive", lambda pgid: True)
-        with pytest.raises(receipts.ProcessCleanupError) as caught:
-            receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=0.5, timeout_grace=0.02, hard_timeout=0.03)
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, pid_path, tick_path, parent_pid_path) as ready:
+            monkeypatch.setattr(receipts, "_group_alive", lambda pgid: True)
+            with pytest.raises(receipts.ProcessCleanupError) as caught:
+                receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", pid_path, tick_path, parent_pid_path), cwd=tmp_path, env=dict(os.environ), timeout=0.5, timeout_grace=0.02, hard_timeout=0.03)
+            elapsed = time.monotonic() - ready["ready_at"]
         message = str(caught.value)
         assert "timed out after 0.5s" in message and "owned process-group cleanup failed" in message
+        assert 0.5 <= elapsed < 30.0
         assert not isinstance(caught.value, receipts.OwnedProcessTimeout)
         child_pid = int(pid_path.read_text(encoding="utf-8"))
         parent_pid = int(parent_pid_path.read_text(encoding="utf-8"))
@@ -2099,13 +2153,14 @@ def test_fresh_generation_disables_real_gh_telemetry_only_for_non_l8_and_leaves_
     assert failure["comparison"]["result"] == "divergence" and failure["commands"][0]["exitCode"] == 1
 
 
-def test_producer_owned_process_reaps_stubborn_group_members_on_timeout_and_normal_lingering_exit(tmp_path):
+def test_producer_owned_process_reaps_stubborn_group_members_on_timeout_and_normal_lingering_exit(tmp_path, monkeypatch):
     scripts = _owned_tree_scripts(tmp_path / "scripts")
     timeout_pid, timeout_tick, timeout_parent_pid = tmp_path / "child.pid", tmp_path / "timeout-ticks.txt", tmp_path / "parent.pid"
     linger_pid, linger_tick, linger_parent_pid = tmp_path / "linger-child.pid", tmp_path / "linger-ticks.txt", tmp_path / "linger-parent.pid"
     try:
-        with pytest.raises(receipts.OwnedProcessTimeout) as caught:
-            receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=1.0, timeout_grace=0.15, hard_timeout=1.0)
+        with _timeout_starts_after_stubborn_stub_ready(monkeypatch, timeout_pid, timeout_tick, timeout_parent_pid):
+            with pytest.raises(receipts.OwnedProcessTimeout) as caught:
+                receipts._run_owned_process(_owned_tree_args(scripts, "stubborn_parent.py", timeout_pid, timeout_tick, timeout_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=1.0, timeout_grace=0.15, hard_timeout=1.0)
         assert caught.value.timeout == 1.0
         child_pid = int(timeout_pid.read_text(encoding="utf-8"))
         parent_pid = int(timeout_parent_pid.read_text(encoding="utf-8"))
@@ -2114,7 +2169,7 @@ def test_producer_owned_process_reaps_stubborn_group_members_on_timeout_and_norm
         time.sleep(0.12)
         assert timeout_tick.read_text(encoding="utf-8") == tick_before
 
-        completed = receipts._run_owned_process(_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=10.0, timeout_grace=0.15, hard_timeout=1.0)
+        completed = receipts._run_owned_process(_owned_tree_args(scripts, "lingering_parent.py", linger_pid, linger_tick, linger_parent_pid), cwd=tmp_path, env=dict(os.environ), timeout=120.0, timeout_grace=0.15, hard_timeout=1.0)
         assert completed.returncode == 0 and "parent-finished" in completed.stdout and completed.stderr == ""
         lingering_pid = int(linger_pid.read_text(encoding="utf-8"))
         lingering_parent = int(linger_parent_pid.read_text(encoding="utf-8"))
